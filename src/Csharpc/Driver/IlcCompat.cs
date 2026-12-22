@@ -38,6 +38,7 @@ public static class IlcCompat
           --nostacktracedata                     Suppress stack-trace metadata
           --nativelib | --splitinit              Build native library / __managed__Main host entry
           --exportsfile <file>                   Write linker exports file
+          --export-dynamic-symbol:<sym>          Retain and dynamically export a symbol
           --order <file>                         Order functions according to a symbol-order file (<IlcOrderFile>)
           --export-unmanaged-entrypoints         Export [UnmanagedCallersOnly] methods in exports file
           --generateunmanagedentrypoints:<asm>[,HIDDEN]
@@ -56,6 +57,13 @@ public static class IlcCompat
         "System.Private.DisabledReflection",
         "mscorlib",
         "netstandard",
+    };
+
+    private static readonly HashSet<string> NativeAotRuntimeExportSymbols = new(StringComparer.Ordinal)
+    {
+        // Emitted unconditionally by upstream Microsoft.NETCore.Native.targets for NativeAOT's debugger contract;
+        // csharpc's C runtime does not define it, so passing it to the linker as --undefined would fail linking.
+        "DotNetRuntimeContractDescriptor",
     };
 
     private static readonly HashSet<string> FrameworkDirectPInvokeModules = new(StringComparer.OrdinalIgnoreCase)
@@ -378,10 +386,18 @@ public static class IlcCompat
         string? targetArch = null;
         string? runtimeIdentifier = null;
         string? instructionSet = null;
+        string? methodLayout = null;
         EmitKind? explicitEmit = null;
         var rawReferences = new List<string>();
         var inputs = new List<string>();
+        var warnedFlags = new HashSet<string>(StringComparer.Ordinal);
         var onlyInputs = false;
+
+        void WarnUnsupported(string flag, string message)
+        {
+            if (warnedFlags.Add(flag))
+                o.Warnings.Add(message);
+        }
 
         for (var i = 0; i < args.Count; i++)
         {
@@ -466,9 +482,14 @@ public static class IlcCompat
                     o.SizeLevel = name == "-Os" ? 1 : 2;
                     o.OptLevelExplicit = true;
                     break;
-                case "-g" or "--debug" or "--gdwarf-5":
+                case "-g" or "--debug":
                     RejectValue();
                     o.Debug = true;
+                    break;
+                case "--gdwarf-5":
+                    RejectValue();
+                    o.Debug = true;
+                    WarnUnsupported(name, "--gdwarf-5 is not supported by csharpc yet; emitting DWARF 4 debug info");
                     break;
                 case "-g0":
                     RejectValue();
@@ -627,6 +648,7 @@ public static class IlcCompat
                         && !layout.Equals("defaultsort", StringComparison.OrdinalIgnoreCase)
                         && !layout.Equals("default", StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"unknown --method-layout value '{layout}' (expected DefaultSort or Explicit)");
+                    methodLayout = layout;
                     break;
                 }
                 case "--descriptor":
@@ -715,10 +737,40 @@ public static class IlcCompat
                     o.DumpCfg = true;
                     break;
 
+                case "--export-dynamic-symbol":
+                {
+                    var symbol = TakeValue();
+                    Toolchain.ValidateExportSymbol(symbol);
+                    if (!NativeAotRuntimeExportSymbols.Contains(symbol)
+                        && !o.ExportDynamicSymbols.Contains(symbol, StringComparer.Ordinal))
+                        o.ExportDynamicSymbols.Add(symbol);
+                    break;
+                }
+                case "--completetypemetadata":
+                    RejectValue();
+                    WarnUnsupported(name, "--completetypemetadata is not supported by csharpc yet; complete reflection type metadata is not generated");
+                    break;
+                case "--defaultrooting":
+                    RejectValue();
+                    WarnUnsupported(name, "--defaultrooting is not supported by csharpc yet; default whole-assembly rooting is ignored");
+                    break;
+                case "--typemap-entry-assembly":
+                    _ = TakeValue();
+                    WarnUnsupported(name, "--typemap-entry-assembly is not supported by csharpc yet; custom type-map entry assemblies are ignored");
+                    break;
+                case "--root":
+                    _ = TakeValue();
+                    WarnUnsupported(name, "--root is not supported by csharpc yet; whole-assembly rooting is ignored");
+                    break;
+                case "--satellite":
+                    _ = TakeValue();
+                    WarnUnsupported(name, "--satellite is not supported by csharpc yet; satellite resource assemblies are not loaded and neutral resources are used");
+                    break;
+
                 // Benign ILC metadata, warning, trimming, and diagnostics flags accepted cleanly.
                 case "--dehydrate" or "--notrimwarn" or "--noaotwarn" or "--singlewarn" or "--warnaserror"
-                    or "--completetypemetadata" or "--scanreflection" or "--noinlinetls" or "--resilient"
-                    or "--defaultrooting" or "--preinitstatics" or "--nopreinitstatics" or "--scan" or "--noscan"
+                    or "--scanreflection" or "--noinlinetls" or "--resilient"
+                    or "--preinitstatics" or "--nopreinitstatics" or "--scan" or "--noscan"
                     or "--fulllog" or "--scanfulllog" or "--reachabilityinstrument"
                     or "--disable-generated-code-heuristics" or "--waitfordebugger":
                     RejectValue();
@@ -727,11 +779,11 @@ public static class IlcCompat
                     if (TakeValue().Equals("all", StringComparison.OrdinalIgnoreCase)) o.ReflectionDataAll = true;
                     break;
                 case "--nowarn" or "--warnaserr" or "--nowarnaserr" or "--singlewarnassembly" or "--nosinglewarnassembly"
-                    or "--typemap-entry-assembly" or "--systemmodule"
-                    or "--root" or "--conditionalroot" or "--trim" or "--initassembly"
-                    or "-m" or "--mibc" or "--satellite" or "--metadatalog" or "--map" or "--mstat"
+                    or "--systemmodule"
+                    or "--conditionalroot" or "--trim" or "--initassembly"
+                    or "-m" or "--mibc" or "--metadatalog" or "--map" or "--mstat"
                     or "--dgmllog" or "--scandgmllog" or "--sourcelink"
-                    or "--export-dynamic-symbol" or "--methodbodyfolding" or "--max-vectort-bitwidth"
+                    or "--methodbodyfolding" or "--max-vectort-bitwidth"
                     or "--win32resourcemodule" or "--ildump" or "--guard" or "--file-layout"
                     or "--codegenopt" or "--maxgenericcycle" or "--maxgenericcyclebreadth" or "--reachabilityuse"
                     or "--make-repro-path":
@@ -748,6 +800,23 @@ public static class IlcCompat
 
                 default:
                     throw new InvalidOperationException($"unknown ilc option '{a}'");
+            }
+        }
+
+        if (methodLayout is not null)
+        {
+            if (methodLayout.Equals("explicit", StringComparison.OrdinalIgnoreCase))
+            {
+                if (o.OrderFile is null)
+                    WarnUnsupported("--method-layout", "--method-layout:explicit has no effect without --order");
+            }
+            else if (o.OrderFile is not null)
+            {
+                WarnUnsupported("--method-layout", $"--method-layout:{methodLayout} is not supported by csharpc yet; --order still controls symbol order");
+            }
+            else
+            {
+                WarnUnsupported("--method-layout", $"--method-layout:{methodLayout} is not supported by csharpc yet; default linker layout is used");
             }
         }
 

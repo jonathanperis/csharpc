@@ -10,8 +10,10 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$ROOT/tools/m8-libs-aot-suite"
 JOBS=2
-SRC_DIR="/tmp/m8-libs-aot-suite-src"
-WORK="/tmp/m8-libs-aot-suite-work"
+CACHE_ROOT="${XDG_CACHE_HOME:-}"
+[[ -n "$CACHE_ROOT" ]] || CACHE_ROOT="$HOME/.cache"
+SRC_DIR="$CACHE_ROOT/csharpc/m8-libs-aot-suite-src"
+WORK="$CACHE_ROOT/csharpc/m8-libs-aot-suite-work"
 FORK_DOTNET=""
 FETCH=1
 BUILD="${CSHARPC_NO_BUILD:-0}"
@@ -92,6 +94,14 @@ if [[ $BUILD == 1 || ! -f "$CSHARPC_DLL" ]]; then
   "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 fi
 
+work_check="$WORK"
+while [[ "$work_check" == */ ]]; do work_check="${work_check%/}"; done
+home_check="$HOME"
+while [[ "$home_check" == */ ]]; do home_check="${home_check%/}"; done
+[[ -n "$WORK" && -n "$work_check" && "$work_check" != "$home_check" && "$work_check" != "." && "$work_check" != ".." ]] || {
+  echo "m8-libs-aot-suite: refusing unsafe --work directory '$WORK'" >&2
+  exit 2
+}
 rm -rf "$WORK/results" "$WORK/logs"
 mkdir -p "$WORK/results" "$WORK/logs"
 python3 -I "$HERE/discover.py" "$SRC_DIR" "$WORK" "$HERE/excluded.tsv" "$TFM" "$AOT_RID" || exit 1
@@ -101,6 +111,10 @@ one() {
   local repro_dir; repro_dir="$(dirname "$csproj")"
   local proj_file; proj_file="$(basename "$csproj")"
   local L="$WORK/logs/$tid" R="$WORK/results/$tid.tsv"
+  [[ -n "$tid" && "$tid" != "." && "$tid" != ".." && "$tid" != */* ]] || {
+    echo "m8-libs-aot-suite: refusing unsafe test id '$tid'" >&2
+    return 1
+  }
   rm -rf "$L"; mkdir -p "$L"
 
   local CAT="" DETAIL="" AOT_CAT="" AOT_DETAIL="" CC_MS="-" AOT_MS="-" CC_BYTES="-" AOT_BYTES="-"

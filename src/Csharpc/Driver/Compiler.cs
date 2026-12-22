@@ -39,6 +39,8 @@ public sealed class Compiler(CompilerOptions options)
         if (options.FrameworkNativePath is { } frameworkNative && !Directory.Exists(frameworkNative))
             return Fail($"--framework-native-path: directory '{frameworkNative}' not found");
         Toolchain.ValidateSysroot(options.Sysroot);
+        foreach (var warning in options.Warnings)
+            WriteDiagnostic($"csharpc: warning : {warning}", isError: false);
         NativeAotPack.FrameworkNativePath = options.FrameworkNativePath;
         // The CoreLib slice cut for the target's pointer size (wasm32: the 32-bit one, #382), before anything reads its map.
         UpstreamSlice.UseTarget(pointer32: wasm);
@@ -147,7 +149,8 @@ public sealed class Compiler(CompilerOptions options)
         }
         if (runtimeLto)
         {
-            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple), [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols]);
+            RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple),
+                [.. nativeExports.Select(e => e.Name).Concat(hostEntrySymbols).Concat(options.NativeLib != NativeLibKind.Static ? options.ExportDynamicSymbols : []).Distinct(StringComparer.Ordinal)]);
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
             // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-wasm builds.
@@ -246,11 +249,14 @@ public sealed class Compiler(CompilerOptions options)
             // The exports file (ILC's --exportsfile): the exports with default visibility, when they are to be exported dynamically
             // (--export-unmanaged-entrypoints, as NativeAOT's targets pass for NativeLib=Shared); a shared library always links
             // with one, so that nothing but its exports is in its dynamic symbol table.
+            var explicitDynamicExports = options.NativeLib != NativeLibKind.Static ? options.ExportDynamicSymbols : [];
             var exportDynamic = options.ExportUnmanagedEntryPoints ?? (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
-            var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true || (darwin && (nativeExports.Count > 0 || hostEntrySymbols.Count > 0))) && options.Emit == EmitKind.Exe
+            var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true || explicitDynamicExports.Count > 0 || (darwin && (nativeExports.Count > 0 || hostEntrySymbols.Count > 0))) && options.Emit == EmitKind.Exe
                 ? Path.Combine(tempDir!, windows ? "program.def" : "program.exports") : null);
             var dynamicExports = (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
                 .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : [])
+                .Concat(explicitDynamicExports)
+                .Distinct(StringComparer.Ordinal)
                 .ToList();
             if (exportsFile is not null)
                 // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
@@ -258,10 +264,11 @@ public sealed class Compiler(CompilerOptions options)
             // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
             // PublishAot project, and an executable without exports needs none (on wasm, where exports are refused, an exports
             // file is not even a linker input; on Linux/Windows an executable without dynamic exports needs no --export-dynamic).
-            var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || options.NativeLib != NativeLibKind.None;
+            var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || explicitDynamicExports.Count > 0 || options.NativeLib != NativeLibKind.None;
             var linkExportsFile = wasm || (options.NativeLib != NativeLibKind.Shared && dynamicExports.Count == 0 && !darwin) ? null : exportsFile;
             var hosting = !exports ? null
-                : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared, [.. nativeExports.Select(e => e.Name), .. hostEntrySymbols],
+                : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared,
+                    [.. nativeExports.Select(e => e.Name).Concat(hostEntrySymbols).Concat(explicitDynamicExports).Distinct(StringComparer.Ordinal)],
                     linkExportsFile);
             switch (options.Emit)
             {
@@ -517,6 +524,11 @@ public sealed class Compiler(CompilerOptions options)
         if (options.SplitInit && wasm)
         {
             exitCode = Fail($"--splitinit (CustomNativeMain) for '{triple}' is not supported by csharpc yet");
+            return null;
+        }
+        if (options.ExportDynamicSymbols.Count > 0 && wasm)
+        {
+            exitCode = Fail($"--export-dynamic-symbol for '{triple}' is not supported by csharpc yet");
             return null;
         }
         if (options.AggregateExes.Count > 0)

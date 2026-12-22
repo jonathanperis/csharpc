@@ -75,6 +75,10 @@ public sealed record CompilerOptions
     public List<string> Substitutions { get; } = [];
     /// <summary>--export-unmanaged-entrypoints (MSBuild IlcExportUnmanagedEntrypoints): the exports go into the exports file (null = default).</summary>
     public bool? ExportUnmanagedEntryPoints { get; set; }
+    /// <summary>--export-dynamic-symbol:&lt;symbol&gt; (ILC): additional symbols to retain and export dynamically.</summary>
+    public List<string> ExportDynamicSymbols { get; } = [];
+    /// <summary>Warnings collected during CLI parsing and emitted before compilation proceeds.</summary>
+    public List<string> Warnings { get; } = [];
     /// <summary>--generateunmanagedentrypoints:&lt;assembly&gt;[,HIDDEN] (MSBuild item UnmanagedEntryPointsAssembly).</summary>
     public List<string> UnmanagedEntryPointAssemblies { get; } = [];
     /// <summary>--aggregateexe:&lt;assembly&gt;=&lt;entrypoint&gt; (MSBuild ProjectReference IncludeInAggregateExecutable=true).</summary>

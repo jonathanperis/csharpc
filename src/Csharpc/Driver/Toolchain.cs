@@ -482,7 +482,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return path;
     }
 
-    private static void ValidateExportSymbol(string name)
+    internal static void ValidateExportSymbol(string name)
     {
         if (string.IsNullOrEmpty(name))
             throw new InvalidOperationException("export symbol name cannot be empty");
