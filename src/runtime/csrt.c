@@ -1241,8 +1241,12 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
     const csrt_MethodTable* de = ref_array_element(to) ? ref_array_element(to) : destination_type ? ref_array_element(destination_type) : NULL;
     if (from == to || !de || de == &csrt_Object_MT.header || array_assignable(from, to, 0)
         || ((from->flags & CSRT_MT_REFERENCE_ELEMENTS) && ref_array_element(from) == de)) {
-        CSRT_DIRTY(dst, (size_t)length * sizeof(void*));  // --gc-nursery: an old array may now hold young objects
-        memmove(dst, src, (size_t)length * sizeof(void*));
+        if (length > 0) {
+            size_t bytes = (size_t)length * sizeof(void*);
+            CSRT_DIRTY_BEFORE(dst, bytes);  // --gc-nursery: an old array may now hold young objects
+            memmove(dst, src, bytes);
+            CSRT_DIRTY_AFTER(dst, bytes);
+        }
         return;
     }
     const csrt_MethodTable* se = ref_array_element(from);
@@ -1409,9 +1413,13 @@ int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destin
         if (elem == 0) return 3;
         uint8_t* s = (uint8_t*)csrt_array_data(source) + (size_t)source_index * elem;
         uint8_t* d = (uint8_t*)csrt_array_data(destination) + (size_t)destination_index * elem;
-        size_t bytes = (size_t)length * elem;
-        if (!(to->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(d, bytes);
-        if (bytes) memmove(d, s, bytes);
+        if (length > 0) {
+            size_t bytes = (size_t)length * elem;
+            bool has_refs = !(to->flags & CSRT_MT_NO_REFERENCES);
+            if (has_refs) CSRT_DIRTY_BEFORE(d, bytes);
+            memmove(d, s, bytes);
+            if (has_refs) CSRT_DIRTY_AFTER(d, bytes);
+        }
         return 0;
     }
     if (from == to) {
@@ -1419,9 +1427,13 @@ int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destin
         if (elem == 0) return 3;
         uint8_t* s = ((csrt_Array*)source)->data + (size_t)source_index * elem;
         uint8_t* d = ((csrt_Array*)destination)->data + (size_t)destination_index * elem;
-        size_t bytes = (size_t)length * elem;
-        if (!(to->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(d, bytes);
-        if (bytes) memmove(d, s, bytes);
+        if (length > 0) {
+            size_t bytes = (size_t)length * elem;
+            bool has_refs = !(to->flags & CSRT_MT_NO_REFERENCES);
+            if (has_refs) CSRT_DIRTY_BEFORE(d, bytes);
+            memmove(d, s, bytes);
+            if (has_refs) CSRT_DIRTY_AFTER(d, bytes);
+        }
         return 0;
     }
     bool from_ref = (from->flags & CSRT_MT_REFERENCE_ELEMENTS) != 0;
@@ -1845,8 +1857,12 @@ void* csrt_array_box_element(void* array, int32_t index) {
     uint32_t size = a->mt->reserved;
     void* box = csrt_alloc(mt, 8 + (int64_t)size);
     if (!box) return NULL;
-    if (!(mt->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(BOX_PAYLOAD(box), size);
-    memcpy(BOX_PAYLOAD(box), a->data + (size_t)index * size, size);
+    if (size) {
+        bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
+        if (has_refs) CSRT_DIRTY_BEFORE(BOX_PAYLOAD(box), size);
+        memcpy(BOX_PAYLOAD(box), a->data + (size_t)index * size, size);
+        if (has_refs) CSRT_DIRTY_AFTER(BOX_PAYLOAD(box), size);
+    }
     return box;
 }
 
@@ -1866,8 +1882,12 @@ bool csrt_array_unbox_element(void* array, int32_t index, void* value) {
     // but not a raw primitive or another enum into an enum array.
     if (vmt != mt && (!((vmt->flags & CSRT_MT_ENUM) && (mt->flags & CSRT_MT_PRIMITIVE)) || !boxed_element_kind(vmt) || boxed_element_kind(vmt) != boxed_element_kind(mt)))
         return false;
-    if (!(a->mt->flags & CSRT_MT_NO_REFERENCES)) CSRT_DIRTY(dst, size);
-    memcpy(dst, BOX_PAYLOAD(value), size);
+    if (size) {
+        bool has_refs = !(a->mt->flags & CSRT_MT_NO_REFERENCES);
+        if (has_refs) CSRT_DIRTY_BEFORE(dst, size);
+        memcpy(dst, BOX_PAYLOAD(value), size);
+        if (has_refs) CSRT_DIRTY_AFTER(dst, size);
+    }
     return true;
 }
 

@@ -119,7 +119,12 @@ csrt_Array* csrt_delegate_get_invocation_list(Delegate* d) {
     if (!d) csrt_throw_null_reference();
     int64_t n = count_of(d);
     csrt_Array* result = csrt_new_array(sizeof(void*), n);
-    CSRT_DIRTY(result->data, sizeof(void*) * (size_t)n);
-    for (int64_t i = 0; i < n; i++) ((Delegate**)result->data)[i] = entry_at(d, i);
+    if (!result) return NULL;  // wasm32: OOM throw returns (CSRT_THROWS)
+    if (n > 0) {
+        size_t bytes = sizeof(void*) * (size_t)n;
+        CSRT_DIRTY_BEFORE(result->data, bytes);
+        for (int64_t i = 0; i < n; i++) ((Delegate**)result->data)[i] = entry_at(d, i);
+        CSRT_DIRTY_AFTER(result->data, bytes);
+    }
     return result;
 }

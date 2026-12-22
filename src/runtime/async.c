@@ -357,11 +357,12 @@ static bool local_push(LocalQueue* lq, intptr_t kind, void* a, void* b, void* fl
         return false;
     }
     int64_t at = (int64_t)(t & LOCAL_MASK) * 4;
-    CSRT_DIRTY(words(lq->items) + at, 4 * sizeof(void*));
+    CSRT_DIRTY_BEFORE(words(lq->items) + at, 4 * sizeof(void*));
     words(lq->items)[at] = (void*)kind;
     words(lq->items)[at + 1] = a;
     words(lq->items)[at + 2] = b;
     words(lq->items)[at + 3] = flow;
+    CSRT_DIRTY_AFTER(words(lq->items) + at, 4 * sizeof(void*));
     __atomic_store_n(&lq->tail, t + 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&s_local_total, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&lq->lock);
@@ -1256,11 +1257,17 @@ static void when_all_step(WhenAllState* s, csrt_Task* completed) {
     if (canceled) { finish(s->result, T_CANCELED, canceled->exception); return; }
     if (s->element_size > 0) {
         csrt_Array* values = csrt_new_array(s->element_size, n);
-        CSRT_DIRTY(values->data, n * s->element_size);
-        for (int64_t i = 0; i < n; i++)
-            memcpy(values->data + i * s->element_size, csrt_task_result_ptr(words(s->tasks)[i]), (size_t)s->element_size);
-        CSRT_DIRTY(s->result->payload, sizeof(void*));
+        if (!values) return;  // wasm32: OOM throw returns (CSRT_THROWS)
+        if (n > 0) {
+            size_t bytes = (size_t)n * (size_t)s->element_size;
+            CSRT_DIRTY_BEFORE(values->data, bytes);
+            for (int64_t i = 0; i < n; i++)
+                memcpy(values->data + i * s->element_size, csrt_task_result_ptr(words(s->tasks)[i]), (size_t)s->element_size);
+            CSRT_DIRTY_AFTER(values->data, bytes);
+        }
+        CSRT_DIRTY_BEFORE(s->result->payload, sizeof(void*));
         memcpy(s->result->payload, &values, sizeof(void*));
+        CSRT_DIRTY_AFTER(s->result->payload, sizeof(void*));
     }
     csrt_task_complete(s->result);
 }
@@ -1270,8 +1277,11 @@ static void chain(csrt_Task* from, csrt_Task* to) {
     if (st == T_FAULTED) { finish(to, T_FAULTED, from->exception); return; }
     if (st == T_CANCELED) { finish(to, T_CANCELED, from->exception); return; }
     int32_t n = to->payload_size < (from ? from->payload_size : 0) ? to->payload_size : (from ? from->payload_size : 0);
-    CSRT_DIRTY(to->payload, n);
-    if (n > 0) memcpy(to->payload, from->payload, (size_t)n);
+    if (n > 0) {
+        CSRT_DIRTY_BEFORE(to->payload, (size_t)n);
+        memcpy(to->payload, from->payload, (size_t)n);
+        CSRT_DIRTY_AFTER(to->payload, (size_t)n);
+    }
     csrt_task_complete(to);
 }
 
@@ -1279,7 +1289,11 @@ static void when_any_hit(csrt_Task* any, csrt_Task* winner) {
     // Only the first completion wins; the payload is written under the result task's lock.
     task_lock(any);
     bool first = task_state(any) == T_PENDING && *(void**)any->payload == NULL;
-    if (first) { CSRT_DIRTY(any->payload, sizeof(void*)); memcpy(any->payload, &winner, sizeof(void*)); }
+    if (first) {
+        CSRT_DIRTY_BEFORE(any->payload, sizeof(void*));
+        memcpy(any->payload, &winner, sizeof(void*));
+        CSRT_DIRTY_AFTER(any->payload, sizeof(void*));
+    }
     task_unlock(any);
     if (first) csrt_task_try_complete(any);
 }
@@ -1370,7 +1384,11 @@ void* csrt_task_exception(csrt_Task* t) {
     if (!__atomic_load_n(&t->aggregate, __ATOMIC_ACQUIRE)) {
         void* created = csrt_aggregate_exception_new(&t->exception, 1);
         void* expected = NULL;
-        CSRT_DIRTY(&t->aggregate, sizeof(void*));
+        CSRT_DIRTY_BEFORE(&t->aggregate, sizeof(void*));
+#if defined(CSRT_GC_CONCURRENT) && !defined(CSRT_GC_NURSERY_DEFAULT)
+        // Log before publishing via CAS so concurrent remark cannot observe `created` unlogged.
+        if (csrt_gc_marking) csrt_gc_log(created);
+#endif
         __atomic_compare_exchange_n(&t->aggregate, &expected, created, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     }
     csrt_Exception* kept = t->aggregate;
@@ -1962,7 +1980,13 @@ static bool try_push_word_locked(csrt_Array** array, int32_t* count, void* value
 static bool remove_word_locked(csrt_Array* array, int32_t* count, void* value) {
     for (int32_t i = *count - 1; i >= 0; i--)
         if (words(array)[i] == value) {
-            memmove(words(array) + i, words(array) + i + 1, (size_t)(*count - i - 1) * sizeof(void*));
+            int32_t tail = *count - i - 1;
+            if (tail > 0) {
+                size_t bytes = (size_t)tail * sizeof(void*);
+                CSRT_DIRTY_BEFORE(words(array) + i, bytes);
+                memmove(words(array) + i, words(array) + i + 1, bytes);
+                CSRT_DIRTY_AFTER(words(array) + i, bytes);
+            }
             words(array)[--*count] = NULL;
             return true;
         }
