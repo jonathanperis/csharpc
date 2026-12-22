@@ -61,37 +61,22 @@ internal static class CoreLibFacade
         return result;
     }
 
-    private static IEnumerable<string> PrivateReferences(string path)
-    {
-        try
-        {
-            using var pe = new PEReader(File.OpenRead(path));
-            var md = pe.GetMetadataReader();
-            return [.. md.AssemblyReferences.Select(h => md.GetString(md.GetAssemblyReference(h).Name))
-                .Where(n => n.StartsWith("System.Private.", StringComparison.Ordinal))];
-        }
-        catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { return []; }
-    }
+    private static IEnumerable<string> PrivateReferences(string path) =>
+        ReferencePackIndex.GetAssemblyReferences(path)
+            .Where(n => n.StartsWith("System.Private.", StringComparison.Ordinal));
 
     private static (Dictionary<(string Ns, string Name), int> DefinedIn, List<(string Name, Version Version, byte[] PublicKey, string Culture)> References) IndexReferencePack(IReadOnlyList<string> referencePaths)
     {
         // Which reference assembly defines each public top-level type (the first one, if several do).
         var definedIn = new Dictionary<(string Ns, string Name), int>();
         var references = new List<(string Name, Version Version, byte[] PublicKey, string Culture)>(referencePaths.Count);
-        foreach (var path in referencePaths)
+        foreach (var entry in ReferencePackIndex.Load(referencePaths))
         {
-            using var pe = new PEReader(File.OpenRead(path));
-            var md = pe.GetMetadataReader();
-            if (!md.IsAssembly) continue;
-            var assembly = md.GetAssemblyDefinition();
+            if (entry is null) continue;
             int index = references.Count;
-            references.Add((md.GetString(assembly.Name), assembly.Version, md.GetBlobBytes(assembly.PublicKey), md.GetString(assembly.Culture)));
-            foreach (var th in md.TypeDefinitions)
-            {
-                var t = md.GetTypeDefinition(th);
-                if (!t.GetDeclaringType().IsNil || (t.Attributes & TypeAttributes.VisibilityMask) != TypeAttributes.Public) continue;
-                definedIn.TryAdd((md.GetString(t.Namespace), md.GetString(t.Name)), index);
-            }
+            references.Add((entry.Name, entry.Version, entry.PublicKey, entry.Culture));
+            foreach (var typeName in entry.PublicTopLevelTypes)
+                definedIn.TryAdd(typeName, index);
         }
         return (definedIn, references);
     }

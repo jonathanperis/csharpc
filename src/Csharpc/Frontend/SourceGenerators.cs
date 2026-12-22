@@ -99,14 +99,25 @@ public static class SourceGenerators
 
     private static List<ISourceGenerator> DefaultGenerators(IEnumerable<SyntaxTree> userTrees)
     {
-        var text = string.Concat(userTrees.Select(t => t.GetText().ToString()));
+        var trees = userTrees as IReadOnlyList<SyntaxTree> ?? [.. userTrees];
+        var texts = new string?[trees.Count];
         List<ISourceGenerator> generators = [];
         foreach (var (trigger, assembly) in s_generators)
         {
-            if (!text.Contains(trigger, StringComparison.Ordinal)) continue;
+            if (!AnyTreeContains(trees, texts, trigger)) continue;
             generators.Add(LinkedGenerator(assembly)!);
         }
         return generators;
+    }
+
+    private static bool AnyTreeContains(IReadOnlyList<SyntaxTree> trees, string?[] texts, string needle)
+    {
+        for (var i = 0; i < trees.Count; i++)
+        {
+            var text = texts[i] ??= trees[i].GetText().ToString();
+            if (text.Contains(needle, StringComparison.Ordinal)) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -247,7 +258,7 @@ public static class SourceGenerators
     /// compilation (#990). Never skips third-party assemblies or triggered generators.
     /// </summary>
     private static bool CanSkipUnusedBuiltInGenerator(string path, CSharpCompilation compilation, GeneratorInputs inputs,
-        ref string? combinedSource)
+        ref string?[]? sourceTexts)
     {
         var file = Path.GetFileName(path).ToLowerInvariant();
         if (file is not (
@@ -262,21 +273,22 @@ public static class SourceGenerators
         if (file is "microsoft.codeanalysis.razor.compiler.dll")
             return !inputs.AdditionalFiles.Any(f => f.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase));
 
-        var source = combinedSource ??= string.Concat(compilation.SyntaxTrees.Select(t => t.GetText().ToString()));
+        var trees = compilation.SyntaxTrees;
+        sourceTexts ??= new string?[trees.Length];
         return file switch
         {
             "microsoft.interop.cominterfacegenerator.dll" =>
-                !source.Contains("GeneratedComInterface", StringComparison.Ordinal)
-                && !source.Contains("GeneratedComClass", StringComparison.Ordinal)
-                && !source.Contains("VirtualMethodIndex", StringComparison.Ordinal)
-                && !source.Contains("UnmanagedObjectUnwrapper", StringComparison.Ordinal),
+                !AnyTreeContains(trees, sourceTexts, "GeneratedComInterface")
+                && !AnyTreeContains(trees, sourceTexts, "GeneratedComClass")
+                && !AnyTreeContains(trees, sourceTexts, "VirtualMethodIndex")
+                && !AnyTreeContains(trees, sourceTexts, "UnmanagedObjectUnwrapper"),
             "microsoft.interop.javascript.jsimportgenerator.dll" =>
-                !source.Contains("JSImport", StringComparison.Ordinal)
-                && !source.Contains("JSExport", StringComparison.Ordinal),
+                !AnyTreeContains(trees, sourceTexts, "JSImport")
+                && !AnyTreeContains(trees, sourceTexts, "JSExport"),
             "microsoft.extensions.logging.generators.dll" =>
-                !source.Contains("LoggerMessage", StringComparison.Ordinal),
+                !AnyTreeContains(trees, sourceTexts, "LoggerMessage"),
             "microsoft.extensions.options.sourcegeneration.dll" =>
-                !source.Contains("OptionsValidator", StringComparison.Ordinal),
+                !AnyTreeContains(trees, sourceTexts, "OptionsValidator"),
             _ => false,
         };
     }
@@ -288,7 +300,7 @@ public static class SourceGenerators
     private static List<ISourceGenerator> ProjectGenerators(CSharpCompilation compilation, GeneratorInputs inputs, List<Diagnostic> diagnostics)
     {
         List<ISourceGenerator> generators = [];
-        string? combinedSource = null;
+        string?[]? sourceTexts = null;
         var analyzers = inputs.Analyzers.ToList();
         foreach (var path in analyzers)
         {
@@ -307,7 +319,7 @@ public static class SourceGenerators
                 continue;
             if (!RuntimeFeature.IsDynamicCodeSupported)
             {
-                if (CanSkipUnusedBuiltInGenerator(path, compilation, inputs, ref combinedSource))
+                if (CanSkipUnusedBuiltInGenerator(path, compilation, inputs, ref sourceTexts))
                     continue;
                 diagnostics.Add(Error("CS8034",
                     $"standalone NativeAOT csharpc cannot dynamically load source generator '{Path.GetFileName(path)}' ('{path}'); " +

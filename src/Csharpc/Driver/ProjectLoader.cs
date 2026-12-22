@@ -99,6 +99,7 @@ public static class ProjectLoader
         "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
         "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
         "ServerGarbageCollection", "DebuggerSupport",
+        "MSBuildProjectExtensionsPath", "MSBuildAllProjects",
     ];
 
     /// <summary>
@@ -138,12 +139,72 @@ public static class ProjectLoader
     /// <summary>Computes the AssemblyAttribute items the SDK's GenerateAssemblyInfo writes (with the git commit SourceLink adds).</summary>
     private const string AssemblyAttributesTarget = "GetAssemblyAttributes";
 
+    internal sealed record FileDirectives(
+        Dictionary<string, string> Properties,
+        bool PublishAot,
+        Dictionary<string, string> FeatureOverrides,
+        bool? InvariantGlobalization,
+        bool? PredefinedCulturesOnly);
+
+    internal static FileDirectives ParseFileDirectives(string entryFile)
+    {
+        var path = Path.GetFullPath(entryFile);
+        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
+        var publishAot = true;
+        bool? invariant = null, predefined = null;
+        var inHeader = true;
+        try
+        {
+            if (File.Exists(path))
+                foreach (var raw in File.ReadLines(path))
+                {
+                    var text = raw.Trim();
+                    if (inHeader)
+                    {
+                        if (text.Length == 0 || text.StartsWith("#!", StringComparison.Ordinal)) continue;
+                        if (!text.StartsWith("#:", StringComparison.Ordinal)) inHeader = false;
+                    }
+                    if (!text.StartsWith("#:property", StringComparison.Ordinal)) continue;
+                    var hasSpacePrefix = text.StartsWith("#:property ", StringComparison.Ordinal);
+                    var body = text["#:property".Length..].Trim();
+                    if (inHeader && hasSpacePrefix)
+                    {
+                        var eqGlob = body.IndexOf('=');
+                        if (eqGlob >= 0)
+                        {
+                            var globName = body[..eqGlob].Trim();
+                            var globValue = Switch(body[(eqGlob + 1)..]);
+                            if (globName.Equals("InvariantGlobalization", StringComparison.OrdinalIgnoreCase)) invariant = globValue;
+                            else if (globName.Equals("PredefinedCulturesOnly", StringComparison.OrdinalIgnoreCase)) predefined = globValue;
+                        }
+                    }
+                    var eq = body.IndexOfAny(['=', ' ']);
+                    if (eq <= 0) continue;
+                    var property = body[..eq].Trim();
+                    var value = body[(eq + 1)..].Trim().Trim('"');
+                    if (property.Equals("PublishAot", StringComparison.OrdinalIgnoreCase) && bool.TryParse(value, out var aot))
+                        publishAot = aot;
+                    foreach (var (msbuild, feature) in s_featureSwitchProperties)
+                        if (property.Equals(msbuild, StringComparison.OrdinalIgnoreCase) && bool.TryParse(value, out var on))
+                            overrides[feature] = on ? "true" : "false";
+                    if (hasSpacePrefix)
+                        properties[property] = value;
+                }
+        }
+        catch (IOException) { }
+        return new FileDirectives(properties, publishAot, overrides, invariant, predefined);
+    }
+
     /// <summary>
     /// configProperties of a file-based app (`dotnet run app.cs`, which defaults to PublishAot=true and
     /// so gets the AOT feature switches), as the .NET 11 SDK writes them; EntryPointFilePath and
     /// EntryPointFileDirectoryPath are added per file. Single-file compilations behave like that.
     /// </summary>
-    public static IEnumerable<KeyValuePair<string, string>> FileBasedRuntimeConfig(string entryFile)
+    public static IEnumerable<KeyValuePair<string, string>> FileBasedRuntimeConfig(string entryFile) =>
+        FileBasedRuntimeConfig(entryFile, ParseFileDirectives(entryFile));
+
+    internal static IEnumerable<KeyValuePair<string, string>> FileBasedRuntimeConfig(string entryFile, FileDirectives directives)
     {
         var path = Path.GetFullPath(entryFile);
         yield return new("EntryPointFilePath", path);
@@ -164,23 +225,8 @@ public static class ProjectLoader
             "System.Threading.Thread.EnableAutoreleasePool", "System.Linq.Expressions.CanEmitObjectArrayDelegate",
         ];
         // `#:property EventSourceSupport=true` and friends: the MSBuild property behind a feature switch wins.
-        var overrides = new Dictionary<string, string>(StringComparer.Ordinal);
-        var publishAot = true;
-        if (File.Exists(path))
-            foreach (var line in File.ReadLines(path))
-            {
-                var text = line.Trim();
-                if (!text.StartsWith("#:property", StringComparison.Ordinal)) continue;
-                var body = text["#:property".Length..].Trim();
-                var eq = body.IndexOfAny(['=', ' ']);
-                if (eq <= 0) continue;
-                var property = body[..eq].Trim();
-                var value = body[(eq + 1)..].Trim().Trim('"');
-                if (property.Equals("PublishAot", StringComparison.OrdinalIgnoreCase) && bool.TryParse(value, out var aot)) publishAot = aot;
-                foreach (var (msbuild, feature) in s_featureSwitchProperties)
-                    if (property.Equals(msbuild, StringComparison.OrdinalIgnoreCase) && bool.TryParse(value, out var on))
-                        overrides[feature] = on ? "true" : "false";
-            }
+        var overrides = new Dictionary<string, string>(directives.FeatureOverrides, StringComparer.Ordinal);
+        var publishAot = directives.PublishAot;
         // File-based apps are published AOT by default and the SDK writes the AOT feature switches; `#:property PublishAot=false`
         // leaves only the binary formatter one (the runtimeconfig `dotnet build app.cs` writes), so the framework's reflection-based
         // JSON, DefaultValueAttribute and the like are on, as in .NET.
@@ -234,29 +280,14 @@ public static class ProjectLoader
     /// AssemblyVersionOf for a file-based app: `#:property Name=Value` directives at the top of the
     /// entry file set MSBuild properties.
     /// </summary>
-    public static string? FileBasedAssemblyVersion(string entryFile)
-    {
-        var properties = FileBasedProperties(entryFile);
-        return AssemblyVersionOf(name => properties.TryGetValue(name, out var v) && v.Length > 0 ? v : null);
-    }
+    public static string? FileBasedAssemblyVersion(string entryFile) =>
+        FileBasedAssemblyVersion(FileBasedProperties(entryFile));
 
-    internal static Dictionary<string, string> FileBasedProperties(string entryFile)
-    {
-        var properties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            foreach (var line in File.ReadLines(entryFile))
-            {
-                var trimmed = line.Trim();
-                if (!trimmed.StartsWith("#:property ", StringComparison.Ordinal)) continue;
-                var assignment = trimmed["#:property ".Length..].Trim();
-                var eq = assignment.IndexOfAny(['=', ' ']);
-                if (eq > 0) properties[assignment[..eq].Trim()] = assignment[(eq + 1)..].Trim().Trim('"');
-            }
-        }
-        catch (IOException) { }
-        return properties;
-    }
+    internal static string? FileBasedAssemblyVersion(IReadOnlyDictionary<string, string> properties) =>
+        AssemblyVersionOf(name => properties.TryGetValue(name, out var v) && v.Length > 0 ? v : null);
+
+    internal static Dictionary<string, string> FileBasedProperties(string entryFile) =>
+        ParseFileDirectives(entryFile).Properties;
 
     /// <summary>
     /// The assembly attributes the SDK's GenerateAssemblyInfo target writes for a file-based app
@@ -264,9 +295,11 @@ public static class ProjectLoader
     /// Company/Product/Title default to the assembly name, versions to 1.0.0, and the informational
     /// version gets "+commit" when the file is in a git repository (SourceLink's SourceRevisionId).
     /// </summary>
-    public static string? FileBasedAssemblyInfo(string entryFile, string configuration)
+    public static string? FileBasedAssemblyInfo(string entryFile, string configuration) =>
+        FileBasedAssemblyInfo(entryFile, configuration, FileBasedProperties(entryFile));
+
+    internal static string? FileBasedAssemblyInfo(string entryFile, string configuration, IReadOnlyDictionary<string, string> properties)
     {
-        var properties = FileBasedProperties(entryFile);
         string? Prop(string name) => properties.TryGetValue(name, out var v) && v.Length > 0 ? v : null;
         static bool IsFalse(string? v) => string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
         if (IsFalse(Prop("GenerateAssemblyInfo"))) return null;
@@ -586,7 +619,10 @@ public static class ProjectLoader
         // project or the command line sets wins.
         var rid = info.PackageReferences.Count > 0 && Prop("RuntimeIdentifier") is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
             ? runtimeIdentifier : null;
-        var (packageAssemblies, nativeAssets, generators, resources) = ResolveCompilerInputs(projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, rid);
+        var extensionsPath = Prop("MSBuildProjectExtensionsPath");
+        var allProjects = Prop("MSBuildAllProjects");
+        var (packageAssemblies, nativeAssets, generators, resources) = ResolveCompilerInputs(
+            projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, rid, extensionsPath, allProjects, info.ProjectReferences);
         info.EmbeddedResources.AddRange(resources);
         info.NativeAssets.AddRange(nativeAssets);
         // NuGet packages ship assemblies: the runtime assets NuGet selected for this target framework (the
@@ -615,13 +651,17 @@ public static class ProjectLoader
     /// nor restored here (RestoreRecursive=false: each is evaluated, and restored, on its own, in parallel).
     /// </summary>
     private static (List<string> PackageAssemblies, List<string> NativeAssets, GeneratorInputs? Generators, List<(string Name, string Path)> Resources) ResolveCompilerInputs(
-        string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties, bool hasPackages, string? runtimeIdentifier)
+        string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties, bool hasPackages, string? runtimeIdentifier,
+        string? extensionsPath, string? allProjects, IReadOnlyList<string> projectReferences)
     {
         var directory = Path.GetDirectoryName(projectPath)!;
-        var args = new List<string> { "msbuild", projectPath, "-nologo", "-restore", $"-p:Configuration={configuration}",
+        var args = new List<string> { "msbuild", projectPath, "-nologo" };
+        if (!CanSkipRestore(projectPath, directory, globalProperties, runtimeIdentifier, extensionsPath, allProjects, projectReferences))
+            args.Add("-restore");
+        args.AddRange([$"-p:Configuration={configuration}",
             "-t:ResolvePackageAssets;PrepareResources;Compile", "-p:SkipCompilerExecution=true", "-p:ProvideCommandLineArgs=true",
             "-p:BuildProjectReferences=false", "-p:RestoreRecursive=false", "-p:NonExistentFile=__csharpc_NonExistentFile__",
-            "-getItem:RuntimeCopyLocalItems", "-getItem:NativeCopyLocalItems", "-getItem:CscCommandLineArgs" };
+            "-getItem:RuntimeCopyLocalItems", "-getItem:NativeCopyLocalItems", "-getItem:CscCommandLineArgs"]);
         foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={EscapeGlobalPropertyValue(v)}");
         // The apphost and runtime packs of a RID are not needed to select a package's assets: don't restore them.
         if (runtimeIdentifier is not null) args.AddRange([$"-p:RuntimeIdentifier={runtimeIdentifier}", "-p:UseAppHost=false", "-p:SelfContained=false"]);
@@ -673,6 +713,60 @@ public static class ProjectLoader
     /// </summary>
     // MSBuild splits -p:K1=V1;K2=V2 on raw ';' before unescaping %XX, so escaping ';' and ','
     // blocks property injection while preserving caller-supplied escapes such as %2C in CLI flags.
+    private static bool CanSkipRestore(
+        string projectPath,
+        string directory,
+        IReadOnlyDictionary<string, string>? globalProperties,
+        string? runtimeIdentifier,
+        string? extensionsPath,
+        string? allProjects,
+        IReadOnlyList<string> projectReferences)
+    {
+        // Global properties can alter conditional PackageReference/TFM/RID evaluation;
+        // projects with ProjectReferences can inherit PackageReference changes from transitive graphs.
+        if (globalProperties is { Count: > 0 } || projectReferences.Count > 0 || string.IsNullOrEmpty(extensionsPath)) return false;
+        try
+        {
+            var extDir = Path.GetFullPath(extensionsPath);
+            var extPrefix = extDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var assetsPath = Path.Combine(extDir, "project.assets.json");
+            var cachePath = Path.Combine(extDir, "project.nuget.cache");
+            var assetsInfo = new FileInfo(assetsPath);
+            var cacheInfo = new FileInfo(cachePath);
+            if (!assetsInfo.Exists || assetsInfo.Length == 0 || !cacheInfo.Exists || cacheInfo.Length == 0) return false;
+            var cutoff = assetsInfo.LastWriteTimeUtc <= cacheInfo.LastWriteTimeUtc ? assetsInfo.LastWriteTimeUtc : cacheInfo.LastWriteTimeUtc;
+            bool IsOlder(string file) => !File.Exists(file) || File.GetLastWriteTimeUtc(file) < cutoff;
+
+            if (!IsOlder(projectPath)) return false;
+            if (!string.IsNullOrEmpty(allProjects))
+            {
+                foreach (var entry in allProjects.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var full = Path.GetFullPath(entry);
+                    if (full.StartsWith(extPrefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                        continue; // Generated by restore itself inside obj/.
+                    if (!IsOlder(full)) return false;
+                }
+            }
+            for (var dir = directory; !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir)!)
+            {
+                foreach (var name in (ReadOnlySpan<string>)["Directory.Packages.props", "Directory.Build.props", "Directory.Build.targets", "packages.lock.json", "nuget.config", "NuGet.Config"])
+                {
+                    var candidate = Path.Combine(dir, name);
+                    if (File.Exists(candidate) && File.GetLastWriteTimeUtc(candidate) >= cutoff) return false;
+                }
+                if (Path.GetDirectoryName(dir) == dir) break;
+            }
+            if (runtimeIdentifier is not null && !File.ReadAllText(assetsPath).Contains($"/{runtimeIdentifier}\"", StringComparison.Ordinal))
+                return false;
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     private static string EscapeGlobalPropertyValue(string value) =>
         value.Replace(";", "%3B", StringComparison.Ordinal)
             .Replace(",", "%2C", StringComparison.Ordinal);

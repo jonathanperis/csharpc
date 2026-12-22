@@ -104,7 +104,9 @@
   <Target Name="CsharpcFinishLibLLVM" AfterTargets="Publish"
           Condition="'$(CsharpcBundleLibLLVM)' == 'true' and '$(RuntimeIdentifier)' != ''">
     <MakeDir Directories="$(PublishDir)lib" />
-    <Copy Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.18.1')"
+    <Exec Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.18.1') and '$(OS)' != 'Windows_NT'"
+          Command="ln -sfn libLLVM.so.18.1 &quot;$(PublishDir)lib/libLLVM-18.so&quot;" />
+    <Copy Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.18.1') and '$(OS)' == 'Windows_NT'"
           SourceFiles="$(PublishDir)lib/libLLVM.so.18.1" DestinationFiles="$(PublishDir)lib/libLLVM-18.so"
           SkipUnchangedFiles="true" />
     <!-- Redistribution needs the license texts, not links: libLLVM (Apache-2.0 with LLVM exceptions), the

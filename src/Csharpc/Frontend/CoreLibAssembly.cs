@@ -54,37 +54,42 @@ public static partial class CoreLibAssembly
         if (IlFirst.On) environment.Add(IlFirst.Key);
         var allSymbols = symbols.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
-        // Fast path: a stamp of the sources' sizes and modification times (and every symbol) names the
-        // content key it was last computed for, so a compile reads ~170 file attributes, not 4 MB of C#.
-        // Any change to a file's size or time falls back to hashing the contents, never to a stale assembly.
-        var stamp = Hash([.. environment, string.Join(";", allSymbols),
-            .. files.SelectMany(f => new FileInfo(f.File) is var info ? [f.TreePath, $"{info.Length}:{info.LastWriteTimeUtc.Ticks}"] : Array.Empty<string>())]);
-        var stampFile = Path.Combine(cache, $"corelib-stamp-{stamp}.txt");
-        if (TryReadText(stampFile) is { Length: 16 } stamped && Cached(stamped) is { } fast) return Current = fast;
+        // Fast path: cache the symbols the corelib actually tests by source size/mtime stamp, and key the
+        // compiled-assembly stamp on those filtered defines so unused program -D flags never force re-reading
+        // ~4 MB across ~170 corelib files or re-running directive regexes. Any change to a file's size or time
+        // falls back to hashing the contents, never to a stale assembly.
+        var fileStats = files.SelectMany(f => new FileInfo(f.File) is var info ? [f.TreePath, $"{info.Length}:{info.LastWriteTimeUtc.Ticks}"] : Array.Empty<string>()).ToArray();
+        var srcStamp = Hash(fileStats);
+        var testedFile = Path.Combine(cache, $"corelib-tested-{srcStamp}.txt");
+        var tested = TryReadTestedSymbols(testedFile);
+        if (tested is not null)
+        {
+            var fastDefines = allSymbols.Where(s => tested.Contains(s) && s != "DEBUG").ToArray();
+            var fastStampFile = Path.Combine(cache, $"corelib-stamp-{Hash([.. environment, string.Join(";", fastDefines), .. fileStats])}.txt");
+            if (TryReadText(fastStampFile) is { Length: 16 } stamped && Cached(stamped, fastStampFile, testedFile) is { } fast)
+                return Current = fast;
+        }
 
         var texts = new string[files.Count];
         Parallel.For(0, files.Count, Driver.Parallelism.Options, i => texts[i] = File.ReadAllText(files[i].File));
 
         // Only the symbols the corelib tests change its code; the program's other symbols must not split the cache.
-        var tested = new HashSet<string>(StringComparer.Ordinal);
+        tested = new HashSet<string>(StringComparer.Ordinal);
         foreach (var text in texts)
             foreach (Match directive in DirectivePattern().Matches(text))
                 foreach (Match identifier in IdentifierPattern().Matches(directive.Groups[1].Value))
                     tested.Add(identifier.Value);
+        TryWriteAtomic(testedFile, string.Join('\n', tested.Order(StringComparer.Ordinal)));
         // Never the program's DEBUG: [Conditional("DEBUG")] would keep the Debug.Assert calls of ported code,
         // whose arguments test types csharpc may not support (the asserts only document upstream's invariants).
         var defines = allSymbols.Where(s => tested.Contains(s) && s != "DEBUG").ToArray();
+        var stampFile = Path.Combine(cache, $"corelib-stamp-{Hash([.. environment, string.Join(";", defines), .. fileStats])}.txt");
         var key = Hash([.. environment, string.Join(";", defines), .. files.SelectMany((f, i) => new[] { f.TreePath, texts[i] })]);
-        var built = Cached(key) ?? Build(key);
-        try
-        {
-            File.WriteAllText(stampFile + $".{Environment.ProcessId}.tmp", key);
-            File.Move(stampFile + $".{Environment.ProcessId}.tmp", stampFile, overwrite: true);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        var built = Cached(key, stampFile, testedFile) ?? Build(key);
+        TryWriteAtomic(stampFile, key);
         return Current = built;
 
-        Built? Cached(string key)
+        Built? Cached(string key, string currentStampFile, string currentTestedFile)
         {
             var dll = Path.Combine(cache, $"corelib-{key}.dll");
             var index = Path.ChangeExtension(dll, ".shadows");
@@ -94,7 +99,7 @@ public static partial class CoreLibAssembly
                 // Keeps RemoveStale from deleting an assembly in use.
                 var now = DateTime.UtcNow;
                 if (File.GetLastWriteTimeUtc(dll) < now.AddDays(-1))
-                    foreach (var file in (string[])[dll, index, stampFile]) if (File.Exists(file)) File.SetLastWriteTimeUtc(file, now);
+                    foreach (var file in (string[])[dll, index, currentStampFile, currentTestedFile]) if (File.Exists(file)) File.SetLastWriteTimeUtc(file, now);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             return new Built(dll, read.Shadows, read.Exports);
@@ -119,6 +124,32 @@ public static partial class CoreLibAssembly
     {
         try { return File.Exists(path) ? File.ReadAllText(path) : null; }
         catch (IOException) { return null; }
+    }
+
+    private static HashSet<string>? TryReadTestedSymbols(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var lines = File.ReadAllLines(path);
+            if (lines.Length == 0) return null;
+            var set = new HashSet<string>(lines.Length, StringComparer.Ordinal);
+            foreach (var line in lines)
+                if (line.Length > 0) set.Add(line);
+            return set.Count > 0 ? set : null;
+        }
+        catch (IOException) { return null; }
+    }
+
+    private static void TryWriteAtomic(string path, string content)
+    {
+        try
+        {
+            var temp = path + $".{Environment.ProcessId}.tmp";
+            File.WriteAllText(temp, content);
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     private static Built Compile(string dll, IReadOnlyList<(string File, string TreePath)> files, string[] texts, string[] defines,

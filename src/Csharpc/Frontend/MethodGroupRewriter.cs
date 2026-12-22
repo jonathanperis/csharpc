@@ -94,10 +94,13 @@ public static class MethodGroupRewriter
         if (parent is MemberAccessExpressionSyntax access && access.Expression == node) return false;
         return parent switch
         {
-            ArgumentSyntax or EqualsValueClauseSyntax or ReturnStatementSyntax or ArrowExpressionClauseSyntax
-                or CastExpressionSyntax or YieldStatementSyntax => true,
+            ArgumentSyntax arg => arg.Parent is not ArgumentListSyntax { Parent: InvocationExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: "nameof" } } },
+            EqualsValueClauseSyntax eq => eq.Parent is not EnumMemberDeclarationSyntax,
+            ReturnStatementSyntax or ArrowExpressionClauseSyntax or YieldStatementSyntax => true,
+            CastExpressionSyntax cast => cast.Expression == node,
             AssignmentExpressionSyntax assignment => assignment.Right == node,
-            ConditionalExpressionSyntax or CollectionElementSyntax or InitializerExpressionSyntax => true,
+            ConditionalExpressionSyntax conditional => conditional.Condition != node,
+            CollectionElementSyntax or InitializerExpressionSyntax => true,
             _ => false,
         };
     }

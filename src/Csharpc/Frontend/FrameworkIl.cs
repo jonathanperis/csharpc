@@ -226,10 +226,13 @@ public static partial class FrameworkIl
         var queue = new Queue<(string Name, string[] References)>();
         var ilNeedsPrincipal = false;
         var ilNeedsRsaXml = false;
+        var hasImplementationForwards = index.Values.Any(a => a.ImplementationForwards.Count > 0);
         foreach (var path in ilPaths.Where(File.Exists))
         {
-            queue.Enqueue((Path.GetFileNameWithoutExtension(path), Uses(Path.GetFileNameWithoutExtension(path), path, ReferencesOf(path))));
-            ScanImplicitIlNeeds(path, ref ilNeedsPrincipal, ref ilNeedsRsaXml);
+            var name = Path.GetFileNameWithoutExtension(path);
+            var skipped = SkippedReferences.GetValueOrDefault(name) ?? [];
+            var (references, facades) = InspectIlAssembly(path, index, skipped, hasImplementationForwards, ref ilNeedsPrincipal, ref ilNeedsRsaXml);
+            queue.Enqueue((name, [.. references, .. facades]));
         }
         // AppDomain.SetPrincipalPolicy / Thread.CurrentPrincipal: GenericPrincipal lives in System.Security.Claims.
         if ((Named("System.Security.Principal") || identifiers.Contains("SetPrincipalPolicy") || identifiers.Contains("CurrentPrincipal") || ilNeedsPrincipal)
@@ -277,48 +280,76 @@ public static partial class FrameworkIl
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> s_throughFacades = new(StringComparer.Ordinal);
 
+    private static (string[] References, string[] Facades) InspectIlAssembly(
+        string path, Dictionary<string, Assembly> index, string[] skipped, bool hasImplementationForwards,
+        ref bool needsPrincipal, ref bool needsRsaXml)
+    {
+        var facadeKey = path + "|" + index.Count + "|" + string.Join(",", skipped);
+        var hasCachedRefs = ReferencePackIndex.TryGetCachedAssemblyReferences(path, out var refs);
+        var hasCachedFacades = !hasImplementationForwards || s_throughFacades.TryGetValue(facadeKey, out _);
+        if (hasCachedRefs && hasCachedFacades && needsPrincipal && needsRsaXml)
+            return (refs, hasImplementationForwards ? s_throughFacades[facadeKey] : []);
+
+        using var pe = new PEReader(File.OpenRead(path));
+        var md = pe.GetMetadataReader();
+        if (!hasCachedRefs)
+        {
+            refs = ReferencePackIndex.ReadAssemblyReferences(md);
+            ReferencePackIndex.RecordAssemblyReferences(path, refs);
+        }
+        string[] facades = [];
+        if (hasImplementationForwards)
+        {
+            facades = s_throughFacades.TryGetValue(facadeKey, out var cachedFacades)
+                ? cachedFacades
+                : ReadThroughFacades(md, index, skipped);
+            s_throughFacades.TryAdd(facadeKey, facades);
+        }
+        ScanImplicitIlNeeds(md, ref needsPrincipal, ref needsRsaXml);
+        return (refs, facades);
+    }
+
     /// <summary>The System.Private.* libraries (not CoreLib) the assembly's type references reach through a facade's forwards.</summary>
     private static string[] ThroughFacades(string path, Dictionary<string, Assembly> index, string[] skipped)
     {
         if (!index.Values.Any(a => a.ImplementationForwards.Count > 0)) return [];
         return s_throughFacades.GetOrAdd(path + "|" + index.Count + "|" + string.Join(",", skipped), _ =>
         {
-            var targets = new SortedSet<string>(StringComparer.Ordinal);
             try
             {
                 using var pe = new PEReader(File.OpenRead(path));
-                var md = pe.GetMetadataReader();
-                foreach (var h in md.TypeReferences)
-                {
-                    var t = md.GetTypeReference(h);
-                    if (t.ResolutionScope.Kind != HandleKind.AssemblyReference
-                        || md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)t.ResolutionScope).Name) is var scope
-                            && skipped.Contains(scope, StringComparer.OrdinalIgnoreCase)
-                        || !index.TryGetValue(scope, out var facade)
-                        || facade.ImplementationForwards.Count == 0) continue;
-                    var name = md.GetString(t.Namespace) is { Length: > 0 } ns ? ns + "." + md.GetString(t.Name) : md.GetString(t.Name);
-                    if (facade.ImplementationForwards.TryGetValue(name, out var target)) targets.Add(target);
-                }
+                return ReadThroughFacades(pe.GetMetadataReader(), index, skipped);
             }
-            catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
-            return [.. targets];
+            catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { return []; }
         });
     }
 
-    private static string[] ReferencesOf(string path)
+    private static string[] ReadThroughFacades(MetadataReader md, Dictionary<string, Assembly> index, string[] skipped)
     {
-        using var pe = new PEReader(File.OpenRead(path));
-        var md = pe.GetMetadataReader();
-        return [.. md.AssemblyReferences.Select(h => md.GetString(md.GetAssemblyReference(h).Name))];
+        var targets = new SortedSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var h in md.TypeReferences)
+            {
+                var t = md.GetTypeReference(h);
+                if (t.ResolutionScope.Kind != HandleKind.AssemblyReference
+                    || md.GetString(md.GetAssemblyReference((AssemblyReferenceHandle)t.ResolutionScope).Name) is var scope
+                        && skipped.Contains(scope, StringComparer.OrdinalIgnoreCase)
+                    || !index.TryGetValue(scope, out var facade)
+                    || facade.ImplementationForwards.Count == 0) continue;
+                var name = md.GetString(t.Namespace) is { Length: > 0 } ns ? ns + "." + md.GetString(t.Name) : md.GetString(t.Name);
+                if (facade.ImplementationForwards.TryGetValue(name, out var target)) targets.Add(target);
+            }
+        }
+        catch (Exception e) when (e is IOException or BadImageFormatException or InvalidOperationException) { }
+        return [.. targets];
     }
 
-    private static void ScanImplicitIlNeeds(string path, ref bool needsPrincipal, ref bool needsRsaXml)
+    private static void ScanImplicitIlNeeds(MetadataReader md, ref bool needsPrincipal, ref bool needsRsaXml)
     {
         if (needsPrincipal && needsRsaXml) return;
         try
         {
-            using var pe = new PEReader(File.OpenRead(path));
-            var md = pe.GetMetadataReader();
             foreach (var h in md.MemberReferences)
             {
                 var name = md.GetString(md.GetMemberReference(h).Name);
