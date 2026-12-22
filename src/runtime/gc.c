@@ -4208,7 +4208,7 @@ static void fin_register(void* obj, void (*fn)(void*)) {
         gc_lock();
         fin.thread = started ? 1 : 0;
         if (started) pthread_cond_broadcast(&fin.work);
-        else pthread_cond_broadcast(&fin.idle);
+        pthread_cond_broadcast(&fin.idle);
         gc_unlock();
     }
 #else
@@ -4434,6 +4434,9 @@ static void finalizer_loop(void) {
 void csrt_gc_wait_for_pending_finalizers(void) {
     if (!g.initialized || !fin_active) return;
     gc_lock();
+#ifndef __wasi__
+    while (fin.thread == -1) pthread_cond_wait(&fin.idle, &g.lock);
+#endif
     if (fin.thread == 1) {
         while (fin.q_len || fin.running) pthread_cond_wait(&fin.idle, &g.lock);
         gc_unlock();
