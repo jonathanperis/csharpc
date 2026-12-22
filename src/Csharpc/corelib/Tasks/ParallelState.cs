@@ -123,7 +123,7 @@ namespace CsharpcCoreLib
             {
                 exceptions.Enqueue(e);
                 onAbort?.Invoke();
-                ParallelForSupport.WaitQuietly(helpers, started);
+                ParallelForSupport.DrainStartedWorkers(helpers, started, exceptions);
                 throw new AggregateException(exceptions);
             }
             worker();
@@ -413,7 +413,8 @@ namespace CsharpcCoreLib
                     catch (Exception e)
                     {
                         exceptions.Enqueue(e);
-                        linked.Cancel();
+                        try { linked.Cancel(); }
+                        catch (Exception ce) { exceptions.Enqueue(ce); }
                     }
                     if (started > 0)
                     {

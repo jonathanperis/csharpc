@@ -90,7 +90,7 @@ namespace CsharpcCoreLib
             {
                 exceptions.Enqueue(e);
                 Volatile.Write(ref stop, 1);
-                ParallelForSupport.WaitQuietly(workers, started);
+                ParallelForSupport.DrainStartedWorkers(workers, started, exceptions);
                 throw new AggregateException(exceptions);
             }
             foreach (Task worker in workers) worker.Wait(); // the workers catch everything: none faults

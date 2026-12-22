@@ -104,10 +104,17 @@ namespace CsharpcCoreLib
             return Task.Factory.StartNew(worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler);
         }
 
-        internal static void WaitQuietly(Task[] tasks, int count)
+        internal static void DrainStartedWorkers(Task[] tasks, int count, ConcurrentQueue<Exception> exceptions)
         {
             for (int i = 0; i < count; i++)
-                try { tasks[i].Wait(); } catch { }
+            {
+                try { tasks[i].Wait(); }
+                catch (AggregateException ae)
+                {
+                    foreach (Exception inner in ae.InnerExceptions) exceptions.Enqueue(inner);
+                }
+                catch (Exception e) { exceptions.Enqueue(e); }
+            }
         }
 
         internal static bool IsMatchingCancellation(Exception e, CancellationToken token) =>
@@ -153,7 +160,7 @@ namespace CsharpcCoreLib
             {
                 exceptions.Enqueue(e);
                 Volatile.Write(ref stop, 1);
-                WaitQuietly(helpers, started);
+                DrainStartedWorkers(helpers, started, exceptions);
                 throw new AggregateException(exceptions);
             }
             worker();
