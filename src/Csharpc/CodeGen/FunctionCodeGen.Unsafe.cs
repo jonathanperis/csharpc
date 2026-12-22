@@ -119,9 +119,8 @@ public sealed partial class FunctionCodeGen
         var sizeOp = children[0];
         var elements = children.Skip(1).ToList();
         var count64 = ToIndex(EmitValue(sizeOp), sizeOp.Type!);
-        FailIf(_b.ICmp(LLVMIntPredicate.SLT, count64, L.ConstInt(L.I64, 0)), "csrt_throw_overflow");
+        var bytes = CheckedByteCount(count64, T.Target.SizeOf(storage));
         var memory = Native.LLVMBuildArrayAlloca(_b.Ref, storage, count64, "stackalloc");
-        var bytes = _b.BinOp(LLVMOpcode.Mul, count64, L.ConstInt(L.I64, (long)T.Target.SizeOf(storage)));
         MemSet(memory, bytes); // .NET zero-initializes stackalloc (no SkipLocalsInit)
         for (var i = 0; i < elements.Count; i++)
         {
@@ -130,6 +129,27 @@ public sealed partial class FunctionCodeGen
         }
         if (op.Type is IPointerTypeSymbol) return memory;
         return MakeSpan(memory, _b.Cast(LLVMOpcode.Trunc, count64, L.I32));
+    }
+
+    /// <summary>
+    /// Multiplies an element count by an element byte size, throwing OverflowException if negative
+    /// or if the product exceeds signed i64 range.
+    /// </summary>
+    internal LLVMValueRef CheckedByteCount(LLVMValueRef count, ulong elemSize)
+    {
+        if (elemSize == 0)
+        {
+            FailIf(_b.ICmp(LLVMIntPredicate.SLT, count, L.ConstInt(L.I64, 0)), "csrt_throw_overflow");
+            return L.ConstInt(L.I64, 0);
+        }
+        if (elemSize > (ulong)long.MaxValue)
+        {
+            FailIf(_b.ICmp(LLVMIntPredicate.NE, count, L.ConstInt(L.I64, 0)), "csrt_throw_overflow");
+            return L.ConstInt(L.I64, 0);
+        }
+        var maxCount = (ulong)long.MaxValue / elemSize;
+        FailIf(_b.ICmp(LLVMIntPredicate.UGT, count, L.ConstInt(L.I64, (long)maxCount)), "csrt_throw_overflow");
+        return elemSize == 1 ? count : _b.BinOp(LLVMOpcode.Mul, count, L.ConstInt(L.I64, (long)elemSize));
     }
 
     internal void MemSet(LLVMValueRef destination, LLVMValueRef bytes, byte value = 0)

@@ -601,7 +601,7 @@ public sealed partial class ModuleCodeGen
             or SpecialType.System_IntPtr or SpecialType.System_UIntPtr or SpecialType.System_Single or SpecialType.System_Double
             or SpecialType.System_Decimal } => true,
         INamedTypeSymbol { TypeKind: TypeKind.Enum } => true,
-        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsUserType(s) => ReadStructLayoutFacts(s).Kind != 3 &&
+        INamedTypeSymbol { TypeKind: TypeKind.Struct } s when IsUserType(s) => ReadStructLayoutFacts(s) is { Kind: not 3, Pack: >= 0, Size: >= 0 } &&
             s.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst).All(f => IsBlittable(CoreLib.Map(f.Type))),
         INamedTypeSymbol { Name: "Guid", TypeKind: TypeKind.Struct, ContainingType: null, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } s
             when CoreLib.TryMap(s) is { TypeKind: TypeKind.Struct } shadow && IsUserType(shadow) => IsBlittable(shadow),
@@ -936,7 +936,7 @@ public sealed partial class FunctionCodeGen
                         nativeParamValueForIndex[i] = slot;
                         _b.Store(LlvmContext.Null(L.Ptr), slot);
                         var elemType = S(((IArrayTypeSymbol)p.Type).ElementType);
-                        var elemSize = (long)T.Target.SizeOf(T.Storage(elemType));
+                        var elemSize = T.Target.SizeOf(T.Storage(elemType));
                         if (p.HasIn)
                         {
                             var inArr = _b.Load(L.Ptr, value);
@@ -945,7 +945,7 @@ public sealed partial class FunctionCodeGen
                             _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, inArr, LlvmContext.Null(L.Ptr)), nn, dn);
                             _b.PositionAtEnd(nn);
                             var len = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), inArr, 1));
-                            var copyBytes = _b.BinOp(LLVMOpcode.Mul, len, L.ConstInt(L.I64, elemSize));
+                            var copyBytes = CheckedByteCount(len, elemSize);
                             var allocFn = m.CoreLibHelperMethod("Libc", "Alloc");
                             var nBuf = _b.Call(allocFn.Type, allocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, copyBytes, L.ConstInt(L.I64, 0)), copyBytes, L.ConstInt(L.I64, 1))]);
                             MemMove(nBuf, ArrayElementAddress(inArr, elemType, L.ConstInt(L.I64, 0)), copyBytes, noReferences: true);
@@ -982,7 +982,7 @@ public sealed partial class FunctionCodeGen
                                 count = _b.Select(_b.ICmp(LLVMIntPredicate.SGT, count, L.ConstInt(L.I64, 0)), count, L.ConstInt(L.I64, 0));
                                 var outArr = NewArray(elemType, count);
                                 MemMove(ArrayElementAddress(outArr, elemType, L.ConstInt(L.I64, 0)), nData,
-                                    _b.BinOp(LLVMOpcode.Mul, count, L.ConstInt(L.I64, elemSize)), noReferences: true);
+                                    CheckedByteCount(count, elemSize), noReferences: true);
                                 CallRuntime("csrt_pinvoke_free_cotask", L.Void, [L.Ptr], nData);
                                 _b.Store(outArr, value);
                                 _b.Br(dn);
@@ -1103,7 +1103,13 @@ public sealed partial class FunctionCodeGen
                     _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, value, LlvmContext.Null(L.Ptr)), nn, dn);
                     _b.PositionAtEnd(nn);
                     var len = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), value, 1));
-                    var bufBytes = _b.BinOp(LLVMOpcode.Mul, len, L.ConstInt(L.I64, nl.Size));
+                    var bufBytes = CheckedByteCount(len, (ulong)nl.Size);
+                    LLVMValueRef origCount = default;
+                    if (nl.StringSlotCount > 0)
+                    {
+                        origCount = CheckedByteCount(len, (ulong)nl.StringSlotCount);
+                        FailIf(_b.ICmp(LLVMIntPredicate.UGT, origCount, L.ConstInt(L.I64, long.MaxValue / (long)T.PointerSize)), "csrt_throw_overflow");
+                    }
                     var allocFn = m.CoreLibHelperMethod("Libc", "Alloc");
                     var nBuf = _b.Call(allocFn.Type, allocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, bufBytes, L.ConstInt(L.I64, 0)), bufBytes, L.ConstInt(L.I64, 1))]);
                     _b.Store(nBuf, nArrSlot);
@@ -1111,7 +1117,6 @@ public sealed partial class FunctionCodeGen
                     if (nl.StringSlotCount > 0)
                     {
                         var callocFn = m.CoreLibHelperMethod("Libc", "calloc");
-                        var origCount = _b.BinOp(LLVMOpcode.Mul, len, L.ConstInt(L.I64, nl.StringSlotCount));
                         origBase = _b.Call(callocFn.Type, callocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, origCount, L.ConstInt(L.I64, 0)), origCount, L.ConstInt(L.I64, 1)), L.ConstInt(L.I64, (long)T.PointerSize)]);
                         _b.Store(origBase, origSlot);
                     }

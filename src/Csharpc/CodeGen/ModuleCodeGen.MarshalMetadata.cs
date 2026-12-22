@@ -126,6 +126,8 @@ public sealed partial class ModuleCodeGen
         var attrs = def.GetAttributes();
         int? declared = attrs.FirstOrDefault(a => a.AttributeClass?.Name == "FieldOffsetAttribute")
             ?.ConstructorArguments.FirstOrDefault().Value is { } d ? Convert.ToInt32(d) : null;
+        if (declared < 0)
+            throw new NativeLayoutException(false, $"invalid negative [FieldOffset] ({declared}) on '{def.Name}'");
         return new FieldMarshalFacts(declared, MarshalSpecFromAttributes(attrs));
     }
 

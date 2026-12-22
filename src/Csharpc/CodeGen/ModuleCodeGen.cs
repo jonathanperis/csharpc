@@ -544,17 +544,29 @@ public sealed partial class ModuleCodeGen
         // which lets LLVM's IPO passes inline, specialize and delete freely.
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // C# code may throw: keep async unwind tables (ADR 0005)
+        // [MethodImpl(NoOptimization)] (e.g. FixedTimeEquals, ZeroMemory) must not be optimized or
+        // inlined into optimizing callers; LLVM's verifier requires noinline and forbids optsize/minsize with optnone.
+        var noOptimization = (method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.NoOptimization) != 0;
+        var aggressiveInline = (method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.AggressiveInlining) != 0;
+        if (noOptimization)
+        {
+            Llvm.AddFunctionAttribute(fn, "noinline");
+            Llvm.AddFunctionAttribute(fn, "optnone");
+        }
         // [MethodImpl(NoInlining)] keeps cold paths (growth, throw helpers) out of hot callers: LLVM
         // otherwise inlines every internal function with a single call site, however big.
-        var aggressiveInline = (method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.AggressiveInlining) != 0;
-        if ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.NoInlining) != 0)
+        else if ((method.MethodImplementationFlags & System.Reflection.MethodImplAttributes.NoInlining) != 0)
             Llvm.AddFunctionAttribute(fn, "noinline");
         // [MethodImpl(AggressiveInlining)]: inlined wherever it is called, as NativeAOT does (the framework marks its small hot helpers so;
         // LLVM's cost model alone leaves Random.Next's argument check and the like as calls). LLVM still refuses recursive or
         // otherwise uninlinable bodies.
         else if (aggressiveInline)
             Llvm.AddFunctionAttribute(fn, "alwaysinline");
-        if (IsColdMethod(method))
+        if (noOptimization)
+        {
+            if (IsColdMethod(method)) Llvm.AddFunctionAttribute(fn, "cold");
+        }
+        else if (IsColdMethod(method))
             MarkColdForSize(fn, allowInline: aggressiveInline);
         else if (CoreLib.IsCoreLib(method) && OptimizeForSize(method.ContainingType))
         {
