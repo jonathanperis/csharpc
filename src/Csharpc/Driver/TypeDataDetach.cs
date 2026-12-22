@@ -41,15 +41,14 @@ public static class TypeDataDetach
     {
         var detached = new Detached { Ptr = llvm.Ptr };
         var candidates = new List<LLVMValueRef>();
+        var memo = new Dictionary<nint, bool>();
         for (var g = LLVMGetFirstGlobal(module.Ref); !g.IsNull; g = LLVMGetNextGlobal(g))
         {
             if (LLVMIsDeclaration(g) != 0 || LLVMIsThreadLocal(g) != 0) continue;
-            var name = NameOf(g);
             // Only csharpc's own tables (mangled names, or dotted ones no C identifier has): the runtime's
             // C tables of function pointers may be indexed by constants the optimizer should fold.
-            if (!(name.StartsWith("_CN", StringComparison.Ordinal) || name.StartsWith("csrt.", StringComparison.Ordinal)
-                  || name.StartsWith("csharpc.", StringComparison.Ordinal))) continue;
-            if (ReferencesFunction(LLVMGetInitializer(g))) candidates.Add(g);
+            if (!IsCsharpcTableName(g)) continue;
+            if (ReferencesFunction(LLVMGetInitializer(g), memo)) candidates.Add(g);
         }
         if (candidates.Count == 0) return detached;
 
@@ -107,15 +106,32 @@ public static class TypeDataDetach
     }
 
     /// <summary>Whether a constant refers to a function directly (through aggregates and expressions, not other globals).</summary>
-    private static bool ReferencesFunction(LLVMValueRef constant)
+    private static bool ReferencesFunction(LLVMValueRef constant, Dictionary<nint, bool> memo)
     {
         if (constant.IsNull) return false;
         if (!LLVMIsAFunction(constant).IsNull) return true;
         if (!LLVMIsAGlobalValue(constant).IsNull) return false;
+        if (memo.TryGetValue(constant.Handle, out var cached)) return cached;
+        var found = false;
         var operands = LLVMGetNumOperands(constant);
         for (var i = 0u; i < operands; i++)
-            if (ReferencesFunction(LLVMGetOperand(constant, i))) return true;
-        return false;
+        {
+            if (ReferencesFunction(LLVMGetOperand(constant, i), memo))
+            {
+                found = true;
+                break;
+            }
+        }
+        memo[constant.Handle] = found;
+        return found;
+    }
+
+    private static unsafe bool IsCsharpcTableName(LLVMValueRef value)
+    {
+        var ptr = LLVMGetValueName2(value, out var length);
+        if (ptr == 0 || length == 0) return false;
+        var name = new ReadOnlySpan<byte>((byte*)ptr, (int)length);
+        return name.StartsWith("_CN"u8) || name.StartsWith("csrt."u8) || name.StartsWith("csharpc."u8);
     }
 
     private static string NameOf(LLVMValueRef value) =>
