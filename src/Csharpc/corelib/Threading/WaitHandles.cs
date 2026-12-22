@@ -249,7 +249,8 @@ namespace CsharpcCoreLib
                         int slice = Slice(rounds);
                         if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
                         object state = states[failed];
-                        if (TakeOneState(state, slice, ref abandoned) && IsConsumedState(state)) RestoreState(state);
+                        bool probeAbandoned = false;
+                        if (TakeOneState(state, slice, ref probeAbandoned) && IsConsumedState(state)) RestoreState(state);
                     }
                     if (TryTakeAllStates(states, ref abandoned, out failed)) return Finish(abandoned);
                     if (wait == 0) return false;
@@ -271,11 +272,13 @@ namespace CsharpcCoreLib
         // again (the other kinds are not consumed by a wait).
         private static bool TryTakeAll(WaitHandle[] waitHandles, ref bool abandoned)
         {
+            abandoned = false;
             for (int i = 0; i < waitHandles.Length; i++)
             {
                 if (TakeOne(waitHandles[i], 0, ref abandoned)) continue;
                 for (int j = 0; j < i; j++)
                     if (IsConsumed(waitHandles[j])) Restore(waitHandles[j]);
+                abandoned = false;
                 return false;
             }
             return true;
@@ -283,11 +286,13 @@ namespace CsharpcCoreLib
 
         private static bool TryTakeAllStates(object[] states, ref bool abandoned, out int failed)
         {
+            abandoned = false;
             for (int i = 0; i < states.Length; i++)
             {
                 if (TakeOneState(states[i], 0, ref abandoned)) continue;
                 for (int j = 0; j < i; j++)
                     if (IsConsumedState(states[j])) RestoreState(states[j]);
+                abandoned = false;
                 failed = i;
                 return false;
             }
@@ -317,7 +322,7 @@ namespace CsharpcCoreLib
             {
                 if (s_handles.TryGetValue(source, out Box existing)) return existing.Event;
                 var box = new Box { Event = new ManualResetEvent(token.IsCancellationRequested) };
-                if (!token.IsCancellationRequested) token.Register(() => box.Event.Set());
+                if (!token.IsCancellationRequested) token.UnsafeRegister(static state => ((Box)state).Event.Set(), box);
                 s_handles.Add(source, box);
                 return box.Event;
             }

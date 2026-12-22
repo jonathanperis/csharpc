@@ -330,8 +330,9 @@ namespace CsharpcCoreLib
             ulong total = 0;
             for (int i = 0; i < allowed; i++)
             {
-                total += *(ulong*)(vectors + i * 16 + 8);
-                if (total > int.MaxValue) return i;
+                ulong len = *(ulong*)(vectors + i * 16 + 8);
+                if (len > int.MaxValue - total) return i == 0 ? 1 : i;
+                total += len;
             }
 #endif
             return allowed;
@@ -1354,8 +1355,11 @@ namespace CsharpcCoreLib
                 if (count < 0) { NativeMemory.Free(mounts); return -1; }
                 if (count < capacity) break;
             }
-            for (int i = 0; i < count; i++) onFound(context, mounts + (long)i * StatfsSize + MntOnNameOffset);
-            NativeMemory.Free(mounts);
+            try
+            {
+                for (int i = 0; i < count; i++) onFound(context, mounts + (long)i * StatfsSize + MntOnNameOffset);
+            }
+            finally { NativeMemory.Free(mounts); }
             return 0;
 #else
             byte* path = stackalloc byte[] { (byte)'/', (byte)'p', (byte)'r', (byte)'o', (byte)'c', (byte)'/', (byte)'m', (byte)'o', (byte)'u', (byte)'n', (byte)'t', (byte)'s', 0 };
@@ -1365,10 +1369,16 @@ namespace CsharpcCoreLib
             const int BufferSize = 8192;    // pal_mount.c's STRING_BUFFER_SIZE
             byte* entry = stackalloc byte[48];  // struct mntent: mnt_fsname, mnt_dir @8, mnt_type, mnt_opts, mnt_freq, mnt_passno
             byte* buffer = (byte*)NativeMemory.Alloc(BufferSize);
-            while (getmntent_r(stream, entry, buffer, BufferSize) != null)
-                onFound(context, *(byte**)(entry + 8));
-            NativeMemory.Free(buffer);
-            endmntent(stream);
+            try
+            {
+                while (getmntent_r(stream, entry, buffer, BufferSize) != null)
+                    onFound(context, *(byte**)(entry + 8));
+            }
+            finally
+            {
+                NativeMemory.Free(buffer);
+                endmntent(stream);
+            }
             return 0;
 #endif
         }
@@ -1381,21 +1391,24 @@ namespace CsharpcCoreLib
         [RuntimeExport("SystemNative_GetSpaceInfoForMountPoint", Trigger + "SystemNative_GetSpaceInfoForMountPoint")]
         public static int GetSpaceInfoForMountPoint(byte* name, ulong* info)
         {
+            if (info == null) return Fail(14 /* EFAULT */);
             info[0] = info[1] = info[2] = 0;
 #if CSHARPC_TARGET_WASI
             return Fail(58 /* ENOTSUP */);
 #else
             byte* st = stackalloc byte[2168];   // struct statfs: 120 bytes on Linux, 2168 on macOS
-            if (statfs(name, st) != 0) return -1;
+            int r;
+            while ((r = statfs(name, st)) < 0 && Errno == EINTR) { }
+            if (r != 0) return -1;
 #if CSHARPC_TARGET_MACOS
             ulong bsize = *(uint*)st, blocks = *(ulong*)(st + 8), free = *(ulong*)(st + 16), available = *(ulong*)(st + 24);
 #else
             // f_type, f_bsize, f_blocks, f_bfree, f_bavail: 8 bytes each (__fsword_t and fsblkcnt_t on LP64).
             ulong bsize = *(ulong*)(st + 8), blocks = *(ulong*)(st + 16), free = *(ulong*)(st + 24), available = *(ulong*)(st + 32);
 #endif
-            info[0] = bsize * available;
-            info[1] = bsize * free;
-            info[2] = bsize * blocks;
+            info[0] = bsize == 0 ? 0 : available > ulong.MaxValue / bsize ? ulong.MaxValue : bsize * available;
+            info[1] = bsize == 0 ? 0 : free > ulong.MaxValue / bsize ? ulong.MaxValue : bsize * free;
+            info[2] = bsize == 0 ? 0 : blocks > ulong.MaxValue / bsize ? ulong.MaxValue : bsize * blocks;
             return 0;
 #endif
         }
@@ -1408,12 +1421,13 @@ namespace CsharpcCoreLib
         [RuntimeExport("SystemNative_GetFileSystemTypeNameForMountPoint", Trigger + "SystemNative_GetFileSystemTypeNameForMountPoint")]
         public static int GetFileSystemTypeNameForMountPoint(byte* name, byte* formatName, int bufferLength, long* formatType)
         {
+            if (formatName == null || formatType == null) return Fail(14 /* EFAULT */);
             int result;
 #if CSHARPC_TARGET_WASI
             result = Fail(58 /* ENOTSUP */);
 #else
             byte* st = stackalloc byte[2168];   // struct statfs: 120 bytes on Linux, 2168 on macOS
-            result = statfs(name, st);
+            while ((result = statfs(name, st)) < 0 && Errno == EINTR) { }
             if (result == 0)
             {
 #if CSHARPC_TARGET_MACOS

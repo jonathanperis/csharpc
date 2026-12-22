@@ -84,7 +84,7 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int tcgetattr(int fd, byte* termios);
         [DllImport("libc")] private static extern int tcsetattr(int fd, int action, byte* termios);
 #endif
-        [DllImport("libc")] private static extern int poll(void* fds, nuint count, int timeout);
+        [DllImport("libc", SetLastError = true)] private static extern int poll(void* fds, nuint count, int timeout);
 
         public static bool IsInputRedirected => isatty(0) == 0;
         public static bool IsOutputRedirected => isatty(1) == 0;
@@ -143,6 +143,12 @@ namespace CsharpcCoreLib
         private const uint ICANON = 2, ECHO = 8;
 #endif
 
+#if CSHARPC_TARGET_WASI
+        private const int EINTR = 27;
+#else
+        private const int EINTR = 4;
+#endif
+
         private static bool WaitForInput(int timeoutMs)
         {
             // struct pollfd { int fd; short events; short revents; }, POLLIN = 1
@@ -150,13 +156,17 @@ namespace CsharpcCoreLib
             int* p = (int*)&pfd;
             p[0] = 0;
             ((short*)p)[2] = 1;
-            return poll(&pfd, 1, timeoutMs) > 0;
+            int rv;
+            while ((rv = poll(&pfd, 1, timeoutMs)) < 0 && Posix.Errno == EINTR) { }
+            return rv > 0;
         }
 
         private static int ReadByte()
         {
             byte b;
-            return Posix.read(0, &b, 1) == 1 ? b : -1;
+            nint n;
+            while ((n = Posix.read(0, &b, 1)) < 0 && Posix.Errno == EINTR) { }
+            return n == 1 ? b : -1;
         }
 
         private static ConsoleKeyInfo ReadOneKey()
@@ -168,6 +178,7 @@ namespace CsharpcCoreLib
                 // An escape sequence follows immediately; a lone ESC is the Escape key.
                 if (!WaitForInput(50)) return new ConsoleKeyInfo((char)27, ConsoleKey.Escape, false, false, false);
                 int c1 = ReadByte();
+                if (c1 < 0) return new ConsoleKeyInfo((char)27, ConsoleKey.Escape, false, false, false);
                 if (c1 == '[' || c1 == 'O') return ReadEscapeSequence();
                 // ESC + key = Alt + key
                 ConsoleKeyInfo k = MapByte(c1);
@@ -179,10 +190,16 @@ namespace CsharpcCoreLib
 
         private static char ReadUtf8(int lead)
         {
+            if (lead < 0xC2 || lead > 0xF4) return '\uFFFD';
             int extra = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : 1;
             int cp = lead & (0x3F >> extra);
-            for (int i = 0; i < extra; i++) cp = (cp << 6) | (ReadByte() & 0x3F);
-            return cp > 0xFFFF ? '�' : (char)cp;
+            for (int i = 0; i < extra; i++)
+            {
+                int b = ReadByte();
+                if (b < 0 || (b & 0xC0) != 0x80) return '\uFFFD';
+                cp = (cp << 6) | (b & 0x3F);
+            }
+            return cp > 0xFFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : (char)cp;
         }
 
         private static ConsoleKeyInfo ReadEscapeSequence()

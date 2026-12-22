@@ -34,7 +34,7 @@ namespace CsharpcCoreLib
             var stream = (Stream)self;
             ValidateBufferArguments(buffer, offset, count);
             if (!stream.CanRead) throw new NotSupportedException("Stream does not support reading.");
-            return new StreamAsyncResult(RunSerialized(stream, () => stream.Read(buffer, offset, count)), true, callback, state);
+            return new StreamAsyncResult(stream, RunSerialized(stream, () => stream.Read(buffer, offset, count)), true, callback, state);
         }
 
         /// <summary>Stream.BeginWrite.</summary>
@@ -43,14 +43,14 @@ namespace CsharpcCoreLib
             var stream = (Stream)self;
             ValidateBufferArguments(buffer, offset, count);
             if (!stream.CanWrite) throw new NotSupportedException("Stream does not support writing.");
-            return new StreamAsyncResult(RunSerialized(stream, () => { stream.Write(buffer, offset, count); return 0; }), false, callback, state);
+            return new StreamAsyncResult(stream, RunSerialized(stream, () => { stream.Write(buffer, offset, count); return 0; }), false, callback, state);
         }
 
         /// <summary>Stream.EndRead.</summary>
-        public static int EndRead(object self, IAsyncResult asyncResult) => End(asyncResult, true);
+        public static int EndRead(object self, IAsyncResult asyncResult) => End((Stream)self, asyncResult, true);
 
         /// <summary>Stream.EndWrite.</summary>
-        public static void EndWrite(object self, IAsyncResult asyncResult) => End(asyncResult, false);
+        public static void EndWrite(object self, IAsyncResult asyncResult) => End((Stream)self, asyncResult, false);
 
         /// <summary>Stream.BeginEndReadAsync: ReadAsync(byte[], int, int, CancellationToken)'s default, through the stream's BeginRead/EndRead.</summary>
         public static Task<int> BeginEndReadAsync(object self, byte[] buffer, int offset, int count)
@@ -59,9 +59,9 @@ namespace CsharpcCoreLib
             var completion = new TaskCompletionSource<int>();
             stream.BeginRead(buffer, offset, count, result =>
             {
-                try { completion.SetResult(stream.EndRead(result)); }
-                catch (OperationCanceledException) { completion.SetCanceled(); }
-                catch (Exception e) { completion.SetException(e); }
+                try { completion.TrySetResult(stream.EndRead(result)); }
+                catch (OperationCanceledException oce) { completion.TrySetCanceled(oce.CancellationToken); }
+                catch (Exception e) { completion.TrySetException(e); }
             }, null);
             return completion.Task;
         }
@@ -73,9 +73,9 @@ namespace CsharpcCoreLib
             var completion = new TaskCompletionSource();
             stream.BeginWrite(buffer, offset, count, result =>
             {
-                try { stream.EndWrite(result); completion.SetResult(); }
-                catch (OperationCanceledException) { completion.SetCanceled(); }
-                catch (Exception e) { completion.SetException(e); }
+                try { stream.EndWrite(result); completion.TrySetResult(); }
+                catch (OperationCanceledException oce) { completion.TrySetCanceled(oce.CancellationToken); }
+                catch (Exception e) { completion.TrySetException(e); }
             }, null);
             return completion.Task;
         }
@@ -87,12 +87,11 @@ namespace CsharpcCoreLib
             return TaskToAsyncResult.Begin(Task.FromResult(0), callback, state);
         }
 
-        private static int End(IAsyncResult asyncResult, bool read)
+        private static int End(Stream self, IAsyncResult asyncResult, bool read)
         {
             if (asyncResult == null) throw new ArgumentNullException("asyncResult");
-            if (asyncResult is not StreamAsyncResult result || result.IsRead != read) throw new ArgumentException(BadAsyncResult);
-            if (result.EndCalled) throw new InvalidOperationException(BadAsyncResult);
-            result.EndCalled = true;
+            if (asyncResult is not StreamAsyncResult result || result.IsRead != read || !ReferenceEquals(result.Stream, self)) throw new ArgumentException(BadAsyncResult);
+            if (Interlocked.Exchange(ref result._endCalled, 1) != 0) throw new InvalidOperationException(BadAsyncResult);
             return result.Task.GetAwaiter().GetResult();
         }
 
@@ -116,19 +115,21 @@ namespace CsharpcCoreLib
             // Stream.ValidateBufferArguments' exceptions and texts (ThrowHelper: ExceptionArgument.buffer, NeedNonNegNum, InvalidOffLen).
             if (buffer == null) throw new ArgumentNullException(nameof(buffer));
             if (offset < 0) throw new ArgumentOutOfRangeException(nameof(offset), "Non-negative number required.");
-            if ((uint)count > buffer.Length - offset)
+            if (offset > buffer.Length || count < 0 || count > buffer.Length - offset)
                 throw new ArgumentOutOfRangeException(nameof(count), "Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection.");
         }
 
         private sealed class StreamAsyncResult : IAsyncResult
         {
+            internal readonly Stream Stream;
             internal readonly Task<int> Task;
             internal readonly bool IsRead;
-            internal bool EndCalled;
+            internal int _endCalled;
             private readonly object _state;
 
-            internal StreamAsyncResult(Task<int> task, bool isRead, AsyncCallback callback, object state)
+            internal StreamAsyncResult(Stream stream, Task<int> task, bool isRead, AsyncCallback callback, object state)
             {
+                Stream = stream;
                 Task = task;
                 IsRead = isRead;
                 _state = state;

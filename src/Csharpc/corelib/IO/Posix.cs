@@ -15,11 +15,11 @@ namespace CsharpcCoreLib
         // errno values are per OS. The compiler parses the corelib with CSHARPC_TARGET_LINUX, CSHARPC_TARGET_MACOS or
         // CSHARPC_TARGET_WASI (from the target triple), never the host's.
 #if CSHARPC_TARGET_WASI
-        public const int ENOENT = 44, EPERM = 63, EACCES = 2, EEXIST = 20, ENOTDIR = 54, EBADF = 8, ENAMETOOLONG = 37, EAGAIN = 6, ECANCELED = 11, EFBIG = 22, ERANGE = 68;
+        public const int ENOENT = 44, EPERM = 63, EACCES = 2, EEXIST = 20, ENOTDIR = 54, EBADF = 8, ENAMETOOLONG = 37, EAGAIN = 6, ECANCELED = 11, EFBIG = 22, ERANGE = 68, ENOMEM = 48;
 #elif CSHARPC_TARGET_MACOS
-        public const int ENOENT = 2, EPERM = 1, EACCES = 13, EEXIST = 17, ENOTDIR = 20, EBADF = 9, ENAMETOOLONG = 63, EAGAIN = 35, ECANCELED = 89, EFBIG = 27, ERANGE = 34;
+        public const int ENOENT = 2, EPERM = 1, EACCES = 13, EEXIST = 17, ENOTDIR = 20, EBADF = 9, ENAMETOOLONG = 63, EAGAIN = 35, ECANCELED = 89, EFBIG = 27, ERANGE = 34, ENOMEM = 12;
 #else
-        public const int ENOENT = 2, EPERM = 1, EACCES = 13, EEXIST = 17, ENOTDIR = 20, EBADF = 9, ENAMETOOLONG = 36, EAGAIN = 11, ECANCELED = 125, EFBIG = 27, ERANGE = 34;
+        public const int ENOENT = 2, EPERM = 1, EACCES = 13, EEXIST = 17, ENOTDIR = 20, EBADF = 9, ENAMETOOLONG = 36, EAGAIN = 11, ECANCELED = 125, EFBIG = 27, ERANGE = 34, ENOMEM = 12;
 #endif
 
         [DllImport("libc", SetLastError = true)] public static extern nint read(int fd, byte* buffer, nuint count);
@@ -28,13 +28,12 @@ namespace CsharpcCoreLib
         [DllImport("libc", SetLastError = true)] public static extern byte* getcwd(byte* buffer, nuint size);
         [DllImport("libc", SetLastError = true)] public static extern int chdir(byte* path);
         [DllImport("libc")] public static extern byte* getenv(byte* name);
-        [DllImport("libc")] public static extern int setenv(byte* name, byte* value, int overwrite);
-        [DllImport("libc")] public static extern int unsetenv(byte* name);
+        [DllImport("libc", SetLastError = true)] public static extern int setenv(byte* name, byte* value, int overwrite);
+        [DllImport("libc", SetLastError = true)] public static extern int unsetenv(byte* name);
 #if !CSHARPC_TARGET_WASI
         [DllImport("libc")] public static extern int getpid();
         [DllImport("libc")] public static extern int gethostname(byte* name, nuint length);
 #endif
-        [DllImport("libc")] public static extern byte* strerror(int error);
         [DllImport("libc")] public static extern int getentropy(byte* buffer, nuint length);
         [DllImport("libc")] public static extern long time(long* result);
         [DllImport("libc")] public static extern byte* localtime_r(long* time, byte* result);
@@ -66,7 +65,12 @@ namespace CsharpcCoreLib
 
         public static int Errno => Marshal.GetLastPInvokeError();
 
-        public static string ErrorMessage(int errno) => Utf8.FromNative(strerror(errno));
+        public static string ErrorMessage(int errno)
+        {
+            byte* buffer = stackalloc byte[1024];
+            byte* message = SystemNative.StrErrorR(errno, buffer, 1024);
+            return Utf8.FromNative(message == null ? buffer : message) ?? ("Unknown error " + errno);
+        }
 
         /// <summary>
         /// The exception .NET throws for an errno on a path: Interop.GetExceptionForIoErrno (Common/src/Interop/Unix/Interop.IOErrors.cs,
@@ -78,8 +82,12 @@ namespace CsharpcCoreLib
             switch (errno)
             {
                 case ENOENT:
-                    if (!isDirError && (path == null || Directory.Exists(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)))))
-                        return hasPath ? new FileNotFoundException("Could not find file '" + path + "'.", path) : new FileNotFoundException("Unable to find the specified file.");
+                    if (!isDirError)
+                    {
+                        string dir = path == null ? null : Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
+                        if (string.IsNullOrEmpty(dir) || Directory.Exists(dir))
+                            return hasPath ? new FileNotFoundException("Could not find file '" + path + "'.", path) : new FileNotFoundException("Unable to find the specified file.");
+                    }
                     goto case ENOTDIR;
                 case ENOTDIR:
                     return hasPath ? new DirectoryNotFoundException("Could not find a part of the path '" + path + "'.", path)

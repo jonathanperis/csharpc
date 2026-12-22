@@ -209,9 +209,15 @@ namespace CsharpcCoreLib
             object signal = _unregisterSignal;
             if (signal == null) return;
             CoreIntrinsics.csrt_event_hold_handle(signal);
-            object state = CoreIntrinsics.csrt_event_state(signal);
-            if (CoreIntrinsics.csrt_event_state_kind(state) <= 1) CoreIntrinsics.csrt_event_state_set(state);
-            CoreIntrinsics.csrt_event_release(signal);
+            try
+            {
+                object state = CoreIntrinsics.csrt_event_state(signal);
+                if (CoreIntrinsics.csrt_event_state_kind(state) <= 1) CoreIntrinsics.csrt_event_state_set(state);
+            }
+            finally
+            {
+                CoreIntrinsics.csrt_event_release(signal);
+            }
         }
 
         /// <summary>A registration whose wait is over (the wait thread keeps it alive until then) and that nobody unregistered.</summary>
@@ -555,11 +561,22 @@ namespace CsharpcCoreLib
                     IntPtr* handles = stackalloc IntPtr[2];
                     handles[0] = _os;
                     handles[1] = _stop;
-                    if (WaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF) == 0 || WaitForSingleObject(_os, 0) == 0)
+                    uint wait = WaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF);
+                    if (wait == 0 || wait == 0x80)
                     {
                         _signaled = true;
                         try { _mre.Set(); }
                         catch (ObjectDisposedException) { }
+                    }
+                    else
+                    {
+                        uint poll = WaitForSingleObject(_os, 0);
+                        if (poll == 0 || poll == 0x80)
+                        {
+                            _signaled = true;
+                            try { _mre.Set(); }
+                            catch (ObjectDisposedException) { }
+                        }
                     }
                 }
                 finally
@@ -587,7 +604,8 @@ namespace CsharpcCoreLib
                 if (!impl.TryAddRefIfActive(_hasRef)) return _signaled;
                 try
                 {
-                    if (WaitForSingleObject(_os, 0) != 0) return _signaled;
+                    uint poll = WaitForSingleObject(_os, 0);
+                    if (poll != 0 && poll != 0x80) return _signaled;
                     _signaled = true;
                     try { _mre.Set(); }
                     catch (ObjectDisposedException) { }
@@ -629,7 +647,7 @@ namespace CsharpcCoreLib
                 s_handles ??= new ConditionalWeakTable<object, SafeWaitHandle>();
                 IntPtr os = value.DangerousGetHandle();
                 uint poll = WaitForSingleObject(os, 0);
-                if (poll == 0)
+                if (poll == 0 || poll == 0x80)
                 {
                     var signaled = new ManualResetEvent(true);
                     impl._event = signaled;
@@ -683,16 +701,20 @@ namespace CsharpcCoreLib
 
         private sealed class Bridge
         {
-            private readonly WaitHandle _handle;
+            private readonly WeakReference<WaitHandle> _handle;
             private readonly IntPtr _os;
             private volatile bool _stop;
 
-            public Bridge(WaitHandle handle, IntPtr os) { _handle = handle; _os = os; }
+            public Bridge(WaitHandle handle, IntPtr os) { _handle = new WeakReference<WaitHandle>(handle); _os = os; }
 
             public void Run()
             {
                 // The OS event is auto-reset: one wake-up per signal.
-                while (WaitForSingleObject(_os, 0xFFFFFFFF) == 0 && !_stop) CoreIntrinsics.ReinterpretAs<EventWaitHandle>(_handle).Set();
+                while (WaitForSingleObject(_os, 0xFFFFFFFF) == 0 && !_stop)
+                {
+                    if (!_handle.TryGetTarget(out WaitHandle target)) break;
+                    CoreIntrinsics.ReinterpretAs<EventWaitHandle>(target).Set();
+                }
                 CloseHandle(_os);
             }
 
@@ -724,9 +746,17 @@ namespace CsharpcCoreLib
             IntPtr os = CreateEventW(null, 0, 0, null);
             if (os == IntPtr.Zero) throw new OutOfMemoryException("CreateEvent failed (error " + Marshal.GetLastPInvokeError() + ").");
             var bridge = new Bridge(handle, os);
-            var thread = new Thread(bridge.Run);
-            thread.IsBackground = true;
-            thread.Start();
+            try
+            {
+                var thread = new Thread(bridge.Run);
+                thread.IsBackground = true;
+                thread.Start();
+            }
+            catch
+            {
+                CloseHandle(os);
+                throw;
+            }
             s_bridges[os] = bridge;
             return new SafeWaitHandle(os, true);
         }
@@ -833,7 +863,7 @@ namespace CsharpcCoreLib
 
         // Called by the runtime for an event whose SafeWaitHandle was made (HANDLE_SAFE, threads.c): its references are that object's.
         [RuntimeExport("csrt_wait_handle_dispose_safe", "csrt_event_migrate")]
-        public static void DisposeRuntime(object handle) => Existing(handle).Dispose();
+        public static void DisposeRuntime(object handle) => Existing(handle)?.Dispose();
 
         [RuntimeExport("csrt_wait_handle_release_safe", "csrt_event_migrate")]
         public static void ReleaseRuntime(object handle) => Existing(handle)?.DangerousRelease(); // (none: a finalizer's, the handle gone with it)
