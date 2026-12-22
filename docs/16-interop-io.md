@@ -1,6 +1,6 @@
 # Native Interop, System.IO & Sockets
 
-**At a Glance:** `[DllImport]`/`[LibraryImport]` lower to native C-ABI stubs (`ModuleCodeGen.PInvoke.cs`, `ReverseThunks.cs`, `src/runtime/pinvoke.c`); `System.IO`, `Encoding`, `Cryptography`, and `Sockets` run from CoreLib/framework IL ([ADR 0023](adr/0023-framework-il-first.md)) over target-selected C# OS contracts (`corelib/IO/`, `Net/`, `src/runtime/iocp.c`).
+`[DllImport]` and `[LibraryImport]` compile to native C-ABI stubs via `ModuleCodeGen.PInvoke.cs`, `ModuleCodeGen.ReverseThunks.cs`, and `src/runtime/pinvoke.c`. `System.IO`, `Encoding`, `Cryptography`, and `Sockets` run from CoreLib and framework IL ([ADR 0023](adr/0023-framework-il-first.md)) layered over target-selected C# OS contracts in `corelib/IO/`, `corelib/Net/`, and `src/runtime/iocp.c`.
 
 ## P/Invoke
 
@@ -8,36 +8,56 @@
 
 | Managed Parameter | Native ABI / Marshalling |
 |---|---|
-| Primitives, ptrs, `nint`/`nuint`, enums, fn ptrs | Direct (`delegate* unmanaged<...>` + `[UnmanagedCallersOnly]`) |
-| `bool` / `char` | `bool`: 4-B `BOOL` (`I1`/`U1` 1 B, `VariantBool` 2 B); `char`: ANSI 1 B / Unicode 2 B |
-| `string`, `StringBuilder`, arrays, `ref`/`out`, `Delegate`/`SafeHandle` | UTF-8 (`LPStr`/`LPUTF8Str`) or UTF-16 copy freed on return; `StringBuilder` + arrays support `[In]`/`[Out]` copy-back (arrays pass elem 0 ptr, ANSI `char[]`/`string[]`/sequential structs copied); `Delegate`/`SafeHandle` marshalled |
-| Blittable structs | Matches `clang`: SysV x64 (`<=16 B` INTEGER/SSE, else `byval`/`sret`); AAPCS64 (HFA SIMD, `<=16 B` GPR, else ref/`sret` `x8`); Win64 (`1/2/4/8 B` int reg, else copy + `sret`) |
+| Primitives, pointers, `nint`/`nuint`, enums, function pointers | Passed directly, including `delegate* unmanaged<...>` and `[UnmanagedCallersOnly]` |
+| `bool` | 4-byte `BOOL` by default; `I1`/`U1` uses 1 byte, and `VariantBool` uses 2 bytes |
+| `char` | 1 byte for ANSI, 2 bytes for Unicode |
+| `string` | UTF-8 (`LPStr`/`LPUTF8Str`) or UTF-16 copy, freed on return |
+| `StringBuilder` and arrays | Support `[In]`/`[Out]` copy-back. Arrays pass a pointer to element 0; ANSI `char[]`, `string[]`, and sequential structs are copied |
+| `Delegate` and `SafeHandle` | Marshalled across the boundary |
+| Blittable structs | Matches `clang`: SysV x64 passes `<= 16 B` in INTEGER/SSE regs (else `byval`/`sret`); AAPCS64 uses HFA SIMD, GPR for `<= 16 B`, or ref/`sret` via `x8`; Win64 passes `1`/`2`/`4`/`8 B` in integer regs (else copy + `sret`) |
 
-Returns primitives, `bool`, structs, and `string` (`free`/`CoTaskMemFree`); `SetLastError` captures `errno`/`GetLastError()`. `Marshal.GetFunctionPointerForDelegate<T>` / `GetDelegateForFunctionPointer<T>` use 32-slot weak thunk pools (`ModuleCodeGen.ReverseThunks.cs`, `corelib/DelegateThunks.cs`) for compile-time blittable non-generic delegates.
+Return marshalling supports primitives, `bool`, structs, and `string` (freed with `free` or `CoTaskMemFree`). `SetLastError = true` captures `errno` on Unix or `GetLastError()` on Windows.
+
+`Marshal.GetFunctionPointerForDelegate<T>` and `GetDelegateForFunctionPointer<T>` use 32-slot weak thunk pools (`ModuleCodeGen.ReverseThunks.cs`, `corelib/DelegateThunks.cs`) for compile-time-known, blittable, non-generic delegates.
 
 ### Binding
 
-- **Direct vs. lazy load:** `libc`/`c`/`libm`/`m`/`libdl`/`libpthread`, `__Internal`, and `csrt` bind weak (missing entries throw `EntryPointNotFoundException`). Other libs probe via `dlopen` (exe dir + `runtimes/<rid>/native`, then system search) or `LoadLibraryExW` (UCRT/kernel32 bind strongly).
-- **Framework native shims ([ADR 0022](adr/0022-tls.md)):** `libSystem.IO.Compression.Native` (zlib-ng/brotli/zstd; Windows links MSVC `.lib` via `windows-shims/msvc_compat.c` + `-nodefaultlib`) and `libSystem.Native` link statically only when reached (`--framework-native-path <dir>` overrides). Linux loads OpenSSL via `dlopen`; Windows uses kernel32/ws2_32/CNG. `System.IO.Pipes` and `System.Diagnostics.Process` run from framework IL on Linux, macOS, and Windows.
-- **Static archives & `DirectPInvoke` (`tests/projects.sh`):** `DirectPInvoke` (`--directpinvoke`, `DirectPInvokeList`/`--directpinvokelist`) creates strong static refs (auto-linking `runtimes/<rid>/native/lib<name>.a`), paired with `NativeLibrary`, `NativeSystemLibrary`, and `LinkerArg`. `NativeLibrary.*`, `Marshal.*`, and `NativeMemory.*` live in `corelib/Interop.cs`.
+- **Direct vs. lazy loading:** References to `libc`, `c`, `libm`, `m`, `libdl`, `libpthread`, `__Internal`, and `csrt` bind weakly; missing entry points throw `EntryPointNotFoundException`. Other shared libraries load lazily via `dlopen` (probing the executable directory and `runtimes/<rid>/native`, then the system search path) or `LoadLibraryExW` on Windows. UCRT and `kernel32` bind strongly.
+- **Framework native shims ([ADR 0022](adr/0022-tls.md)):** `libSystem.IO.Compression.Native` (zlib-ng, brotli, zstd) and `libSystem.Native` link statically only when reached. Use `--framework-native-path <dir>` to override their location. On Windows, MSVC `.lib` shims link via `windows-shims/msvc_compat.c` with `-nodefaultlib`. For TLS and crypto, Linux loads OpenSSL via `dlopen` and Windows uses `kernel32`, `ws2_32`, and CNG. `System.IO.Pipes` and `System.Diagnostics.Process` run from framework IL on Linux, macOS, and Windows.
+- **Static archives and `DirectPInvoke` (`tests/projects.sh`):** `DirectPInvoke` (`--directpinvoke`, `DirectPInvokeList`, `--directpinvokelist`) emits strong static references and auto-links `runtimes/<rid>/native/lib<name>.a`. It pairs with `NativeLibrary`, `NativeSystemLibrary`, and `LinkerArg`. `NativeLibrary.*`, `Marshal.*`, and `NativeMemory.*` live in `corelib/Interop.cs`.
 
-### `Marshal.SizeOf` / `OffsetOf` / `PtrToStructure` / `StructureToPtr`
+### `Marshal.SizeOf`, `OffsetOf`, `PtrToStructure`, and `StructureToPtr`
 
-`FunctionCodeGen.MarshalLayout.cs` resolves sequential/explicit layouts at compile time into block copies or field conversions (`DestroyStructure` clears converted fields); dynamic `Type` values or marshalled ref fields emit diagnostics, and invalid shapes throw `ArgumentException`.
+`FunctionCodeGen.MarshalLayout.cs` resolves sequential and explicit struct layouts at compile time, generating block copies or field-by-field conversions. `DestroyStructure` clears converted fields. Dynamic `Type` arguments and marshalled reference fields emit diagnostics, and invalid shapes throw `ArgumentException`.
 
 ### `[LibraryImport]` and other source generators
 
-`Frontend/SourceGenerators.cs` runs Roslyn generators identically to `csc` (`CSHARPC_DUMP_GENERATED=<dir>`, `CSHARPC_NO_GENERATORS=1`): project builds forward `/analyzer`, `/additionalfile`, `/analyzerconfig`, and `/features` (`Driver/ProjectLoader.cs`); built-in `[JsonSerializable]`, `[LibraryImport]`, and `[GeneratedRegex]` run in standalone `csharpc` too (`Utf8StringMarshaller`/`SpanMarshaller` in corelib).
+`Frontend/SourceGenerators.cs` executes Roslyn source generators identically to `csc`. Set `CSHARPC_DUMP_GENERATED=<dir>` to inspect generated files, or `CSHARPC_NO_GENERATORS=1` to disable them.
+
+Project builds forward `/analyzer`, `/additionalfile`, `/analyzerconfig`, and `/features` (`Driver/ProjectLoader.cs`). Standalone `csharpc` invocations also run the built-in `[JsonSerializable]`, `[LibraryImport]`, and `[GeneratedRegex]` generators (`Utf8StringMarshaller` and `SpanMarshaller` live in corelib).
 
 ## System.IO
 
-`System.IO` and `System.Text.Encoding` run from CoreLib IL (`upstream-types/System.IO.txt`, `System.Text.Encoding.txt`). Unix binds to `corelib/IO/SystemNative.cs` / `Posix.cs` (`CSHARPC_TARGET_LINUX` / `CSHARPC_TARGET_MACOS`); Windows (`CSHARPC_TARGET_WINDOWS`) calls `kernel32` (`corelib/IO/Win32.cs`, `ConsoleKeysWindows.cs`). `SetLastWriteTime[Utc]` uses `SetFileTime`/`utimensat`. `System.Security.Cryptography` runs from framework IL (CNG/Apple/OpenSSL; managed fallback on WASI). Unix `errno` maps to exact `.NET` exceptions; literal `Console.Out`/`Error`/`In` calls lower straight to `csrt_console_*` (`Intrinsics.TryGetConsoleFastPath`).
+`System.IO` and `System.Text.Encoding` run from CoreLib IL (`upstream-types/System.IO.txt`, `upstream-types/System.Text.Encoding.txt`).
+
+- On Unix (`CSHARPC_TARGET_LINUX`, `CSHARPC_TARGET_MACOS`), calls bind to `corelib/IO/SystemNative.cs` and `Posix.cs`.
+- On Windows (`CSHARPC_TARGET_WINDOWS`), calls bind to `kernel32` via `corelib/IO/Win32.cs` and `ConsoleKeysWindows.cs`.
+- `SetLastWriteTime` and `SetLastWriteTimeUtc` call `SetFileTime` on Windows and `utimensat` on Unix.
+- `System.Security.Cryptography` runs from framework IL over CNG, Apple crypto, or OpenSSL, with a managed fallback on WASI.
+- Unix `errno` values map to exact .NET exception types.
+- Literal calls to `Console.Out`, `Console.Error`, and `Console.In` lower straight to `csrt_console_*` via `Intrinsics.TryGetConsoleFastPath`.
 
 ## System.Net (sockets)
 
-`System.Net.Sockets`, `NameResolution`, `NetworkInformation`, and `Primitives` run from framework IL (used by `HttpClient`/`SslStream`; see [12-corelib.md](12-corelib.md)): epoll/kqueue over `corelib/Net/SystemNative.Net.cs` on Linux/macOS (`localhost` tries `::1` before `127.0.0.1`, swapping descriptors via `SafeSocketHandle.LastConnectFailed` on refusal), Winsock + `src/runtime/iocp.c` (`WindowsCompletionRoutines.cs`) on Windows, and `PlatformNotSupportedException` on WASI. Disposing an owning `NetworkStream`/`TcpClient` calls `shutdown` before `close` (`Socket.Dispose` closes bare).
+`System.Net.Sockets`, `NameResolution`, `NetworkInformation`, and `Primitives` run from framework IL and back `HttpClient` and `SslStream` ([12-corelib.md](12-corelib.md)):
+
+- **Linux and macOS:** Built on `epoll` or `kqueue` over `corelib/Net/SystemNative.Net.cs`. Connecting to `localhost` tries `::1` before `127.0.0.1`, swapping descriptors via `SafeSocketHandle.LastConnectFailed` if the first attempt is refused.
+- **Windows:** Built on Winsock and `src/runtime/iocp.c` (`WindowsCompletionRoutines.cs`).
+- **WASI:** Throws `PlatformNotSupportedException`.
+
+Disposing an owning `NetworkStream` or `TcpClient` calls `shutdown` before `close`; calling `Socket.Dispose` directly closes the descriptor bare.
 
 ## Tests and limits
 
-- **Tests:** `tests/framework-native.sh`, `tests/projects.sh`, `tests/programs/csvreport`, `benchmarks/programs/fileio.cs`.
-- **Limits:** No variadic P/Invoke, non-blittable array elements beyond ANSI `char[]`/`string[]`/sequential structs, or Windows `.lib` `DirectPInvoke` / `StaticOpenSslLinking` / `StaticICULinking` switches.
+- **Test suites:** `tests/framework-native.sh`, `tests/projects.sh`, `tests/programs/csvreport`, and `benchmarks/programs/fileio.cs`.
+- **Not supported yet:** Variadic P/Invoke, non-blittable array elements beyond ANSI `char[]`/`string[]`/sequential structs, and Windows `.lib` `DirectPInvoke`, `StaticOpenSslLinking`, or `StaticICULinking` switches.

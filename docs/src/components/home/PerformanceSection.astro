@@ -1,0 +1,347 @@
+---
+import { repoMeta } from '../../lib/codebase';
+import { loadEvidence } from '../../lib/evidence';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const ev = loadEvidence();
+const meta = repoMeta();
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+const bench = ev.benchmarks;
+const tfb = ev.techempower;
+const pub = tfb.publishAot;
+const compat = ev.compatibility;
+const secRows = ev.security.rows;
+const sizeScale = bench.sizeScale ?? [];
+
+function formatSizeRatio(csharpcKiB: number, aotKiB: number): { label: string; cls: string } {
+  const rel = (csharpcKiB - aotKiB) / Math.max(aotKiB, 1);
+  if (Math.abs(rel) <= 0.02) return { label: '1.0×', cls: 'delta-tie' };
+  if (csharpcKiB < aotKiB) {
+    const ratio = aotKiB / Math.max(csharpcKiB, 1);
+    return {
+      label: `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}× smaller`,
+      cls: 'delta-win',
+    };
+  }
+  return { label: `${(csharpcKiB / Math.max(aotKiB, 1)).toFixed(1)}× larger`, cls: 'delta-loss' };
+}
+
+function formatCpuDelta(row: (typeof bench.x64)[number]): { label: string; cls: string } {
+  if (row.vsAot === 'tie') return { label: 'tie', cls: 'delta-tie' };
+  if (row.vsAot === 'faster') return { label: `${row.speedupVsAot.toFixed(2)}× faster`, cls: 'delta-win' };
+  const ratio = row.csharpcO2Cpu / Math.max(row.aotCpu, 1);
+  return { label: `${ratio.toFixed(2)}× slower`, cls: 'delta-loss' };
+}
+
+function secTone(val: string, col: 'pie' | 'relro' | 'nx' | 'canary' | 'fortify' | 'cet'): string {
+  const v = val.toLowerCase();
+  if (v === 'yes' || v === 'full') return 'sec-pass';
+  if (col === 'cet' && v !== 'no') return 'sec-opt';
+  if (v === 'partial') return 'sec-opt';
+  return 'sec-no';
+}
+
+const payload = {
+  x64: {
+    label: 'x86-64',
+    rows: bench.x64,
+    beatsJit: bench.beatsJit,
+    beatsAot: bench.beatsAot,
+    tiesAot: bench.tiesAot,
+    total: bench.total,
+    note: 'CPU time (ms) and stripped binary size (KiB). Lower is better; tie is within ±2% of NativeAOT.',
+  },
+  arm64: {
+    label: 'ARM64',
+    rows: bench.arm64,
+    beatsJit: bench.arm64BeatsJit,
+    beatsAot: bench.arm64BeatsAot,
+    tiesAot: bench.arm64TiesAot,
+    total: bench.arm64.length,
+    note: 'CPU time (ms) and stripped binary size (KiB). ARM64 sizes predate 4 KiB separate-code alignment, which later cut ~80–105 KiB per binary.',
+  },
+};
+---
+
+<section class="section" id="benchmarks" aria-labelledby="benchmarks-title">
+  <div class="section-head">
+    <p class="section-eyebrow">Benchmarks</p>
+    <h2 class="section-title" id="benchmarks-title">Measured against NativeAOT and .NET 11</h2>
+    <p class="section-sub">
+      Every figure below comes straight from CI reports — wins, ties, and trade-offs.
+    </p>
+  </div>
+
+  <div class="perf-shell" data-perf-tabs>
+    <div class="tab-strip" role="tablist" aria-label="Benchmark views">
+      <button
+        type="button"
+        role="tab"
+        id="perf-tab-web"
+        class="underline-tab active"
+        aria-selected="true"
+        aria-controls="perf-panel-web"
+        tabindex="0"
+        data-perf-tab="web"
+      >
+        Web &amp; Footprint
+      </button>
+      <button
+        type="button"
+        role="tab"
+        id="perf-tab-micro"
+        class="underline-tab"
+        aria-selected="false"
+        aria-controls="perf-panel-micro"
+        tabindex="-1"
+        data-perf-tab="micro"
+      >
+        {bench.total} Microbenchmarks
+      </button>
+      <button
+        type="button"
+        role="tab"
+        id="perf-tab-security"
+        class="underline-tab"
+        aria-selected="false"
+        aria-controls="perf-panel-security"
+        tabindex="-1"
+        data-perf-tab="security"
+      >
+        Security &amp; Parity
+      </button>
+    </div>
+
+    <div
+      role="tabpanel"
+      id="perf-panel-web"
+      aria-labelledby="perf-tab-web"
+      class="perf-panel"
+      data-perf-panel="web"
+    >
+      <div class="perf-two-col">
+        <div class="perf-col">
+          <h3 class="perf-col-title">ASP.NET Core TechEmpower</h3>
+          <p class="perf-col-lead">
+            <strong class="tabular">{tfb.pct}</strong> standalone CLI and{' '}
+            <strong class="tabular">{pub.pct}</strong> drop-in <code>PublishAot</code> beating or tying NativeAOT
+            across <span class="tabular">{tfb.total}</span> metrics, with <span class="tabular">0</span> errors
+            across <span class="tabular">37</span> load levels.
+          </p>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th class="num">Standalone CLI</th>
+                  <th class="num">Drop-in PublishAot</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Better / tie / worse</td>
+                  <td class="num tabular">{tfb.better} / {tfb.ties} / {tfb.worse}</td>
+                  <td class="num tabular">{pub.better} / {pub.ties} / {pub.worse}</td>
+                </tr>
+                <tr>
+                  <td>Cold start</td>
+                  <td class="num tabular">{tfb.startup}</td>
+                  <td class="num tabular">{pub.startup}</td>
+                </tr>
+                <tr>
+                  <td>Executable</td>
+                  <td class="num tabular">{tfb.exeSize}</td>
+                  <td class="num tabular">{pub.exeSize}</td>
+                </tr>
+                <tr>
+                  <td>Peak RSS</td>
+                  <td class="num tabular delta-win">1.1×–5.9× lower</td>
+                  <td class="num tabular delta-win">1.2×–5.7× lower</td>
+                </tr>
+                <tr>
+                  <td>Build time</td>
+                  <td class="num tabular">{tfb.buildTime}</td>
+                  <td class="num tabular">{pub.buildTime}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="perf-col">
+          <h3 class="perf-col-title">Footprint Scaling</h3>
+          <p class="perf-col-lead">
+            Stripped Linux x86-64 executables compared directly against default <code>PublishAot</code> output.
+          </p>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Workload</th>
+                  <th class="num">csharpc</th>
+                  <th class="num">NativeAOT</th>
+                  <th class="num">Ratio</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sizeScale.map((row) => {
+                  const ratio = formatSizeRatio(row.csharpcKiB, row.aotKiB);
+                  return (
+                    <tr>
+                      <td>{row.label}</td>
+                      <td class="num tabular">{fmt(row.csharpcKiB)} KiB</td>
+                      <td class="num tabular">{fmt(row.aotKiB)} KiB</td>
+                      <td class={`num tabular ${ratio.cls}`}>{ratio.label}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      role="tabpanel"
+      id="perf-panel-micro"
+      aria-labelledby="perf-tab-micro"
+      class="perf-panel"
+      data-perf-panel="micro"
+      hidden
+    >
+      <div class="micro-toolbar">
+        <div class="arch-toggle" role="group" aria-label="Target architecture">
+          <button type="button" class="arch-btn active" data-perf-arch="x64" aria-pressed="true">x86-64</button>
+          <button type="button" class="arch-btn" data-perf-arch="arm64" aria-pressed="false">ARM64</button>
+        </div>
+        <p class="micro-summary tabular" data-perf-summary>
+          x86-64 · {bench.beatsJit}/{bench.total} faster than .NET JIT · {bench.beatsAot + bench.tiesAot}/{bench.total}{' '}
+          ahead or tied vs NativeAOT
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table data-table--micro">
+          <thead>
+            <tr>
+              <th>Benchmark</th>
+              <th class="num">csharpc</th>
+              <th class="num">NativeAOT</th>
+              <th class="num">.NET JIT</th>
+              <th class="num">vs AOT</th>
+              <th class="num">Size</th>
+              <th class="num">AOT Size</th>
+            </tr>
+          </thead>
+          <tbody data-perf-tbody>
+            {bench.x64.map((row) => {
+              const delta = formatCpuDelta(row);
+              return (
+                <tr>
+                  <td class="bench-cell-name">{row.name}</td>
+                  <td class="num tabular">{fmt(row.csharpcO2Cpu)} ms</td>
+                  <td class="num tabular">{fmt(row.aotCpu)} ms</td>
+                  <td class="num tabular">{fmt(row.jitCpu)} ms</td>
+                  <td class={`num tabular ${delta.cls}`}>{delta.label}</td>
+                  <td class="num tabular">{fmt(row.csharpcSizeKiB)} KiB</td>
+                  <td class="num tabular">{fmt(row.aotSizeKiB)} KiB</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <p class="perf-note" data-perf-note>{payload.x64.note}</p>
+      <script type="application/json" data-perf-payload set:html={JSON.stringify(payload)} />
+    </div>
+
+    <div
+      role="tabpanel"
+      id="perf-panel-security"
+      aria-labelledby="perf-tab-security"
+      class="perf-panel"
+      data-perf-panel="security"
+      hidden
+    >
+      <div class="perf-two-col">
+        <div class="perf-col">
+          <h3 class="perf-col-title">Hardened by Default (checksec)</h3>
+          <p class="perf-col-lead">
+            Full RELRO, NX, stack canaries, stack-clash probes, and <code>_FORTIFY_SOURCE=3</code> on by default.
+            <code>CET</code> / <code>BTI + PAC</code> is opt-in via <code>--hardening max</code>.
+          </p>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Binary</th>
+                  <th>PIE</th>
+                  <th>RELRO</th>
+                  <th>NX</th>
+                  <th>Canary</th>
+                  <th>FORTIFY</th>
+                  <th>CET</th>
+                </tr>
+              </thead>
+              <tbody>
+                {secRows.map((row) => (
+                  <tr>
+                    <td class="bench-cell-name">{row.binary}</td>
+                    <td class={secTone(row.pie, 'pie')}>{row.pie}</td>
+                    <td class={secTone(row.relro, 'relro')}>{row.relro}</td>
+                    <td class={secTone(row.nx, 'nx')}>{row.nx}</td>
+                    <td class={secTone(row.canary, 'canary')}>{row.canary}</td>
+                    <td class={secTone(row.fortify, 'fortify')}>{row.fortify}</td>
+                    <td class={secTone(row.cet, 'cet')}>{row.cet}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="perf-col">
+          <h3 class="perf-col-title">Parity &amp; Trade-offs</h3>
+          <dl class="parity-list">
+            <div class="parity-row">
+              <dt>Microsoft corpus &amp; upstream suites</dt>
+              <dd>
+                <span class="tabular">{compat.passed}/{compat.denominator} ({compat.pct})</span> on{' '}
+                <code>dotnet/samples</code> + <code>dotnet/docs</code>, <span class="tabular">34/34</span>{' '}
+                <code>dotnet/sdk</code>, <span class="tabular">32/32</span> <code>nativeaot</code>, and{' '}
+                <span class="tabular">59/59</span> <code>TrimmingTests</code>.
+              </dd>
+            </div>
+            <div class="parity-row">
+              <dt>Differential &amp; self-hosting</dt>
+              <dd>
+                <span class="tabular">{fmt(meta.samples)}</span> differential samples,{' '}
+                <span class="tabular">{meta.conformance1 + meta.conformance2}</span> conformance tests, and{' '}
+                <code>-O0</code> &amp; <code>-O2</code> self-hosting with zero wrong-output cases.
+              </dd>
+            </div>
+            <div class="parity-row">
+              <dt>Compile-time trade-off</dt>
+              <dd>
+                <span class="tabular">{compat.medianCompileSec} vs {compat.aotMedianCompileSec}</span> median on the
+                compatibility corpus, and <span class="tabular">{tfb.buildTime}</span> CLI /{' '}
+                <span class="tabular">{pub.buildTime}</span> <code>PublishAot</code> on TechEmpower. Closed-world
+                compilation (no <code>Reflection.Emit</code>), matching NativeAOT.
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="section-foot-link">
+    <a href={`${base}/docs/benchmarks/`}>Read the full benchmarks &amp; tuning guide →</a>
+  </p>
+</section>

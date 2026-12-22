@@ -1,42 +1,43 @@
 # csharpc documentation
 
-Guides, internals, and architecture decisions for **csharpc** (C# 14 / .NET 11 to LLVM 18). Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, [top README](../README.md), and [AGENTS.md](../AGENTS.md).
+Guides, references, internals, and architecture decisions for **csharpc** (C# 14 / .NET 11 to LLVM 18). You can also browse the hosted site at **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, return to the [repository README](../README.md), or read the contributor rules in [AGENTS.md](../AGENTS.md).
 
 ## Using csharpc
 
-| Document | Contents |
+| Document | What it covers |
 |---|---|
-| [Quick Start & CLI](getting-started.md) | Install, compilation workflows, CLI flags, optimizations, env vars |
-| [Drop-in .NET & PublishAot](08-drop-in.md) | `.csproj` input, `Csharpc.Sdk`, NativeAOT MSBuild properties, fork SDK |
-| [Capabilities & Platform Support](capabilities.md) | Quality bar, target triples, feature matrix, explicit diagnostics |
-| [Debugging (GDB / LLDB / DAP)](13-debugging.md) | `-g` DWARF 4, PDB lowering, pretty-printers, DAP setup, `--allow-unsupported` |
-| [Security & Hardening](17-security.md) | Memory safety, `--hardening` checksec table, sanitizers, fuzzing |
-| [Benchmarks & Tuning](benchmarks.md) | Footprint, microbenchmarks, TechEmpower, parity summary, tuning |
+| [Quick Start](getting-started.md) | Installing `csharpc`, compiling your first program, and choosing a workflow |
+| [CLI Reference](cli-reference.md) | Every command-line flag, optimization option, GC flag, and environment variable |
+| [Drop-in .NET & PublishAot](08-drop-in.md) | Building `.csproj` projects, `Csharpc.Sdk`, NativeAOT MSBuild properties, and the fork SDK |
+| [Capabilities & Platform Support](capabilities.md) | Quality bar, supported targets, feature support, and explicit diagnostic boundaries |
+| [Debugging with GDB, LLDB & Editors](13-debugging.md) | DWARF 4 with `-g`, portable PDBs, pretty-printers, DAP setup, and `--allow-unsupported` |
+| [Security & Hardening](17-security.md) | Exploit mitigations (`--hardening`), memory-safety checks, sanitizers, and fuzzing |
+| [Benchmarks & Tuning](benchmarks.md) | Footprint, microbenchmarks, TechEmpower results, parity summary, and tuning advice |
 
 ## Compatibility & Testing
 
-| Document | Contents |
+| Document | What it covers |
 |---|---|
-| [Real-World Compatibility & Parity](18-compatibility.md) | NativeAOT parity (`247/249`), upstream suites, IL survey, ASP.NET Core |
-| [Testing & CI](05-testing.md) | Differential suite, conformance corpora, CI gates, reproducible builds |
-| [Contributing](CONTRIBUTING.md) | WIP cap, bug reports, adding samples, CI rules |
+| [Real-World Compatibility & Parity](18-compatibility.md) | Microsoft corpus (`247/249`), upstream `.NET 11` suites, IL survey, and ASP.NET Core |
+| [Testing & CI](05-testing.md) | Differential oracle, conformance corpora, CI merge gates, and reproducible builds |
+| [Contributing](CONTRIBUTING.md) | Issue workflow, running suites, adding regression samples, and coding style |
 | [Raw Benchmark Results](../benchmarks/RESULTS.md) | Timestamped CI tables and TechEmpower runs |
 
 ## Internals
 
-| Document | Contents |
+| Document | What it covers |
 |---|---|
-| [Architecture](02-architecture.md) | Pipeline, Roslyn CFG as MIR, flow captures, linking, diagnostics |
+| [Architecture](02-architecture.md) | Compiler pipeline, Roslyn CFG as MIR, flow captures, linking, and diagnostics |
 | [Lowering](03-lowering.md) | C#-to-LLVM IR lowering strategies and emitters |
-| [Runtime (`csrt`)](04-runtime.md) | ABI, exceptions, stack traces, C/C# boundary, GC, platforms, hosting |
-| [Async](10-async.md) | `async`/`await` and iterators as LLVM coroutines; thread-pool scheduler |
-| [Threading](14-threading.md) | Threads, STW GC handshake, monitors, `Interlocked`, `Parallel`, waits |
-| [Corelib & Framework IL](12-corelib.md) | Intrinsics, corelib contracts, framework IL, BCL value types, ownership |
-| [Interop and I/O](16-interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, sockets |
-| [Globalization](19-globalization.md) | ICU cultures, culture selection, invariant mode, size impact |
+| [Runtime (`csrt`)](04-runtime.md) | Object ABI, exceptions, stack traces, C/C# boundary, GC, platforms, and hosting |
+| [Async](10-async.md) | `async`/`await` and iterators as LLVM coroutines, plus the thread-pool scheduler |
+| [Threading](14-threading.md) | Threads, stop-the-world GC handshakes, monitors, `Interlocked`, `Parallel`, and waits |
+| [Corelib & Framework IL](12-corelib.md) | Intrinsics, corelib contracts, framework IL, BCL value types, and ownership |
+| [Interop & I/O](16-interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, and sockets |
+| [Globalization](19-globalization.md) | ICU cultures, culture selection, invariant mode, and binary size impact |
 
 ## Architecture Decisions
 
-All 22 active ADRs live in [`adr/`](adr/), covering the front-end, CFG lowering, GC, exceptions, closed-world compilation, hardening, IL front-end, WASI, stack traces, compile-time scaling, corelib IL, NativeAOT parity, runtime boundary, reflection, `dynamic`, concurrent GC, finalizers, TLS, framework IL, and shared generics.
+All 22 active ADRs live in [`adr/`](adr/). They record the design choices behind the front-end, CFG lowering, GC, exceptions, closed-world compilation, hardening, the IL front-end, WASI, stack traces, compile-time scaling, corelib IL, NativeAOT parity, the runtime boundary, reflection, `dynamic`, concurrent GC, finalizers, TLS, framework IL, and shared generics.
 
-**Local site:** `cd docs && bun install && bun run dev` (`http://localhost:4321/`).
+**Preview the site locally:** `cd docs && bun install && bun run dev` (`http://localhost:4321/`).

@@ -8,28 +8,9 @@ const showcase = await loadShowcase();
 
 const hw = ev.helloWorld;
 const tfb = ev.techempower;
-const compat = ev.compatibility;
-
 const helloEx = showcase.examples.find((e) => e.id === 'hello') ?? showcase.examples[0];
 const helloKiB = helloEx?.binaryKiB ?? hw.sizeKiB;
-const helloBytes = helloEx?.binaryBytes;
-
-const num = (s: string) => {
-  const m = s.match(/[\d.]+/);
-  return m ? Number.parseFloat(m[0]) : 0;
-};
-const pct = (val: number, max: number) => `${Math.max(3, Math.round((val / Math.max(max, 0.001)) * 100))}%`;
-
-const sizeMax = Math.max(helloKiB, hw.aotSizeKiB);
-const startC = num(hw.startupMs);
-const startA = num(hw.aotStartupMs);
-const startJ = num(hw.jitStartupMs);
-const startMax = Math.max(startC, startA, startJ);
-
-const rssC = num(hw.peakRssMiB);
-const rssA = num(hw.aotPeakRssMiB);
-const rssJ = num(hw.jitPeakRssMiB);
-const rssMax = Math.max(rssC, rssA, rssJ);
+const installCmd = 'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash';
 
 const fmt = (n: number) => n.toLocaleString('en-US');
 ---
@@ -37,138 +18,67 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 <section class="hero-section" aria-labelledby="hero-title">
   <div class="hero-grid">
     <div class="hero-copy">
-      <p class="hero-eyebrow">C# 14 · .NET 11 IL · LLVM 18 AOT</p>
+      <p class="hero-eyebrow">C# 14 · .NET 11 · LLVM 18</p>
       <h1 class="hero-title" id="hero-title">Compile C# straight to native.</h1>
       <p class="hero-lead">
-        csharpc compiles C# source and .NET libraries directly through Roslyn and LLVM 18 into hardened, standalone
-        executables — on its own like clang, or behind <code>PublishAot</code>.
+        Turn C# source, <code>.csproj</code> projects, and .NET libraries into small, fast, hardened executables —
+        standalone like clang, or behind <code>dotnet publish -p:PublishAot=true</code>.
       </p>
 
-      <div class="hero-actions">
-        <a href="#install" class="btn-primary">Install csharpc</a>
-        <a href="#showcase" class="btn-secondary">Explore Compiler Output</a>
-        <a href={`${base}/docs/`} class="btn-ghost">Docs</a>
+      <div class="hero-install" aria-label="Install command">
+        <div class="hero-install-cmd">
+          <span class="hero-install-prompt" aria-hidden="true">$</span>
+          <code>{installCmd}</code>
+        </div>
+        <button
+          type="button"
+          class="copy-btn copy-btn--surface js-only"
+          data-copy-text={installCmd}
+          aria-label="Copy install command"
+        >
+          Copy
+        </button>
       </div>
 
-      <dl class="hero-metrics" aria-label="Measured compiler benchmarks and parity">
-        <div class="hero-metric">
-          <dt>Hello World binary</dt>
-          <dd class="tabular">~{helloKiB} KiB</dd>
-          <span class="hero-metric-note">hardened ELF · budget ≤{hw.budgetKiB} KiB</span>
-        </div>
-        <div class="hero-metric">
-          <dt>TechEmpower ASP.NET Core</dt>
-          <dd class="tabular">{tfb.better} better / {tfb.ties} ties</dd>
-          <span class="hero-metric-note">{tfb.pct} of {tfb.total} metrics vs NativeAOT</span>
-        </div>
-        <div class="hero-metric">
-          <dt>NativeAOT parity</dt>
-          <dd class="tabular">{compat.passed} / {compat.denominator}</dd>
-          <span class="hero-metric-note">{compat.pct} on dotnet/samples + docs</span>
-        </div>
-        <div class="hero-metric">
-          <dt>Targets</dt>
-          <dd>7 targets</dd>
-          <span class="hero-metric-note">Linux · macOS · Windows · Android · WASI</span>
-        </div>
-      </dl>
+      <div class="hero-actions">
+        <a href={`${base}/docs/getting-started/`} class="btn-primary">Get Started</a>
+        <a href={`${base}/docs/`} class="btn-secondary">Read the Docs</a>
+      </div>
     </div>
 
-    <div class="hero-demo-card">
-      <div class="code-pane">
-        <div class="code-pane-head">
-          <span class="code-file-name">{helloEx.fileName}</span>
-          <span class="code-lang-pill">C# 14</span>
-        </div>
-        <div class="code-pane-body">
-          <Fragment set:html={helloEx.csharpHtml} />
-        </div>
-        <div class="code-meta-bar">
-          <code class="hero-cmd">$ {helloEx.command}</code>
-          <span class="hero-stdout" aria-label="Program stdout">→ {helloEx.stdout.trim()}</span>
-        </div>
+    <div class="hero-code-card">
+      <div class="code-pane-head">
+        <span class="code-file-name">{helloEx.fileName}</span>
       </div>
-
-      <div class="artifact-compare">
-        <div class="artifact-compare-head">
-          <span>Measured on Linux x86-64</span>
-          {helloBytes && <span class="tabular">{fmt(helloBytes)} B stripped ELF</span>}
-        </div>
-
-        <div class="compare-bars">
-          <div class="compare-group">
-            <div class="compare-group-label">Binary size (lower is smaller)</div>
-            <div class="compare-row">
-              <span class="compare-name">csharpc -O2</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--brand" style={`width: ${pct(helloKiB, sizeMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{helloKiB} KiB</span>
-            </div>
-            <div class="compare-row">
-              <span class="compare-name">NativeAOT</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--baseline" style={`width: ${pct(hw.aotSizeKiB, sizeMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{fmt(hw.aotSizeKiB)} KiB</span>
-            </div>
-          </div>
-
-          <div class="compare-group">
-            <div class="compare-group-label">Median cold start</div>
-            <div class="compare-row">
-              <span class="compare-name">csharpc</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--brand" style={`width: ${pct(startC, startMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{hw.startupMs}</span>
-            </div>
-            <div class="compare-row">
-              <span class="compare-name">NativeAOT</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--baseline" style={`width: ${pct(startA, startMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{hw.aotStartupMs}</span>
-            </div>
-            <div class="compare-row">
-              <span class="compare-name">.NET 11 JIT</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--jit" style={`width: ${pct(startJ, startMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{hw.jitStartupMs}</span>
-            </div>
-          </div>
-
-          <div class="compare-group">
-            <div class="compare-group-label">Peak RSS memory</div>
-            <div class="compare-row">
-              <span class="compare-name">csharpc</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--brand" style={`width: ${pct(rssC, rssMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{hw.peakRssMiB}</span>
-            </div>
-            <div class="compare-row">
-              <span class="compare-name">NativeAOT</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--baseline" style={`width: ${pct(rssA, rssMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{hw.aotPeakRssMiB}</span>
-            </div>
-            <div class="compare-row">
-              <span class="compare-name">.NET 11 JIT</span>
-              <div class="compare-track" aria-hidden="true">
-                <div class="compare-fill compare-fill--jit" style={`width: ${pct(rssJ, rssMax)}`}></div>
-              </div>
-              <span class="compare-val tabular">{hw.jitPeakRssMiB}</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="artifact-compare-foot">
-          <a href="#showcase" class="inspect-link">Inspect full output ↓</a>
-        </div>
+      <div class="code-pane-body">
+        <Fragment set:html={helloEx.csharpHtml} />
+      </div>
+      <div class="hero-terminal">
+        <code class="hero-terminal-cmd">$ {helloEx.command}</code>
+        <span class="hero-terminal-out" aria-label="Program stdout">→ {helloEx.stdout.trim()}</span>
+        <span class="hero-terminal-meta tabular">
+          {helloKiB} KiB stripped ELF · {hw.startupMs} cold start · {hw.peakRssMiB} RSS
+        </span>
       </div>
     </div>
   </div>
+
+  <dl class="hero-stats" aria-label="Measured highlights">
+    <div class="hero-stat">
+      <dt class="tabular">~{helloKiB} KiB</dt>
+      <dd>Hello World vs {fmt(hw.aotSizeKiB)} KiB NativeAOT</dd>
+    </div>
+    <div class="hero-stat">
+      <dt class="tabular">{hw.startupMs}</dt>
+      <dd>Cold start vs {hw.aotStartupMs} NativeAOT</dd>
+    </div>
+    <div class="hero-stat">
+      <dt class="tabular">{tfb.pct}</dt>
+      <dd>TechEmpower ASP.NET Core vs NativeAOT</dd>
+    </div>
+    <div class="hero-stat">
+      <dt>7 targets</dt>
+      <dd>Linux, macOS, Windows, Android, WASI</dd>
+    </div>
+  </dl>
 </section>

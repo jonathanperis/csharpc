@@ -17,10 +17,7 @@ const items = headings.filter((h) => h.depth === 2 || h.depth === 3);
 {items.length >= 2 && variant === 'rail' && (
   <aside class="toc-rail" aria-label="On this page">
     <div class="toc-inner">
-      <div class="toc-header">
-        <span class="toc-title">On this page</span>
-        <span class="toc-count">{items.length}</span>
-      </div>
+      <div class="toc-title">On this page</div>
       <nav class="toc-nav" id="tocNav" aria-label="Page sections">
         <ul>
           {items.map((h) => (
@@ -32,7 +29,6 @@ const items = headings.filter((h) => h.depth === 2 || h.depth === 3);
           ))}
         </ul>
       </nav>
-      <a class="toc-top" href="#top" data-scroll-top>↑ Back to top</a>
     </div>
   </aside>
 )}
@@ -40,11 +36,10 @@ const items = headings.filter((h) => h.depth === 2 || h.depth === 3);
 {items.length >= 2 && variant === 'inline' && (
   <details class="inline-toc" id="inlineToc">
     <summary>
-      <span class="inline-toc-label">
-        <span class="cat-caret" aria-hidden="true">▸</span>
-        On this page
-      </span>
-      <span class="inline-toc-count">{items.length} sections</span>
+      <span class="inline-toc-label">On this page</span>
+      <svg class="cat-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m9 18 6-6-6-6" />
+      </svg>
     </summary>
     <nav aria-label="Page sections">
       <ul>

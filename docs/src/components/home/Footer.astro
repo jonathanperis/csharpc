@@ -1,14 +1,8 @@
 ---
 import BrandMark from '../BrandMark.astro';
-import { repoMeta } from '../../lib/codebase';
-import { corpusStats } from '../../lib/nav';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) => `${base}${path}`;
-const meta = repoMeta();
-const stats = await corpusStats();
-const docCount = stats.totalDocs;
-const fmt = (n: number) => n.toLocaleString('en-US');
 ---
 
 <footer class="site-footer">
@@ -19,48 +13,39 @@ const fmt = (n: number) => n.toLocaleString('en-US');
         <span>csharpc</span>
       </a>
       <p>
-        C# to native executables through Roslyn and LLVM 18. Standalone compiler or AOT backend behind
-        <code>PublishAot</code>, held to byte-identical .NET semantics.
+        Compile C# source, <code>.csproj</code> projects, and .NET libraries directly to hardened native executables
+        through Roslyn and LLVM 18.
       </p>
-      <p class="footer-author">
-        Built by <a href="https://github.com/jonathanperis" target="_blank" rel="noopener noreferrer">jonathanperis</a>
-        · <a href="https://github.com/jonathanperis/csharpc/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT OR Apache-2.0</a>
-      </p>
+      <p class="footer-license">MIT OR Apache-2.0</p>
     </div>
 
     <div class="footer-col">
       <h3>Documentation</h3>
       <ul>
-        <li><a href={href('/docs/getting-started/')}>Quick start</a></li>
-        <li><a href={`${href('/')}#showcase`}>Compiler output</a></li>
-        <li><a href={href('/docs/02-architecture/')}>Architecture</a></li>
-        <li><a href={href('/docs/17-security/')}>Security &amp; hardening</a></li>
+        <li><a href={href('/docs/getting-started/')}>Quick Start</a></li>
+        <li><a href={href('/docs/08-drop-in/')}>Drop-in .NET</a></li>
+        <li><a href={href('/docs/cli-reference/')}>CLI Reference</a></li>
+        <li><a href={href('/docs/capabilities/')}>Capabilities</a></li>
         <li><a href={href('/docs/13-debugging/')}>Debugging</a></li>
-        <li><a href={href('/docs/18-compatibility/')}>NativeAOT parity</a></li>
-        <li><a href={href('/docs/08-drop-in/')}>Drop-in .NET &amp; PublishAot</a></li>
+        <li><a href={href('/docs/17-security/')}>Security</a></li>
+        <li><a href={href('/docs/benchmarks/')}>Benchmarks</a></li>
       </ul>
     </div>
 
     <div class="footer-col">
       <h3>Project</h3>
       <ul>
-        <li><a href={`${href('/')}#benchmarks`}>Benchmark explorer</a></li>
-        <li><a href={href('/docs/capabilities/')}>Capabilities &amp; platforms</a></li>
-        <li><a href={href('/docs/benchmarks/')}>Benchmarks &amp; proof</a></li>
-        <li><a href={href('/codebase/')}>Codebase map</a></li>
-        <li><a href={href('/docs/')}>All {docCount} documents</a></li>
+        <li><a href={href('/docs/')}>All Docs</a></li>
+        <li><a href={href('/docs/18-compatibility/')}>Compatibility</a></li>
+        <li><a href={href('/docs/contributing/')}>Contributing</a></li>
+        <li><a href={href('/codebase/')}>Codebase Map</a></li>
         <li>
           <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">
-            GitHub repository
+            GitHub
             <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
           </a>
         </li>
       </ul>
     </div>
-  </div>
-
-  <div class="footer-meta">
-    <span>built from <code>{meta.gitSha}</code> · {meta.buildDate}</span>
-    <span>{fmt(meta.totalLines)} LOC · {fmt(meta.totalFiles)} files · {docCount} docs · MIT OR Apache-2.0</span>
   </div>
 </footer>
