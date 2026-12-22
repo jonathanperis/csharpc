@@ -136,8 +136,43 @@ public static class IlcCompat
         return [.. result];
     }
 
+    private const int MaxResponseFileDepth = 32;
+    private const int MaxSymlinkHops = 40;
+
+    private static string ResolveCanonicalPath(string fullPath, string rawPath, IEqualityComparer<string> comparer, bool ilcMode)
+    {
+        var seen = new HashSet<string>(comparer);
+        var current = fullPath;
+        for (var hops = 0; ; hops++)
+        {
+            if (!seen.Add(current))
+                throw Error($"circular response file symlink: '{rawPath}'", ilcMode);
+            if (hops >= MaxSymlinkHops)
+                throw Error($"too many levels of symbolic links for response file '{rawPath}'", ilcMode);
+            string? target;
+            try { target = new FileInfo(current).LinkTarget; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or PathTooLongException or NotSupportedException)
+            {
+                throw Error($"cannot resolve response file '{rawPath}': {e.Message}", ilcMode);
+            }
+            if (string.IsNullOrEmpty(target))
+                return current;
+            var baseDir = Path.GetDirectoryName(current) ?? Path.GetPathRoot(current) ?? "";
+            try
+            {
+                current = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(baseDir, target));
+            }
+            catch (Exception e) when (e is ArgumentException or PathTooLongException or NotSupportedException)
+            {
+                throw Error($"invalid response file symlink target '{target}' for '{rawPath}': {e.Message}", ilcMode);
+            }
+        }
+    }
+
     private static void ExpandFile(string rawPath, string? parentDir, HashSet<string> active, List<string> output, ref bool ilcMode)
     {
+        if (active.Count >= MaxResponseFileDepth)
+            throw Error($"response file nesting exceeds limit ({MaxResponseFileDepth}): '{rawPath}'", ilcMode);
         var candidate = rawPath;
         if (!Path.IsPathRooted(candidate) && !File.Exists(candidate) && parentDir is not null)
         {
@@ -151,7 +186,8 @@ public static class IlcCompat
             throw Error($"invalid response file path '{rawPath}': {e.Message}", ilcMode);
         }
         if (!File.Exists(fullPath)) throw Error($"response file '{rawPath}' not found", ilcMode);
-        if (!active.Add(fullPath)) throw Error($"circular response file reference: '{rawPath}'", ilcMode);
+        var canonical = ResolveCanonicalPath(fullPath, rawPath, active.Comparer, ilcMode);
+        if (!active.Add(canonical)) throw Error($"circular response file reference: '{rawPath}'", ilcMode);
         try
         {
             var dir = Path.GetDirectoryName(fullPath);
@@ -182,7 +218,7 @@ public static class IlcCompat
         }
         finally
         {
-            active.Remove(fullPath);
+            active.Remove(canonical);
         }
     }
 

@@ -165,8 +165,7 @@ public static class NativeAotPack
         {
             // One directory per process: compiles running in parallel may restore at the same time (NuGet
             // itself serializes the extraction into the packages folder).
-            var cache = Path.Combine(Environment.GetEnvironmentVariable("XDG_CACHE_HOME")
-                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache"), "csharpc", "nativeaot-pack",
+            var cache = Path.Combine(Driver.Toolchain.CacheDirectoryPath, "nativeaot-pack",
                 rid + "-" + version + "-" + Environment.ProcessId);
             Directory.CreateDirectory(cache);
             File.WriteAllText(Path.Combine(cache, "restore.csproj"), $"""

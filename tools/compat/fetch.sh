@@ -11,6 +11,9 @@ REPOS=(
   "dotnet/docs 705acf6d28963fdb60e49ddd1c5437b3e0419a66 docs/csharp docs/standard docs/fundamentals docs/core"
 )
 mkdir -p "$CORPUS"
+archive=""
+tar_err=""
+trap 'rm -f "${archive:-}" "${tar_err:-}"' EXIT
 for line in "${REPOS[@]}"; do
   read -r repo sha paths <<< "$line"
   name="${repo#*/}"
@@ -18,10 +21,21 @@ for line in "${REPOS[@]}"; do
   if [[ -f "$dest/.sha" && "$(cat "$dest/.sha")" == "$sha" ]]; then echo "$repo@$sha already present"; continue; fi
   rm -rf "$dest"; mkdir -p "$dest"
   echo "fetching $repo@$sha"
+  archive="$(mktemp)"
+  curl -fsSL "https://codeload.github.com/$repo/tar.gz/$sha" -o "$archive"
   wild=(--wildcards); for p in $paths; do wild+=("*/$p/*"); done
-  # Some paths may not exist in a repo; tar then reports "not found in archive" -- tolerate that.
-  curl -fsSL "https://codeload.github.com/$repo/tar.gz/$sha" \
-    | tar -xz -C "$dest" --strip-components=1 --no-same-owner --no-same-permissions \
-        --exclude='*.png' --exclude='*.jpg' --exclude='*.gif' --exclude='*.svg' "${wild[@]}" || true
+  # Some paths may not exist in a repo; tar then reports "not found in archive" -- tolerate only that.
+  tar_err="$(mktemp)"
+  if ! LC_ALL=C tar -xzf "$archive" -C "$dest" --strip-components=1 --no-same-owner --no-same-permissions \
+      --exclude='*.png' --exclude='*.jpg' --exclude='*.gif' --exclude='*.svg' "${wild[@]}" 2>"$tar_err"; then
+    if ! grep -q 'Not found in archive' "$tar_err" || grep -vqE 'Not found in archive|Exiting with failure status due to previous errors' "$tar_err"; then
+      cat "$tar_err" >&2
+      exit 1
+    fi
+    cat "$tar_err" >&2
+  fi
+  rm -f "$archive" "$tar_err"
+  archive=""
+  tar_err=""
   echo "$sha" > "$dest/.sha"
 done

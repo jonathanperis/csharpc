@@ -106,7 +106,7 @@ rm -f "$POINTER"
     zip -qr "$POINTER" .
   else
     # bsdtar / Windows tar
-    tar -a -cf "$POINTER" .
+    tar --format zip -cf "$POINTER" .
   fi
 )
 

@@ -1,9 +1,11 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.CodeAnalysis;
 
 namespace Csharpc.Frontend;
@@ -99,10 +101,20 @@ internal static class TwinReference
         {
             var image = File.ReadAllBytes(twinPath);
             var copyName = CopyName(name);
-            var hash = Convert.ToHexString(SHA256.HashData(image))[..16];
-            var cacheRoot = Environment.GetEnvironmentVariable("XDG_CACHE_HOME")
-                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
-            var directory = Path.Combine(cacheRoot, "csharpc", "twin-" + hash + "-" + keepPublic.Count);
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> lengthPrefix = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, image.Length);
+            hasher.AppendData(lengthPrefix);
+            hasher.AppendData(image);
+            foreach (var typeName in keepPublic.Order(StringComparer.Ordinal))
+            {
+                var utf8 = Encoding.UTF8.GetBytes(typeName);
+                BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, utf8.Length);
+                hasher.AppendData(lengthPrefix);
+                hasher.AppendData(utf8);
+            }
+            var hash = Convert.ToHexString(hasher.GetHashAndReset())[..16];
+            var directory = Path.Combine(Driver.Toolchain.CacheDirectoryPath, "twin-" + hash);
             var path = Path.Combine(directory, copyName + ".dll");
             if (File.Exists(path)) return path;
             Directory.CreateDirectory(directory);

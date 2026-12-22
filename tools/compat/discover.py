@@ -102,6 +102,8 @@ def retarget(corpus, tree, tfm):
         for f in filenames:
             if f.endswith(".csproj") or f in ("Directory.Build.props", "Directory.Build.targets"):
                 p = os.path.join(dirpath, f)
+                if os.path.islink(p):
+                    continue
                 s = read(p)
                 t = re.sub(r"<TargetFrameworks?>[^<]*</TargetFrameworks?>", f"<TargetFramework>{tfm}</TargetFramework>", s)
                 if t != s:
