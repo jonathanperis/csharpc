@@ -36,8 +36,8 @@ internal static class CoreLibFacade
         if (names.Count == 0 || SharedFramework.Directory is not { } dir) return [];
         var result = new List<MetadataReference>();
         var basePaths = referencePack.OfType<PortableExecutableReference>().Select(r => r.FilePath).OfType<string>().ToList();
-        var corelibPath = CoreLibAssembly.Current?.Path;
-        var keySuffix = "|" + string.Join("|", basePaths.Select(Path.GetFileName)) + (corelibPath is null ? "" : "|" + corelibPath);
+        var activeCorelibPath = CoreLibAssembly.Current?.Path;
+        var keySuffix = "|" + string.Join("|", basePaths.Select(Path.GetFileName)) + (activeCorelibPath is null ? "" : "|" + activeCorelibPath);
         (Dictionary<(string Ns, string Name), int> DefinedIn, List<(string Name, Version Version, byte[] PublicKey, string Culture)> References)? index = null;
         lock (s_lock)
         {
@@ -46,16 +46,16 @@ internal static class CoreLibFacade
                 // The facade forwards to the assemblies it is given, which differ when an implementation replaced a twin (TwinReference).
                 var key = name + keySuffix;
                 if (s_facades.TryGetValue(key, out var cached)) { result.Add(cached); continue; }
-                var coreLibPath = Path.Combine(dir, name + ".dll");
-                if (!File.Exists(coreLibPath)) continue;
+                var frameworkDllPath = Path.Combine(dir, name + ".dll");
+                if (!File.Exists(frameworkDllPath)) continue;
                 if (index is null)
                 {
                     // The reference pack first; then the corelib, for public CoreLib types the pack doesn't have
                     // (System.Diagnostics.DebugProvider) that the corelib defines under the same name.
-                    var paths = corelibPath is null ? basePaths : [.. basePaths, corelibPath];
+                    var paths = activeCorelibPath is null ? basePaths : [.. basePaths, activeCorelibPath];
                     index = IndexReferencePack(paths);
                 }
-                result.Add(s_facades[key] = Build(name, coreLibPath, index.Value.DefinedIn, index.Value.References));
+                result.Add(s_facades[key] = Build(name, frameworkDllPath, index.Value.DefinedIn, index.Value.References));
             }
         }
         return result;

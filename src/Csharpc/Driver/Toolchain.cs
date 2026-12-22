@@ -971,7 +971,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (!target.Triple.Contains("-linux-", StringComparison.Ordinal) || target.IsAndroid)
             return e;
         var targetMusl = target.Triple.Contains("musl", StringComparison.Ordinal);
-        if (OperatingSystem.IsLinux() && TargetMatchesHostArch() && targetMusl != HostGlibcAtLeast(0, 0))
+        var hostIsGlibc = HostGlibcAtLeast(0, 0);
+        if (OperatingSystem.IsLinux() && TargetMatchesHostArch() && targetMusl != hostIsGlibc)
             return e;
         if (options.Sysroot is not null || HasCustomSysroot(nativeInputs) || HasCustomSysroot(ExtraRuntimeCFlags))
             return e;

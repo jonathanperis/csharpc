@@ -406,17 +406,18 @@ public sealed class Compiler(CompilerOptions options)
                 RuntimeIdentifiers.FromTriple(triple) ?? (wasm ? null : RuntimeIdentifiers.Host));
             Phase($"evaluate project ({all.Count} project(s), {projectSettings.Files.Count} file(s))");
             // NativeAOT's hosting properties (NativeLib, ExportsFile, UnmanagedEntryPointsAssembly items); the command line's win.
-            if (options.NativeLib == NativeLibKind.None && root.NativeLib is { } nativeLib)
-                options.NativeLib = nativeLib.ToLowerInvariant() switch
-                {
-                    "shared" => NativeLibKind.Shared,
-                    "static" => NativeLibKind.Static,
-                    _ => NativeLibKind.None,
-                };
-            if (root.NativeLib is { } kind && !kind.Equals("Shared", StringComparison.OrdinalIgnoreCase) && !kind.Equals("Static", StringComparison.OrdinalIgnoreCase))
+            if (root.NativeLib is { } nativeLib)
             {
-                exitCode = Fail($"'{Path.GetFileName(project)}': NativeLib={kind}; expected Shared or Static");
-                return null;
+                NativeLibKind parsed;
+                switch (nativeLib.ToLowerInvariant())
+                {
+                    case "shared": parsed = NativeLibKind.Shared; break;
+                    case "static": parsed = NativeLibKind.Static; break;
+                    default:
+                        exitCode = Fail($"'{Path.GetFileName(project)}': NativeLib={nativeLib}; expected Shared or Static");
+                        return null;
+                }
+                if (options.NativeLib == NativeLibKind.None) options.NativeLib = parsed;
             }
             options.ExportsFile ??= root.ExportsFile;
             options.SplitInit |= root.CustomNativeMain;

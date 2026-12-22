@@ -1,3 +1,4 @@
+using System.Text;
 using Csharpc.Llvm;
 using static Csharpc.Llvm.Native;
 
@@ -49,7 +50,7 @@ internal static class Ir
     public static bool HasEnumAttribute(LLVMValueRef fn, string name) =>
         LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, KindOf(name)).Handle != 0;
 
-    public static uint KindOf(string attribute) => LLVMGetEnumAttributeKindForName(attribute, (nuint)attribute.Length);
+    public static uint KindOf(string attribute) => LLVMGetEnumAttributeKindForName(attribute, (nuint)Encoding.UTF8.GetByteCount(attribute));
 
     public static IEnumerable<LLVMValueRef> Operands(LLVMValueRef inst)
     {

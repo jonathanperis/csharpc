@@ -3,6 +3,7 @@ using System.Text;
 using Csharpc.CodeGen;
 using Csharpc.Llvm;
 using Csharpc.Wasm;
+using static Csharpc.Driver.PartitionHelpers;
 using static Csharpc.Llvm.Native;
 
 namespace Csharpc.Driver;
@@ -35,8 +36,6 @@ public static class ParallelCodegen
     /// </summary>
     private const int UnitInstructions = 10_000;
     private const int MaxPartitions = 8;
-    private const string Prefix = "__csp_";
-    private const LLVMLinkage AvailableExternally = (LLVMLinkage)1;
 
     /// <summary>
     /// Emits the module as several objects in parallel, or returns null when it is too small to be
@@ -84,9 +83,10 @@ public static class ParallelCodegen
         // Non-pinned coroutines (-O0) go into a dedicated small partition so coro-split only builds a
         // LazyCallGraph over them instead of every function in the program (#665).
         HashSet<LLVMValueRef> pinned = [];
+        Dictionary<LLVMValueRef, LLVMValueRef[]> collectCache = [];
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
             if (IsLlvmGlobal(g) && LLVMIsDeclaration(g) == 0)
-                CollectGlobals(LLVMGetInitializer(g), pinned);
+                CollectGlobals(LLVMGetInitializer(g), pinned, collectCache);
         var nonPinnedCoroCount = 0;
         var regularFnCount = 0;
         long regularTotal = 0, coroTotal = 0;
@@ -121,9 +121,9 @@ public static class ParallelCodegen
 
         // 3. Internal symbols become hidden externals, named (unnamed constants too) and prefixed.
         var anonymous = 0;
-        for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn)) Externalize(fn, pinned, ref anonymous);
+        for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn)) Externalize(fn, pinned, $"{Prefix}anon.", ref anonymous);
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
-            if (!IsLlvmGlobal(g)) Externalize(g, pinned, ref anonymous);
+            if (!IsLlvmGlobal(g)) Externalize(g, pinned, $"{Prefix}anon.", ref anonymous);
         var owned = new HashSet<string>[count];
         for (var i = 0; i < count; i++) owned[i] = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (fn, _, _) in functions) owned[owner[fn]].Add(TakeName(fn));
@@ -244,64 +244,5 @@ public static class ParallelCodegen
             LlvmModule.RunPasses(m, "elim-avail-extern", target);
             DropUnusedDeclarations(m);
         }
-    }
-
-    /// <summary>
-    /// Drops declarations with no IR uses, and converts remaining hidden thread_local declarations to
-    /// default visibility. On ELF, LLVM's ELFAsmPrinter::doFinalization emits a .hidden directive for
-    /// every declared hidden symbol even when backend lowering leaves zero relocations to it; for a
-    /// thread_local global that produces a non-TLS undefined symbol which GNU ld.bfd rejects against
-    /// the STT_TLS definition in partition 0 (#978). Only thread_local declarations are adjusted so
-    /// non-TLS declarations keep direct non-PLT/non-GOT codegen; runtime TLS keeps direct TPOFF32 via
-    /// its localexec TLS model and the owning partition's definition stays hidden.
-    /// </summary>
-    private static void DropUnusedDeclarations(LLVMModuleRef m)
-    {
-        List<LLVMValueRef> unused = [];
-        for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
-        {
-            if (LLVMIsDeclaration(g) == 0 || IsLlvmGlobal(g)) continue;
-            if (LLVMGetFirstUse(g) == 0) unused.Add(g);
-            else if (LLVMIsThreadLocal(g) != 0 && LLVMGetVisibility(g) == HiddenVisibility)
-                LLVMSetVisibility(g, DefaultVisibility);
-        }
-        foreach (var g in unused) LLVMDeleteGlobal(g);
-        List<LLVMValueRef> unusedFns = [];
-        for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (LLVMIsDeclaration(fn) != 0 && LLVMGetIntrinsicID(fn) == 0 && LLVMGetFirstUse(fn) == 0) unusedFns.Add(fn);
-        foreach (var fn in unusedFns) LLVMDeleteFunction(fn);
-    }
-
-    private static void MakeAvailableExternally(LLVMValueRef value)
-    {
-        LLVMSetComdat(value, 0);
-        LLVMSetLinkage(value, AvailableExternally);
-    }
-
-    private static void Externalize(LLVMValueRef value, HashSet<LLVMValueRef> keepName, ref int anonymous)
-    {
-        if (LLVMIsDeclaration(value) != 0 || LLVMGetLinkage(value) is not (LLVMLinkage.Internal or LLVMLinkage.Private)) return;
-        var name = TakeName(value);
-        // The prefix keeps a formerly internal symbol from clashing with a global of the same name in
-        // another object of the link (the runtime's, libc's in --static builds). Names starting with
-        // \x01 are verbatim assembler names (C asm labels).
-        if (name.Length == 0) SetName(value, $"{Prefix}anon.{anonymous++}");
-        else if (!keepName.Contains(value) && name[0] != '\x01') SetName(value, Prefix + name);
-        LLVMSetLinkage(value, LLVMLinkage.External);
-        LLVMSetVisibility(value, HiddenVisibility);
-    }
-
-    private static bool IsLlvmGlobal(LLVMValueRef global) => TakeName(global).StartsWith("llvm.", StringComparison.Ordinal);
-
-    private static void SetName(LLVMValueRef value, string name) =>
-        LLVMSetValueName2(value, name, (nuint)Encoding.UTF8.GetByteCount(name));
-
-    /// <summary>The functions and variables a constant (an llvm.used list, a constructor table) refers to.</summary>
-    private static void CollectGlobals(LLVMValueRef constant, HashSet<LLVMValueRef> globals)
-    {
-        if (constant.IsNull) return;
-        if (!LLVMIsAGlobalValue(constant).IsNull) { globals.Add(constant); return; }
-        var operands = LLVMGetNumOperands(constant);
-        for (var i = 0u; i < operands; i++) CollectGlobals(LLVMGetOperand(constant, i), globals);
     }
 }

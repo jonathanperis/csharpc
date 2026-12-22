@@ -169,16 +169,7 @@ public static class ProjectLoader
                     var hasSpacePrefix = text.StartsWith("#:property ", StringComparison.Ordinal);
                     var body = text["#:property".Length..].Trim();
                     if (inHeader && hasSpacePrefix)
-                    {
-                        var eqGlob = body.IndexOf('=');
-                        if (eqGlob >= 0)
-                        {
-                            var globName = body[..eqGlob].Trim();
-                            var globValue = Switch(body[(eqGlob + 1)..]);
-                            if (globName.Equals("InvariantGlobalization", StringComparison.OrdinalIgnoreCase)) invariant = globValue;
-                            else if (globName.Equals("PredefinedCulturesOnly", StringComparison.OrdinalIgnoreCase)) predefined = globValue;
-                        }
-                    }
+                        ApplyGlobalizationProperty(body, ref invariant, ref predefined);
                     var eq = body.IndexOfAny(['=', ' ']);
                     if (eq <= 0) continue;
                     var property = body[..eq].Trim();
@@ -455,15 +446,19 @@ public static class ProjectLoader
                 if (line.Length == 0 || line.StartsWith("#!", StringComparison.Ordinal)) continue;
                 if (!line.StartsWith("#:", StringComparison.Ordinal)) break;
                 if (!line.StartsWith("#:property ", StringComparison.Ordinal)) continue;
-                var assignment = line["#:property ".Length..].Trim();
-                var eq = assignment.IndexOf('=');
-                if (eq < 0) continue;
-                var name = assignment[..eq].Trim();
-                var value = Switch(assignment[(eq + 1)..]);
-                if (name.Equals("InvariantGlobalization", StringComparison.OrdinalIgnoreCase)) invariant = value;
-                else if (name.Equals("PredefinedCulturesOnly", StringComparison.OrdinalIgnoreCase)) predefined = value;
+                ApplyGlobalizationProperty(line["#:property ".Length..].Trim(), ref invariant, ref predefined);
             }
         }
+    }
+
+    private static void ApplyGlobalizationProperty(string assignment, ref bool? invariant, ref bool? predefined)
+    {
+        var eq = assignment.IndexOf('=');
+        if (eq < 0) return;
+        var name = assignment[..eq].Trim();
+        var value = Switch(assignment[(eq + 1)..]);
+        if (name.Equals("InvariantGlobalization", StringComparison.OrdinalIgnoreCase)) invariant = value;
+        else if (name.Equals("PredefinedCulturesOnly", StringComparison.OrdinalIgnoreCase)) predefined = value;
     }
 
     public static ProjectInfo Evaluate(string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties = null, string? runtimeIdentifier = null)
