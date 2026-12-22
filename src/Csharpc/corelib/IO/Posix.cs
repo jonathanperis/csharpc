@@ -69,7 +69,7 @@ namespace CsharpcCoreLib
         {
             byte* buffer = stackalloc byte[1024];
             byte* message = SystemNative.StrErrorR(errno, buffer, 1024);
-            return Utf8.FromNative(message == null ? buffer : message) ?? ("Unknown error " + errno);
+            return message == null ? ("Unknown error " + errno) : (Utf8.FromNative(message) ?? ("Unknown error " + errno));
         }
 
         /// <summary>
