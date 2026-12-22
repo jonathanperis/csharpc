@@ -47,6 +47,24 @@ sealed class CountingScheduler : TaskScheduler
     }
 }
 
+sealed class RejectingScheduler : TaskScheduler
+{
+    private readonly int _failOn;
+    public int Queued;
+    public int Running;
+    public RejectingScheduler(int failOn) => _failOn = failOn;
+    protected override IEnumerable<Task> GetScheduledTasks() => Array.Empty<Task>();
+    protected override void QueueTask(Task task)
+    {
+        if (Interlocked.Increment(ref Queued) == _failOn)
+            throw new InvalidOperationException("reject");
+        Interlocked.Increment(ref Running);
+        try { TryExecuteTask(task); }
+        finally { Interlocked.Decrement(ref Running); }
+    }
+    protected override bool TryExecuteTaskInline(Task task, bool taskWasPreviouslyQueued) => false;
+}
+
 sealed class DynPart : Partitioner<int>
 {
     private readonly int[] _items;
@@ -228,6 +246,31 @@ class Program
 
         var derivedParam = typeof(DerivedRefl).GetMethod("M")!.GetParameters()[0];
         Console.WriteLine($"param-isdef-false={Attribute.IsDefined(derivedParam, typeof(MarkerAttribute), false)}");
+
+        // Custom scheduler rejecting QueueTask must wait for started workers and surface AggregateException(TaskSchedulerException).
+        var rejFor = new RejectingScheduler(2);
+        try
+        {
+            Parallel.For(0, 4, new ParallelOptions { MaxDegreeOfParallelism = 3, TaskScheduler = rejFor }, _ => { });
+            Console.WriteLine("pfor-reject=none");
+        }
+        catch (AggregateException ae) { Console.WriteLine($"pfor-reject={ae.InnerException?.GetType().Name} active={Volatile.Read(ref rejFor.Running)}"); }
+
+        var rejForEach = new RejectingScheduler(2);
+        try
+        {
+            Parallel.ForEach(new[] { 1, 2, 3, 4 }, new ParallelOptions { MaxDegreeOfParallelism = 3, TaskScheduler = rejForEach }, _ => { });
+            Console.WriteLine("pforeach-reject=none");
+        }
+        catch (AggregateException ae) { Console.WriteLine($"pforeach-reject={ae.InnerException?.GetType().Name} active={Volatile.Read(ref rejForEach.Running)}"); }
+
+        var rejAsync = new RejectingScheduler(1);
+        try
+        {
+            Parallel.ForEachAsync(new[] { 1, 2, 3, 4 }, new ParallelOptions { MaxDegreeOfParallelism = 3, TaskScheduler = rejAsync }, (_, _) => ValueTask.CompletedTask).Wait();
+            Console.WriteLine("pforeachasync-reject=none");
+        }
+        catch (AggregateException ae) { Console.WriteLine($"pforeachasync-reject={ae.InnerException?.GetType().Name} active={Volatile.Read(ref rejAsync.Running)}"); }
     }
 
     static void Reflect(

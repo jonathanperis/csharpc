@@ -104,6 +104,12 @@ namespace CsharpcCoreLib
             return Task.Factory.StartNew(worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler);
         }
 
+        internal static void WaitQuietly(Task[] tasks, int count)
+        {
+            for (int i = 0; i < count; i++)
+                try { tasks[i].Wait(); } catch { }
+        }
+
         internal static bool IsMatchingCancellation(Exception e, CancellationToken token) =>
             e is OperationCanceledException oce && token.CanBeCanceled && oce.CancellationToken == token && token.IsCancellationRequested;
 
@@ -138,7 +144,18 @@ namespace CsharpcCoreLib
             };
             // The calling thread takes part, as .NET's loop runs its first task inline.
             var helpers = new Task[degree - 1];
-            for (int w = 0; w < helpers.Length; w++) helpers[w] = StartWorker(worker, scheduler);
+            int started = 0;
+            try
+            {
+                for (; started < helpers.Length; started++) helpers[started] = StartWorker(worker, scheduler);
+            }
+            catch (Exception e)
+            {
+                exceptions.Enqueue(e);
+                Volatile.Write(ref stop, 1);
+                WaitQuietly(helpers, started);
+                throw new AggregateException(exceptions);
+            }
             worker();
             if (helpers.Length > 0) Task.WaitAll(helpers);
 

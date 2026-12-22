@@ -31,3 +31,6 @@ alc-resolving=Missing_2025_Asm
 alc-fnf=ok
 indexer-write-nullability=Nullable`1:Nullable
 param-isdef-false=False
+pfor-reject=TaskSchedulerException active=0
+pforeach-reject=TaskSchedulerException active=0
+pforeachasync-reject=TaskSchedulerException active=0

@@ -57,30 +57,41 @@ namespace CsharpcCoreLib
             var exceptions = new ConcurrentQueue<Exception>();
             int stop = 0;
             var workers = new Task[ParallelForSupport.CapDegree(degree, scheduler)];
-            for (int w = 0; w < workers.Length; w++)
+            int started = 0;
+            try
             {
-                workers[w] = ParallelForSupport.StartWorker(() =>
+                for (; started < workers.Length; started++)
                 {
-                    IEnumerator<T> partition;
-                    try { partition = partitions.GetEnumerator(); }
-                    catch (Exception e) { if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e); Volatile.Write(ref stop, 1); return; }
-                    using (partition)
+                    workers[started] = ParallelForSupport.StartWorker(() =>
                     {
-                        while (Volatile.Read(ref stop) == 0 && !token.IsCancellationRequested)
+                        IEnumerator<T> partition;
+                        try { partition = partitions.GetEnumerator(); }
+                        catch (Exception e) { if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e); Volatile.Write(ref stop, 1); return; }
+                        using (partition)
                         {
-                            try
+                            while (Volatile.Read(ref stop) == 0 && !token.IsCancellationRequested)
                             {
-                                if (!partition.MoveNext()) break;
-                                body(partition.Current);
-                            }
-                            catch (Exception e)
-                            {
-                                if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e);
-                                Volatile.Write(ref stop, 1);
+                                try
+                                {
+                                    if (!partition.MoveNext()) break;
+                                    body(partition.Current);
+                                }
+                                catch (Exception e)
+                                {
+                                    if (!ParallelForSupport.IsMatchingCancellation(e, token)) exceptions.Enqueue(e);
+                                    Volatile.Write(ref stop, 1);
+                                }
                             }
                         }
-                    }
-                }, scheduler);
+                    }, scheduler);
+                }
+            }
+            catch (Exception e)
+            {
+                exceptions.Enqueue(e);
+                Volatile.Write(ref stop, 1);
+                ParallelForSupport.WaitQuietly(workers, started);
+                throw new AggregateException(exceptions);
             }
             foreach (Task worker in workers) worker.Wait(); // the workers catch everything: none faults
             if (!exceptions.IsEmpty) throw new AggregateException(exceptions);
