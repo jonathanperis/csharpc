@@ -149,8 +149,11 @@ namespace CsharpcCoreLib
         private const int EINTR = 4;
 #endif
 
+        private static int s_pushedByte = -1;
+
         private static bool WaitForInput(int timeoutMs)
         {
+            if (System.Threading.Volatile.Read(ref s_pushedByte) >= 0) return true;
             // struct pollfd { int fd; short events; short revents; }, POLLIN = 1
             long pfd = 0;
             int* p = (int*)&pfd;
@@ -163,6 +166,8 @@ namespace CsharpcCoreLib
 
         private static int ReadByte()
         {
+            int pushed = System.Threading.Interlocked.Exchange(ref s_pushedByte, -1);
+            if (pushed >= 0) return pushed;
             byte b;
             nint n;
             while ((n = Posix.read(0, &b, 1)) < 0 && Posix.Errno == EINTR) { }
@@ -196,7 +201,12 @@ namespace CsharpcCoreLib
             for (int i = 0; i < extra; i++)
             {
                 int b = ReadByte();
-                if (b < 0 || (b & 0xC0) != 0x80) return '\uFFFD';
+                if (b < 0) return '\uFFFD';
+                if ((b & 0xC0) != 0x80)
+                {
+                    System.Threading.Volatile.Write(ref s_pushedByte, b);
+                    return '\uFFFD';
+                }
                 cp = (cp << 6) | (b & 0x3F);
             }
             return cp > 0xFFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : (char)cp;

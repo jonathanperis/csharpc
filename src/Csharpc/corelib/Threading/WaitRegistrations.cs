@@ -704,24 +704,35 @@ namespace CsharpcCoreLib
             private readonly WeakReference<WaitHandle> _handle;
             private readonly IntPtr _os;
             private volatile bool _stop;
+            // Both Run() and Stop() hold a reference so _os is closed only after Run exits and Stop finishes SetEvent(_os).
+            private int _refs = 2;
 
             public Bridge(WaitHandle handle, IntPtr os) { _handle = new WeakReference<WaitHandle>(handle); _os = os; }
 
             public void Run()
             {
-                // The OS event is auto-reset: one wake-up per signal.
-                while (WaitForSingleObject(_os, 0xFFFFFFFF) == 0 && !_stop)
+                try
                 {
-                    if (!_handle.TryGetTarget(out WaitHandle target)) break;
-                    CoreIntrinsics.ReinterpretAs<EventWaitHandle>(target).Set();
+                    // The OS event is auto-reset: one wake-up per signal. Keep waiting until Stop() even if the WaitHandle was collected.
+                    while (!_stop)
+                    {
+                        uint r = WaitForSingleObject(_os, 0xFFFFFFFF);
+                        if (_stop || r != 0) break;
+                        if (_handle.TryGetTarget(out WaitHandle target))
+                            CoreIntrinsics.ReinterpretAs<EventWaitHandle>(target).Set();
+                    }
                 }
-                CloseHandle(_os);
+                finally
+                {
+                    if (Interlocked.Decrement(ref _refs) == 0) CloseHandle(_os);
+                }
             }
 
             public void Stop()
             {
                 _stop = true;
-                SetEvent(_os); // wakes Run, which closes the event
+                SetEvent(_os);
+                if (Interlocked.Decrement(ref _refs) == 0) CloseHandle(_os);
             }
         }
 
