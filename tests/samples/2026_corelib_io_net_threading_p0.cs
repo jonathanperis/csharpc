@@ -30,7 +30,7 @@ Check("bare-enoent", () =>
 // 2. Win32Exception.ToString formatting: newline before inner exception, invariant native code.
 {
     string withInner = new Win32Exception("outer", new InvalidOperationException("inner")).ToString();
-    Console.WriteLine("win32-inner: " + withInner.Replace("\r\n", "\n"));
+    Console.WriteLine("win32-inner: " + withInner);
     var oldCulture = CultureInfo.CurrentCulture;
     try
     {
