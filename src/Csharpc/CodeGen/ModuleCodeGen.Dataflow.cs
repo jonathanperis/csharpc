@@ -311,7 +311,6 @@ public sealed partial class ModuleCodeGen
                 entry.Methods.Add(SyntheticArrayMethodRecord("Address", entry.Mt, elemMt, dimParams, byRefReturn: true, methodAttributes: 0x86u, $"arraymethod:{arrayKey}:Address"));
         }
 
-        _ = arrayKey;
         var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         foreach (var listed in entry.Methods)
             if (listed.Method is { } lm) seen.Add(ClassLayout.RootOf(lm.OriginalDefinition));
