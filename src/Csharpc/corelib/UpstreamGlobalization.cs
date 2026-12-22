@@ -64,7 +64,7 @@ namespace CsharpcCoreLib
         // ---- calendars ----
 
         public static int GetCalendars(string localeName, CalendarId[] calendars, int calendarsCapacity) =>
-            IcuInterop.GetCalendars(localeName, calendars, Math.Clamp(calendarsCapacity, 0, calendars.Length));
+            IcuInterop.GetCalendars(localeName, calendars, calendars is null ? 0 : Math.Clamp(calendarsCapacity, 0, calendars.Length));
 
         public static UpstreamGlobalizationResultCode GetCalendarInfo(string localeName, CalendarId calendarId, CalendarDataType calendarDataType, char* result, int resultCapacity) =>
             (UpstreamGlobalizationResultCode)IcuInterop.GetCalendarInfo(localeName, calendarId, calendarDataType, result, resultCapacity);

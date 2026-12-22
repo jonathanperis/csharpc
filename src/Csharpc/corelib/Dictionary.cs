@@ -148,11 +148,17 @@ namespace CsharpcCoreLib
         public static System.Collections.ObjectModel.ReadOnlyDictionary<TKey, TValue> AsReadOnly<TKey, TValue>(IDictionary<TKey, TValue> dictionary) where TKey : notnull =>
             new System.Collections.ObjectModel.ReadOnlyDictionary<TKey, TValue>(dictionary);
 
-        public static TValue GetValueOrDefault<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> dictionary, TKey key) =>
-            dictionary.TryGetValue(key, out TValue value) ? value : default(TValue);
+        public static TValue GetValueOrDefault<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> dictionary, TKey key)
+        {
+            ArgumentNullException.ThrowIfNull(dictionary);
+            return dictionary.TryGetValue(key, out TValue value) ? value : default(TValue);
+        }
 
-        public static TValue GetValueOrDefault<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> dictionary, TKey key, TValue defaultValue) =>
-            dictionary.TryGetValue(key, out TValue value) ? value : defaultValue;
+        public static TValue GetValueOrDefault<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> dictionary, TKey key, TValue defaultValue)
+        {
+            ArgumentNullException.ThrowIfNull(dictionary);
+            return dictionary.TryGetValue(key, out TValue value) ? value : defaultValue;
+        }
 
         public static void AddRange<T>(List<T> list, ReadOnlySpan<T> source)
         {
@@ -162,6 +168,7 @@ namespace CsharpcCoreLib
 
         public static bool TryAdd<TKey, TValue>(IDictionary<TKey, TValue> dictionary, TKey key, TValue value)
         {
+            ArgumentNullException.ThrowIfNull(dictionary);
             if (dictionary.ContainsKey(key)) return false;
             dictionary.Add(key, value);
             return true;
@@ -169,6 +176,7 @@ namespace CsharpcCoreLib
 
         public static bool Remove<TKey, TValue>(IDictionary<TKey, TValue> dictionary, TKey key, out TValue value)
         {
+            ArgumentNullException.ThrowIfNull(dictionary);
             if (dictionary.TryGetValue(key, out value))
             {
                 dictionary.Remove(key);

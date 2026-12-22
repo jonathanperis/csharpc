@@ -31,6 +31,7 @@ namespace CsharpcCoreLib
     public static unsafe class ObjectiveCMarshalImpl
     {
 #if CSHARPC_TARGET_MACOS
+        private static readonly object s_initLock = new object();
         private static bool s_initialized;
         private static ObjectiveCMarshal.UnhandledExceptionPropagationHandler s_unhandledExceptionPropagationHandler;
 
@@ -45,11 +46,14 @@ namespace CsharpcCoreLib
             ArgumentNullException.ThrowIfNull(trackedObjectEnteredFinalization);
             ArgumentNullException.ThrowIfNull(unhandledExceptionPropagationHandler);
 
-            if (s_unhandledExceptionPropagationHandler != null
-                || ObjcTracking.csrt_objc_initialize((IntPtr)beginEndCallback, (IntPtr)isReferencedCallback, (IntPtr)trackedObjectEnteredFinalization) == 0)
-                throw new InvalidOperationException("Attempt to reinitialize ObjectiveCMarshal.");
-            s_initialized = true;
-            s_unhandledExceptionPropagationHandler = unhandledExceptionPropagationHandler;
+            lock (s_initLock)
+            {
+                if (s_unhandledExceptionPropagationHandler != null
+                    || ObjcTracking.csrt_objc_initialize((IntPtr)beginEndCallback, (IntPtr)isReferencedCallback, (IntPtr)trackedObjectEnteredFinalization) == 0)
+                    throw new InvalidOperationException("Attempt to reinitialize ObjectiveCMarshal.");
+                s_unhandledExceptionPropagationHandler = unhandledExceptionPropagationHandler;
+                System.Threading.Volatile.Write(ref s_initialized, true);
+            }
         }
 
         public static GCHandle CreateReferenceTrackingHandle(object obj, out Span<IntPtr> taggedMemory)
@@ -63,7 +67,7 @@ namespace CsharpcCoreLib
         public static Span<IntPtr> GetOrCreateReferenceTrackingMemory(object obj)
         {
             ArgumentNullException.ThrowIfNull(obj);
-            if (!s_initialized) throw new InvalidOperationException("Attempt to track an Objective-C Type without initializing.");
+            if (!System.Threading.Volatile.Read(ref s_initialized)) throw new InvalidOperationException("Attempt to track an Objective-C Type without initializing.");
             IntPtr pointer = CoreIntrinsics.ObjectToPointer(obj);
             if (ObjcTracking.csrt_objc_is_tracked_type(pointer) == 0)
                 throw new InvalidOperationException("Attempt to track an Objective-C Type without a finalizer.");

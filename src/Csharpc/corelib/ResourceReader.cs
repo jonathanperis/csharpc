@@ -50,7 +50,11 @@ namespace CsharpcCoreLib
             if (_reader.ReadInt32() != MagicNumber) throw new ArgumentException("Stream is not a valid resource file.");
             int managerVersion = _reader.ReadInt32();
             int skip = _reader.ReadInt32();
-            if (managerVersion > 1) _stream.Seek(skip, SeekOrigin.Current);
+            if (managerVersion > 1)
+            {
+                if (skip < 0 || skip > _stream.Length - _stream.Position) throw new BadImageFormatException("Corrupt .resources file.");
+                _stream.Seek(skip, SeekOrigin.Current);
+            }
             else { _reader.ReadString(); _reader.ReadString(); }
             // RuntimeResourceSet header.
             int version = _reader.ReadInt32();
@@ -75,8 +79,11 @@ namespace CsharpcCoreLib
         /// <summary>The name and data offset of resource <paramref name="index"/> (in the file's name-hash order).</summary>
         private (string Name, int DataOffset) Entry(int index)
         {
-            _stream.Seek(_nameSectionOffset + _namePositions[index], SeekOrigin.Begin);
+            int pos = _namePositions[index];
+            if (pos < 0 || pos > _stream.Length - _nameSectionOffset) throw new BadImageFormatException("Corrupt .resources file.");
+            _stream.Seek(_nameSectionOffset + pos, SeekOrigin.Begin);
             int byteLength = _reader.Read7BitEncodedInt();
+            if (byteLength < 0 || byteLength > _stream.Length - _stream.Position) throw new BadImageFormatException("Corrupt .resources file.");
             byte[] bytes = _reader.ReadBytes(byteLength);
             int dataOffset = _reader.ReadInt32();
             return (Encoding.Unicode.GetString(bytes), dataOffset);
@@ -97,6 +104,7 @@ namespace CsharpcCoreLib
             for (int i = 0; i < _namePositions.Length; i++)
             {
                 var (name, dataOffset) = Entry(i);
+                if (dataOffset < 0 || dataOffset > _stream.Length - _dataSectionOffset) throw new BadImageFormatException("Corrupt .resources file.");
                 offsets[i] = _dataSectionOffset + dataOffset;
                 if (name == resourceName) start = offsets[i];
             }
@@ -104,7 +112,9 @@ namespace CsharpcCoreLib
             foreach (long offset in offsets) if (offset > start && offset < end) end = offset;
             _stream.Seek(start, SeekOrigin.Begin);
             resourceType = TypeName(_reader.Read7BitEncodedInt());
-            resourceData = _reader.ReadBytes((int)(end - _stream.Position));
+            long dataLen = end - _stream.Position;
+            if (dataLen < 0 || dataLen > int.MaxValue) throw new BadImageFormatException("Corrupt .resources file.");
+            resourceData = _reader.ReadBytes((int)dataLen);
         }
 
         private const int ByteArrayCode = 0x20, StreamCode = 0x21;
@@ -138,9 +148,15 @@ namespace CsharpcCoreLib
                 case 11: return _reader.ReadUInt64();
                 case 12: return _reader.ReadSingle();
                 case 13: return _reader.ReadDouble();
+                case 14: return _reader.ReadDecimal();
                 case 15: return DateTime.FromBinary(_reader.ReadInt64());
                 case 16: return new TimeSpan(_reader.ReadInt64());
-                case ByteArrayCode: return _reader.ReadBytes(_reader.ReadInt32());
+                case ByteArrayCode:
+                {
+                    int len = _reader.ReadInt32();
+                    if (len < 0 || len > _stream.Length - _stream.Position) throw new BadImageFormatException("Corrupt .resources file.");
+                    return _reader.ReadBytes(len);
+                }
             }
             throw new NotSupportedException("The value of resource '" + name + "' (" + TypeName(typeCode)
                 + ") is not supported by csharpc yet; GetResourceData returns its bytes.");
@@ -199,7 +215,7 @@ namespace CsharpcCoreLib
 
             public DictionaryEntry Entry => new DictionaryEntry(Key, Value);
             public object Current => Entry;
-            public void Reset() { _index = -1; }
+            public void Reset() { _owner.EnsureOpen(); _index = -1; }
         }
     }
 }

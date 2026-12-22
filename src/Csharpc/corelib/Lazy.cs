@@ -45,24 +45,28 @@ namespace CsharpcCoreLib
             _mode = mode;
         }
 
-        public bool IsValueCreated => _created;
+        private readonly object _lock = new object();
+        public bool IsValueCreated => Volatile.Read(ref _created);
 
-        public T Value => _created ? _value : Create();
+        public T Value => Volatile.Read(ref _created) ? _value : Create();
 
         private T Create()
         {
             if (_mode == LazyThreadSafetyMode.PublicationOnly)
             {
-                var factory = _factory;
-                if (factory == null) return _value; // another thread published meanwhile
-                var result = factory();
-                lock (this)
+                var factory = Volatile.Read(ref _factory);
+                if (factory == null)
                 {
-                    if (!_created) { _value = result; _factory = null; _created = true; }
+                    lock (_lock) return _value; // Wait if another thread is mid-publish.
+                }
+                var result = factory();
+                lock (_lock)
+                {
+                    if (!_created) { _value = result; Volatile.Write(ref _factory, null); Volatile.Write(ref _created, true); }
                     return _value;
                 }
             }
-            if (_mode == LazyThreadSafetyMode.ExecutionAndPublication) Monitor.Enter(this);
+            if (_mode == LazyThreadSafetyMode.ExecutionAndPublication) Monitor.Enter(_lock);
             try
             {
                 if (_created) return _value;
@@ -82,13 +86,13 @@ namespace CsharpcCoreLib
                 {
                     _running = false;
                 }
-                _factory = null;
-                _created = true;
+                Volatile.Write(ref _factory, null);
+                Volatile.Write(ref _created, true);
                 return _value;
             }
             finally
             {
-                if (_mode == LazyThreadSafetyMode.ExecutionAndPublication) Monitor.Exit(this);
+                if (_mode == LazyThreadSafetyMode.ExecutionAndPublication) Monitor.Exit(_lock);
             }
         }
 

@@ -76,6 +76,7 @@ namespace CsharpcCoreLib
         // a sign, ASCII digits, white space (U+0009..U+000D, U+0020), then only NULs.
         private static bool IsIntegerText(ReadOnlySpan<char> value)
         {
+            if (value.IsEmpty) return false;
             int i = 0;
             if (value[0] == '-' || value[0] == '+') i++;
             int digits = i;

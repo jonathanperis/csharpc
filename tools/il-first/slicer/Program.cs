@@ -402,19 +402,73 @@ sealed class Slice
             foreach (var f in Directory.GetFiles(shadowDir, "*.cs", SearchOption.AllDirectories))
             {
                 var text = File.ReadAllText(f);
-                HashSet<string> words = null;
                 foreach (Match m in rx.Matches(text))
                 {
                     var name = m.Groups[2].Value.Replace('+', '/');
                     Shadowed.Add(name);
                     if (m.Groups[1].Value == "Shadows") ShadowedTypes.Add(name);
-                    words ??= ShadowSignatures.Declared(text);
+                    var body = ExtractTypeBody(text, m.Index + m.Length);
+                    var words = ShadowSignatures.Declared(body);
                     if (!ShadowMemberNames.TryGetValue(name, out var set)) ShadowMemberNames[name] = set = new(StringComparer.Ordinal);
                     set.UnionWith(words);
                 }
             }
         }
         FoldOut();
+    }
+
+    // Returns the brace-delimited body of the type declaration following an attribute match, skipping strings and comments.
+    // Falls back to the rest of the declaration (up to ';') when there is no brace body.
+    static string ExtractTypeBody(string text, int start)
+    {
+        int i = start;
+        int len = text.Length;
+        while (i < len)
+        {
+            char c = text[i];
+            if (c == '/' && i + 1 < len && text[i + 1] == '/') { i += 2; while (i < len && text[i] != '\n') i++; continue; }
+            if (c == '/' && i + 1 < len && text[i + 1] == '*') { i += 2; while (i + 1 < len && !(text[i] == '*' && text[i + 1] == '/')) i++; i += 2; continue; }
+            if (c == '{') break;
+            if (c == ';') return text[start..(i + 1)];
+            i++;
+        }
+        if (i >= len) return "";
+        int open = i;
+        int depth = 0;
+        while (i < len)
+        {
+            char c = text[i];
+            if (c == '/' && i + 1 < len && text[i + 1] == '/') { i += 2; while (i < len && text[i] != '\n') i++; continue; }
+            if (c == '/' && i + 1 < len && text[i + 1] == '*') { i += 2; while (i + 1 < len && !(text[i] == '*' && text[i + 1] == '/')) i++; i += 2; continue; }
+            if (c == '@' && i + 1 < len && text[i + 1] == '"')
+            {
+                i += 2;
+                while (i < len)
+                {
+                    if (text[i] == '"') { if (i + 1 < len && text[i + 1] == '"') { i += 2; continue; } i++; break; }
+                    i++;
+                }
+                continue;
+            }
+            if (c == '"')
+            {
+                i++;
+                while (i < len && text[i] != '"') { if (text[i] == '\\') i++; i++; }
+                i++;
+                continue;
+            }
+            if (c == '\'')
+            {
+                i++;
+                while (i < len && text[i] != '\'') { if (text[i] == '\\') i++; i++; }
+                i++;
+                continue;
+            }
+            if (c == '{') depth++;
+            else if (c == '}') { depth--; if (depth == 0) return text[open..(i + 1)]; }
+            i++;
+        }
+        return text[open..];
     }
 
     /// <summary>Non-public members and nested types that only the branches a folded getter rules out use (<see cref="FoldOut"/>).</summary>

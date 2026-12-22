@@ -132,8 +132,8 @@ namespace CsharpcCoreLib
         public static bool IsOSPlatform(string platform)
         {
             if (platform == null) throw new ArgumentNullException("platform");
-            string p = platform.ToUpperInvariant();
-            return p == Platform || (Platform == "MACOS" && p == "OSX");
+            return string.Equals(platform, Platform, StringComparison.OrdinalIgnoreCase)
+                || (Platform == "MACOS" && string.Equals(platform, "OSX", StringComparison.OrdinalIgnoreCase));
         }
     }
 }
