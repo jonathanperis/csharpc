@@ -65,7 +65,7 @@ public sealed partial class ModuleCodeGen
         var parameters = method.OriginalDefinition.Parameters;
         for (var i = 0; i < parameters.Length; i++)
         {
-            if (parameters[i].Type.Name == "BindingFlags")
+            if (IsType(parameters[i].Type, "System.Reflection", "BindingFlags"))
                 return constantAt(i) is int value ? value : null;
         }
         return null;
@@ -74,7 +74,7 @@ public sealed partial class ModuleCodeGen
     internal static bool HasBindingFlagsParameter(IMethodSymbol method)
     {
         foreach (var p in method.OriginalDefinition.Parameters)
-            if (p.Type.Name == "BindingFlags") return true;
+            if (IsType(p.Type, "System.Reflection", "BindingFlags")) return true;
         return false;
     }
 
@@ -405,6 +405,27 @@ public sealed partial class ModuleCodeGen
         return !IsFrameworkAssemblySymbol(owner);
     }
 
+    private INamedTypeSymbol? ResolveAssemblyQualifiedType(string fullName)
+    {
+        var comma = fullName.IndexOf(',');
+        if (comma < 0) return Compilation.GetTypeByMetadataName(fullName.Trim());
+        var metadataName = fullName[..comma].Trim();
+        var rest = fullName[(comma + 1)..];
+        var nextComma = rest.IndexOf(',');
+        var asmName = (nextComma < 0 ? rest : rest[..nextComma]).Trim();
+        if (asmName.Length > 0)
+        {
+            if (string.Equals(Compilation.Assembly.Identity.Name, asmName, StringComparison.OrdinalIgnoreCase)
+                && Compilation.Assembly.GetTypeByMetadataName(metadataName) is { } local)
+                return local;
+            foreach (var referenced in Compilation.SourceModule.ReferencedAssemblySymbols)
+                if (string.Equals(referenced.Identity.Name, asmName, StringComparison.OrdinalIgnoreCase)
+                    && referenced.GetTypeByMetadataName(metadataName) is { } found)
+                    return found;
+        }
+        return Compilation.GetTypeByMetadataName(metadataName);
+    }
+
     /// <summary>
     /// Propagates <c>[DynamicallyAccessedMembers]</c> from fixed and named arguments of custom attributes on
     /// methods, return values, parameters, associated properties/events, types and fields.
@@ -413,9 +434,9 @@ public sealed partial class ModuleCodeGen
     {
         foreach (var attribute in attributes)
         {
-            if (attribute.Constructor.ContainingType is { Name: "TypeConverterAttribute", ContainingNamespace: { Name: "ComponentModel", ContainingNamespace.Name: "System" } }
+            if (IsType(attribute.Constructor.ContainingType, "System.ComponentModel", "TypeConverterAttribute")
                 && attribute.Fixed is [{ Value: string converterName }]
-                && Compilation.GetTypeByMetadataName(converterName.Split(',')[0].Trim()) is { } converter)
+                && ResolveAssemblyQualifiedType(converterName) is { } converter)
                 MarkDynamicallyAccessed(converter, DamConstructors);
 
             var parameters = attribute.Constructor.OriginalDefinition.Parameters;
@@ -449,7 +470,7 @@ public sealed partial class ModuleCodeGen
     {
         if (value is ITypeSymbol type)
             MarkDynamicallyAccessed(type, kinds);
-        else if (value is string name && IsDamStringLocation(locationType) && Compilation.GetTypeByMetadataName(name.Split(',')[0].Trim()) is { } named)
+        else if (value is string name && IsDamStringLocation(locationType) && ResolveAssemblyQualifiedType(name) is { } named)
             MarkDynamicallyAccessed(named, kinds);
     }
 
@@ -593,20 +614,45 @@ public sealed partial class ModuleCodeGen
     internal void NoteMakeGenericTypeSite(ITypeSymbol targetType, IReadOnlyList<ITypeSymbol> argTypes)
     {
         if (targetType is not INamedTypeSymbol { IsGenericType: true } open) return;
-        open = open.OriginalDefinition;
-        TriggerBranchGateForGenericDef(open);
+        TriggerBranchGateForGenericDef(open.OriginalDefinition);
+        open = open.ConstructedFrom;
         if (IsCanonDependent(open) || argTypes.Any(IsCanonDependent))
         {
-            TryNoteSharedMakeGenericTypeSite(open, [.. argTypes]);
+            TryNoteSharedMakeGenericTypeSite(open.OriginalDefinition, [.. argTypes]);
             return;
         }
-        if (open.TypeParameters.Length != argTypes.Count) return;
         if (argTypes.Any(a => TypeSubstitution.IsOpen(a) || a is ITypeParameterSymbol)) return;
-        var args = argTypes.ToImmutableArray();
-        if (!SatisfiesConstraints(open.TypeParameters, args)) return;
+        INamedTypeSymbol closed;
+        if (open.ContainingType is { } enclosing && TypeSubstitution.IsOpen(enclosing))
+        {
+            if (ConstructNestedGeneric(open, argTypes) is not { } nested || TypeSubstitution.IsOpen(nested)) return;
+            if (IsCanonDependent(nested))
+            {
+                TryNoteSharedMakeGenericTypeSite(open.OriginalDefinition, [.. argTypes]);
+                return;
+            }
+            var chain = new List<INamedTypeSymbol>();
+            for (var cur = nested; cur is not null; cur = cur.ContainingType) chain.Add(cur);
+            chain.Reverse();
+            var allParams = ImmutableArray.CreateBuilder<ITypeParameterSymbol>();
+            var allArgs = ImmutableArray.CreateBuilder<ITypeSymbol>();
+            foreach (var part in chain)
+            {
+                allParams.AddRange(part.OriginalDefinition.TypeParameters);
+                allArgs.AddRange(part.TypeArguments);
+            }
+            if (allParams.Count > 0 && !SatisfiesConstraints(allParams.ToImmutable(), allArgs.ToImmutable())) return;
+            closed = nested;
+        }
+        else
+        {
+            if (open.TypeParameters.Length != argTypes.Count) return;
+            var args = argTypes.ToImmutableArray();
+            if (!SatisfiesConstraints(open.TypeParameters, args)) return;
+            closed = open.Construct([.. args]);
+        }
         try
         {
-            var closed = open.Construct([.. args]);
             NoteDynamicallyAccessedInstantiation(closed);
             MarkDynamicallyAccessed(closed, DamConstructors);
             var real = RealType(closed);
@@ -688,10 +734,34 @@ public sealed partial class ModuleCodeGen
         return matches;
     }
 
+    private ITypeSymbol? TryConstructNestedResult(INamedTypeSymbol named, ITypeSymbol[]? concreteArgs)
+    {
+        if (concreteArgs is null || concreteArgs.Length == 0) return null;
+        var constructed = ConstructNestedGeneric(named, concreteArgs);
+        return constructed is not null && !IsCanonDependent(constructed) && !TypeSubstitution.IsOpen(constructed)
+            ? constructed : null;
+    }
+
     internal ITypeSymbol? ResolveConstructedResult(ITypeSymbol openType, IReadOnlyList<ITypeSymbol?>? argTypes)
     {
         if (openType is not INamedTypeSymbol { IsGenericType: true } named) return null;
-        var def = named.OriginalDefinition;
+        var def = named.ConstructedFrom;
+        if (def.ContainingType is { } enclosing && TypeSubstitution.IsOpen(enclosing))
+        {
+            if (argTypes is { Count: > 0 })
+            {
+                var nestedArgs = new ITypeSymbol[argTypes.Count];
+                var ok = true;
+                for (var i = 0; i < argTypes.Count; i++)
+                {
+                    var arg = argTypes[i];
+                    if (arg is null || TypeSubstitution.IsOpen(arg) || arg is ITypeParameterSymbol || IsCanonDependent(arg)) { ok = false; break; }
+                    nestedArgs[i] = arg;
+                }
+                if (ok && TryConstructNestedResult(named, nestedArgs) is { } nested) return nested;
+            }
+            return named;
+        }
         if (argTypes is null || argTypes.Count != def.TypeParameters.Length) return def;
         var nonNullArgs = new ITypeSymbol[argTypes.Count];
         for (var i = 0; i < argTypes.Count; i++)
@@ -706,7 +776,24 @@ public sealed partial class ModuleCodeGen
     internal ITypeSymbol? ResolveConstructedResult(ITypeSymbol openType, IlTypeArray? argTypes)
     {
         if (openType is not INamedTypeSymbol { IsGenericType: true } named) return null;
-        var def = named.OriginalDefinition;
+        var def = named.ConstructedFrom;
+        if (def.ContainingType is { } enclosing && TypeSubstitution.IsOpen(enclosing))
+        {
+            if (argTypes is { Length: > 0 })
+            {
+                var nestedArgs = new ITypeSymbol[argTypes.Length];
+                var ok = true;
+                for (var i = 0; i < argTypes.Length; i++)
+                {
+                    if (argTypes.HasUnknown[i] || argTypes.Slots[i].Count != 1) { ok = false; break; }
+                    var arg = argTypes.Slots[i][0];
+                    if (TypeSubstitution.IsOpen(arg) || arg is ITypeParameterSymbol || IsCanonDependent(arg)) { ok = false; break; }
+                    nestedArgs[i] = arg;
+                }
+                if (ok && TryConstructNestedResult(named, nestedArgs) is { } nested) return nested;
+            }
+            return named;
+        }
         if (argTypes is null || argTypes.Length != def.TypeParameters.Length) return def;
         var singleArgs = new ITypeSymbol[argTypes.Length];
         for (var i = 0; i < argTypes.Length; i++)

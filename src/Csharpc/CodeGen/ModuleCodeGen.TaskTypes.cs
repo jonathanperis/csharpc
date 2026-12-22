@@ -26,14 +26,14 @@ public sealed partial class ModuleCodeGen
     /// <summary>`Task&lt;T&gt;` with a result the table distinguishes: not the non-generic task (Task&lt;VoidTaskResult&gt;).</summary>
     internal static bool IsTypedTask(ITypeSymbol? type) =>
         type is INamedTypeSymbol { Name: "Task", TypeArguments: [var result], ContainingNamespace: { Name: "Tasks", ContainingNamespace: { Name: "Threading", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }
-        && result is not { Name: "VoidTaskResult" } && !TypeSubstitution.IsOpen(result) && result.TypeKind != TypeKind.Error;
+        && !IsType(result, "System.Threading.Tasks", "VoidTaskResult", arity: 0) && !TypeSubstitution.IsOpen(result) && result.TypeKind != TypeKind.Error;
 
     /// <summary>The result type T when <paramref name="type"/> is Task&lt;T&gt; or TaskCompletionSource&lt;T&gt; (an object that is its task).</summary>
     internal INamedTypeSymbol? TaskTypeOf(ITypeSymbol? type)
     {
         if (type is not INamedTypeSymbol { TypeArguments: [var result] } named) return null;
         if (!IsTypedTask(named) && !IsRuntimeTaskSource(named)) return null;
-        if (result is { Name: "VoidTaskResult" } || TypeSubstitution.IsOpen(result) || result.TypeKind == TypeKind.Error) return null;
+        if (IsType(result, "System.Threading.Tasks", "VoidTaskResult", arity: 0) || TypeSubstitution.IsOpen(result) || result.TypeKind == TypeKind.Error) return null;
         var task = Compilation.GetTypeByMetadataName("System.Threading.Tasks.Task`1");
         return task?.Construct(result);
     }

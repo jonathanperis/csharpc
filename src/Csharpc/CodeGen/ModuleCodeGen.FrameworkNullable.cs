@@ -36,6 +36,12 @@ public sealed partial class ModuleCodeGen
 
     private readonly Dictionary<string, FrameworkAssembly?> _frameworkAssemblies = new(StringComparer.Ordinal);
 
+    private void DisposeFrameworkAssemblies()
+    {
+        foreach (var assembly in _frameworkAssemblies.Values) assembly?.Pe.Dispose();
+        _frameworkAssemblies.Clear();
+    }
+
     private FrameworkAssembly? FrameworkAssemblyOf(INamedTypeSymbol type)
     {
         var full = AssemblyOf(type);
@@ -90,7 +96,7 @@ public sealed partial class ModuleCodeGen
             else if (blob.Length >= 9 && name == "NullableAttribute")
             {
                 var count = BitConverter.ToInt32(blob, 2);
-                if (count >= 0 && blob.Length >= 6 + count) flags = [.. blob.Skip(6).Take(count)];
+                if (count >= 0 && count <= blob.Length - 6) flags = [.. blob.Skip(6).Take(count)];
             }
         }
         var list = new List<AttributeInstance>();

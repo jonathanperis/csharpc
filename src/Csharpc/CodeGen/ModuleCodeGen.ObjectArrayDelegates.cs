@@ -40,7 +40,8 @@ public sealed partial class ModuleCodeGen
 
     internal void NoteLowered(IMethodSymbol method)
     {
-        if (_expressionTreesUsed || method.ContainingType is not { ContainingNamespace: { Name: "Expressions", ContainingNamespace: { Name: "Linq", ContainingNamespace.Name: "System" } } } type)
+        if (_expressionTreesUsed || method.ContainingType is not { ContainingType: null } type
+            || !IsInNamespace(type, "System.Linq.Expressions"))
             return;
         if (type.Name == "LambdaExpression" || type is { Name: "Expression", Arity: 1 }
             || type is { Name: "Expression", Arity: 0 } && method.Name.StartsWith("GetUserDefined", StringComparison.Ordinal))

@@ -75,8 +75,11 @@ public sealed partial class ModuleCodeGen
             var resource = reader.GetManifestResource(handle);
             if (!resource.Implementation.IsNil || !reader.StringComparer.Equals(resource.Name, name)) continue;
             var directory = assembly.Pe.GetSectionData(cor.ResourcesDirectory.RelativeVirtualAddress);
+            if (resource.Offset < 0 || resource.Offset > directory.Length || directory.Length - (int)resource.Offset < 4) return null;
             var block = directory.GetReader((int)resource.Offset, directory.Length - (int)resource.Offset);
-            return block.ReadBytes(block.ReadInt32());
+            var length = block.ReadInt32();
+            if (length < 0 || length > block.RemainingBytes) return null;
+            return block.ReadBytes(length);
         }
         return null;
     }
@@ -344,7 +347,7 @@ public sealed partial class ModuleCodeGen
         if (method is not { IsStatic: true, MethodKind: MethodKind.PropertyGet, Parameters.IsEmpty: true, ReturnType.SpecialType: SpecialType.System_Boolean }
             || method.AssociatedSymbol is not IPropertySymbol property) return null;
         foreach (var attribute in property.GetAttributes())
-            if (attribute.AttributeClass is { Name: "FeatureSwitchDefinitionAttribute" } && attribute.ConstructorArguments is [{ Value: string name }])
+            if (IsType(attribute.AttributeClass, "System.Diagnostics.CodeAnalysis", "FeatureSwitchDefinitionAttribute") && attribute.ConstructorArguments is [{ Value: string name }])
             {
                 string? actual = null;
                 foreach (var (key, value) in RuntimeConfig)

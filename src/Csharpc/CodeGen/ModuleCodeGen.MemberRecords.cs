@@ -93,7 +93,7 @@ public sealed partial class ModuleCodeGen
         {
             // The registered type may be the corelib's implementation (StrongBoxImpl<T>).
             if (_typeMts[_strongBoxesScanned++].Type is not INamedTypeSymbol { Arity: 1 } box || TypeSubstitution.IsOpen(box)
-                || RealType(box) is not INamedTypeSymbol { Name: "StrongBox", ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace.Name: "System" } } })
+                || !IsType(RealType(box), "System.Runtime.CompilerServices", "StrongBox", arity: 1))
                 continue;
             MarkDynamicallyAccessed(box, DamPublicFields, "Value");
             any = true;
