@@ -157,7 +157,7 @@ void csrt_init(int argc, char** argv) { init_runtime(argc, argv, false); }
 void csrt_init_hosted(int argc, char** argv) { init_runtime(argc, argv, true); }
 
 #if !defined(__wasi__)
-typedef struct InitNode { int32_t* state; pthread_t thread; int32_t final_state; struct InitNode* next; } InitNode;
+typedef struct InitNode { int32_t* state; pthread_t thread; struct InitNode* next; } InitNode;
 static pthread_mutex_t s_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_init_cond = PTHREAD_COND_INITIALIZER;
 static InitNode* s_init_active;
@@ -168,7 +168,8 @@ static void init_node_cleanup(InitNode** slot) {
     for (InitNode** pp = &s_init_active; *pp; pp = &(*pp)->next) {
         if (*pp == node) { *pp = node->next; break; }
     }
-    __atomic_store_n(node->state, node->final_state, __ATOMIC_RELEASE);
+    // Always transition to 2 (even on unwind) so partially-initialized runtime/module state never re-runs.
+    __atomic_store_n(node->state, 2, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&s_init_cond);
     pthread_mutex_unlock(&s_init_lock);
 }
@@ -192,7 +193,7 @@ void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** 
         }
         break;
     }
-    InitNode node = { state, pthread_self(), 0, s_init_active };
+    InitNode node = { state, pthread_self(), s_init_active };
     s_init_active = &node;
     __atomic_store_n(state, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&s_init_lock);
@@ -200,7 +201,6 @@ void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** 
         __attribute__((cleanup(init_node_cleanup))) InitNode* active_node = &node;
         (void)active_node;
         body(argc, argv);
-        node.final_state = 2;
     }
 }
 #endif
