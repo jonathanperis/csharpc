@@ -62,7 +62,7 @@ namespace CsharpcCoreLib
         }
 
         public static void Fail(string message) => Fail(message, string.Empty);
-        public static void Fail(string message, string detailMessage) => s_provider.Fail(message, detailMessage);
+        public static void Fail(string message, string detailMessage) => GetProvider().Fail(message, detailMessage);
 
         public static void Write(string message) => s_provider.Write(message);
         public static void Write(object value) => Write(value?.ToString());

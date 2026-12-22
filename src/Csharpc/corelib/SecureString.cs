@@ -117,7 +117,7 @@ namespace CsharpcCoreLib
             {
                 EnsureNotDisposed();
                 EnsureNotReadOnly();
-                if (index < 0 || index > _length) throw new ArgumentOutOfRangeException("index", index, "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+                if (index < 0 || index > _length) throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the length of the string.");
                 if (_length >= MaxLength) throw new ArgumentOutOfRangeException("index", "The length cannot exceed 65536 characters.");
                 if (_length == _chars.Length) Grow();
                 Array.Copy(_chars, index, _chars, index + 1, _length - index);
@@ -142,7 +142,7 @@ namespace CsharpcCoreLib
             {
                 EnsureNotDisposed();
                 EnsureNotReadOnly();
-                if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", index, "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+                if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the length of the string.");
                 Array.Copy(_chars, index + 1, _chars, index, _length - index - 1);
                 int last = --_length;
                 fixed (char* p = _chars) System.Threading.Volatile.Write(ref ((ushort*)p)[last], (ushort)0);
@@ -155,7 +155,7 @@ namespace CsharpcCoreLib
             {
                 EnsureNotDisposed();
                 EnsureNotReadOnly();
-                if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", index, "Index was out of range. Must be non-negative and less than or equal to the size of the collection.");
+                if (index < 0 || index >= _length) throw new ArgumentOutOfRangeException("index", "Index was out of range. Must be non-negative and less than the length of the string.");
                 _chars[index] = c;
             }
         }

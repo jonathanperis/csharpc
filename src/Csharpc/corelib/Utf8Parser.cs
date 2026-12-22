@@ -272,18 +272,21 @@ namespace CsharpcCoreLib
                 case '\0': case 'G': case 'g': case 'E': case 'e': case 'F': case 'f': break;
                 default: throw new FormatException("Format specifier was invalid.");
             }
-            if (MatchAsciiIgnoreCase(source, 0, "nan"u8))
+            int signLen = 0;
+            bool negative = false;
+            if (source.Length > 0 && (source[0] == '-' || source[0] == '+'))
             {
-                value = double.NaN; bytesConsumed = 3; return true;
+                signLen = 1;
+                negative = source[0] == '-';
             }
-            if (MatchAsciiIgnoreCase(source, 0, "infinity"u8))
+            if (MatchAsciiIgnoreCase(source, signLen, "nan"u8))
             {
-                value = double.PositiveInfinity; bytesConsumed = 8; return true;
+                value = double.NaN; bytesConsumed = signLen + 3; return true;
             }
-            if (source.Length >= 9 && (source[0] == '-' || source[0] == '+') && MatchAsciiIgnoreCase(source, 1, "infinity"u8))
+            if (MatchAsciiIgnoreCase(source, signLen, "infinity"u8))
             {
-                value = source[0] == '-' ? double.NegativeInfinity : double.PositiveInfinity;
-                bytesConsumed = 9;
+                value = negative ? double.NegativeInfinity : double.PositiveInfinity;
+                bytesConsumed = signLen + 8;
                 return true;
             }
             return false;

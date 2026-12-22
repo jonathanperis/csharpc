@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Resources;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Threading;
 
 #pragma warning disable CA1418
@@ -49,6 +50,18 @@ class Program
         Console.WriteLine($"dbl-infF={Utf8Parser.TryParse("Infinity"u8, out double d3, out int c5, 'F')}/{double.IsPositiveInfinity(d3)}/{c5}");
         Console.WriteLine($"dbl-inf={Utf8Parser.TryParse("inf"u8, out double _, out int c6)}/{c6}");
         Console.WriteLine($"flt-nan={Utf8Parser.TryParse("nan"u8, out float f1, out int c7)}/{float.IsNaN(f1)}/{c7}");
+        Console.WriteLine($"dbl-pnan={Utf8Parser.TryParse("+NaN"u8, out double dp, out int cp)}/{double.IsNaN(dp)}/{cp}");
+        Console.WriteLine($"dbl-mnan={Utf8Parser.TryParse("-NaN"u8, out double dm2, out int cm)}/{double.IsNaN(dm2)}/{cm}");
+        Console.WriteLine($"flt-pnan={Utf8Parser.TryParse("+nan"u8, out float fp, out int cfp)}/{float.IsNaN(fp)}/{cfp}");
+        Console.WriteLine($"flt-mnan={Utf8Parser.TryParse("-NAN"u8, out float fm, out int cfm)}/{float.IsNaN(fm)}/{cfm}");
+
+        using (var ss = new SecureString())
+        {
+            ss.AppendChar('a');
+            try { ss.InsertAt(2, 'b'); } catch (ArgumentOutOfRangeException e) { Console.WriteLine($"ss-ins={e.ParamName}|{e.Message}"); }
+            try { ss.RemoveAt(1); } catch (ArgumentOutOfRangeException e) { Console.WriteLine($"ss-rem={e.ParamName}|{e.Message}"); }
+            try { ss.SetAt(1, 'b'); } catch (ArgumentOutOfRangeException e) { Console.WriteLine($"ss-set={e.ParamName}|{e.Message}"); }
+        }
 
         // PinnedGCHandle<T>.GetAddressOfObjectData() on null target.
         var pg = new PinnedGCHandle<object?>(null);
