@@ -66,7 +66,7 @@ namespace CsharpcCoreLib
 
         // IpAddressInfo: InterfaceIndex, AddressBytes[16], NumAddressBytes, PrefixLength, padding (24 bytes).
         // LinkLayerAddressInfo: InterfaceIndex, AddressBytes[12], NumAddressBytes, padding, HardwareType (20 bytes).
-        // struct sockaddr_ll: sll_hatype at 10, sll_halen at 13, sll_addr[8] at 14.
+        // struct sockaddr_ll: sll_hatype at 8, sll_halen at 11, sll_addr[8] at 12 (sizeof == 20).
 
         /// <summary>SystemNative_EnumerateInterfaceAddresses: each getifaddrs entry reported through the framework's callbacks with its interface's name and index.</summary>
         [RuntimeExport("SystemNative_EnumerateInterfaceAddresses", Trigger + "SystemNative_EnumerateInterfaceAddresses")]
@@ -120,11 +120,11 @@ namespace CsharpcCoreLib
                 else if (family == AF_PACKET)
                 {
                     if (onLinkLayerFound == null) continue;
-                    byte halen = Math.Min(address[13], (byte)8);
+                    byte halen = Math.Min(address[11], (byte)8);
                     *(uint*)info = index;
-                    Buffer.MemoryCopy(address + 14, info + 4, 12, halen);
+                    Buffer.MemoryCopy(address + 12, info + 4, 12, halen);
                     info[16] = halen;
-                    *(ushort*)(info + 18) = MapHardwareType(*(ushort*)(address + 10));
+                    *(ushort*)(info + 18) = MapHardwareType(*(ushort*)(address + 8));
                     onLinkLayerFound(context, name, info);
                 }
             }
@@ -190,7 +190,7 @@ namespace CsharpcCoreLib
                 if (nii == null)
                 {
                     nii = block + ifcount++ * NiiSize;
-                    for (int i = 0; i < 16 && name[i] != 0; i++) nii[i] = name[i];
+                    for (int i = 0; i < IF_NAMESIZE - 1 && name[i] != 0; i++) nii[i] = name[i];
                     *(uint*)(nii + 24) = index;
                     *(long*)(nii + 16) = -1;
                     *(ushort*)(nii + 32) = (flags & IFF_LOOPBACK) == IFF_LOOPBACK ? NitLoopback : NitUnknown;
@@ -218,11 +218,11 @@ namespace CsharpcCoreLib
                 }
                 else if (family == AF_PACKET)
                 {
-                    byte halen = Math.Min(address[13], (byte)8);
-                    ushort hardwareType = MapHardwareType(*(ushort*)(address + 10));
+                    byte halen = Math.Min(address[11], (byte)8);
+                    ushort hardwareType = MapHardwareType(*(ushort*)(address + 8));
                     *(ushort*)(nii + 32) = hardwareType;
                     nii[35] = halen;
-                    Buffer.MemoryCopy(address + 14, nii + 36, 12, halen);
+                    Buffer.MemoryCopy(address + 12, nii + 36, 12, halen);
                     new Span<byte>(ifr, 40).Clear();
                     for (int i = 0; i < IF_NAMESIZE - 1 && nii[i] != 0; i++) ifr[i] = nii[i];
                     if (socketFd == -1) socketFd = socket_(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_IP);
@@ -242,9 +242,8 @@ namespace CsharpcCoreLib
                                 ecmd[0] = 0x1; // ETHTOOL_GSET
                                 if (ioctl_ptr(socketFd, SIOCETHTOOL, ifr) == 0)
                                 {
-                                    long speed = (uint)(*(ushort*)((byte*)ecmd + 28) << 16 | *(ushort*)((byte*)ecmd + 12));
-                                    if (speed > 0) speed *= 1000000;
-                                    *(long*)(nii + 16) = speed;
+                                    uint rawSpeed = ((uint)*(ushort*)((byte*)ecmd + 28) << 16) | *(ushort*)((byte*)ecmd + 12);
+                                    *(long*)(nii + 16) = rawSpeed == uint.MaxValue /* SPEED_UNKNOWN */ ? -1 : (long)rawSpeed * 1000000;
                                 }
                             }
                         }

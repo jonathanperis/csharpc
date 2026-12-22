@@ -95,8 +95,8 @@ namespace CsharpcCoreLib
             byte* value = stackalloc byte[64];
             nuint length = 64;
             fixed (byte* name = "kern.osproductversion\0"u8)
-                if (sysctlbyname(name, value, &length, null, 0) != 0) return (0, 0, 0);
-            value[63] = 0;
+                if (sysctlbyname(name, value, &length, null, 0) != 0 || length == 0) return (0, 0, 0);
+            value[length < 64 ? (int)length : 63] = 0;
             string[] parts = Utf8.FromNative(value).Split('.');
             int Part(int i) => parts.Length > i && int.TryParse(parts[i], out int v) ? v : 0;
             return (Part(0), Part(1), Part(2));
