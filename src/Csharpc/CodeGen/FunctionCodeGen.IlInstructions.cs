@@ -345,7 +345,7 @@ public sealed partial class FunctionCodeGen
                         }
                         if (op == ILOpCode.Ldflda)
                         {
-                            _m.NoteInstanceFieldModified(S(field), _method);
+                            _m.NoteInstanceFieldModified(S(field), _method, onThis: instance.IsThis);
                             Push(new IlEntry(IlKind.ByRef, IlInstanceFieldAddress(field, instance), field.Type));
                             return false;
                         }
@@ -375,7 +375,7 @@ public sealed partial class FunctionCodeGen
                         var instance = Pop();
                         NoteDynamicallyAccessedField(field, value);
                         var sStField = S(field);
-                        _m.NoteInstanceFieldModified(sStField, _method);
+                        _m.NoteInstanceFieldModified(sStField, _method, onThis: instance.IsThis);
                         if (IsSystemType(S(sStField.Type)))
                             _m.NoteStaticFieldTypeSources(sStField, IlTypeExprsOf(value));
                         else if (IsMethodInfoType(S(sStField.Type)))

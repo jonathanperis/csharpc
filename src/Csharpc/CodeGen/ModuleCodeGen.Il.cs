@@ -572,7 +572,10 @@ public sealed partial class ModuleCodeGen
         }
         catch (CompileError e) when (IsIlMethod(method) && !Il.IsCoreLib(method))
         {
-            return UnsupportedStub($"{Mangler.Method(method)}$unsupported", Llvm.FunctionType(Llvm.Void),
+            LLVMTypeRef stubType;
+            try { stubType = FunctionTypeOf(method); }
+            catch (CompileError) { stubType = Llvm.FunctionType(Llvm.Void); }
+            return UnsupportedStub($"{Mangler.Method(method)}$unsupported", stubType,
                 StubFailureMessage(method, e.Message));
         }
         finally { _slotReference = outer; }

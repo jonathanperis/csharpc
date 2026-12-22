@@ -242,11 +242,37 @@ public sealed partial class ModuleCodeGen
         { ConstantValue.HasValue: true } => true,
         IDefaultValueOperation or ITypeOfOperation => true,
         IConversionOperation { OperatorMethod: null } c => IsConstantExpression(c.Operand),
-        IArrayCreationOperation a => a.DimensionSizes.All(d => d.ConstantValue.HasValue)
-            && (a.Initializer is null || a.Initializer.ElementValues.All(IsConstantExpression)),
+        IArrayCreationOperation a => IsSafeConstantArrayCreation(a),
         IArrayInitializerOperation i => i.ElementValues.All(IsConstantExpression),
         _ => false,
     };
+
+    private static bool IsSafeConstantArrayCreation(IArrayCreationOperation creation)
+    {
+        const long MaxDim = 1024, MaxElements = 4096;
+        long total = 1;
+        foreach (var d in creation.DimensionSizes)
+        {
+            if (!d.ConstantValue.HasValue) return false;
+            long dim = d.ConstantValue.Value switch
+            {
+                sbyte v => v,
+                byte v => v,
+                short v => v,
+                ushort v => v,
+                int v => v,
+                uint v => v,
+                long v => v,
+                ulong v when v <= (ulong)MaxDim => (long)v,
+                _ => -1,
+            };
+            if (dim is < 0 or > MaxDim) return false;
+            if (dim == 0) total = 0;
+            else if (total > MaxElements / dim) return false;
+            else total *= dim;
+        }
+        return creation.Initializer is null || creation.Initializer.ElementValues.All(IsConstantExpression);
+    }
 
     private ClassInit CreateClassInit(INamedTypeSymbol type, bool precise)
     {

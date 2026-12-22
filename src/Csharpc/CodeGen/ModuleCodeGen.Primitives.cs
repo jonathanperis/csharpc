@@ -95,7 +95,8 @@ public sealed partial class ModuleCodeGen
     /// IFormattable/IComparable too (without the registration `o is IFormattable` was silently false).
     /// </summary>
     internal static bool IsBoxedBuiltinValue(ITypeSymbol type) =>
-        type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double || BclValueTypes.IsTicks(type) || Int128Support.Is128(type);
+        type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_Double or SpecialType.System_IntPtr or SpecialType.System_UIntPtr
+        || BclValueTypes.IsTicks(type) || Int128Support.Is128(type);
 
     /// <summary>corelib's BoxedSpanFormattable.TryFormat for the Span&lt;char&gt; or Span&lt;byte&gt; overload of the interface's member: (object self, args...).</summary>
     private IMethodSymbol? BoxedSpanFormattableMember(IMethodSymbol member) =>
@@ -236,9 +237,9 @@ public sealed partial class FunctionCodeGen
         var bits = L.ConstInt(L.I32, value.Type.IsInteger ? value.Type.IntWidth : 0);
         _b.Ret(primitive.SpecialType switch
         {
-            SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 =>
+            SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_IntPtr =>
                 CallCoreLib("Number", "FormatBoxedSigned", value.Type.IntWidth == 64 ? value : _b.Cast(LLVMOpcode.SExt, value, L.I64), format, bits, provider),
-            SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64 =>
+            SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 or SpecialType.System_UInt64 or SpecialType.System_UIntPtr =>
                 CallCoreLib("Number", "FormatBoxedUnsigned", value.Type.IntWidth == 64 ? value : _b.Cast(LLVMOpcode.ZExt, value, L.I64), format, bits, provider),
             SpecialType.System_Double => CallCoreLib("Number", "FormatBoxedFloat", value, format, L.False, provider),
             SpecialType.System_Single => CallCoreLib("Number", "FormatBoxedFloat", _b.Cast(LLVMOpcode.FPExt, value, L.F64), format, L.True, provider),
