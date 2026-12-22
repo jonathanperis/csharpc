@@ -5,11 +5,25 @@
 #nullable disable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
     internal static unsafe partial class CryptoNative
     {
+        private static nint s_ecGroupNewCurveGf2m = -1;
+
+        private static IntPtr EcGroupNewCurveGf2m()
+        {
+            nint fn = Volatile.Read(ref s_ecGroupNewCurveGf2m);
+            if (fn == -1)
+            {
+                fn = (nint)OptionalExport("EC_GROUP_new_curve_GF2m");
+                Volatile.Write(ref s_ecGroupNewCurveGf2m, fn);
+            }
+            return (IntPtr)fn;
+        }
+
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_get_utf8_string_param(IntPtr pkey, byte* keyName, byte* str, nuint maxBufSize, nuint* outLen);
         [DllImport(LibCrypto)] private static extern IntPtr EVP_PKEY_get0_provider(IntPtr pkey);
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_todata(IntPtr pkey, int selection, IntPtr* parameters);
@@ -168,7 +182,7 @@ namespace CsharpcCoreLib
                 bool isChar2 = GetUtf8Param(pkey, "field-type\0"u8, fieldType, 64) && CStringEquals(fieldType, "characteristic-two-field\0"u8);
                 if (isChar2)
                 {
-                    IntPtr gf2m = OptionalExport("EC_GROUP_new_curve_GF2m");
+                    IntPtr gf2m = EcGroupNewCurveGf2m();
                     if (gf2m != IntPtr.Zero) group = ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(ecP, ecA, ecB, IntPtr.Zero);
                 }
                 else
@@ -372,7 +386,7 @@ namespace CsharpcCoreLib
             {
                 if (fieldTypeNid == 407)
                 {
-                    IntPtr gf2m = OptionalExport("EC_GROUP_new_curve_GF2m");
+                    IntPtr gf2m = EcGroupNewCurveGf2m();
                     if (gf2m != IntPtr.Zero) group = ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(pBn, aBn, bBn, IntPtr.Zero);
                 }
                 else if (fieldTypeNid == 406)
@@ -632,7 +646,7 @@ namespace CsharpcCoreLib
                 if (OSSL_PARAM_BLD_push_BN(bld, pKey, pBn) == 0 || OSSL_PARAM_BLD_push_BN(bld, aKey, aBn) == 0 || OSSL_PARAM_BLD_push_BN(bld, bKey, bBn) == 0) goto error;
                 if (curveType == CurveCharacteristic2)
                 {
-                    IntPtr gf2m = OptionalExport("EC_GROUP_new_curve_GF2m");
+                    IntPtr gf2m = EcGroupNewCurveGf2m();
                     if (gf2m != IntPtr.Zero) group = ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(pBn, aBn, bBn, IntPtr.Zero);
                 }
                 else

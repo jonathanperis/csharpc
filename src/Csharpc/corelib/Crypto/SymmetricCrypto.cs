@@ -2764,8 +2764,12 @@ namespace CsharpcCoreLib
         // cs.FlushFinalBlock() // which can only be called once
         // byte[] ciphertext = ms.ToArray();
         // cs.Close();
-        public void FlushFinalBlock() =>
-            FlushFinalBlockAsync(useAsync: false, default).AsTask().GetAwaiter().GetResult();
+        public void FlushFinalBlock()
+        {
+            ValueTask vt = FlushFinalBlockAsync(useAsync: false, default);
+            if (!vt.IsCompleted) vt.AsTask().GetAwaiter().GetResult();
+            else vt.GetAwaiter().GetResult();
+        }
 
         /// <summary>
         /// Asynchronously updates the underlying data source or repository with the
@@ -3131,7 +3135,9 @@ namespace CsharpcCoreLib
         public override void Write(byte[] buffer, int offset, int count)
         {
             CheckWriteArguments(buffer, offset, count);
-            WriteAsyncCore(buffer.AsMemory(offset, count), default, useAsync: false).AsTask().GetAwaiter().GetResult();
+            ValueTask vt = WriteAsyncCore(buffer.AsMemory(offset, count), default, useAsync: false);
+            if (!vt.IsCompleted) vt.AsTask().GetAwaiter().GetResult();
+            else vt.GetAwaiter().GetResult();
         }
 
         /// <inheritdoc/>

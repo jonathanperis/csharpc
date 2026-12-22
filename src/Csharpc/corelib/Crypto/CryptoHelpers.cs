@@ -9,6 +9,7 @@
 namespace CsharpcCoreLib
 {
     using System;
+    using System.Buffers;
     using System.Security.Cryptography;
 
     internal static class CryptoHelpers
@@ -56,16 +57,18 @@ namespace CsharpcCoreLib
         }
     }
 
-    /// <summary>CryptoPool: buffers for transient sensitive data, cleared on return.</summary>
+    /// <summary>CryptoPool: pooled buffers for transient sensitive data, cleared on return.</summary>
     internal static class CryptoPool
     {
         internal const int ClearAll = -1;
 
-        internal static byte[] Rent(int minimumLength) => new byte[minimumLength];
+        internal static byte[] Rent(int minimumLength) => ArrayPool<byte>.Shared.Rent(minimumLength);
 
         internal static void Return(byte[] array, int clearSize = ClearAll)
         {
-            CryptographicOperations.ZeroMemory(new Span<byte>(array, 0, clearSize < 0 ? array.Length : clearSize));
+            if (clearSize != 0)
+                CryptographicOperations.ZeroMemory(new Span<byte>(array, 0, clearSize < 0 ? array.Length : clearSize));
+            ArrayPool<byte>.Shared.Return(array);
         }
     }
 }

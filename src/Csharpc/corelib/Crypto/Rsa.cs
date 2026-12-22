@@ -367,6 +367,8 @@ namespace CsharpcCoreLib
             "DES", "System.Security.Cryptography.DESCryptoServiceProvider", "TripleDES", "System.Security.Cryptography.TripleDESCryptoServiceProvider",
         };
 
+        private static readonly string[] s_canonicalNames = { "SHA256", "SHA384", "SHA512", "SHA1", "MD5" };
+
         internal static string Canonical(string name)
         {
             ArgumentNullException.ThrowIfNull(name);
@@ -374,7 +376,7 @@ namespace CsharpcCoreLib
             foreach (string oidName in s_oidNames)
                 if (string.Equals(oidName, name, StringComparison.OrdinalIgnoreCase)) { known = true; break; }
             if (!known) return null;
-            foreach (string canonical in new[] { "SHA256", "SHA384", "SHA512", "SHA1", "MD5" })
+            foreach (string canonical in s_canonicalNames)
                 if (name.Equals(canonical, StringComparison.OrdinalIgnoreCase)) return canonical;
             return name;
         }

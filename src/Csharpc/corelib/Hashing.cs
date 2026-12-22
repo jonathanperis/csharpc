@@ -9,7 +9,10 @@
 #if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
+using System.Buffers.Binary;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace CsharpcCoreLib
@@ -23,6 +26,10 @@ namespace CsharpcCoreLib
         public abstract void Reset();
         public abstract void Append(ReadOnlySpan<byte> data);
         public abstract byte[] Finish(); // the digest; leaves the engine reset
+        public abstract void Finish(Span<byte> destination); // writes HashSizeInBytes; leaves the engine reset
+        public virtual void FinishNoReset(Span<byte> destination) => Finish(destination); // caller immediately overwrites state via CopyStateFrom or calls Reset
+        public abstract HashEngine Clone();
+        public abstract void CopyStateFrom(HashEngine source);
 
         public static void Validate(HashAlgorithmName name)
         {
@@ -61,9 +68,16 @@ namespace CsharpcCoreLib
         private int _filled;
         private long _length;
 
-        protected abstract void Compress(byte[] block);
+        protected abstract void Compress(ReadOnlySpan<byte> block);
         protected abstract void InitState();
-        protected abstract byte[] StateBytes();
+        protected abstract void WriteState(Span<byte> destination);
+
+        protected void CopyBaseFrom(BlockHashEngine source)
+        {
+            Buffer.BlockCopy(source._block, 0, _block, 0, 64);
+            _filled = source._filled;
+            _length = source._length;
+        }
 
         public override void Reset() { _filled = 0; _length = 0; CryptographicOperations.ZeroMemory(_block); InitState(); }
 
@@ -71,49 +85,62 @@ namespace CsharpcCoreLib
         {
             _length += data.Length;
             int i = 0;
-            while (i < data.Length)
+            if (_filled > 0)
             {
-                int n = Math.Min(64 - _filled, data.Length - i);
-                data.Slice(i, n).CopyTo(new Span<byte>(_block, _filled, n));
+                int n = Math.Min(64 - _filled, data.Length);
+                data.Slice(0, n).CopyTo(new Span<byte>(_block, _filled, n));
                 _filled += n;
-                i += n;
+                i = n;
                 if (_filled == 64) { Compress(_block); _filled = 0; }
+            }
+            while (data.Length - i >= 64)
+            {
+                Compress(data.Slice(i, 64));
+                i += 64;
+            }
+            int rem = data.Length - i;
+            if (rem > 0)
+            {
+                data.Slice(i, rem).CopyTo(new Span<byte>(_block, 0, rem));
+                _filled = rem;
             }
         }
 
         public override byte[] Finish()
         {
+            byte[] digest = new byte[HashSizeInBytes];
+            Finish(digest);
+            return digest;
+        }
+
+        public override void Finish(Span<byte> destination)
+        {
+            FinishNoReset(destination);
+            Reset();
+        }
+
+        public override void FinishNoReset(Span<byte> destination)
+        {
             long bits = _length * 8;
             _block[_filled++] = 0x80;
             if (_filled > 56)
             {
-                while (_filled < 64) _block[_filled++] = 0;
+                Array.Clear(_block, _filled, 64 - _filled);
                 Compress(_block);
                 _filled = 0;
             }
-            while (_filled < 56) _block[_filled++] = 0;
-            for (int i = 0; i < 8; i++) _block[56 + i] = (byte)(bits >> (56 - 8 * i));
+            Array.Clear(_block, _filled, 56 - _filled);
+            BinaryPrimitives.WriteInt64BigEndian(_block.AsSpan(56, 8), bits);
             Compress(_block);
-            byte[] digest = StateBytes();
-            Reset();
-            return digest;
+            WriteState(destination);
         }
 
-        protected static uint BigEndian(byte[] b, int i) => (uint)(b[i] << 24 | b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]);
         protected static uint Rotl(uint x, int n) => (x << n) | (x >> (32 - n));
         protected static uint Rotr(uint x, int n) => (x >> n) | (x << (32 - n));
 
-        protected static byte[] ToBytes(uint[] words, int count)
+        protected static void WriteWordsBigEndian(Span<uint> words, int count, Span<byte> destination)
         {
-            byte[] result = new byte[count * 4];
-            for (int i = 0; i < count; i++)
-            {
-                result[4 * i] = (byte)(words[i] >> 24);
-                result[4 * i + 1] = (byte)(words[i] >> 16);
-                result[4 * i + 2] = (byte)(words[i] >> 8);
-                result[4 * i + 3] = (byte)words[i];
-            }
-            return result;
+            for (int i = 0; i < count; i++) BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(4 * i, 4), words[i]);
         }
     }
 
@@ -131,17 +158,37 @@ namespace CsharpcCoreLib
             base.Reset();
         }
 
-        protected override void InitState()
+        public override HashEngine Clone()
         {
-            _h[0] = 0x67452301; _h[1] = 0xEFCDAB89; _h[2] = 0x98BADCFE; _h[3] = 0x10325476; _h[4] = 0xC3D2E1F0;
+            var copy = new Sha1Engine();
+            copy.CopyStateFrom(this);
+            return copy;
         }
 
-        protected override void Compress(byte[] block)
+        public override void CopyStateFrom(HashEngine source)
         {
-            uint[] w = _w;
-            for (int i = 0; i < 16; i++) w[i] = BigEndian(block, 4 * i);
-            for (int i = 16; i < 80; i++) w[i] = Rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-            uint a = _h[0], b = _h[1], c = _h[2], d = _h[3], e = _h[4];
+            var s = (Sha1Engine)source;
+            CopyBaseFrom(s);
+            Buffer.BlockCopy(s._h, 0, _h, 0, 20);
+        }
+
+        protected override void InitState() => InitState(_h);
+
+        private static void InitState(Span<uint> h)
+        {
+            h[0] = 0x67452301; h[1] = 0xEFCDAB89; h[2] = 0x98BADCFE; h[3] = 0x10325476; h[4] = 0xC3D2E1F0;
+        }
+
+        protected override void Compress(ReadOnlySpan<byte> block) => Compress(block, _h, _w);
+
+        private static void Compress(ReadOnlySpan<byte> block, Span<uint> h, Span<uint> w)
+        {
+            if (block.Length < 64 || h.Length < 5 || w.Length < 80) throw new ArgumentException();
+            ref uint wr = ref MemoryMarshal.GetReference(w);
+            ref uint hr = ref MemoryMarshal.GetReference(h);
+            for (int i = 0; i < 16; i++) Unsafe.Add(ref wr, i) = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(4 * i, 4));
+            for (int i = 16; i < 80; i++) Unsafe.Add(ref wr, i) = Rotl(Unsafe.Add(ref wr, i - 3) ^ Unsafe.Add(ref wr, i - 8) ^ Unsafe.Add(ref wr, i - 14) ^ Unsafe.Add(ref wr, i - 16), 1);
+            uint a = hr, b = Unsafe.Add(ref hr, 1), c = Unsafe.Add(ref hr, 2), d = Unsafe.Add(ref hr, 3), e = Unsafe.Add(ref hr, 4);
             for (int i = 0; i < 80; i++)
             {
                 uint f, k;
@@ -149,19 +196,39 @@ namespace CsharpcCoreLib
                 else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
                 else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
                 else { f = b ^ c ^ d; k = 0xCA62C1D6; }
-                uint t = Rotl(a, 5) + f + e + k + w[i];
+                uint t = Rotl(a, 5) + f + e + k + Unsafe.Add(ref wr, i);
                 e = d; d = c; c = Rotl(b, 30); b = a; a = t;
             }
-            _h[0] += a; _h[1] += b; _h[2] += c; _h[3] += d; _h[4] += e;
+            hr += a; Unsafe.Add(ref hr, 1) += b; Unsafe.Add(ref hr, 2) += c; Unsafe.Add(ref hr, 3) += d; Unsafe.Add(ref hr, 4) += e;
         }
 
-        protected override byte[] StateBytes() => ToBytes(_h, 5);
+        protected override void WriteState(Span<byte> destination) => WriteWordsBigEndian(_h, 5, destination);
+
+        internal static void HashTo(ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            Span<uint> h = stackalloc uint[5];
+            Span<uint> w = stackalloc uint[80];
+            Span<byte> block = stackalloc byte[64];
+            InitState(h);
+            int i = 0;
+            while (source.Length - i >= 64) { Compress(source.Slice(i, 64), h, w); i += 64; }
+            int rem = source.Length - i;
+            if (rem > 0) source.Slice(i, rem).CopyTo(block);
+            block[rem++] = 0x80;
+            if (rem > 56) { block.Slice(rem, 64 - rem).Clear(); Compress(block, h, w); rem = 0; }
+            block.Slice(rem, 56 - rem).Clear();
+            BinaryPrimitives.WriteInt64BigEndian(block.Slice(56, 8), (long)source.Length * 8);
+            Compress(block, h, w);
+            WriteWordsBigEndian(h, 5, destination);
+            CryptographicOperationsMembers.ZeroMemory(block);
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(w));
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(h));
+        }
     }
 
     internal sealed class Sha256Engine : BlockHashEngine
     {
-        private static uint[] s_k;
-        private static uint[] K => s_k ??= new uint[]
+        private static readonly uint[] K =
         {
             0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
             0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -185,34 +252,80 @@ namespace CsharpcCoreLib
             base.Reset();
         }
 
-        protected override void InitState()
+        public override HashEngine Clone()
         {
-            _h[0] = 0x6a09e667; _h[1] = 0xbb67ae85; _h[2] = 0x3c6ef372; _h[3] = 0xa54ff53a;
-            _h[4] = 0x510e527f; _h[5] = 0x9b05688c; _h[6] = 0x1f83d9ab; _h[7] = 0x5be0cd19;
+            var copy = new Sha256Engine();
+            copy.CopyStateFrom(this);
+            return copy;
         }
 
-        protected override void Compress(byte[] block)
+        public override void CopyStateFrom(HashEngine source)
         {
-            uint[] w = _w;
+            var s = (Sha256Engine)source;
+            CopyBaseFrom(s);
+            Buffer.BlockCopy(s._h, 0, _h, 0, 32);
+        }
+
+        protected override void InitState() => InitState(_h);
+
+        private static void InitState(Span<uint> h)
+        {
+            h[0] = 0x6a09e667; h[1] = 0xbb67ae85; h[2] = 0x3c6ef372; h[3] = 0xa54ff53a;
+            h[4] = 0x510e527f; h[5] = 0x9b05688c; h[6] = 0x1f83d9ab; h[7] = 0x5be0cd19;
+        }
+
+        protected override void Compress(ReadOnlySpan<byte> block) => Compress(block, _h, _w);
+
+        private static void Compress(ReadOnlySpan<byte> block, Span<uint> state, Span<uint> w)
+        {
+            if (block.Length < 64 || state.Length < 8 || w.Length < 64) throw new ArgumentException();
             uint[] k = K;
-            for (int i = 0; i < 16; i++) w[i] = BigEndian(block, 4 * i);
+            ref uint wr = ref MemoryMarshal.GetReference(w);
+            ref uint sr = ref MemoryMarshal.GetReference(state);
+            ref uint kr = ref MemoryMarshal.GetArrayDataReference(k);
+            for (int i = 0; i < 16; i++) Unsafe.Add(ref wr, i) = BinaryPrimitives.ReadUInt32BigEndian(block.Slice(4 * i, 4));
             for (int i = 16; i < 64; i++)
             {
-                uint s0 = Rotr(w[i - 15], 7) ^ Rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-                uint s1 = Rotr(w[i - 2], 17) ^ Rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
-                w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+                uint w15 = Unsafe.Add(ref wr, i - 15);
+                uint w2 = Unsafe.Add(ref wr, i - 2);
+                uint s0 = Rotr(w15, 7) ^ Rotr(w15, 18) ^ (w15 >> 3);
+                uint s1 = Rotr(w2, 17) ^ Rotr(w2, 19) ^ (w2 >> 10);
+                Unsafe.Add(ref wr, i) = Unsafe.Add(ref wr, i - 16) + s0 + Unsafe.Add(ref wr, i - 7) + s1;
             }
-            uint a = _h[0], b = _h[1], c = _h[2], d = _h[3], e = _h[4], f = _h[5], g = _h[6], h = _h[7];
+            uint a = sr, b = Unsafe.Add(ref sr, 1), c = Unsafe.Add(ref sr, 2), d = Unsafe.Add(ref sr, 3);
+            uint e = Unsafe.Add(ref sr, 4), f = Unsafe.Add(ref sr, 5), g = Unsafe.Add(ref sr, 6), h = Unsafe.Add(ref sr, 7);
             for (int i = 0; i < 64; i++)
             {
-                uint t1 = h + (Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+                uint t1 = h + (Rotr(e, 6) ^ Rotr(e, 11) ^ Rotr(e, 25)) + ((e & f) ^ (~e & g)) + Unsafe.Add(ref kr, i) + Unsafe.Add(ref wr, i);
                 uint t2 = (Rotr(a, 2) ^ Rotr(a, 13) ^ Rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
                 h = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
             }
-            _h[0] += a; _h[1] += b; _h[2] += c; _h[3] += d; _h[4] += e; _h[5] += f; _h[6] += g; _h[7] += h;
+            sr += a; Unsafe.Add(ref sr, 1) += b; Unsafe.Add(ref sr, 2) += c; Unsafe.Add(ref sr, 3) += d;
+            Unsafe.Add(ref sr, 4) += e; Unsafe.Add(ref sr, 5) += f; Unsafe.Add(ref sr, 6) += g; Unsafe.Add(ref sr, 7) += h;
         }
 
-        protected override byte[] StateBytes() => ToBytes(_h, 8);
+        protected override void WriteState(Span<byte> destination) => WriteWordsBigEndian(_h, 8, destination);
+
+        internal static void HashTo(ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            Span<uint> h = stackalloc uint[8];
+            Span<uint> w = stackalloc uint[64];
+            Span<byte> block = stackalloc byte[64];
+            InitState(h);
+            int i = 0;
+            while (source.Length - i >= 64) { Compress(source.Slice(i, 64), h, w); i += 64; }
+            int rem = source.Length - i;
+            if (rem > 0) source.Slice(i, rem).CopyTo(block);
+            block[rem++] = 0x80;
+            if (rem > 56) { block.Slice(rem, 64 - rem).Clear(); Compress(block, h, w); rem = 0; }
+            block.Slice(rem, 56 - rem).Clear();
+            BinaryPrimitives.WriteInt64BigEndian(block.Slice(56, 8), (long)source.Length * 8);
+            Compress(block, h, w);
+            WriteWordsBigEndian(h, 8, destination);
+            CryptographicOperationsMembers.ZeroMemory(block);
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(w));
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(h));
+        }
     }
 
     /// <summary>MD5 (RFC 1321): SHA-1's framing, but little-endian words and bit length.</summary>
@@ -223,27 +336,17 @@ namespace CsharpcCoreLib
             7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
             4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
         };
-        private static uint[] s_k;
-        private static uint[] K
+        private static readonly uint[] K =
         {
-            get
-            {
-                if (s_k != null) return s_k;
-                // K[i] = floor(|sin(i + 1)| * 2^32), as RFC 1321 tabulates them.
-                var k = new uint[]
-                {
-                    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-                    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-                    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-                    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-                    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-                    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-                    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-                    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
-                };
-                return s_k = k;
-            }
-        }
+            0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+            0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+            0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+            0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+            0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+            0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+            0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+            0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+        };
 
         private readonly uint[] _h = new uint[4];
         private readonly byte[] _block = new byte[64];
@@ -256,47 +359,103 @@ namespace CsharpcCoreLib
         public override void Reset()
         {
             _filled = 0; _length = 0; CryptographicOperations.ZeroMemory(_block);
-            _h[0] = 0x67452301; _h[1] = 0xefcdab89; _h[2] = 0x98badcfe; _h[3] = 0x10325476;
+            InitState(_h);
+        }
+
+        private static void InitState(Span<uint> h)
+        {
+            h[0] = 0x67452301; h[1] = 0xefcdab89; h[2] = 0x98badcfe; h[3] = 0x10325476;
+        }
+
+        public override HashEngine Clone()
+        {
+            var copy = new Md5Engine();
+            copy.CopyStateFrom(this);
+            return copy;
+        }
+
+        public override void CopyStateFrom(HashEngine source)
+        {
+            var s = (Md5Engine)source;
+            Buffer.BlockCopy(s._h, 0, _h, 0, 16);
+            Buffer.BlockCopy(s._block, 0, _block, 0, 64);
+            _filled = s._filled;
+            _length = s._length;
         }
 
         public override void Append(ReadOnlySpan<byte> data)
         {
             _length += data.Length;
             int i = 0;
-            while (i < data.Length)
+            if (_filled > 0)
             {
-                int n = Math.Min(64 - _filled, data.Length - i);
-                data.Slice(i, n).CopyTo(new Span<byte>(_block, _filled, n));
+                int n = Math.Min(64 - _filled, data.Length);
+                data.Slice(0, n).CopyTo(new Span<byte>(_block, _filled, n));
                 _filled += n;
-                i += n;
-                if (_filled == 64) { Compress(); _filled = 0; }
+                i = n;
+                if (_filled == 64) { Compress(_block, _h); _filled = 0; }
+            }
+            while (data.Length - i >= 64) { Compress(data.Slice(i, 64), _h); i += 64; }
+            int rem = data.Length - i;
+            if (rem > 0)
+            {
+                data.Slice(i, rem).CopyTo(new Span<byte>(_block, 0, rem));
+                _filled = rem;
             }
         }
 
         public override byte[] Finish()
         {
+            byte[] digest = new byte[16];
+            Finish(digest);
+            return digest;
+        }
+
+        public override void Finish(Span<byte> destination)
+        {
+            FinishNoReset(destination);
+            Reset();
+        }
+
+        public override void FinishNoReset(Span<byte> destination)
+        {
             long bits = _length * 8;
             _block[_filled++] = 0x80;
             if (_filled > 56)
             {
-                while (_filled < 64) _block[_filled++] = 0;
-                Compress();
+                Array.Clear(_block, _filled, 64 - _filled);
+                Compress(_block, _h);
                 _filled = 0;
             }
-            while (_filled < 56) _block[_filled++] = 0;
-            for (int i = 0; i < 8; i++) _block[56 + i] = (byte)(bits >> (8 * i));
-            Compress();
-            byte[] digest = new byte[16];
-            for (int w = 0; w < 4; w++)
-                for (int b = 0; b < 4; b++) digest[4 * w + b] = (byte)(_h[w] >> (8 * b));
-            Reset();
-            return digest;
+            Array.Clear(_block, _filled, 56 - _filled);
+            BinaryPrimitives.WriteInt64LittleEndian(_block.AsSpan(56, 8), bits);
+            Compress(_block, _h);
+            for (int w = 0; w < 4; w++) BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(4 * w, 4), _h[w]);
         }
 
-        private void Compress()
+        internal static void HashTo(ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            Span<uint> h = stackalloc uint[4];
+            Span<byte> block = stackalloc byte[64];
+            InitState(h);
+            int i = 0;
+            while (source.Length - i >= 64) { Compress(source.Slice(i, 64), h); i += 64; }
+            int rem = source.Length - i;
+            if (rem > 0) source.Slice(i, rem).CopyTo(block);
+            block[rem++] = 0x80;
+            if (rem > 56) { block.Slice(rem, 64 - rem).Clear(); Compress(block, h); rem = 0; }
+            block.Slice(rem, 56 - rem).Clear();
+            BinaryPrimitives.WriteInt64LittleEndian(block.Slice(56, 8), (long)source.Length * 8);
+            Compress(block, h);
+            for (int w = 0; w < 4; w++) BinaryPrimitives.WriteUInt32LittleEndian(destination.Slice(4 * w, 4), h[w]);
+            CryptographicOperationsMembers.ZeroMemory(block);
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(h));
+        }
+
+        private static void Compress(ReadOnlySpan<byte> block, Span<uint> h)
         {
             uint[] k = K;
-            uint a = _h[0], b = _h[1], c = _h[2], d = _h[3];
+            uint a = h[0], b = h[1], c = h[2], d = h[3];
             for (int i = 0; i < 64; i++)
             {
                 uint f;
@@ -305,20 +464,19 @@ namespace CsharpcCoreLib
                 else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
                 else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
                 else { f = c ^ (b | ~d); g = (7 * i) & 15; }
-                uint m = (uint)(_block[4 * g] | _block[4 * g + 1] << 8 | _block[4 * g + 2] << 16 | _block[4 * g + 3] << 24);
+                uint m = BinaryPrimitives.ReadUInt32LittleEndian(block.Slice(4 * g, 4));
                 uint sum = a + f + k[i] + m;
                 a = d; d = c; c = b;
                 b += (sum << s_shift[i]) | (sum >> (32 - s_shift[i]));
             }
-            _h[0] += a; _h[1] += b; _h[2] += c; _h[3] += d;
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d;
         }
     }
 
     /// <summary>SHA-384 and SHA-512: 64-bit words, 128-byte blocks, a 128-bit big-endian bit length.</summary>
     internal sealed class Sha512Engine : HashEngine
     {
-        private static ulong[] s_k;
-        private static ulong[] K => s_k ??= new ulong[]
+        private static readonly ulong[] K =
         {
             0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc, 0x3956c25bf348b538, 0x59f111f1b605d019,
             0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
@@ -350,80 +508,140 @@ namespace CsharpcCoreLib
         public override void Reset()
         {
             _filled = 0; _length = 0; CryptographicOperations.ZeroMemory(_block); Array.Clear(_w, 0, _w.Length);
-            if (_is384)
+            InitState(_is384, _h);
+        }
+
+        private static void InitState(bool is384, Span<ulong> h)
+        {
+            if (is384)
             {
-                _h[0] = 0xcbbb9d5dc1059ed8; _h[1] = 0x629a292a367cd507; _h[2] = 0x9159015a3070dd17; _h[3] = 0x152fecd8f70e5939;
-                _h[4] = 0x67332667ffc00b31; _h[5] = 0x8eb44a8768581511; _h[6] = 0xdb0c2e0d64f98fa7; _h[7] = 0x47b5481dbefa4fa4;
+                h[0] = 0xcbbb9d5dc1059ed8; h[1] = 0x629a292a367cd507; h[2] = 0x9159015a3070dd17; h[3] = 0x152fecd8f70e5939;
+                h[4] = 0x67332667ffc00b31; h[5] = 0x8eb44a8768581511; h[6] = 0xdb0c2e0d64f98fa7; h[7] = 0x47b5481dbefa4fa4;
             }
             else
             {
-                _h[0] = 0x6a09e667f3bcc908; _h[1] = 0xbb67ae8584caa73b; _h[2] = 0x3c6ef372fe94f82b; _h[3] = 0xa54ff53a5f1d36f1;
-                _h[4] = 0x510e527fade682d1; _h[5] = 0x9b05688c2b3e6c1f; _h[6] = 0x1f83d9abfb41bd6b; _h[7] = 0x5be0cd19137e2179;
+                h[0] = 0x6a09e667f3bcc908; h[1] = 0xbb67ae8584caa73b; h[2] = 0x3c6ef372fe94f82b; h[3] = 0xa54ff53a5f1d36f1;
+                h[4] = 0x510e527fade682d1; h[5] = 0x9b05688c2b3e6c1f; h[6] = 0x1f83d9abfb41bd6b; h[7] = 0x5be0cd19137e2179;
             }
+        }
+
+        public override HashEngine Clone()
+        {
+            var copy = new Sha512Engine(_is384);
+            copy.CopyStateFrom(this);
+            return copy;
+        }
+
+        public override void CopyStateFrom(HashEngine source)
+        {
+            var s = (Sha512Engine)source;
+            Buffer.BlockCopy(s._h, 0, _h, 0, 64);
+            Buffer.BlockCopy(s._block, 0, _block, 0, 128);
+            _filled = s._filled;
+            _length = s._length;
         }
 
         public override void Append(ReadOnlySpan<byte> data)
         {
             _length += data.Length;
             int i = 0;
-            while (i < data.Length)
+            if (_filled > 0)
             {
-                int n = Math.Min(128 - _filled, data.Length - i);
-                data.Slice(i, n).CopyTo(new Span<byte>(_block, _filled, n));
+                int n = Math.Min(128 - _filled, data.Length);
+                data.Slice(0, n).CopyTo(new Span<byte>(_block, _filled, n));
                 _filled += n;
-                i += n;
-                if (_filled == 128) { Compress(); _filled = 0; }
+                i = n;
+                if (_filled == 128) { Compress(_block, _h, _w); _filled = 0; }
+            }
+            while (data.Length - i >= 128) { Compress(data.Slice(i, 128), _h, _w); i += 128; }
+            int rem = data.Length - i;
+            if (rem > 0)
+            {
+                data.Slice(i, rem).CopyTo(new Span<byte>(_block, 0, rem));
+                _filled = rem;
             }
         }
 
         public override byte[] Finish()
         {
+            byte[] digest = new byte[HashSizeInBytes];
+            Finish(digest);
+            return digest;
+        }
+
+        public override void Finish(Span<byte> destination)
+        {
+            FinishNoReset(destination);
+            Reset();
+        }
+
+        public override void FinishNoReset(Span<byte> destination)
+        {
             long bits = _length * 8; // the high 64 bits of the 128-bit length stay 0 below 2^61 bytes
             _block[_filled++] = 0x80;
             if (_filled > 112)
             {
-                while (_filled < 128) _block[_filled++] = 0;
-                Compress();
+                Array.Clear(_block, _filled, 128 - _filled);
+                Compress(_block, _h, _w);
                 _filled = 0;
             }
-            while (_filled < 120) _block[_filled++] = 0;
-            for (int i = 0; i < 8; i++) _block[120 + i] = (byte)(bits >> (56 - 8 * i));
-            Compress();
+            Array.Clear(_block, _filled, 120 - _filled);
+            BinaryPrimitives.WriteInt64BigEndian(_block.AsSpan(120, 8), bits);
+            Compress(_block, _h, _w);
             int words = _is384 ? 6 : 8;
-            byte[] digest = new byte[words * 8];
-            for (int w = 0; w < words; w++)
-                for (int b = 0; b < 8; b++) digest[8 * w + b] = (byte)(_h[w] >> (56 - 8 * b));
-            Reset();
-            return digest;
+            for (int w = 0; w < words; w++) BinaryPrimitives.WriteUInt64BigEndian(destination.Slice(8 * w, 8), _h[w]);
+        }
+
+        internal static void HashTo(bool is384, ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            Span<ulong> h = stackalloc ulong[8];
+            Span<ulong> w = stackalloc ulong[80];
+            Span<byte> block = stackalloc byte[128];
+            InitState(is384, h);
+            int i = 0;
+            while (source.Length - i >= 128) { Compress(source.Slice(i, 128), h, w); i += 128; }
+            int rem = source.Length - i;
+            if (rem > 0) source.Slice(i, rem).CopyTo(block);
+            block[rem++] = 0x80;
+            if (rem > 112) { block.Slice(rem, 128 - rem).Clear(); Compress(block, h, w); rem = 0; }
+            block.Slice(rem, 120 - rem).Clear();
+            BinaryPrimitives.WriteInt64BigEndian(block.Slice(120, 8), (long)source.Length * 8);
+            Compress(block, h, w);
+            int words = is384 ? 6 : 8;
+            for (int idx = 0; idx < words; idx++) BinaryPrimitives.WriteUInt64BigEndian(destination.Slice(8 * idx, 8), h[idx]);
+            CryptographicOperationsMembers.ZeroMemory(block);
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(w));
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(h));
         }
 
         private static ulong Rotr(ulong x, int n) => (x >> n) | (x << (64 - n));
 
-        private void Compress()
+        private static void Compress(ReadOnlySpan<byte> block, Span<ulong> state, Span<ulong> w)
         {
-            ulong[] w = _w;
+            if (block.Length < 128 || state.Length < 8 || w.Length < 80) throw new ArgumentException();
             ulong[] k = K;
-            byte[] block = _block;
-            for (int i = 0; i < 16; i++)
-            {
-                ulong v = 0;
-                for (int b = 0; b < 8; b++) v = (v << 8) | block[8 * i + b];
-                w[i] = v;
-            }
+            ref ulong wr = ref MemoryMarshal.GetReference(w);
+            ref ulong sr = ref MemoryMarshal.GetReference(state);
+            ref ulong kr = ref MemoryMarshal.GetArrayDataReference(k);
+            for (int i = 0; i < 16; i++) Unsafe.Add(ref wr, i) = BinaryPrimitives.ReadUInt64BigEndian(block.Slice(8 * i, 8));
             for (int i = 16; i < 80; i++)
             {
-                ulong s0 = Rotr(w[i - 15], 1) ^ Rotr(w[i - 15], 8) ^ (w[i - 15] >> 7);
-                ulong s1 = Rotr(w[i - 2], 19) ^ Rotr(w[i - 2], 61) ^ (w[i - 2] >> 6);
-                w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+                ulong w15 = Unsafe.Add(ref wr, i - 15);
+                ulong w2 = Unsafe.Add(ref wr, i - 2);
+                ulong s0 = Rotr(w15, 1) ^ Rotr(w15, 8) ^ (w15 >> 7);
+                ulong s1 = Rotr(w2, 19) ^ Rotr(w2, 61) ^ (w2 >> 6);
+                Unsafe.Add(ref wr, i) = Unsafe.Add(ref wr, i - 16) + s0 + Unsafe.Add(ref wr, i - 7) + s1;
             }
-            ulong a = _h[0], bb = _h[1], c = _h[2], d = _h[3], e = _h[4], f = _h[5], g = _h[6], h = _h[7];
+            ulong a = sr, bb = Unsafe.Add(ref sr, 1), c = Unsafe.Add(ref sr, 2), d = Unsafe.Add(ref sr, 3);
+            ulong e = Unsafe.Add(ref sr, 4), f = Unsafe.Add(ref sr, 5), g = Unsafe.Add(ref sr, 6), h = Unsafe.Add(ref sr, 7);
             for (int i = 0; i < 80; i++)
             {
-                ulong t1 = h + (Rotr(e, 14) ^ Rotr(e, 18) ^ Rotr(e, 41)) + ((e & f) ^ (~e & g)) + k[i] + w[i];
+                ulong t1 = h + (Rotr(e, 14) ^ Rotr(e, 18) ^ Rotr(e, 41)) + ((e & f) ^ (~e & g)) + Unsafe.Add(ref kr, i) + Unsafe.Add(ref wr, i);
                 ulong t2 = (Rotr(a, 28) ^ Rotr(a, 34) ^ Rotr(a, 39)) + ((a & bb) ^ (a & c) ^ (bb & c));
                 h = g; g = f; f = e; e = d + t1; d = c; c = bb; bb = a; a = t1 + t2;
             }
-            _h[0] += a; _h[1] += bb; _h[2] += c; _h[3] += d; _h[4] += e; _h[5] += f; _h[6] += g; _h[7] += h;
+            sr += a; Unsafe.Add(ref sr, 1) += bb; Unsafe.Add(ref sr, 2) += c; Unsafe.Add(ref sr, 3) += d;
+            Unsafe.Add(ref sr, 4) += e; Unsafe.Add(ref sr, 5) += f; Unsafe.Add(ref sr, 6) += g; Unsafe.Add(ref sr, 7) += h;
         }
     }
 
@@ -562,22 +780,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha1Engine();
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha1Engine.HashTo(source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha1Engine.HashTo(source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha1Engine.HashTo(source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -601,22 +819,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha256Engine();
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha256Engine.HashTo(source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha256Engine.HashTo(source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha256Engine.HashTo(source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -640,22 +858,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha512Engine(is384: true);
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha512Engine.HashTo(is384: true, source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha512Engine.HashTo(is384: true, source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha512Engine.HashTo(is384: true, source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -679,22 +897,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha512Engine(is384: false);
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha512Engine.HashTo(is384: false, source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha512Engine.HashTo(is384: false, source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha512Engine.HashTo(is384: false, source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -718,22 +936,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Md5Engine();
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Md5Engine.HashTo(source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Md5Engine.HashTo(source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Md5Engine.HashTo(source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -837,6 +1055,9 @@ namespace CsharpcCoreLib
             public override void Reset() => _hmac.Finish();
             public override void Append(ReadOnlySpan<byte> data) => _hmac.Append(data);
             public override byte[] Finish() => _hmac.Finish();
+            public override void Finish(Span<byte> destination) => _hmac.Finish(destination);
+            public override HashEngine Clone() => throw new NotSupportedException();
+            public override void CopyStateFrom(HashEngine source) => throw new NotSupportedException();
         }
 
         public void AppendData(byte[] data)
@@ -870,9 +1091,8 @@ namespace CsharpcCoreLib
         {
             if (_disposed) throw new ObjectDisposedException("IncrementalHash");
             if (destination.Length < _engine.HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            byte[] hash = _engine.Finish();
-            hash.AsSpan().CopyTo(destination);
-            return hash.Length;
+            _engine.Finish(destination);
+            return _engine.HashSizeInBytes;
         }
 
         public bool TryGetHashAndReset(Span<byte> destination, out int bytesWritten)
