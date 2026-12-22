@@ -333,7 +333,7 @@ namespace CsharpcCoreLib
 
         // Runtime Marshal.SizeOf / StructureToPtr / PtrToStructure / DestroyStructure / AsAny support.
         // Node layout: [0:next, 1:mt, 2:nativeSize, 3:flags, 4:stringSlotCount, 5:toNative, 6:fromNative, 7:destroy, 8:alloc].
-        internal const int MarshalFlagValueType = 1, MarshalFlagBlittable = 2, MarshalFlagFixedBuffer = 4, MarshalFlagGeneric = 8, MarshalFlagAnsiChar = 16;
+        internal const int MarshalFlagValueType = 1, MarshalFlagFixedBuffer = 4, MarshalFlagGeneric = 8, MarshalFlagAnsiChar = 16;
 
         internal static nint* FindMarshalNode(nint mt, void* head)
         {
