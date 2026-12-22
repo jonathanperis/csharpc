@@ -173,7 +173,12 @@ static int GetNumericPattern(const UNumberFormat* pNumberFormat,
     const size_t MAX_DOTNET_NUMERIC_PATTERN_LENGTH = 6; // example: "(C n)" plus terminator
 
     UErrorCode ignore = U_ZERO_ERROR;
-    int32_t icuPatternLength = unum_toPattern(pNumberFormat, false, NULL, 0, &ignore) + 1;
+    int32_t rawLen = unum_toPattern(pNumberFormat, false, NULL, 0, &ignore);
+    if (rawLen < 0 || rawLen == INT32_MAX)
+    {
+        return U_INTERNAL_PROGRAM_ERROR;
+    }
+    int32_t icuPatternLength = rawLen + 1;
 
     UChar* icuPattern = (UChar*)calloc((size_t)icuPatternLength, sizeof(UChar));
     if (icuPattern == NULL)

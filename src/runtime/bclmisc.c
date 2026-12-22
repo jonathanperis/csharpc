@@ -167,6 +167,10 @@ int64_t csrt_array_index_of(csrt_Array* a, const void* value, int64_t elem, int3
 
 static int64_t elem_size(int32_t kind) {
     static const int64_t sizes[] = { 0, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8, 8 };
+    if ((uint32_t)kind >= sizeof(sizes) / sizeof(sizes[0])) {
+        csrt_throw(&mt_argument, ascii("Invalid array element kind."));
+        return 0;
+    }
     return sizes[kind];
 }
 
@@ -196,6 +200,10 @@ typedef int (*CmpFn)(const void*, const void*);
 static CmpFn comparer(int32_t kind) {
     static const CmpFn fns[] = { NULL, cmp_int8_t, cmp_int16_t, cmp_int32_t, cmp_int64_t, cmp_uint8_t, cmp_uint16_t,
                                  cmp_uint32_t, cmp_uint64_t, cmp_float, cmp_double, cmp_string };
+    if ((uint32_t)kind >= sizeof(fns) / sizeof(fns[0])) {
+        csrt_throw(&mt_argument, ascii("Invalid array element kind."));
+        return NULL;
+    }
     return fns[kind];
 }
 
@@ -205,14 +213,23 @@ void csrt_array_introsort(csrt_Array* a, int64_t index, int64_t length, int64_t 
 
 void csrt_array_sort(csrt_Array* a, int32_t kind) {
     need_array(a, "array");
-    csrt_array_introsort(a, 0, a->length, elem_size(kind), kind_cmp, (void*)comparer(kind));
+    if (!a) return;
+    int64_t size = elem_size(kind);
+    if (!size) return;
+    CmpFn cmp = comparer(kind);
+    if (!cmp) return;
+    csrt_array_introsort(a, 0, a->length, size, kind_cmp, (void*)cmp);
 }
 
 /// Array.BinarySearch: index, or the bitwise complement of the insertion point.
 int32_t csrt_array_binary_search(csrt_Array* a, const void* value, int32_t kind) {
     need_array(a, "array");
+    if (!a) return -1;
     CmpFn cmp = comparer(kind);
-    int64_t size = elem_size(kind), lo = 0, hi = a->length - 1;
+    if (!cmp) return -1;
+    int64_t size = elem_size(kind);
+    if (!size) return -1;
+    int64_t lo = 0, hi = a->length - 1;
     while (lo <= hi) {
         int64_t mid = lo + ((hi - lo) >> 1);
         int c = cmp(a->data + mid * size, value);
@@ -237,19 +254,18 @@ static bool equals_ignore_case(csrt_String* s, int32_t start, int32_t end, const
 }
 
 bool csrt_bool_parse(csrt_String* s) {
-    if (!s) csrt_throw(&mt_argument_null, ascii("Value cannot be null. (Parameter 'value')"));
+    if (!s) {
+        csrt_throw(&mt_argument_null, ascii("Value cannot be null. (Parameter 'value')"));
+        return false;
+    }
     int32_t a = 0, b = s->length;
-    while (a < b && (s->chars[a] == ' ' || s->chars[a] == '\t')) a++;
-    while (b > a && (s->chars[b - 1] == ' ' || s->chars[b - 1] == '\t' || s->chars[b - 1] == 0)) b--;
+    while (a < b && (csrt_char_is_whitespace(s->chars[a]) || s->chars[a] == 0)) a++;
+    while (b > a && (csrt_char_is_whitespace(s->chars[b - 1]) || s->chars[b - 1] == 0)) b--;
     if (equals_ignore_case(s, a, b, "true")) return true;
     if (equals_ignore_case(s, a, b, "false")) return false;
-    char msg[160];
-    snprintf(msg, sizeof msg, "String '");
-    size_t o = strlen(msg);
-    for (int32_t i = 0; i < s->length && o < sizeof msg - 40; i++) msg[o++] = s->chars[i] < 128 ? (char)s->chars[i] : '?';
-    msg[o] = 0;
-    strcat(msg, "' was not recognized as a valid Boolean.");
-    csrt_throw(&mt_format, ascii(msg));
+    csrt_String* msg = csrt_string_concat(csrt_string_from_utf8("String '"), s);
+    msg = csrt_string_concat(msg, csrt_string_from_utf8("' was not recognized as a valid Boolean."));
+    csrt_throw(&mt_format, msg);
     return false;  // wasm32: throwing returns (CSRT_THROWS)
 }
 
@@ -280,7 +296,8 @@ csrt_Array* csrt_environment_command_line_args(void) {
     int argc = *_NSGetArgc();
     char** argv = *_NSGetArgv();
     csrt_Array* arr = csrt_new_array(sizeof(void*), argc);
-    for (int i = 0; i < argc; i++) CSRT_STORE_REF(((csrt_String**)arr->data)[i], ascii(argv[i]));
+    if (!arr) return NULL;
+    for (int i = 0; i < argc; i++) CSRT_STORE_REF(((csrt_String**)arr->data)[i], csrt_string_from_utf8(argv[i]));
     return arr;
 }
 #else
@@ -289,21 +306,53 @@ csrt_Array* csrt_hosted_command_line_args(void);
 csrt_Array* csrt_environment_command_line_args(void) {
     if (csrt_runtime_hosted) return csrt_hosted_command_line_args();  // NativeLib / --splitinit: not the host's command line
     FILE* f = fopen("/proc/self/cmdline", "rb");
-    char buf[65536];
-    size_t n = f ? fread(buf, 1, sizeof buf - 1, f) : 0;
-    if (f) fclose(f);
+    size_t cap = 4096, n = 0;
+    char* buf = malloc(cap);
+    if (!buf) {
+        if (f) fclose(f);
+        csrt_throw_out_of_memory(NULL);
+        return NULL;
+    }
+    if (f) {
+        for (;;) {
+            if (n + 1 >= cap) {
+                if (cap > SIZE_MAX / 2) {
+                    fclose(f);
+                    free(buf);
+                    csrt_throw_out_of_memory(NULL);
+                    return NULL;
+                }
+                size_t grown = cap * 2;
+                char* p = realloc(buf, grown);
+                if (!p) {
+                    fclose(f);
+                    free(buf);
+                    csrt_throw_out_of_memory(NULL);
+                    return NULL;
+                }
+                buf = p;
+                cap = grown;
+            }
+            size_t got = fread(buf + n, 1, cap - n - 1, f);
+            n += got;
+            if (got == 0) break;
+        }
+        fclose(f);
+    }
     buf[n] = 0;
     int64_t count = 0;
     for (size_t i = 0; i < n; i++) if (buf[i] == 0) count++;
     if (n && buf[n - 1] != 0) count++;
     csrt_Array* arr = csrt_new_array(sizeof(void*), count);
+    if (!arr) { free(buf); return NULL; }
     csrt_String** items = (csrt_String**)arr->data;
     size_t start = 0;
     for (int64_t k = 0; k < count; k++) {
         size_t len = strlen(buf + start);
-        CSRT_STORE_REF(items[k], ascii(buf + start));  // ASCII/Latin-1 paths; UTF-8 args are rare here
+        CSRT_STORE_REF(items[k], csrt_string_from_utf8(buf + start));
         start += len + 1;
     }
+    free(buf);
     return arr;
 }
 #endif
@@ -548,10 +597,10 @@ void csrt_x86_cpuid(int32_t leaf, int32_t subleaf, int32_t* out) {
 }
 
 // Bit 0: AES and PCLMULQDQ, 1: GFNI, 2: SERIALIZE; bit 31 marks the cached answer.
-static volatile int32_t s_x86_isa;
+static int32_t s_x86_isa;
 
 int32_t csrt_x86_isa(void) {
-    int32_t isa = s_x86_isa;
+    int32_t isa = __atomic_load_n(&s_x86_isa, __ATOMIC_ACQUIRE);
     if (isa) return isa;
     unsigned a, b, c, d, max;
     __cpuid(0, max, b, c, d);
@@ -563,7 +612,7 @@ int32_t csrt_x86_isa(void) {
         if (c & (1u << 8)) isa |= 2;
         if (d & (1u << 14)) isa |= 4;
     }
-    s_x86_isa = isa;
+    __atomic_store_n(&s_x86_isa, isa, __ATOMIC_RELEASE);
     return isa;
 }
 #endif
@@ -584,10 +633,10 @@ static int sysctl_flag(const char* name) {
 }
 #endif
 
-static volatile int32_t s_arm64_isa;
+static int32_t s_arm64_isa;
 
 int32_t csrt_arm64_isa(void) {
-    int32_t isa = s_arm64_isa;
+    int32_t isa = __atomic_load_n(&s_arm64_isa, __ATOMIC_ACQUIRE);
     if (isa) return isa;
     isa = (int32_t)0x80000000u;
 #if defined(__linux__)
@@ -606,7 +655,7 @@ int32_t csrt_arm64_isa(void) {
     if (sysctl_flag("hw.optional.arm.FEAT_SHA1")) isa |= 16;
     if (sysctl_flag("hw.optional.arm.FEAT_SHA256")) isa |= 32;
 #endif
-    s_arm64_isa = isa;
+    __atomic_store_n(&s_arm64_isa, isa, __ATOMIC_RELEASE);
     return isa;
 }
 #endif

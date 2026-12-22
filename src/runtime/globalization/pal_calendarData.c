@@ -224,7 +224,13 @@ static int InvokeCallbackForDatePattern(const char* locale,
         return false;
 
     UErrorCode ignore = U_ZERO_ERROR;
-    int32_t patternLen = udat_toPattern(pFormat, false, NULL, 0, &ignore) + 1;
+    int32_t rawLen = udat_toPattern(pFormat, false, NULL, 0, &ignore);
+    if (rawLen < 0 || rawLen == INT32_MAX)
+    {
+        udat_close(pFormat);
+        return false;
+    }
+    int32_t patternLen = rawLen + 1;
 
     UChar* pattern = (UChar*)calloc((size_t)patternLen, sizeof(UChar));
     if (pattern == NULL)
@@ -264,7 +270,13 @@ static int InvokeCallbackForDateTimePattern(const char* locale,
         return false;
 
     UErrorCode ignore = U_ZERO_ERROR;
-    int32_t patternLen = udatpg_getBestPattern(pGenerator, patternSkeleton, -1, NULL, 0, &ignore) + 1;
+    int32_t rawLen = udatpg_getBestPattern(pGenerator, patternSkeleton, -1, NULL, 0, &ignore);
+    if (rawLen < 0 || rawLen == INT32_MAX)
+    {
+        udatpg_close(pGenerator);
+        return false;
+    }
+    int32_t patternLen = rawLen + 1;
 
     UChar* bestPattern = (UChar*)calloc((size_t)patternLen, sizeof(UChar));
     if (bestPattern == NULL)
@@ -327,7 +339,13 @@ static int32_t EnumSymbols(const char* locale,
     for (int32_t i = startIndex; U_SUCCESS(err) && i < symbolCount; i++)
     {
         UErrorCode ignore = U_ZERO_ERROR;
-        int symbolLen = udat_getSymbols(pFormat, type, i, NULL, 0, &ignore) + 1;
+        int32_t rawLen = udat_getSymbols(pFormat, type, i, NULL, 0, &ignore);
+        if (rawLen < 0 || rawLen == INT32_MAX)
+        {
+            err = U_INTERNAL_PROGRAM_ERROR;
+            break;
+        }
+        int symbolLen = rawLen + 1;
 
         if ((size_t)symbolLen <= sizeof(stackSymbolBuf) / sizeof(stackSymbolBuf[0]))
         {

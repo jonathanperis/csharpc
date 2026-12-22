@@ -544,10 +544,7 @@ void csrt_span_reverse(void* data, int32_t length, int64_t element_size) {
     }
 }
 
-static bool is_space(uint16_t c) {
-    return c == ' ' || (c >= 0x09 && c <= 0x0D) || c == 0x85 || c == 0xA0 || c == 0x1680 ||
-           (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
-}
+static bool is_space(uint16_t c) { return csrt_char_is_whitespace(c); }
 
 typedef struct { const uint16_t* ptr; int32_t length; } CharSpan;
 
