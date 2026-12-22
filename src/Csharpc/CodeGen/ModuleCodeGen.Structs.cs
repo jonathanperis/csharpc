@@ -88,6 +88,8 @@ public sealed partial class ModuleCodeGen
     private bool TryBuildCustomClassLayout(ClassLayout layout, ClassLayout? baseLayout, List<IFieldSymbol> fields,
         List<IEventSymbol> events, CustomLayout custom)
     {
+        if (custom.Pack < 0 || custom.Size < 0 || (custom.Explicit && custom.Offsets.Values.Any(o => o < 0)))
+            throw custom.Rejection;
         var hasReferences = fields.Any(f => Optimizations.IsReferenceOrContainsReferences(f.Type)) || events.Count > 0;
         var ptrSize = Types.PointerSize;
         if (custom.Explicit)
@@ -226,6 +228,8 @@ public sealed partial class ModuleCodeGen
         // sequential layout does (Roslyn's ExtendedSpecialType: Explicit, Size = 1, one byte at offset 0):
         // checked against the built layout below. Anything else is still refused.
         var custom = CustomLayoutOf(type);
+        if (custom is not null && (custom.Pack < 0 || custom.Size < 0 || (custom.Explicit && custom.Offsets.Values.Any(o => o < 0))))
+            throw custom.Rejection;
 
         // Both repeat their element in memory; laid out as a single field they would silently shrink.
         // [InlineArray(N)] structs from IL (the compiler's <>y__InlineArrayN<T> behind collection expressions
@@ -282,7 +286,7 @@ public sealed partial class ModuleCodeGen
         if (custom is { Explicit: true, Pack: 0 } && InstanceFields(type).ToList() is { Count: >= 2 } unionFields
             && unionFields.All(f => custom.Offsets.TryGetValue(f, out var o) && o == 0 && UnionMemberHoldsNoReferences(f.Type)))
         {
-            var storages = unionFields.Select(FieldStorage).ToList();
+            var storages = unionFields.Select(StructFieldStorage).ToList();
             var maxAlign = storages.Max(Types.Target.AlignOf);
             var largest = storages.OrderByDescending(Types.Target.SizeOf).ThenByDescending(Types.Target.AlignOf).First();
             var largestSize = Types.Target.SizeOf(largest);
@@ -300,7 +304,7 @@ public sealed partial class ModuleCodeGen
                 }
                 LlvmContext.SetBody(unionLayout.LlvmType, totalSize == largestSize
                     ? [largest]
-                    : [largest, LlvmContext.Array(Llvm.I8, (uint)(totalSize - largestSize))]);
+                    : [largest, LlvmContext.Array(Llvm.I8, checked((uint)(totalSize - largestSize)))]);
                 if (Types.Target.SizeOf(unionLayout.LlvmType) != totalSize || Types.Target.AlignOf(unionLayout.LlvmType) != maxAlign)
                     throw custom.Rejection;
                 return unionLayout;
@@ -322,7 +326,7 @@ public sealed partial class ModuleCodeGen
         // fields in offset order with byte padding between them (and up to Size), checked against LLVM's
         // layout of the result; a field LLVM would align differently (an int at offset 2) is refused.
         if (custom is { Explicit: true, Pack: 0 } && InstanceFields(type).ToList() is { Count: > 0 } explicitFields
-            && explicitFields.All(f => custom.Offsets.ContainsKey(f) && !f.IsFixedSizeBuffer))
+            && explicitFields.All(custom.Offsets.ContainsKey))
         {
             var explicitLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
             _structs[type] = explicitLayout; // field types may mention other structs
@@ -333,8 +337,8 @@ public sealed partial class ModuleCodeGen
             {
                 var offset = (ulong)custom.Offsets[f];
                 if (offset < end) throw custom.Rejection; // overlapping fields that aren't a union of primitives
-                if (offset > end) parts.Add(LlvmContext.Array(Llvm.I8, (uint)(offset - end)));
-                var storage = FieldStorage(f);
+                if (offset > end) parts.Add(LlvmContext.Array(Llvm.I8, checked((uint)(offset - end))));
+                var storage = StructFieldStorage(f);
                 explicitLayout.FieldIndex[f] = (uint)parts.Count;
                 explicitLayout.FieldIndex[f.OriginalDefinition] = (uint)parts.Count;
                 placed.Add((f, (int)offset));
@@ -344,7 +348,7 @@ public sealed partial class ModuleCodeGen
             }
             // The CLR rounds an explicit layout up to its largest field's alignment; a larger Size adds bytes.
             var size = Math.Max((end + align - 1) / align * align, (ulong)custom.Size);
-            if (size > end) parts.Add(LlvmContext.Array(Llvm.I8, (uint)(size - end)));
+            if (size > end) parts.Add(LlvmContext.Array(Llvm.I8, checked((uint)(size - end))));
             LlvmContext.SetBody(explicitLayout.LlvmType, [.. parts]);
             if (Types.Target.SizeOf(explicitLayout.LlvmType) != size
                 || placed.Any(p => Types.Target.OffsetOf(explicitLayout.LlvmType, explicitLayout.FieldIndex[p.Field]) != (ulong)p.Offset))
@@ -360,9 +364,7 @@ public sealed partial class ModuleCodeGen
         {
             layout.FieldIndex[f] = (uint)elements.Count;
             layout.FieldIndex[f.OriginalDefinition] = (uint)elements.Count; // same index in every instantiation
-            elements.Add(f is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bufferPointer }
-                ? LlvmContext.Array(Types.Storage(bufferPointer.PointedAtType), (uint)f.FixedSize)
-                : FieldStorage(f));
+            elements.Add(StructFieldStorage(f));
         }
         if (elements.Count == 0) elements.Add(Llvm.I8); // an empty struct still occupies a byte, as in the CLR
         LlvmContext.SetBody(layout.LlvmType, [.. elements]);
@@ -419,6 +421,13 @@ public sealed partial class ModuleCodeGen
             });
     }
 
+    private LLVMTypeRef StructFieldStorage(IFieldSymbol field) =>
+        field is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bufferPointer }
+            ? (field.FixedSize >= 0
+                ? LlvmContext.Array(Types.Storage(bufferPointer.PointedAtType), (uint)field.FixedSize)
+                : throw CompileError.Unsupported($"invalid fixed-size buffer length ({field.FixedSize}) on '{field.Name}'", field))
+            : FieldStorage(field);
+
     /// <summary>
     /// Layouts of reference-free structs that LLVM struct types can't express — explicit fields that overlap
     /// partially (Roslyn's DiaSymReader VariantStructure: a decimal at 0 over a long at 8), Pack below a
@@ -426,15 +435,15 @@ public sealed partial class ModuleCodeGen
     /// CodePageIndex) — placed exactly as the CLR places them: the body
     /// is the struct's size in bytes behind an integer that carries its alignment, and every field is read
     /// and written at its byte offset (FunctionCodeGen.FieldAddressOn). Null when the ordinary paths fit
-    /// (sequential, unions at offset 0, non-overlapping explicit offsets) or the layout needs references,
-    /// misaligned fields or fixed buffers, which stay refused.
+    /// (sequential, unions at offset 0, non-overlapping explicit offsets) or the layout needs references
+    /// or misaligned fields, which stay refused.
     /// </summary>
     private StructLayout? ByteOffsetLayout(INamedTypeSymbol type, CustomLayout custom)
     {
         var fields = InstanceFields(type).ToList();
-        if (fields.Count == 0 || fields.Any(f => f.IsFixedSizeBuffer || Optimizations.IsReferenceOrContainsReferences(f.Type))) return null;
+        if (fields.Count == 0 || fields.Any(f => !f.IsFixedSizeBuffer && Optimizations.IsReferenceOrContainsReferences(f.Type))) return null;
         var target = Types.Target;
-        var storage = fields.ToDictionary<IFieldSymbol, IFieldSymbol, LLVMTypeRef>(f => f, FieldStorage, SymbolEqualityComparer.Default);
+        var storage = fields.ToDictionary<IFieldSymbol, IFieldSymbol, LLVMTypeRef>(f => f, StructFieldStorage, SymbolEqualityComparer.Default);
         ulong Align(IFieldSymbol f) => IsNumericsVector(f.Type) ? 8 : target.AlignOf(storage[f]);
         var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
         ulong end = 0, align = 1;
@@ -522,9 +531,9 @@ public sealed partial class ModuleCodeGen
         {
             LLVMTypeRef slot;
             ulong place, fieldAlign;
-            if (f is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bufferPointer })
+            if (f.IsFixedSizeBuffer)
             {
-                slot = LlvmContext.Array(Types.Storage(bufferPointer.PointedAtType), (uint)f.FixedSize);
+                slot = StructFieldStorage(f);
                 place = fieldAlign = Math.Min(target.AlignOf(slot), pointer);
             }
             else

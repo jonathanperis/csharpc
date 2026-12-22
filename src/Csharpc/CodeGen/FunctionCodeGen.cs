@@ -1066,7 +1066,10 @@ public sealed partial class FunctionCodeGen
                 var structLayout = _m.GetStructLayout(field.ContainingType);
                 // Overlapping or packed fields (ModuleCodeGen.ByteOffsetLayout): the CLR's byte offset into the struct.
                 if (structLayout.ByteOffset is { } offsets && offsets.TryGetValue(field.OriginalDefinition, out var byteOffset))
-                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any, unaligned: byteOffset % T.Target.AlignOf(T.Storage(S(field.Type))) != 0);
+                {
+                    var fieldStorage = field is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bp } ? T.Storage(S(bp.PointedAtType)) : T.Storage(S(field.Type));
+                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any, unaligned: byteOffset % T.Target.AlignOf(fieldStorage) != 0);
+                }
                 if (structLayout.FieldIndex.TryGetValue(field.OriginalDefinition, out var fieldIndex))
                     return DataAddress(_b.StructGep(structLayout.LlvmType, instance, fieldIndex, field.Name), DataKind.Any);
             }

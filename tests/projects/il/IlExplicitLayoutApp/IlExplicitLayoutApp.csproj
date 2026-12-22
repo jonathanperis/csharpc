@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- References IlExplicitLayoutLib only as a prebuilt DLL so csharpc lowers its explicit/packed fixed-buffer layouts from IL. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IlExplicitLayoutLibDll Condition="'$(IlExplicitLayoutLibDll)' == ''">../IlExplicitLayoutLib/bin/Release/net11.0/IlExplicitLayoutLib.dll</IlExplicitLayoutLibDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="IlExplicitLayoutLib">
+      <HintPath>$(IlExplicitLayoutLibDll)</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
