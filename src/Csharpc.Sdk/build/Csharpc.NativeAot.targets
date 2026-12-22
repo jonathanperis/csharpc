@@ -22,7 +22,7 @@
       <Using Namespace="System.Text" />
       <Code Type="Fragment" Language="cs"><![CDATA[
 var s = RawArgs ?? "";
-var lines = new List<string>();
+var tokens = new List<string>();
 int i = 0;
 while (i < s.Length)
 {
@@ -34,48 +34,93 @@ while (i < s.Length)
     {
         char c = s[i];
         if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
-        if (!inSq && c == '\\')
+        if (UnixQuotes)
         {
-            int bs = 0;
-            while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-            if (i + bs < s.Length && s[i + bs] == '"')
+            if (inSq)
             {
-                sb.Append('\\', bs).Append('"');
-                if (bs % 2 == 0) inDq = !inDq;
-                i += bs + 1;
+                if (c == '\'') inSq = false;
+                else sb.Append(c);
+                i++;
+                continue;
             }
-            else
+            if (inDq)
             {
-                sb.Append('\\', bs);
-                i += bs;
+                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
+                {
+                    sb.Append(s[i + 1]);
+                    i += 2;
+                }
+                else if (c == '"')
+                {
+                    inDq = false;
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+                continue;
             }
-            continue;
-        }
-        if (!inSq && c == '"') { inDq = !inDq; sb.Append('"'); i++; continue; }
-        if (UnixQuotes && !inDq && c == '\'')
-        {
-            inSq = !inSq;
-            sb.Append('"');
+            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
+            if (c == '\'') { inSq = true; i++; continue; }
+            if (c == '"') { inDq = true; i++; continue; }
+            sb.Append(c);
             i++;
-            continue;
         }
-        if (inSq)
+        else
         {
             if (c == '\\')
             {
                 int bs = 0;
                 while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-                if (i + bs < s.Length && (s[i + bs] == '"' || s[i + bs] == '\'')) sb.Append('\\', bs * 2);
-                else sb.Append('\\', bs);
-                i += bs;
+                if (i + bs < s.Length && s[i + bs] == '"')
+                {
+                    sb.Append('\\', bs / 2);
+                    if (bs % 2 == 1) sb.Append('"');
+                    else inDq = !inDq;
+                    i += bs + 1;
+                }
+                else
+                {
+                    sb.Append('\\', bs);
+                    i += bs;
+                }
                 continue;
             }
-            if (c == '"') { sb.Append("\\\""); i++; continue; }
+            if (c == '"') { inDq = !inDq; i++; continue; }
+            sb.Append(c);
+            i++;
         }
-        sb.Append(c);
-        i++;
     }
-    lines.Add(sb.ToString());
+    tokens.Add(sb.ToString());
+}
+var lines = new List<string>(tokens.Count);
+foreach (var tok in tokens)
+{
+    bool needsQuote = tok.Length == 0 || tok[0] == '#';
+    if (!needsQuote)
+    {
+        foreach (var ch in tok)
+            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
+    }
+    if (!needsQuote) { lines.Add(tok); continue; }
+    var q = new StringBuilder(tok.Length + 4).Append('"');
+    for (int j = 0; j < tok.Length; )
+    {
+        if (tok[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
+            if (j + bs == tok.Length) q.Append('\\', bs * 2);
+            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (tok[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(tok[j]); j++; }
+    }
+    lines.Add(q.Append('"').ToString());
 }
 var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -257,8 +302,8 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
       <_AggregateExecutableReferencePath Include="@(ReferencePath)"
                                          Condition="'%(ReferencePath.ReferenceSourceTarget)' == 'ProjectReference' and '%(ReferencePath.IncludeInAggregateExecutable)' == 'true'">
         <AssemblyName>%(ReferencePath.Filename)</AssemblyName>
-        <SanitizedAssemblyName>__AggregateExeShim_$([System.Text.RegularExpressions.Regex]::Replace(%(ReferencePath.Filename), '[^A-Za-z0-9_]', '_'))</SanitizedAssemblyName>
-        <AssemblyNameHash>$([MSBuild]::StableStringHash(%(ReferencePath.Filename), 'Sha256'))</AssemblyNameHash>
+        <SanitizedAssemblyName>__AggregateExeShim_$([System.Text.RegularExpressions.Regex]::Replace('%(ReferencePath.Filename)', '[^A-Za-z0-9_]', '_'))</SanitizedAssemblyName>
+        <AssemblyNameHash>$([MSBuild]::StableStringHash('%(ReferencePath.Filename)', 'Sha256'))</AssemblyNameHash>
       </_AggregateExecutableReferencePath>
       <_AggregateExecutableReferencePath>
         <EntryPointSymbol>_AggregateExeMain_%(SanitizedAssemblyName)_%(AssemblyNameHash)</EntryPointSymbol>
@@ -442,7 +487,7 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
       <_CsharpcExistingNativeLibrary Remove="@(_CsharpcExistingNativeLibrary)" />
       <_CsharpcExistingNativeLibrary Include="@(NativeLibrary)" Condition="'%(NativeLibrary.Identity)' != '' and Exists('%(NativeLibrary.FullPath)')" />
       <_CsharpcSubArg Remove="@(_CsharpcSubArg)" />
-      <_CsharpcSubArg Include="@(IlcArg)" Condition="'@(IlcArg)' != '' and $([System.String]::Copy(%(Identity)).StartsWith('--substitution:'))" />
+      <_CsharpcSubArg Include="@(IlcArg)" Condition="'@(IlcArg)' != '' and $([System.String]::Copy('%(Identity)').StartsWith('--substitution:'))" />
       <_CsharpcSubPath Remove="@(_CsharpcSubPath)" />
       <_CsharpcSubPath Include="@(_CsharpcSubArg->Replace('--substitution:', ''))" />
       <_CsharpcIlcSubstitutionFile Remove="@(_CsharpcIlcSubstitutionFile)" />
@@ -548,7 +593,7 @@ int main(int argc, char** argv)
                       WriteOnlyWhenDifferent="true" />
     <WriteLinesToFile File="%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)"
                       Condition="'$(_targetOS)' == 'win'"
-                      Lines="@(_CsharpcShimCommonArg);&quot;$([System.String]::Copy(%(_AggregateExecutableReferencePath.ShimSource)).Replace('\', '/'))&quot;;@(_CsharpcShimLibArg);-o;&quot;$([System.String]::Copy(%(_AggregateExecutableReferencePath.ShimBinary)).Replace('\', '/'))&quot;"
+                      Lines="@(_CsharpcShimCommonArg);&quot;$([System.String]::Copy('%(_AggregateExecutableReferencePath.ShimSource)').Replace('\', '/'))&quot;;@(_CsharpcShimLibArg);-o;&quot;$([System.String]::Copy('%(_AggregateExecutableReferencePath.ShimBinary)').Replace('\', '/'))&quot;"
                       Overwrite="true"
                       Encoding="utf-8"
                       WriteOnlyWhenDifferent="true" />
@@ -610,10 +655,10 @@ int main(int argc, char** argv)
       <_CsharpcAggregateDropCandidate Remove="@(_CsharpcAggregateDropCandidate)" />
       <_CsharpcAggregateDropCandidate Include="@(ResolvedFileToPublish)"
                                       Condition="'$(_AggregateExecutable)' == 'true' and '%(ResolvedFileToPublish.RelativePath)' != ''">
-        <_LowerRel>;$([System.String]::Copy(%(ResolvedFileToPublish.RelativePath)).ToLowerInvariant());</_LowerRel>
+        <_LowerRel>;$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').ToLowerInvariant());</_LowerRel>
       </_CsharpcAggregateDropCandidate>
       <ResolvedFileToPublish Remove="@(_CsharpcAggregateDropCandidate)"
-                             Condition="'$(_AggregateExecutable)' == 'true' and '@(_CsharpcAggregateDropCandidate)' != '' and $(_CsharpcAggregateShimRelPaths.Contains(%(_CsharpcAggregateDropCandidate._LowerRel)))" />
+                             Condition="'$(_AggregateExecutable)' == 'true' and '@(_CsharpcAggregateDropCandidate)' != '' and $(_CsharpcAggregateShimRelPaths.Contains('%(_CsharpcAggregateDropCandidate._LowerRel)'))" />
 
       <ResolvedFileToPublish Include="$(NativeBinary)"
                              Condition="'$(NativeBinary)' != '' and Exists('$(NativeBinary)')">

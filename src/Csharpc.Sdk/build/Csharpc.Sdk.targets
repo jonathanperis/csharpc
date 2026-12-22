@@ -12,7 +12,7 @@
       <Using Namespace="System.Text" />
       <Code Type="Fragment" Language="cs"><![CDATA[
 var s = RawArgs ?? "";
-var lines = new List<string>();
+var tokens = new List<string>();
 int i = 0;
 while (i < s.Length)
 {
@@ -24,48 +24,93 @@ while (i < s.Length)
     {
         char c = s[i];
         if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
-        if (!inSq && c == '\\')
+        if (UnixQuotes)
         {
-            int bs = 0;
-            while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-            if (i + bs < s.Length && s[i + bs] == '"')
+            if (inSq)
             {
-                sb.Append('\\', bs).Append('"');
-                if (bs % 2 == 0) inDq = !inDq;
-                i += bs + 1;
+                if (c == '\'') inSq = false;
+                else sb.Append(c);
+                i++;
+                continue;
             }
-            else
+            if (inDq)
             {
-                sb.Append('\\', bs);
-                i += bs;
+                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
+                {
+                    sb.Append(s[i + 1]);
+                    i += 2;
+                }
+                else if (c == '"')
+                {
+                    inDq = false;
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+                continue;
             }
-            continue;
-        }
-        if (!inSq && c == '"') { inDq = !inDq; sb.Append('"'); i++; continue; }
-        if (UnixQuotes && !inDq && c == '\'')
-        {
-            inSq = !inSq;
-            sb.Append('"');
+            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
+            if (c == '\'') { inSq = true; i++; continue; }
+            if (c == '"') { inDq = true; i++; continue; }
+            sb.Append(c);
             i++;
-            continue;
         }
-        if (inSq)
+        else
         {
             if (c == '\\')
             {
                 int bs = 0;
                 while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-                if (i + bs < s.Length && (s[i + bs] == '"' || s[i + bs] == '\'')) sb.Append('\\', bs * 2);
-                else sb.Append('\\', bs);
-                i += bs;
+                if (i + bs < s.Length && s[i + bs] == '"')
+                {
+                    sb.Append('\\', bs / 2);
+                    if (bs % 2 == 1) sb.Append('"');
+                    else inDq = !inDq;
+                    i += bs + 1;
+                }
+                else
+                {
+                    sb.Append('\\', bs);
+                    i += bs;
+                }
                 continue;
             }
-            if (c == '"') { sb.Append("\\\""); i++; continue; }
+            if (c == '"') { inDq = !inDq; i++; continue; }
+            sb.Append(c);
+            i++;
         }
-        sb.Append(c);
-        i++;
     }
-    lines.Add(sb.ToString());
+    tokens.Add(sb.ToString());
+}
+var lines = new List<string>(tokens.Count);
+foreach (var tok in tokens)
+{
+    bool needsQuote = tok.Length == 0 || tok[0] == '#';
+    if (!needsQuote)
+    {
+        foreach (var ch in tok)
+            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
+    }
+    if (!needsQuote) { lines.Add(tok); continue; }
+    var q = new StringBuilder(tok.Length + 4).Append('"');
+    for (int j = 0; j < tok.Length; )
+    {
+        if (tok[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
+            if (j + bs == tok.Length) q.Append('\\', bs * 2);
+            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (tok[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(tok[j]); j++; }
+    }
+    lines.Add(q.Append('"').ToString());
 }
 var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
