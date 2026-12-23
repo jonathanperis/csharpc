@@ -464,6 +464,34 @@ __attribute__((noinline, cold)) csrt_String* csrt_str_pool_materialize(const csr
     return s;
 }
 
+static inline bool ptr_in_string(const csrt_String* s, uintptr_t p) {
+    if (!s || s->length < 0) return false;
+    uintptr_t start = (uintptr_t)s->chars;
+    uintptr_t end = start + (size_t)(uint32_t)s->length * sizeof(uint16_t);
+    return p >= start && p <= end && ((p - start) & 1u) == 0;
+}
+
+/// Finds the non-GC constant or materialized-pool string containing `data` (including the trailing
+/// NUL position for zero-length end slices). Returns NULL when `data` is not inside any known string.
+void* csrt_find_constant_string(const csrt_ConstantStrings* desc, const void* data) {
+    if (!data) return NULL;
+    uintptr_t p = (uintptr_t)data;
+    if (ptr_in_string(EMPTY_STRING, p)) return (void*)EMPTY_STRING;
+    if (!desc) return NULL;
+    for (uint32_t i = 0; i < desc->static_count; i++) {
+        const csrt_String* s = desc->static_strings[i];
+        if (ptr_in_string(s, p)) return (void*)s;
+    }
+    const csrt_StringPool* pool = desc->string_pool;
+    if (pool && pool->cache) {
+        for (uint32_t i = 0; i < pool->entry_count; i++) {
+            const csrt_String* s = __atomic_load_n(&pool->cache[i], __ATOMIC_ACQUIRE);
+            if (ptr_in_string(s, p)) return (void*)s;
+        }
+    }
+    return NULL;
+}
+
 const char* (*csrt_mt_name_resolver)(uint32_t id) = NULL;
 static const csrt_MtNamePool* s_mt_name_pool;
 

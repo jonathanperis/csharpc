@@ -1,0 +1,24 @@
+short full: ok=True refMatch=True start=0 len=11 text="hello world"
+short mid: ok=True refMatch=True start=6 len=5 text="hello world"
+short empty start: ok=True refMatch=True start=0 len=0 text="hello world"
+short empty mid: ok=True refMatch=True start=5 len=0 text="hello world"
+short empty end: ok=True refMatch=True start=11 len=0 text="hello world"
+ascii full: ok=True refMatch=True start=0 len=87 text="The quick brown fox jumps over the lazy dog and verifies pooled ASCII literal recovery."
+ascii mid: ok=True refMatch=True start=4 len=15 text="The quick brown fox jumps over the lazy dog and verifies pooled ASCII literal recovery."
+ascii empty end: ok=True refMatch=True start=87 len=0 text="The quick brown fox jumps over the lazy dog and verifies pooled ASCII literal recovery."
+utf16 full: ok=True refMatch=True start=0 len=78 text="Olá mundo — café, ação, coração, naïve, 日本語テスト, verificando pool UTF-16 longo."
+utf16 mid: ok=True refMatch=True start=12 len=12 text="Olá mundo — café, ação, coração, naïve, 日本語テスト, verificando pool UTF-16 longo."
+utf16 empty end: ok=True refMatch=True start=78 len=0 text="Olá mundo — café, ação, coração, naïve, 日本語テスト, verificando pool UTF-16 longo."
+empty lit: ok=True refMatch=True start=0 len=0 text=""
+empty slice0: ok=True refMatch=True start=0 len=0 text=""
+empty slice: ok=True refMatch=True start=0 len=0 text=""
+string.Empty: ok=True refMatch=True start=0 len=0 text=""
+null AsMemory: ok=False refMatch=True start=0 len=0 text=<null>
+null AsMemory(0): ok=False refMatch=True start=0 len=0 text=<null>
+null AsMemory(0,0): ok=False refMatch=True start=0 len=0 text=<null>
+heap1 full: ok=True refMatch=True start=0 len=10 text="xxxxxxxxxx"
+heap1 mid: ok=True refMatch=True start=3 len=4 text="xxxxxxxxxx"
+heap1 empty end: ok=True refMatch=True start=10 len=0 text="xxxxxxxxxx"
+heap2 full: ok=True refMatch=True start=0 len=4 text="abcd"
+default: ok=False refMatch=True start=0 len=0 text=<null>
+char[]: ok=False refMatch=True start=0 len=0 text=<null>

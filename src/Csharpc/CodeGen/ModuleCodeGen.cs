@@ -306,6 +306,7 @@ public sealed partial class ModuleCodeGen
             FinishStringPool();
             FinishTaggedArrayInterfaces();
             FinishMtNames();
+            FinishConstantStringsTable();
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
             ClearFunctionCaches();
