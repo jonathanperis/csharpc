@@ -51,8 +51,8 @@ namespace CsharpcCoreLib
         public override void CopyStateFrom(HashEngine source)
         {
             var s = (Sha3Engine)source;
-            Buffer.BlockCopy(s._state, 0, _state, 0, 200);
-            Buffer.BlockCopy(s._block, 0, _block, 0, _rate);
+            s._state.AsSpan().CopyTo(_state);
+            s._block.AsSpan(0, _rate).CopyTo(_block);
             _filled = s._filled;
         }
 

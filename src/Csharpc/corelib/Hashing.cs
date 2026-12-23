@@ -74,7 +74,7 @@ namespace CsharpcCoreLib
 
         protected void CopyBaseFrom(BlockHashEngine source)
         {
-            Buffer.BlockCopy(source._block, 0, _block, 0, 64);
+            source._block.AsSpan().CopyTo(_block);
             _filled = source._filled;
             _length = source._length;
         }
@@ -169,7 +169,7 @@ namespace CsharpcCoreLib
         {
             var s = (Sha1Engine)source;
             CopyBaseFrom(s);
-            Buffer.BlockCopy(s._h, 0, _h, 0, 20);
+            s._h.AsSpan().CopyTo(_h);
         }
 
         protected override void InitState() => InitState(_h);
@@ -263,7 +263,7 @@ namespace CsharpcCoreLib
         {
             var s = (Sha256Engine)source;
             CopyBaseFrom(s);
-            Buffer.BlockCopy(s._h, 0, _h, 0, 32);
+            s._h.AsSpan().CopyTo(_h);
         }
 
         protected override void InitState() => InitState(_h);
@@ -377,8 +377,8 @@ namespace CsharpcCoreLib
         public override void CopyStateFrom(HashEngine source)
         {
             var s = (Md5Engine)source;
-            Buffer.BlockCopy(s._h, 0, _h, 0, 16);
-            Buffer.BlockCopy(s._block, 0, _block, 0, 64);
+            s._h.AsSpan().CopyTo(_h);
+            s._block.AsSpan().CopyTo(_block);
             _filled = s._filled;
             _length = s._length;
         }
@@ -535,8 +535,8 @@ namespace CsharpcCoreLib
         public override void CopyStateFrom(HashEngine source)
         {
             var s = (Sha512Engine)source;
-            Buffer.BlockCopy(s._h, 0, _h, 0, 64);
-            Buffer.BlockCopy(s._block, 0, _block, 0, 128);
+            s._h.AsSpan().CopyTo(_h);
+            s._block.AsSpan().CopyTo(_block);
             _filled = s._filled;
             _length = s._length;
         }
