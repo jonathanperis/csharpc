@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Frontend/FrameworkIl.cs`, `src/Csharpc/Frontend/UpstreamSlice.cs`, `tools/il-first/slicer`, `src/Csharpc/upstream-types/`)
 - **Summary:** `csharpc` hand-implements only runtime-coupled CoreLib internals and OS contracts, compiling higher BCL and ASP.NET Core libraries directly from .NET framework IL.
-- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0024](0024-runtime-boundary.md), [ADR 0026](0026-shared-generics.md), [12-corelib.md](../12-corelib.md), [18-compatibility.md](../18-compatibility.md#aspnet-core-and-the-techempower-app)
+- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0024](0024-runtime-boundary.md), [ADR 0026](0026-shared-generics.md), [corelib.md](../corelib.md), [compatibility.md](../compatibility.md#aspnet-core-and-the-techempower-app)
 
 ## Rationale
 

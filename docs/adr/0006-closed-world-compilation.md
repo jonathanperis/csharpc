@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Driver/RuntimeLto.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Devirtualization.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.cs`)
 - **Summary:** csharpc compiles user code, referenced assemblies, corelib, and `csrt` bitcode as one closed-world LLVM module with internal linkage everywhere except the entry point and explicit native exports.
-- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0014](0014-compile-time.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0018](0018-reflection-metadata.md)
+- **Related:** [architecture.md](../architecture.md), [ADR 0014](0014-compile-time.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0018](0018-reflection-metadata.md)
 
 ## Rationale
 

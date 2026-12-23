@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Generates docs/public/og-card.png (1200x630) and matching PNG/ICO brand icons
- * directly from live evidence (benchmarks/RESULTS.md, docs/17-security.md,
- * docs/18-compatibility.md) and docs/src/data/showcase.json.
+ * directly from live evidence (benchmarks/RESULTS.md, docs/security.md,
+ * docs/compatibility.md) and docs/src/data/showcase.json.
  *
  * Requires headless Chromium (chromium / google-chrome) and Python Pillow.
  */

@@ -8,6 +8,17 @@ You can pass source files (`.cs`), a project file (`.csproj`), or a compiled .NE
 csharpc [options] <inputs...>
 ```
 
+## Common recipes
+
+```bash
+csharpc app.cs -O2 -o app                         # single-file release executable
+csharpc App.csproj -c Release -o out/             # .csproj project -> out/<AssemblyName>
+csharpc --nativelib Lib.cs -o libfoo.so           # shared native library (.a/.lib for static)
+csharpc --target wasm32-wasip2 app.cs -o app.wasm # native WASI Preview 2 component (webassembly.md)
+csharpc -g -O0 app.cs -o app                      # DWARF 4 debug build for gdb/lldb
+CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH=0 csharpc --cpu x86-64-v2 -c Release App.csproj -o out/App
+```
+
 ## Output & Project
 
 These flags control what `csharpc` writes, how MSBuild evaluates project files, and how verbose the compiler is.
@@ -21,7 +32,7 @@ These flags control what `csharpc` writes, how MSBuild evaluates project files, 
 | `--strip` | on unless `-g` | Strips the symbol table from the final binary. |
 | `--no-strip` | off (on with `-g`) | Keeps symbol names, useful for debugging and profiling with `perf`. |
 | `--static` | off | Links a static executable (`-static-pie` on Linux glibc). Not supported on macOS. |
-| `-g`, `--debug` | off | Emits DWARF 4 debug info for source files and portable PDBs. See [Debugging](13-debugging.md). |
+| `-g`, `--debug` | off | Emits DWARF 4 debug info for source files and portable PDBs. See [Debugging](debugging.md). |
 | `-g0` | on | Omits DWARF debug info. |
 | `-D <symbol>` | — | Defines a C# preprocessor symbol for source inputs. |
 | `--no-implicit-usings` | off | Disables SDK implicit global `using` directives when compiling source files directly. |
@@ -39,7 +50,7 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 |---|---|---|
 | `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, or `wasm32-wasip2`. |
 | `--sysroot <dir>` | `$CSHARPC_SYSROOT` | Forwards a target sysroot directory to `clang` for runtime compilation and linking. |
-| `--cpu <name>` | Best host CPU | Selects the target CPU (for example `native`, `x86-64-v3`, or `znver4`). Pin it for [reproducible builds](05-testing.md#reproducible-builds). |
+| `--cpu <name>` | Best host CPU | Selects the target CPU (for example `native`, `x86-64-v3`, or `znver4`). Pin it for [reproducible builds](testing.md#reproducible-builds). |
 | `--features <list>` | — | Passes extra LLVM target feature flags, such as `+avx512f`. |
 | `--cc <path>` | `$CSHARPC_CC` or `clang` | Overrides the C compiler and linker driver. |
 | `-r`, `--reference <dll>` | — | References a precompiled IL assembly (also accepted as `-r:<dll>` or `/r:<dll>`). |
@@ -53,11 +64,15 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 | `--native-system-library <name>` | — | Links a system library by name (`-l<name>`). |
 | `--linker-arg <arg>` | — | Forwards an extra argument verbatim to the linker driver. |
 | `--framework-native-path <dir>` | NativeAOT pack | Points to a directory of .NET native shim archives such as `libSystem.IO.Compression.Native.a`. |
-| `--nativelib` | Executable | Builds a native shared library, a static archive when the output ends in `.a` or `.lib`, or a WASI reactor (`-mexec-model=reactor`) on `wasm32-wasip1`/`wasm32-wasip2`. |
+| `--nativelib` | Executable | Builds a native shared library, a static archive when the output ends in `.a` or `.lib`, or a WASI reactor (`-mexec-model=reactor`) on `wasm32-wasip1`/`wasm32-wasip2` ([WebAssembly](webassembly.md)). |
 | `--splitinit` | off | Expects the host to supply `main()`; exposes the managed entry point as `__managed__Main`. |
 | `--exportsfile <file>` | — | Writes or links a linker exports list (also accepted as `--exportsfile:<file>`). On WebAssembly, writes a newline-separated symbol list supporting WIT export names. |
 | `--export-unmanaged-entrypoints` | On for shared `--nativelib` | Includes `[UnmanagedCallersOnly]` exports in the generated exports file. |
 | `--generateunmanagedentrypoints <asm>[,HIDDEN]` | — | Exports `[UnmanagedCallersOnly(EntryPoint)]` methods from `<asm>` (also accepted with `:`). |
+| `--order <file>` | — | Orders functions in the linked output using a symbol-order file (`IlcOrderFile`). |
+| `--descriptor <file>` | — | Keeps types and members matched by an ILLink XML descriptor (`TrimmerRootDescriptor`). |
+| `--substitution <file>` | — | Applies an ILLink substitution XML file (stubs methods/fields or removes resources). |
+| `--rdxml <file>` | — | Applies NativeAOT runtime directives from an `rd.xml` file (`RdXmlFile`). |
 
 ## Optimization, GC & Hardening
 
@@ -84,7 +99,7 @@ Use these flags to inspect compiler intermediate representations, survey IL cove
 | Flag | Description |
 |---|---|
 | `--stack-traces` | Records stack-trace metadata unconditionally, even when a project would otherwise turn it off. |
-| `--allow-unsupported` | Porting aid that compiles unsupported method bodies as stubs throwing `NotSupportedException` instead of failing the build. See [Porting a large app: `--allow-unsupported`](13-debugging.md#porting-a-large-app---allow-unsupported). |
+| `--allow-unsupported` | Porting aid that compiles unsupported method bodies as stubs throwing `NotSupportedException` instead of failing the build. See [Porting a large app: `--allow-unsupported`](debugging.md#porting-a-large-app---allow-unsupported). |
 | `--dump-cfg` | Prints Roslyn's control-flow graph for each lowered method. |
 | `--dump-il` | Prints decoded IL basic blocks for each lowered method. |
 | `--il-survey[=<names>]` | Attempts to lower all non-generic methods of referenced assemblies, or only the comma-separated assembly names you pass. |
@@ -105,7 +120,7 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_THREADS=<n>` | Caps worker threads per compile (`-j` / `--jobs` takes precedence). |
 | `CSHARPC_MEMORY_MB=<mb>` | Sets the per-worker memory budget in MiB. |
 | `CSHARPC_OPT_TIERED=0` | Disables Hot/Cold tiered parallel optimization. |
-| `CSHARPC_OPT_UNITS=<n>` | Forces the number of parallel optimization partitions (`1` runs serially for [reproducible builds](05-testing.md#reproducible-builds)). |
+| `CSHARPC_OPT_UNITS=<n>` | Forces the number of parallel optimization partitions (`1` runs serially for [reproducible builds](testing.md#reproducible-builds)). |
 | `CSHARPC_CODEGEN_UNITS=<n>` | Overrides the number of parallel codegen partitions. |
 | `CSHARPC_GENERIC_REPORT=<file>` | Writes a report showing which generic instantiations were shared canonically. |
 | `CSHARPC_DYNAMIC_TRACE=1` | Traces compile-time `dynamic` binding (`2` also logs generated dispatch cases). |
@@ -145,4 +160,4 @@ These variables configure garbage collection and exception diagnostics inside ex
 | `CSRT_TRACE_THROWS=1` | Logs every thrown exception along with return addresses. |
 | `CSRT_TRAP_ON_THROW=1` | Traps immediately on throw when running under WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`). |
 
-For deterministic builds across machines and working directories, also check [Reproducible builds](05-testing.md#reproducible-builds) (which covers `SOURCE_DATE_EPOCH`, `XDG_CACHE_HOME`, and `--cpu`).
+For deterministic builds across machines and working directories, also check [Reproducible builds](testing.md#reproducible-builds) (which covers `SOURCE_DATE_EPOCH`, `XDG_CACHE_HOME`, and `--cpu`).

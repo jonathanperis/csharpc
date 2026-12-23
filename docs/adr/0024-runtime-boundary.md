@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/runtime/`, `src/Csharpc/corelib/`)
 - **Summary:** `csharpc` owns its compact C runtime (`csrt`) and CoreLib contract layer rather than acting as a codegen backend inside NativeAOT's `ILCompiler` and `libRuntime`.
-- **Related:** [ADR 0004](0004-memory-management.md), [ADR 0005](0005-exceptions.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0017](0017-runtime-tiers.md), [ADR 0023](0023-framework-il-first.md), [04-runtime.md](../04-runtime.md), [12-corelib.md](../12-corelib.md)
+- **Related:** [ADR 0004](0004-memory-management.md), [ADR 0005](0005-exceptions.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0017](0017-runtime-tiers.md), [ADR 0023](0023-framework-il-first.md), [runtime.md](../runtime.md), [corelib.md](../corelib.md)
 
 ## Rationale
 

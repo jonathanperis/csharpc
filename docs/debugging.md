@@ -139,6 +139,16 @@ When you run `csharpc -g app.dll`, `csharpc` reads `DISubprogram` names, sequenc
 - Async and iterator coroutines pass a 1-byte dummy promise to `llvm.coro.id` when `-g` is enabled so LLVM's `CoroSplit` never dereferences a missing promise slot.
 - Watch and print expressions use C++ syntax (for example `shape->Radius`).
 
+## Quick troubleshooting
+
+| Symptom | First command |
+|---|---|
+| `CSLLVM0001` / `CSLLVM0002` | Check [Capabilities](capabilities.md); pass `--allow-unsupported` temporarily to discover the full list while porting. |
+| Exit code `70` (invalid LLVM IR) | Inspect `<output>.invalid.ll` and re-run with `CSHARPC_TRACE=1` to pinpoint the lowered symbol. |
+| Crash inside `libLLVM` | System `libLLVM` ships without assertions — run under `gdb` with `CSHARPC_TRACE=1` and `--emit llvm-ir`. |
+| Unexpected binary size growth | Run with `CSHARPC_WHY_LOWERED=<substring>` to print the reference chain pulling that symbol in. |
+| GC pause spike or suspected leak | Set `CSRT_GC_STATS=1` on exit, or `CSRT_GC_STRESS=1` to surface missing roots immediately. |
+
 ## Profiling and throw tracing
 
 - **Keep release symbols (`--no-strip`):** Preserves managed `_CN...` and C runtime symbol names in `-O2` binaries so `perf record` and `perf report` produce readable flame graphs.

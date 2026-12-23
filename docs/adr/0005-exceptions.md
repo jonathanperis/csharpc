@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/runtime/eh.c`, `src/Csharpc/CodeGen/FunctionCodeGen.Filters.cs`, `src/Csharpc/Wasm/ExnRefLowering.cs`, `src/Csharpc/Wasm/ExceptionLowering.cs`)
 - **Summary:** Native targets use LLVM `invoke`/`landingpad`/`resume` backed by `csrt_personality` for two-phase C# exception semantics; WebAssembly uses finalized `exnref` Wasm EH on LLVM 20+ with an automatic pending-exception polling fallback on LLVM 18–19.
-- **Related:** [04-runtime.md](../04-runtime.md#exceptions-and-stack-traces), [ADR 0011](0011-wasm32.md), [ADR 0012](0012-stack-traces.md)
+- **Related:** [runtime.md](../runtime.md#exceptions-and-stack-traces), [ADR 0011](0011-wasm32.md), [ADR 0012](0012-stack-traces.md)
 
 ## Rationale
 

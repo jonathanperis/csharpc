@@ -1,12 +1,12 @@
 # ADR 0015 — Precompiled corelib as IL
 
 - **State:** Active (`src/Csharpc/Frontend/CoreLibAssembly.cs`, default `--corelib il`, fallback `--corelib source`)
-- **Summary:** `src/Csharpc/corelib` compiles once per target and tested-define set into a cached `CsharpcCoreLib.dll` plus `.shadows` index and lowers lazily through the IL front-end instead of re-parsing 212 C# files on every compile.
-- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0014](0014-compile-time.md), [ADR 0023](0023-framework-il-first.md), [12-corelib.md](../12-corelib.md)
+- **Summary:** `src/Csharpc/corelib` compiles once per target and tested-define set into a cached `CsharpcCoreLib.dll` plus `.shadows` index and lowers lazily through the IL front-end instead of re-parsing 204 C# files on every compile.
+- **Related:** [ADR 0010](0010-il-frontend.md), [ADR 0014](0014-compile-time.md), [ADR 0023](0023-framework-il-first.md), [corelib.md](../corelib.md)
 
 ## Rationale
 
-Re-parsing `src/Csharpc/corelib` (`212` `.cs` files, `~61.4k` lines, `3.6 MB`) and binding reached corelib bodies as C# source on every invocation adds significant front-end latency and memory overhead compared to lazy IL lowering.
+Re-parsing `src/Csharpc/corelib` (`204` `.cs` files, `~59.0k` lines, `3.1 MB`) and binding reached corelib bodies as C# source on every invocation adds significant front-end latency and memory overhead compared to lazy IL lowering.
 
 ## Current Design
 
@@ -27,7 +27,7 @@ corelib/**/*.cs -> stamp check (size + UTC mtime)
 
 | Option | Decision | Reason |
 |---|---|---|
-| On-demand cached `CsharpcCoreLib.dll` | Chosen | Avoids re-parsing 212 files per compile and indexes shadows without scanning syntax trees |
+| On-demand cached `CsharpcCoreLib.dll` | Chosen | Avoids re-parsing 204 files per compile and indexes shadows without scanning syntax trees |
 | Prebuilding all variants during compiler MSBuild | Rejected | Combinatorial target, globalization, and define matrix slows every compiler rebuild |
 | Caching lowered LLVM IR or objects | Rejected | Closed-world layouts, vtable pruning, and devirtualization vary per program |
 | Source corelib for generic methods only | Rejected | Unnecessary when all suites pass directly under `--corelib il` |

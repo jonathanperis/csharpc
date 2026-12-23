@@ -2,7 +2,7 @@
 
 - **State:** Active, opt-in (`--gc-concurrent` / `CSHARPC_GC_CONCURRENT=1`; `src/runtime/gc.c`, `src/Csharpc/CodeGen/ModuleCodeGen.ConcurrentBarriers.cs`, `src/Csharpc/CodeGen/ConcurrentBarrierElision.cs`)
 - **Summary:** Runs conservative marking on a background thread with an inline incremental-update (Dijkstra) write barrier, short stop-the-world initial-mark and remark pauses, and lazy sweeping to cut server GC pauses.
-- **Related:** [04-runtime.md](../04-runtime.md#gc), [ADR 0004](0004-memory-management.md), [ADR 0011](0011-wasm32.md), [capabilities.md](../capabilities.md)
+- **Related:** [runtime.md](../runtime.md#gc), [ADR 0004](0004-memory-management.md), [ADR 0011](0011-wasm32.md), [capabilities.md](../capabilities.md)
 
 ## Rationale
 

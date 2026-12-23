@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Frontend/Il/`, `src/Csharpc/CodeGen/FunctionCodeGen.Il*.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Il.cs`)
 - **Summary:** csharpc decodes ECMA-335 IL on demand as a second method-body provider behind Roslyn PE symbols, sharing `ModuleCodeGen`, `Intrinsics`, corelib redirection, and one closed-world ABI with C# source.
-- **Related:** [10-async.md](../10-async.md), [12-corelib.md](../12-corelib.md), [18-compatibility.md](../18-compatibility.md), [ADR 0005](0005-exceptions.md), [ADR 0015](0015-corelib-il.md), [ADR 0019](0019-dynamic.md#from-il), [ADR 0023](0023-framework-il-first.md), [ADR 0026](0026-shared-generics.md)
+- **Related:** [async.md](../async.md), [corelib.md](../corelib.md), [compatibility.md](../compatibility.md), [ADR 0005](0005-exceptions.md), [ADR 0015](0015-corelib-il.md), [ADR 0019](0019-dynamic.md#from-il), [ADR 0023](0023-framework-il-first.md), [ADR 0026](0026-shared-generics.md)
 
 ## Rationale
 

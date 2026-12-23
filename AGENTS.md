@@ -93,7 +93,7 @@ before every commit that touches `src/`.
 - Every test is a deterministic C# program plus `.expected` output (and `.exitcode` for non-zero
   exits, `.stdin` for input) recorded by running it under `dotnet run` — real .NET is the oracle.
   Where NativeAOT and the JIT differ, csharpc matches NativeAOT: give the sample a `NAME.aot` file (the
-  difference, one line) and `--regen` records it from its PublishAot build (docs/05-testing.md).
+  difference, one line) and `--regen` records it from its PublishAot build (docs/testing.md).
 - Add a test: write `tests/samples/NNN_name.cs`, then `tests/run.sh --regen NNN_name`, then
   `tests/run.sh --all-opts NNN_name`. Same pattern for `tests/conformance.sh --regen` and
   `tests/programs.sh --regen`.
@@ -111,7 +111,7 @@ before every commit that touches `src/`.
 | `src/Csharpc/Frontend` | Roslyn integration (parsing, binding, reference assemblies, project loading) |
 | `src/Csharpc/CodeGen` | CFG → LLVM IR lowering; one `FunctionCodeGen.<Feature>.cs` partial per feature area |
 | `src/Csharpc/CodeGen/Intrinsics.cs` | BCL members mapped directly to LLVM intrinsics / runtime calls |
-| `src/Csharpc/corelib` | C# runtime contracts, OS interop shims, and remaining BCL shadows (`[Shadows("System.X")]`, see docs/12-corelib.md) |
+| `src/Csharpc/corelib` | C# runtime contracts, OS interop shims, and remaining BCL shadows (`[Shadows("System.X")]`, see docs/corelib.md) |
 | `src/Csharpc/upstream-types` | Type lists sliced from .NET's `System.Private.CoreLib` into `CsharpcUpstream.dll` (ADR 0023) |
 | `src/Csharpc/Wasm` | WebAssembly-only whole-module IR passes (`exnref` Wasm EH, polling fallback, and GC root spilling, ADR 0011) |
 | `src/Csharpc/Llvm` | Hand-written LLVM C API bindings (`[LibraryImport]`) |
@@ -142,12 +142,12 @@ before every commit that touches `src/`.
   reason in the commit. Speed outranks the language: optimize a slower C# port first (code and
   codegen), but keep C wherever it is faster or safer, with the numbers in the commit.
 - OS-facing library code (files, environment, native libraries): C# in `src/Csharpc/corelib/IO`
-  calling libc through `[DllImport]` (see `corelib/IO/Posix.cs`, docs/16-interop-io.md), not new C.
+  calling libc through `[DllImport]` (see `corelib/IO/Posix.cs`, docs/interop-io.md), not new C.
   Intrinsics outrank shadows in `CoreLib.Map`, so remove an intrinsic when a shadow replaces it.
 - Generic code: always read types through `S(...)` / `TypeOf(op)` so substitution and corelib
   redirection apply.
 - Per-OS behaviour: C runtime differences go behind `#ifdef __APPLE__` / `#ifdef _WIN32`
-  (docs/04-runtime.md, "Platforms"); libc constants, struct layouts and OS calls used by C# go behind
+  (docs/runtime.md, "Platforms"); libc constants, struct layouts and OS calls used by C# go behind
   `CSHARPC_TARGET_LINUX` / `CSHARPC_TARGET_MACOS` / `CSHARPC_TARGET_WINDOWS` in the corelib, chosen
   from the target triple, never the host. Windows reimplements the `Posix` class (`corelib/IO/Win32.cs`).
 - Newlines: anything .NET writes as `Environment.NewLine` (WriteLine, AppendLine, multi-line exception
@@ -227,4 +227,4 @@ existing open issues first so the backlog stays small and every open issue is ac
   those checks are already green on an ancestor, and the same job names still pass. A targeted run
   (`CI-Only:` trailer or `ci/targets` on a `ci/**` branch, or the "CI (targeted)" workflow) is
   labeled partial and is not that gate. `gh workflow run` is HTTP 403 from this checkout. See
-  [docs/05-testing.md](docs/05-testing.md).
+  [docs/testing.md](docs/testing.md).

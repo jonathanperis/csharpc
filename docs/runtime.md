@@ -1,6 +1,6 @@
 # Runtime (`csrt`)
 
-Every compiled binary links **csrt** (`src/runtime/`), the C11 runtime whose ABI is defined in `csrt.h`. The toolchain caches it as LLVM bitcode at `~/.cache/csharpc/csrt-<hash>.bc` ([02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs)). Higher-level library code lives in the C# corelib and in .NET Framework IL ([ADR 0017](adr/0017-runtime-tiers.md), [ADR 0023](adr/0023-framework-il-first.md)).
+Every compiled binary links **csrt** (`src/runtime/`), the C11 runtime whose ABI is defined in `csrt.h`. The toolchain caches it as LLVM bitcode at `~/.cache/csharpc/csrt-<hash>.bc` ([architecture.md](architecture.md#5-link-srccsharpcdrivertoolchaincs)). Higher-level library code lives in the C# corelib and in .NET Framework IL ([ADR 0017](adr/0017-runtime-tiers.md), [ADR 0023](adr/0023-framework-il-first.md)).
 
 > After editing files under `src/runtime/`, rebuild `src/Csharpc`. `PreserveNewest` copies the C sources into `bin/<Config>/net11.0/runtime/`.
 
@@ -31,14 +31,14 @@ T[,]:   { mt; total; lengths[rank]; T data[]; } // row-major
 | `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | Init/shutdown, `argv`, allocation, casts and interface lookup, `System.Type` tables, delegates, record and span glue |
 | `gc.c` | Conservative GC, size classes, weak references and ephemerons, finalizers, ObjC tracking, nursery, and concurrent marker ([GC](#gc)) |
 | `eh.c` | Itanium personality routine, `when` filters, stack traces, and the `Parallel` worker trap |
-| `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | Threads, `Monitor`/`Lock`, `EventMultiWaiter`, and `Parallel` ([14-threading.md](14-threading.md)); tasks and timers ([10-async.md](10-async.md)); signals; Windows IOCP; EventPipe (`-DCSRT_RUNTIME_EVENTS`) |
+| `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | Threads, `Monitor`/`Lock`, `EventMultiWaiter`, and `Parallel` ([threading.md](threading.md)); tasks and timers ([async.md](async.md)); signals; Windows IOCP; EventPipe (`-DCSRT_RUNTIME_EVENTS`) |
 | `console.c`, `pinvoke.c`, `bclmisc.c` | Console I/O, `dlopen`/Win32 P/Invoke and last-error tracking, `Array` sort helpers |
 | `decimal.c`, `datetime.c`, `int128.c` | Boxed value-type method tables and platform clocks |
-| `win32.c`, `wasi.c`, `windows-shims/`, `globalization/` | MinGW and WASI pthread shims, `msvc_compat.c`, and the headerless ICU shim ([19-globalization.md](19-globalization.md)) |
+| `win32.c`, `wasi.c`, `windows-shims/`, `globalization/` | MinGW and WASI pthread shims, `msvc_compat.c`, and the headerless ICU shim ([globalization.md](globalization.md)) |
 
 ### Number formatting and parsing
 
-Formatting and parsing for integers, `Int128`/`UInt128`, `float`, `double`, `Half`, and `decimal` run from .NET's `System.Number` IL (`upstream-types/System.Globalization.txt`), bridged by `corelib/NumberUpstream.cs` using `NumberFormatInfo` ([19-globalization.md](19-globalization.md)). `corelib/Number.Parsing.cs` retains glue for `decimal`/`double` conversions, `Math.Round`, and `Int128`.
+Formatting and parsing for integers, `Int128`/`UInt128`, `float`, `double`, `Half`, and `decimal` run from .NET's `System.Number` IL (`upstream-types/System.Globalization.txt`), bridged by `corelib/NumberUpstream.cs` using `NumberFormatInfo` ([globalization.md](globalization.md)). `corelib/Number.Parsing.cs` retains glue for `decimal`/`double` conversions, `Math.Round`, and `Int128`.
 
 ### Exceptions and stack traces
 
@@ -57,12 +57,12 @@ User code (C#)
   -> csrt (C11, src/runtime/: GC, EH, threads, async core, IOCP, ABI)
 ```
 
-- **Resolution order:** Calls check `Intrinsics.cs`, then corelib shadows ([12-corelib.md](12-corelib.md)), then Framework IL ([ADR 0023](adr/0023-framework-il-first.md)). Missing members fail with `CSLLVM0002`. `CoreLibRuntime.cs` maps `csrt_*` helpers that have migrated to C#.
+- **Resolution order:** Calls check `Intrinsics.cs`, then corelib shadows ([corelib.md](corelib.md)), then Framework IL ([ADR 0023](adr/0023-framework-il-first.md)). Missing members fail with `CSLLVM0002`. `CoreLibRuntime.cs` maps `csrt_*` helpers that have migrated to C#.
 - **Calling across the boundary:** `[RuntimeExport("csrt_x", "trigger")]` exposes a C# helper to C (with weak fallback stubs if unreachable). The corelib calls back into C via `CoreIntrinsics` or mapped BCL calls.
 
 ## Platforms
 
-Platform-specific C code is isolated behind `__ANDROID__`, `__APPLE__`, `_WIN32`, and `__wasi__`. On Windows, `win32.c` implements pthreads over SRW locks, condition variables, and `_beginthreadex`. On WebAssembly, `wasi.c` provides single-threaded stubs. Corelib OS constants switch on `CSHARPC_TARGET_*` macros ([16-interop-io.md](16-interop-io.md#systemio)).
+Platform-specific C code is isolated behind `__ANDROID__`, `__APPLE__`, `_WIN32`, and `__wasi__`. On Windows, `win32.c` implements pthreads over SRW locks, condition variables, and `_beginthreadex`. On WebAssembly, `wasi.c` provides single-threaded stubs. Corelib OS constants switch on `CSHARPC_TARGET_*` macros ([interop-io.md](interop-io.md#systemio)).
 
 | Concern | Linux (glibc) / Android (Bionic) | macOS (arm64) | Windows (x64 MinGW) | WASI (wasm32) |
 |---|---|---|---|---|
@@ -72,12 +72,12 @@ Platform-specific C code is isolated behind `__ANDROID__`, `__APPLE__`, `_WIN32`
 | **EH / Abort** | `libgcc_s` / `abort()` (`134`) | `libSystem` / `abort()` (`134`) | libunwind over SEH `.pdata` / `0xE0434352` | `exnref` Wasm EH (polling fallback) / trap (`134`) |
 | **P/Invoke & ICU** | `.so` probe / `libicuuc.so.NN` (`LC_ALL`) | `.dylib` / `libicucore.dylib` (`CFLocale`) | `LoadLibraryExW` / `icu.dll` (`GetLocaleInfoEx`) | Static wasi-libc / invariant mode |
 
-- **Android (`aarch64-linux-android`, `x86_64-linux-android`):** Reuses the Linux ELF and POSIX runtime paths on top of the NDK and Bionic libc. `__ANDROID__` selects `arc4random_buf` in `strings.c` (declared in `<stdlib.h>` on every API level) and defines `TARGET_ANDROID` in `globalization/config.h`. See [02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs) for linker flags and NDK API settings.
-- **Windows:** `_gnu_exception_handler` resumes SEH so `finally` blocks run. `eh.c` provides `csrt_trap_save` and `csrt_trap_restore` assembly helpers, `win32.c` supplies `roundeven`, and `msvc_compat.c` links only when Windows native shims are used ([16-interop-io.md](16-interop-io.md#binding)).
+- **Android (`aarch64-linux-android`, `x86_64-linux-android`):** Reuses the Linux ELF and POSIX runtime paths on top of the NDK and Bionic libc. `__ANDROID__` selects `arc4random_buf` in `strings.c` (declared in `<stdlib.h>` on every API level) and defines `TARGET_ANDROID` in `globalization/config.h`. See [architecture.md](architecture.md#5-link-srccsharpcdrivertoolchaincs) for linker flags and NDK API settings.
+- **Windows:** `_gnu_exception_handler` resumes SEH so `finally` blocks run. `eh.c` provides `csrt_trap_save` and `csrt_trap_restore` assembly helpers, `win32.c` supplies `roundeven`, and `msvc_compat.c` links only when Windows native shims are used ([interop-io.md](interop-io.md#binding)).
 
 ### WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`)
 
-See [ADR 0011](adr/0011-wasm32.md) for the full design. `ExnRefLowering` (default on LLVM 20+, with `ExceptionLowering` polling fallback on LLVM 18–19 or `CSHARPC_WASM_EH=polling`) and `RootSpilling` handle exceptions and GC roots without native unwinding or stack scanning (`CSRT_GC_STRESS=N` exercises root tracking).
+See [WebAssembly (WASI)](webassembly.md) for usage and [ADR 0011](adr/0011-wasm32.md) for the full design. `ExnRefLowering` (default on LLVM 20+, with `ExceptionLowering` polling fallback on LLVM 18–19 or `CSHARPC_WASM_EH=polling`) and `RootSpilling` handle exceptions and GC roots without native unwinding or stack scanning (`CSRT_GC_STRESS=N` exercises root tracking).
 
 - `Thread.Start` throws `PlatformNotSupportedException`, and `Environment.ProcessorCount` is `1`.
 - Blocking waits drain queued `Task.Run` work and timers; unresolvable infinite waits abort with `134`.

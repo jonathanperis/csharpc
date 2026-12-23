@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Driver/IlcCompat.cs`, `src/Csharpc.Sdk/build/`, `tools/dotnet-fork/`)
 - **Summary:** csharpc targets 100% behavioral parity with `.NET` `PublishAot` (NativeAOT) and ships three integration paths: standalone CLI, `Csharpc.Sdk`, and a zero-ILCompiler `.NET 11` SDK fork.
-- **Related:** [capabilities.md](../capabilities.md), [08-drop-in.md](../08-drop-in.md), [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0015](0015-corelib-il.md), [ADR 0023](0023-framework-il-first.md)
+- **Related:** [capabilities.md](../capabilities.md), [drop-in.md](../drop-in.md), [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0015](0015-corelib-il.md), [ADR 0023](0023-framework-il-first.md)
 
 ## Rationale
 

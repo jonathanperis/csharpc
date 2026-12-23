@@ -52,8 +52,8 @@ Uncompilable IL that is unreachable emits an aborting stub with warning `CSLLVM0
 
 Lowering splits cleanly between module-level layout and per-method IR generation:
 
-- **`ModuleCodeGen.Generate()` (`ModuleCodeGen.cs`):** Resolves the entry point (`CSLLVM0003` if missing) and lazily constructs object layouts, vtables, and method tables (`TypeMapper.cs`, `VTables.cs`, `MtNames.cs`). Reference-type generics share `__Canon` bodies ([ADR 0026](adr/0026-shared-generics.md)), while value-type generics are monomorphized. It lowers reachable methods and queued local functions (prefetching CFGs in `Cfgs.cs`), then emits `__csharpc_static_init` ([03-lowering.md](03-lowering.md#static-initialization)) plus either `main` or native hosting exports. Set `CSHARPC_TRACE=1` to trace each lowered symbol.
-- **`FunctionCodeGen` ([03-lowering.md](03-lowering.md)):** Split into focused partials:
+- **`ModuleCodeGen.Generate()` (`ModuleCodeGen.cs`):** Resolves the entry point (`CSLLVM0003` if missing) and lazily constructs object layouts, vtables, and method tables (`TypeMapper.cs`, `VTables.cs`, `MtNames.cs`). Reference-type generics share `__Canon` bodies ([ADR 0026](adr/0026-shared-generics.md)), while value-type generics are monomorphized. It lowers reachable methods and queued local functions (prefetching CFGs in `Cfgs.cs`), then emits `__csharpc_static_init` ([lowering.md](lowering.md#static-initialization)) plus either `main` or native hosting exports. Set `CSHARPC_TRACE=1` to trace each lowered symbol.
+- **`FunctionCodeGen` ([lowering.md](lowering.md)):** Split into focused partials:
   - `FunctionCodeGen.cs`: CFG lowering, flow captures, exception handling, and runtime checks.
   - `Expressions.cs`: operators, conversions, and lvalues.
   - `Calls.cs`: dispatch, arrays, strings, and patterns.
@@ -63,17 +63,17 @@ Lowering splits cleanly between module-level layout and per-method IR generation
 
 - **Verification and optimization:** `LlvmModule.Verify` validates the generated IR. On failure, it writes `<output>.invalid.ll` and exits with code `70`. Valid modules run `RunPasses("default<O{n}>")`; `-O0` skips optimization and runs only mandatory `CoroSplit`. `TargetMachine` (`Llvm.cs`) emits PIC object files, assembly, `--emit llvm-ir`, or `--emit llvm-bc`.
 - **Parallel optimization and codegen:** Large `-O1+` builds that are neither `-g` nor WebAssembly run devirtualization, `globaldce`, and escape analysis first. `Driver/ParallelOptimize.cs` then partitions the module into up to 12 units (`ImportInstructions = 40`, `ImportDepth = 2`) and runs tiered Hot/Cold optimization (disable with `CSHARPC_OPT_TIERED=0`). Smaller modules, `-O0` builds, and coroutine modules use `ParallelCodegen.cs` across up to 8 units.
-- **WebAssembly (`src/Csharpc/Wasm`):** `ExnRefLowering` lowers `invoke`/`landingpad` onto finalized `exnref` Wasm EH (default on LLVM 20+); `ExceptionLowering` falls back to `csrt_pending_exception` polling on LLVM 18–19 or when `CSHARPC_WASM_EH=polling` is set. `RootSpilling` spills live managed references across `call` and `invoke` safepoints after optimization ([ADR 0011](adr/0011-wasm32.md)).
+- **WebAssembly (`src/Csharpc/Wasm`):** `ExnRefLowering` lowers `invoke`/`landingpad` onto finalized `exnref` Wasm EH (default on LLVM 20+); `ExceptionLowering` falls back to `csrt_pending_exception` polling on LLVM 18–19 or when `CSHARPC_WASM_EH=polling` is set. `RootSpilling` spills live managed references across `call` and `invoke` safepoints after optimization ([WebAssembly](webassembly.md), [ADR 0011](adr/0011-wasm32.md)).
 
 ### 5. Link (`src/Csharpc/Driver/Toolchain.cs`)
 
-The driver invokes `clang --target=<triple> prog.o <runtime> -lm -o out` and defines one target macro for the corelib: `CSHARPC_TARGET_LINUX`, `CSHARPC_TARGET_ANDROID`, `CSHARPC_TARGET_MACOS`, `CSHARPC_TARGET_WINDOWS`, or `CSHARPC_TARGET_WASI` ([16-interop-io.md](16-interop-io.md)).
+The driver invokes `clang --target=<triple> prog.o <runtime> -lm -o out` and defines one target macro for the corelib: `CSHARPC_TARGET_LINUX`, `CSHARPC_TARGET_ANDROID`, `CSHARPC_TARGET_MACOS`, `CSHARPC_TARGET_WINDOWS`, or `CSHARPC_TARGET_WASI` ([interop-io.md](interop-io.md)).
 
 The C runtime is cached as LLVM bitcode at `${XDG_CACHE_HOME:-~/.cache}/csharpc/csrt-<hash>.bc`, keyed on runtime sources, compiler flags, and `CC --version`. If `--no-runtime-lto` is set, or if `clang`'s LLVM major version is newer than `libLLVM`, the driver falls back to linking precompiled `.o` files. On Windows, `windows-shims/msvc_compat.c` is compiled on demand when native shims are linked.
 
 | Target | Triple | Linker & Platform Notes |
 |---|---|---|
-| **Linux** | host or `*-linux-gnu` | Uses `lld` with `--gc-sections --icf=safe`, RELR, `-s`, RELRO, `BIND_NOW`, noexecstack, and 4 KiB separate-code ([17-security.md](17-security.md)). `--static` emits `-static-pie`. |
+| **Linux** | host or `*-linux-gnu` | Uses `lld` with `--gc-sections --icf=safe`, RELR, `-s`, RELRO, `BIND_NOW`, noexecstack, and 4 KiB separate-code ([security.md](security.md)). `--static` emits `-static-pie`. |
 | **Android** | `aarch64-linux-android<api>`, `x86_64-linux-android<api>` | Auto-detects the NDK via `$ANDROID_NDK_HOME`, `$ANDROID_HOME/ndk`, or `$CSHARPC_CC` (default API 28). Uses Bionic `arc4random_buf`, the `TARGET_ANDROID` ICU shim, and 16 KiB `max-page-size` on AArch64. Falls back to `.o` runtime linking when NDK clang is newer than `libLLVM`. |
 | **macOS** | `arm64-apple-macosx<ver>` | Sets `-isysroot` from `$SDKROOT` or `xcrun`. Links with Apple `ld` (`CSHARPC_LD=lld` overrides) using `-dead_strip -S -x` and `-U _name` for weak P/Invokes. Runs `dsymutil` under `-g`. Rejects `--static` and x64. |
 | **Windows** | `x86_64-w64-windows-gnu` | Uses LLVM-MinGW (`lld`, `compiler-rt`, `libunwind`, SEH `.pdata`/`.xdata`) with `kernel32` and UCRT (`win32.c`, `__USE_MINGW_ANSI_STDIO=0`). Rejects `-msvc` triples. |
@@ -110,7 +110,7 @@ Closed-world symbols use `internal` linkage ([ADR 0006](adr/0006-closed-world-co
 | `CSLLVM0006` (warn) | Missing corelib `StackTrace` frames or unsupported IL `tail.` prefix ([ADR 0012](adr/0012-stack-traces.md)). |
 | `CSLLVM0007` (warn) | Unreachable uncompilable IL replaced with an aborting stub. |
 | `CSLLVM0008` (warn) | Framework boundary stub emitted. |
-| `CSLLVM0010` | Error or stub reported under `--allow-unsupported` ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)). |
-| `CSLLVM0011` | Invalid `[UnmanagedCallersOnly]` export ([04-runtime.md](04-runtime.md#native-hosting)). |
+| `CSLLVM0010` | Error or stub reported under `--allow-unsupported` ([debugging.md](debugging.md#porting-a-large-app---allow-unsupported)). |
+| `CSLLVM0011` | Invalid `[UnmanagedCallersOnly]` export ([runtime.md](runtime.md#native-hosting)). |
 | `CSLLVM9999` | Internal compiler error. |
 | Exit `70` | LLVM IR verification failure; invalid IR is saved to `<output>.invalid.ll`. |

@@ -1,12 +1,14 @@
 ---
 import { getCollection, render } from 'astro:content';
 import BaseLayout from '../../layouts/BaseLayout.astro';
+import RedirectLayout from '../../layouts/RedirectLayout.astro';
 import DocsHeader from '../../components/docs/DocsHeader.astro';
 import Sidebar from '../../components/docs/Sidebar.astro';
 import TableOfContents from '../../components/docs/TableOfContents.astro';
 import SearchPalette from '../../components/docs/SearchPalette.astro';
 import DocsHub from '../../components/docs/DocsHub.astro';
 import '../../styles/docs.css';
+import { LEGACY_REDIRECTS } from '../../lib/redirects.mjs';
 import {
   kindOf,
   navigation,
@@ -14,34 +16,51 @@ import {
   titleOf,
 } from '../../lib/nav';
 
+type RedirectSpec = (typeof LEGACY_REDIRECTS)[number];
+
 export async function getStaticPaths() {
   const docs = await getCollection('docs');
-  return docs.map((entry) => ({
-    params: { slug: entry.id === 'index' ? undefined : entry.id },
-    props: { entry },
-  }));
+  const docIds = new Set(docs.map((entry) => entry.id));
+  for (const r of LEGACY_REDIRECTS) {
+    if (docIds.has(r.from)) {
+      throw new Error(`redirects.mjs: legacy slug "${r.from}" collides with active doc id`);
+    }
+  }
+  return [
+    ...docs.map((entry) => ({
+      params: { slug: entry.id === 'index' ? undefined : entry.id },
+      props: { entry, redirect: undefined as RedirectSpec | undefined },
+    })),
+    ...LEGACY_REDIRECTS.map((redirect) => ({
+      params: { slug: redirect.from },
+      props: { entry: undefined, redirect },
+    })),
+  ];
 }
 
-const { entry } = Astro.props;
+const { entry, redirect } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-const isRoot = entry.id === 'index';
-const kind = kindOf(entry.id);
+const redirectTarget = redirect ? `${base}/docs/${redirect.to ? redirect.to + '/' : ''}` : '';
+const isRoot = !redirect && entry!.id === 'index';
+const kind = redirect ? 'core' : kindOf(entry!.id);
 
-const [{ Content, headings }, groups, order] = await Promise.all([
-  render(entry),
-  navigation(),
-  readingOrder(),
-]);
+const rendered = redirect
+  ? undefined
+  : await Promise.all([render(entry!), navigation(), readingOrder()]);
+const Content = rendered?.[0].Content;
+const headings = rendered?.[0].headings ?? [];
+const groups = rendered?.[1] ?? [];
+const order = rendered?.[2] ?? [];
 
-const at = order.findIndex((d) => d.id === entry.id);
+const at = redirect ? -1 : order.findIndex((d) => d.id === entry!.id);
 const prev = at > 0 ? order[at - 1] : undefined;
 const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
 
-const group = groups.find((g) => g.items.some((d) => d.id === entry.id));
-const source = entry.filePath?.replace(/^\.\//, '') ?? `${entry.id}.md`;
+const group = redirect ? undefined : groups.find((g) => g.items.some((d) => d.id === entry!.id));
+const source = redirect ? '' : entry!.filePath?.replace(/^\.\//, '') ?? `${entry!.id}.md`;
 const tocHeadings = isRoot ? [] : headings.filter((h) => h.depth === 2 || h.depth === 3);
 const hasToc = !isRoot && tocHeadings.length >= 2;
-const docTitle = titleOf(entry);
+const docTitle = redirect ? redirect.title : titleOf(entry!);
 const title = isRoot ? 'Documentation | csharpc' : `${docTitle} | csharpc`;
 
 function truncateWord(text: string, maxLen = 160): string {
@@ -109,17 +128,24 @@ function extractDescription(body: string | undefined): string | undefined {
   return clean ? truncateWord(clean, 155) : undefined;
 }
 
-const description = isRoot
-  ? 'Guides, CLI reference, compiler internals, csrt runtime architecture, benchmarks, and ADRs for csharpc.'
-  : extractDescription(entry.body);
+const description = redirect
+  ? undefined
+  : isRoot
+    ? 'Guides, CLI reference, compiler internals, csrt runtime architecture, benchmarks, and ADRs for csharpc.'
+    : extractDescription(entry!.body);
 
-const breadcrumbs = [
-  { name: 'csharpc', href: `${base}/` },
-  { name: 'Documentation', href: `${base}/docs/` },
-  ...(!isRoot ? [{ name: docTitle, href: `${base}/docs/${entry.id}/` }] : []),
-];
+const breadcrumbs = redirect
+  ? []
+  : [
+      { name: 'csharpc', href: `${base}/` },
+      { name: 'Documentation', href: `${base}/docs/` },
+      ...(!isRoot ? [{ name: docTitle, href: `${base}/docs/${entry!.id}/` }] : []),
+    ];
 ---
 
+{redirect ? (
+  <RedirectLayout targetPath={redirectTarget} title={redirect.title} />
+) : (
 <BaseLayout
   title={title}
   description={description}
@@ -129,12 +155,12 @@ const breadcrumbs = [
   breadcrumbs={breadcrumbs}
   bodyClass="docs-page"
 >
-  <DocsHeader base={base} totalDocs={order.length} activeId={entry.id} />
+  <DocsHeader base={base} totalDocs={order.length} activeId={entry!.id} />
 
   <div class="docs-shell" data-has-toc={hasToc ? 'true' : 'false'} data-doc-kind={kind}>
     <div class="overlay" id="overlay" aria-hidden="true"></div>
 
-    <Sidebar groups={groups} activeId={entry.id} base={base} />
+    <Sidebar groups={groups} activeId={entry!.id} base={base} />
 
     <div class="doc-main-wrap" id="docMainWrap">
       <main class="doc-article" id="main-content">
@@ -151,7 +177,7 @@ const breadcrumbs = [
             <TableOfContents headings={headings} variant="inline" />
 
             <div class="doc-prose">
-              <Content />
+              {Content && <Content />}
             </div>
           </article>
         )}
@@ -275,3 +301,4 @@ const breadcrumbs = [
     })();
   </script>
 </BaseLayout>
+)}

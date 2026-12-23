@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/CodeGen/ModuleCodeGen.Finalizers.cs`, `src/runtime/gc.c`, `src/runtime/csrt.c`, `src/Csharpc/corelib/ObjectiveCMarshal.cs`)
 - **Summary:** Classes with finalizers allocate via `csrt_alloc_finalizable` into an off-heap registry, resurrect into a registration-ordered queue during GC, and execute on a lazy finalizer thread.
-- **Related:** [ADR 0004](0004-memory-management.md), [ADR 0011](0011-wasm32.md), [ADR 0020](0020-concurrent-marking.md), [04-runtime.md](../04-runtime.md#objective-c-reference-tracking)
+- **Related:** [ADR 0004](0004-memory-management.md), [ADR 0011](0011-wasm32.md), [ADR 0020](0020-concurrent-marking.md), [runtime.md](../runtime.md#objective-c-reference-tracking)
 
 ## Rationale
 

@@ -31,6 +31,7 @@ Platform details:
 - **Linux AArch64:** `default` separates code at `4 KiB` using `lld`'s `--symbol-ordering-file`, keeping padding at or below `8 KiB` instead of the `64 KiB` gap produced by `-z separate-code`.
 - **macOS:** Relies on Mach-O PIE, `__DATA_CONST`, and guard pages.
 - **Windows (MinGW):** Links with `--dynamicbase`, `--high-entropy-va`, `--nxcompat`, and `-lssp`.
+- **WebAssembly (`wasm32`):** Compiles `csrt` with `-ftrivial-auto-var-init=zero` inside linear-memory isolation. `--hardening max` and `--sanitize` are rejected on Wasm.
 
 ## Memory safety in generated code
 
@@ -48,4 +49,4 @@ Every managed safety check is lowered explicitly into LLVM IR and verified by di
 - **AddressSanitizer & UndefinedBehaviorSanitizer (`--sanitize=address,undefined`):** Also available via `CSHARPC_SANITIZE`, this compiles `csrt` with LLVM sanitizers and disables ASan fake stacks so the conservative GC continues to see every real stack slot.
 - **LibFuzzer (`tools/fuzz/run.sh`):** Fuzzes the C runtime's UTF-8/UTF-16 decoding, ordinal string routines, and `Enum.Parse` under ASan and UBSan using `tools/fuzz/fuzz_runtime.cpp`.
 - **Differential corelib fuzzing (`tools/fuzz/corelib.sh`):** Diffs `CorelibFuzz.cs` formatting and parsing directly against `dotnet run`. It has caught UTF-8 out-of-bounds reads, integer `"R<n>"` formatting bugs, and edge cases that now live in `tests/samples/`.
-- **Reproducible builds & minimal dependencies:** Without `-g`, identical inputs and options produce bit-identical binaries across working directories — see [Reproducible builds](05-testing.md#reproducible-builds). Roslyn is the only external NuGet dependency of the compiler itself (`csrt` builds locally from C source), and GitHub Actions workflows use SHA-pinned actions with read-only tokens.
+- **Reproducible builds & minimal dependencies:** Without `-g`, identical inputs and options produce bit-identical binaries across working directories — see [Reproducible builds](testing.md#reproducible-builds). Roslyn is the only external NuGet dependency of the compiler itself (`csrt` builds locally from C source), and GitHub Actions workflows use SHA-pinned actions with read-only tokens.
