@@ -51,6 +51,7 @@ else
   ls -la "$BUNDLE" >&2
   exit 1
 fi
+test -f "$BUNDLE/tools/csharpc_pretty_common.py" || { echo "smoke-release: missing tools/csharpc_pretty_common.py in $BUNDLE" >&2; exit 1; }
 test -f "$BUNDLE/tools/gdb/csharpc.py" || { echo "smoke-release: missing tools/gdb/csharpc.py in $BUNDLE" >&2; exit 1; }
 test -f "$BUNDLE/tools/lldb/csharpc.py" || { echo "smoke-release: missing tools/lldb/csharpc.py in $BUNDLE" >&2; exit 1; }
 

@@ -200,12 +200,14 @@ cp "$ROOT"/licenses/*.TXT "$ROOT/LICENSE" "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-APA
 cp "$ROOT/licenses/LLVM-LICENSE.TXT" "$PUBLISH/lib/"
 rm -f "$PUBLISH/lib/LLVM-LICENSE.txt"
 mkdir -p "$PUBLISH/tools/gdb" "$PUBLISH/tools/lldb"
+test -f "$PUBLISH/tools/csharpc_pretty_common.py" || cp "$ROOT/tools/csharpc_pretty_common.py" "$PUBLISH/tools/csharpc_pretty_common.py"
 test -f "$PUBLISH/tools/gdb/csharpc.py" || cp "$ROOT/tools/gdb/csharpc.py" "$PUBLISH/tools/gdb/csharpc.py"
 test -f "$PUBLISH/tools/lldb/csharpc.py" || cp "$ROOT/tools/lldb/csharpc.py" "$PUBLISH/tools/lldb/csharpc.py"
 rm -f "$PUBLISH"/*.dbg "$PUBLISH"/*.pdb 2>/dev/null || true
 
 test -d "$PUBLISH/corelib" || { echo "pack-release: missing corelib/ in publish output" >&2; exit 1; }
 test -d "$PUBLISH/runtime" || { echo "pack-release: missing runtime/ in publish output" >&2; exit 1; }
+test -f "$PUBLISH/tools/csharpc_pretty_common.py" || { echo "pack-release: missing tools/csharpc_pretty_common.py in publish output" >&2; exit 1; }
 test -f "$PUBLISH/tools/gdb/csharpc.py" || { echo "pack-release: missing tools/gdb/csharpc.py in publish output" >&2; exit 1; }
 test -f "$PUBLISH/tools/lldb/csharpc.py" || { echo "pack-release: missing tools/lldb/csharpc.py in publish output" >&2; exit 1; }
 # The framework IL that Linq, Json, Regex ... are compiled from (#375): without it the bundle can't compile them where .NET isn't installed.
