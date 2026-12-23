@@ -1548,6 +1548,7 @@ internal static class Intrinsics
         foreach (var name in new[] { "acosh", "asinh", "atanh" })
             t[$"System.Math.{Cap(name)}(double)"] = (g, inv) => CallUnaryF64(g, name, Arg(g, inv, 0));
         t["System.Math.FusedMultiplyAdd(double, double, double)"] = (g, inv) => g.EmitFma(Arg(g, inv, 0), Arg(g, inv, 1), Arg(g, inv, 2));
+        t["System.Math.CopySign(double, double)"] = (g, inv) => CallBinary(g, "llvm.copysign.f64", g.Module.Llvm.F64, Arg(g, inv, 0), Arg(g, inv, 1));
         foreach (var name in new[] { "acos", "acosh", "asin", "asinh", "atan", "atanh", "cbrt", "cos", "cosh", "exp", "log", "log10", "sin", "sinh", "tan", "tanh" })
             t[$"System.MathF.{Cap(name)}(float)"] = (g, inv) => CallUnary(g, name + "f", g.Module.Llvm.F32, Arg(g, inv, 0));
         foreach (var name in new[] { "pow", "atan2" })

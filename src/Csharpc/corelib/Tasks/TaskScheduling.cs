@@ -1086,16 +1086,9 @@ namespace CsharpcCoreLib
             WaitAllCore(tasks is Task[] arr ? arr : new List<Task>(tasks).ToArray(), -1, cancellationToken);
         }
         public static bool WaitAll(Task[] tasks, int millisecondsTimeout) => WaitAllCore(tasks, millisecondsTimeout, default);
-        public static bool WaitAll(Task[] tasks, TimeSpan timeout) => WaitAllCore(tasks, TimeoutMilliseconds(timeout), default);
+        public static bool WaitAll(Task[] tasks, TimeSpan timeout) => WaitAllCore(tasks, WaitTimeouts.TaskTimeoutMilliseconds(timeout), default);
         public static void WaitAll(Task[] tasks, CancellationToken cancellationToken) => WaitAllCore(tasks, -1, cancellationToken);
         public static bool WaitAll(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken) => WaitAllCore(tasks, millisecondsTimeout, cancellationToken);
-
-        private static int TimeoutMilliseconds(TimeSpan timeout)
-        {
-            long totalMilliseconds = (long)timeout.TotalMilliseconds;
-            if (totalMilliseconds < -1 || totalMilliseconds > int.MaxValue) throw new ArgumentOutOfRangeException("timeout");
-            return (int)totalMilliseconds;
-        }
 
         private static void CheckTasks(Task[] tasks)
         {
@@ -1132,7 +1125,7 @@ namespace CsharpcCoreLib
 
         public static int WaitAny(params Task[] tasks) => WaitAnyCore(tasks, -1, default);
         public static int WaitAny(Task[] tasks, int millisecondsTimeout) => WaitAnyCore(tasks, millisecondsTimeout, default);
-        public static int WaitAny(Task[] tasks, TimeSpan timeout) => WaitAnyCore(tasks, TimeoutMilliseconds(timeout), default);
+        public static int WaitAny(Task[] tasks, TimeSpan timeout) => WaitAnyCore(tasks, WaitTimeouts.TaskTimeoutMilliseconds(timeout), default);
         public static int WaitAny(Task[] tasks, CancellationToken cancellationToken) => WaitAnyCore(tasks, -1, cancellationToken);
         public static int WaitAny(Task[] tasks, int millisecondsTimeout, CancellationToken cancellationToken) => WaitAnyCore(tasks, millisecondsTimeout, cancellationToken);
 
@@ -1210,10 +1203,9 @@ namespace CsharpcCoreLib
         [ShadowInstance]
         public static bool Wait(Task task, TimeSpan timeout, CancellationToken cancellationToken)
         {
-            long totalMilliseconds = (long)timeout.TotalMilliseconds;
-            if (totalMilliseconds < -1 || totalMilliseconds > int.MaxValue) throw new ArgumentOutOfRangeException("timeout");
+            int millisecondsTimeout = WaitTimeouts.TaskTimeoutMilliseconds(timeout);
             cancellationToken.ThrowIfCancellationRequested();
-            return Wait(task, (int)totalMilliseconds, cancellationToken);
+            return Wait(task, millisecondsTimeout, cancellationToken);
         }
 
         [ShadowInstance]

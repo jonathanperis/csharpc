@@ -26,8 +26,6 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern IntPtr EVP_PKEY_get1_DSA(IntPtr pkey);
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_set1_DSA(IntPtr pkey, IntPtr key);
 
-        private static int BnNumBytes(IntPtr bn) => bn == IntPtr.Zero ? 0 : (BN_num_bits(bn) + 7) / 8;
-
         [RuntimeExport("CryptoNative_DsaUpRef", Trigger + "CryptoNative_DsaUpRef")]
         public static int DsaUpRef(IntPtr dsa) => DSA_up_ref(dsa);
 
@@ -62,7 +60,7 @@ namespace CsharpcCoreLib
             if (dsa == IntPtr.Zero) return -1;
             IntPtr p;
             DSA_get0_pqg(dsa, &p, null, null);
-            return p != IntPtr.Zero ? BnNumBytes(p) : -1;
+            return p != IntPtr.Zero ? GetBigNumBytes(p) : -1;
         }
 
         [RuntimeExport("CryptoNative_DsaSizeQ", Trigger + "CryptoNative_DsaSizeQ")]
@@ -71,7 +69,7 @@ namespace CsharpcCoreLib
             if (dsa == IntPtr.Zero) return -1;
             IntPtr q;
             DSA_get0_pqg(dsa, null, &q, null);
-            return q != IntPtr.Zero ? BnNumBytes(q) : -1;
+            return q != IntPtr.Zero ? GetBigNumBytes(q) : -1;
         }
 
         // The framework sizes refsignature with DsaSizeSignature first.
@@ -126,12 +124,12 @@ namespace CsharpcCoreLib
                 || y == null || yLength == null || x == null || xLength == null)
                 return 0;
             DSA_get0_pqg(dsa, p, q, g);
-            *pLength = BnNumBytes(*p);
-            *qLength = BnNumBytes(*q);
-            *gLength = BnNumBytes(*g);
+            *pLength = GetBigNumBytes(*p);
+            *qLength = GetBigNumBytes(*q);
+            *gLength = GetBigNumBytes(*g);
             DSA_get0_key(dsa, y, x);
-            *yLength = BnNumBytes(*y);
-            *xLength = BnNumBytes(*x);
+            *yLength = GetBigNumBytes(*y);
+            *xLength = GetBigNumBytes(*x);
             return 1;
         }
 

@@ -32,23 +32,13 @@ namespace CsharpcCoreLib
 
         public static bool WaitAll(WaitHandle[] waitHandles) => WaitAllCore(waitHandles, Timeout.Infinite);
         public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout) => WaitAllCore(waitHandles, CheckTimeout(millisecondsTimeout));
-        public static bool WaitAll(WaitHandle[] waitHandles, TimeSpan timeout) => WaitAllCore(waitHandles, ToTimeoutMilliseconds(timeout));
-        public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout, bool exitContext) => WaitAllCore(waitHandles, CheckTimeout(millisecondsTimeout));
-        public static bool WaitAll(WaitHandle[] waitHandles, TimeSpan timeout, bool exitContext) => WaitAllCore(waitHandles, ToTimeoutMilliseconds(timeout));
+        public static bool WaitAll(WaitHandle[] waitHandles, TimeSpan timeout) => WaitAllCore(waitHandles, WaitTimeouts.TimeoutMilliseconds(timeout));
+        public static bool WaitAll(WaitHandle[] waitHandles, int millisecondsTimeout, bool exitContext) => WaitAllCore(waitHandles, WaitTimeouts.Milliseconds(millisecondsTimeout));
+        public static bool WaitAll(WaitHandle[] waitHandles, TimeSpan timeout, bool exitContext) => WaitAllCore(waitHandles, WaitTimeouts.TimeoutMilliseconds(timeout));
 
-        private static int CheckTimeout(int millisecondsTimeout)
-        {
-            ArgumentOutOfRangeException.ThrowIfLessThan(millisecondsTimeout, -1);
-            return millisecondsTimeout;
-        }
+        private static int CheckTimeout(int millisecondsTimeout) => WaitTimeouts.Milliseconds(millisecondsTimeout);
 
-        private static int ToTimeoutMilliseconds(TimeSpan timeout)
-        {
-            long milliseconds = (long)timeout.TotalMilliseconds;
-            ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, -1, "timeout");
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(milliseconds, int.MaxValue, "timeout");
-            return (int)milliseconds;
-        }
+        private static int ToTimeoutMilliseconds(TimeSpan timeout) => WaitTimeouts.TimeoutMilliseconds(timeout);
 
         private static void Validate(WaitHandle[] waitHandles, bool checkForDuplicates)
         {

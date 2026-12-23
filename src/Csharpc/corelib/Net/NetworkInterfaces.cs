@@ -100,9 +100,6 @@ namespace CsharpcCoreLib
             return LoadUnix();
         }
 
-        [DllImport("libc")] private static extern int getifaddrs(byte** list);
-        [DllImport("libc")] private static extern void freeifaddrs(byte* list);
-
         // getifaddrs: one `struct ifaddrs` per address (next at 0, name at 8, flags at 16, address at 24); an interface's addresses
         // are grouped by name, in the order they come. A sockaddr is its length byte, the family (8 bits at 1), then sockaddr_in
         // (address at 4) or sockaddr_in6 (address at 8, scope id at 24).
@@ -110,7 +107,7 @@ namespace CsharpcCoreLib
         {
             const int AF_INET6 = 30;
             byte* list;
-            if (getifaddrs(&list) != 0) throw new InvalidOperationException("getifaddrs failed (errno " + Marshal.GetLastSystemError() + ").");
+            if (SystemNative.getifaddrs((void**)&list) != 0) throw new InvalidOperationException("getifaddrs failed (errno " + Marshal.GetLastSystemError() + ").");
             try
             {
                 var byName = new Dictionary<string, UnicastIPAddressInformationCollectionImpl>();
@@ -149,7 +146,7 @@ namespace CsharpcCoreLib
             }
             finally
             {
-                freeifaddrs(list);
+                SystemNative.freeifaddrs(list);
             }
         }
     }

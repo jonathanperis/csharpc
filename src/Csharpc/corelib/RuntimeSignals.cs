@@ -87,10 +87,7 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_signal_enable")] private static extern int SignalEnable(int signo);
         [DllImport("__Internal", EntryPoint = "csrt_signal_disable")] private static extern void SignalDisable(int signo);
         [DllImport("__Internal", EntryPoint = "csrt_signal_default")] private static extern void SignalDefault(int signo);
-        [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte* buffer, nuint count);
-        [DllImport("libc")] private static extern int sigaction(int signo, void* action, void* oldAction);
         [DllImport("libc", SetLastError = true)] private static extern int waitpid(int pid, int* status, int options);
-        [DllImport("libc")] private static extern int getpid();
 
 #if CSHARPC_TARGET_MACOS
         private const int SigChld = 20;
@@ -127,7 +124,7 @@ namespace CsharpcCoreLib
             if (signo == SigChld)
             {
                 byte* old = stackalloc byte[256]; // struct sigaction: the handler comes first
-                if (sigaction(signo, null, old) == 0) s_sigChldWasIgnored = *(nint*)old == 1; // SIG_IGN
+                if (SystemNative.sigaction(signo, null, old) == 0) s_sigChldWasIgnored = *(nint*)old == 1; // SIG_IGN
             }
             return SignalEnable(signo);
         }
@@ -153,7 +150,7 @@ namespace CsharpcCoreLib
         /// </summary>
         private static bool OnSigChld()
         {
-            bool reapAll = s_sigChldWasIgnored || getpid() == 1;
+            bool reapAll = s_sigChldWasIgnored || Posix.getpid() == 1;
             bool registered;
             lock (s_lock) registered = s_registrations.TryGetValue(SigChld, out var list) && list.Count > 0;
             var callback = s_sigChldCallback;
@@ -226,7 +223,7 @@ namespace CsharpcCoreLib
             byte signo;
             while (true)
             {
-                nint n = read(fd, &signo, 1);
+                nint n = Posix.read(fd, &signo, 1);
                 if (n != 1) { if (n == 0 || Marshal.GetLastPInvokeError() != 4 /* EINTR */) return; continue; }
                 int number = signo;
                 // The framework's Process callback runs here, on the reading thread, as on .NET's signal handling thread.

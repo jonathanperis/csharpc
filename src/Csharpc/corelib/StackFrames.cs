@@ -41,7 +41,7 @@ namespace CsharpcCoreLib
         private static extern int TraceHasMetadata();
 
         [DllImport("__Internal", EntryPoint = "csrt_trace_capture")]
-        private static extern int CaptureStack(int skip, int needFileInfo, int skipSelf, int maxFrames, out nint frames);
+        internal static extern int CaptureStack(int skip, int needFileInfo, int skipSelf, int maxFrames, out nint frames);
 
         [DllImport("__Internal", EntryPoint = "csrt_trace_free_captured")]
         internal static extern void FreeCaptured(nint frames);

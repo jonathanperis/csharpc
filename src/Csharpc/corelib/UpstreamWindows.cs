@@ -46,9 +46,6 @@ namespace CsharpcCoreLib
         [DllImport("kernel32", EntryPoint = "LCIDToLocaleName")]
         private static extern int LCIDToLocaleNameW(int locale, char* pName, int cchName, uint dwFlags);
 
-        [DllImport("kernel32", EntryPoint = "MultiByteToWideChar")]
-        private static extern int MultiByteToWideCharW(uint CodePage, uint dwFlags, byte* lpMultiByteStr, int cbMultiByte, char* lpWideCharStr, int cchWideChar);
-
         public static int GetLocaleInfoEx(string lpLocaleName, uint LCType, void* lpLCData, int cchData)
         {
             fixed (char* name = lpLocaleName) return GetLocaleInfoExW(name, LCType, lpLCData, cchData);
@@ -78,7 +75,11 @@ namespace CsharpcCoreLib
         public static int LCIDToLocaleName(int locale, char* pName, int cchName, uint dwFlags) => LCIDToLocaleNameW(locale, pName, cchName, dwFlags);
 
         public static int MultiByteToWideChar(uint CodePage, uint dwFlags, byte* lpMultiByteStr, int cbMultiByte, char* lpWideCharStr, int cchWideChar) =>
-            MultiByteToWideCharW(CodePage, dwFlags, lpMultiByteStr, cbMultiByte, lpWideCharStr, cchWideChar);
+#if CSHARPC_TARGET_WINDOWS
+            WindowsMarshal.MultiByteToWideChar(CodePage, dwFlags, lpMultiByteStr, cbMultiByte, lpWideCharStr, cchWideChar);
+#else
+            throw new PlatformNotSupportedException();
+#endif
 
         // ---- HijriCalendar's AddHijriDate (CoreLib's HijriCalendar.Win32.cs, over the registry API instead of Internal.Win32.RegistryKey) ----
 

@@ -29,7 +29,7 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_open")] private static extern int open(byte* path, int flags, int mode);
         [DllImport("__Internal", EntryPoint = "csrt_fcntl_int")] private static extern int fcntl_int(int fd, int command, int argument);
         [DllImport("__Internal", EntryPoint = "csrt_fcntl_ptr")] private static extern int fcntl_ptr(int fd, int command, void* argument);
-        [DllImport("libc")] private static extern int close(int fd);
+        [DllImport("libc")] internal static extern int close(int fd);
         [DllImport("libc")] private static extern nint read(int fd, byte* buffer, nuint count);
         [DllImport("libc")] private static extern nint write(int fd, byte* buffer, nuint count);
         [DllImport("libc")] private static extern nint pread(int fd, byte* buffer, nuint count, long offset);
@@ -41,13 +41,13 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int fsync(int fd);
         [DllImport("libc")] private static extern int mkdir(byte* path, int mode);
         [DllImport("libc")] private static extern int rmdir(byte* path);
-        [DllImport("libc")] private static extern int unlink(byte* path);
-        [DllImport("libc")] private static extern int rename(byte* from, byte* to);
-        [DllImport("libc")] private static extern nint readlink(byte* path, byte* buffer, nuint size);
+        [DllImport("libc")] internal static extern int unlink(byte* path);
+        [DllImport("libc")] internal static extern int rename(byte* from, byte* to);
+        [DllImport("libc")] internal static extern nint readlink(byte* path, byte* buffer, nuint size);
         [DllImport("libc")] private static extern byte* getcwd(byte* buffer, nuint size);
-        [DllImport("libc")] private static extern void* opendir(byte* path);
-        [DllImport("libc")] private static extern byte* readdir(void* dir);
-        [DllImport("libc")] private static extern int closedir(void* dir);
+        [DllImport("libc")] internal static extern void* opendir(byte* path);
+        [DllImport("libc")] internal static extern byte* readdir(void* dir);
+        [DllImport("libc")] internal static extern int closedir(void* dir);
 #if CSHARPC_TARGET_MACOS || CSHARPC_TARGET_WASI
         [DllImport("libc")] private static extern int strerror_r(int error, byte* buffer, nuint size);
 #else
@@ -66,7 +66,7 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int flock(int fd, int operation);
         [DllImport("libc")] private static extern int fstatfs(int fd, byte* buffer);
         [DllImport("libc")] private static extern int statfs(byte* path, byte* buffer);
-        [DllImport("libc")] private static extern byte* realpath(byte* path, byte* resolved);
+        [DllImport("libc")] internal static extern byte* realpath(byte* path, byte* resolved);
         [DllImport("libc")] private static extern uint geteuid();
         [DllImport("libc")] private static extern uint getegid();
         [DllImport("libc")] private static extern int getgroups(int size, uint* list);
@@ -837,6 +837,28 @@ namespace CsharpcCoreLib
         [RuntimeExport("SystemNative_GetGroups", Trigger + "SystemNative_GetGroups")]
         public static int GetGroups(int count, uint* groups) => getgroups(count, groups);
 
+        private static int CopyPasswd(byte* native, void* pwd, int error, void* result)
+        {
+#if CSHARPC_TARGET_MACOS
+            byte* to = (byte*)pwd;
+            new Span<byte>(to, 48).Clear();
+            if (error != 0 || result == null) return error != 0 ? error : -1;
+            Buffer.MemoryCopy(native, to, 24, 24);                // pw_name, pw_passwd, pw_uid, pw_gid
+            *(void**)(to + 24) = *(void**)(native + 40);           // pw_gecos
+            *(void**)(to + 32) = *(void**)(native + 48);           // pw_dir
+            *(void**)(to + 40) = *(void**)(native + 56);           // pw_shell
+            return 0;
+#else
+            if (error != 0 || result == null)
+            {
+                new Span<byte>(pwd, 48).Clear();
+                return error != 0 ? error : -1;
+            }
+            Buffer.MemoryCopy(native, pwd, 48, 48);
+            return 0;
+#endif
+        }
+
 #if CSHARPC_TARGET_LINUX
         [DllImport("libc")] private static extern int getpwuid_r(uint uid, void* pwd, byte* buf, nuint buflen, void** result);
 
@@ -852,13 +874,7 @@ namespace CsharpcCoreLib
             int error;
             while ((error = getpwuid_r(uid, native, buf, (nuint)buflen, &result)) == 4 /* EINTR */) { }
             // Passwd (pal_uid.h): Name, Password, UserId, GroupId, UserInfo, HomeDirectory, Shell (the same layout).
-            if (error != 0 || result == null)
-            {
-                new Span<byte>(pwd, 48).Clear();
-                return error != 0 ? error : -1;
-            }
-            Buffer.MemoryCopy(native, pwd, 48, 48);
-            return 0;
+            return CopyPasswd(native, pwd, error, result);
         }
 #elif CSHARPC_TARGET_MACOS
         [DllImport("libc")] private static extern int getpwuid_r(uint uid, void* pwd, byte* buf, nuint buflen, void** result);
@@ -874,14 +890,7 @@ namespace CsharpcCoreLib
             void* result;
             int error;
             while ((error = getpwuid_r(uid, native, buf, (nuint)buflen, &result)) == 4 /* EINTR */) { }
-            byte* to = (byte*)pwd;
-            new Span<byte>(to, 48).Clear();
-            if (error != 0 || result == null) return error != 0 ? error : -1;
-            Buffer.MemoryCopy(native, to, 24, 24);                // pw_name, pw_passwd, pw_uid, pw_gid
-            *(void**)(to + 24) = *(void**)(native + 40);           // pw_gecos
-            *(void**)(to + 32) = *(void**)(native + 48);           // pw_dir
-            *(void**)(to + 40) = *(void**)(native + 56);           // pw_shell
-            return 0;
+            return CopyPasswd(native, pwd, error, result);
         }
 #endif
 
@@ -1471,7 +1480,7 @@ namespace CsharpcCoreLib
         }
 
 #if !CSHARPC_TARGET_WASI
-        [DllImport("libc")] private static extern int getrusage(int who, byte* usage);
+        [DllImport("libc")] internal static extern int getrusage(int who, byte* usage);
 #endif
 
         /// <summary>

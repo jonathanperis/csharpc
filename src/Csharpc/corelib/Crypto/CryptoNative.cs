@@ -9,7 +9,7 @@
 // function: the error queue is cleared exactly where the shim clears it (ERR_clear_error before each operation whose failure the framework
 // reports from the queue), allocation failures the shim reports itself are pushed as ERR_R_MALLOC_FAILURE as there, and the OpenSSL version
 // workarounds are the shim's (HMAC keys kept for OpenSSL 3.0.0 to 3.0.2, the zero-length XOF finalization). OpenSSL is version 3 (libcrypto.so.3
-// and libssl.so.3, as the corelib's own bindings in OpenSsl.cs; the shim also accepts 1.1, which no supported distribution still ships as its
+// and libssl.so.3; the shim also accepts 1.1, which no supported distribution still ships as its
 // only OpenSSL); functions added in later 3.x releases are looked up by name and treated as missing when absent, as the shim's API_EXISTS does.
 // Security (docs/il-first/System.Security.Cryptography.md, "Security review"): nothing here parses data (OpenSSL does, as under .NET); every
 // buffer is bounded by a length the caller passed, or by the size the framework read from OpenSSL for it (a digest's EVP_MD_get_size);

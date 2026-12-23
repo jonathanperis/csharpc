@@ -104,10 +104,10 @@ namespace CsharpcCoreLib
         }
 
 #if CSHARPC_TARGET_WINDOWS
-        [DllImport("kernel32")] private static extern void ExitProcess(uint exitCode);
+        [DllImport("kernel32")] internal static extern void ExitProcess(uint exitCode);
         private static void FailFast() => ExitProcess(0xC0000409);  // as RaiseFailFastException reports it
 #else
-        [DllImport("libc")] private static extern void abort();
+        [DllImport("libc")] internal static extern void abort();
         private static void FailFast() => abort();
 #endif
     }

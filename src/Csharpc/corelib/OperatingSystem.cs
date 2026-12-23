@@ -92,14 +92,27 @@ namespace CsharpcCoreLib
 
         private static volatile int[] s_macProductVersion;
 
-        private static unsafe (int, int, int) MacProductVersion()
+        private static (int, int, int) MacProductVersion() =>
+            TryGetMacProductVersion(out int major, out int minor, out int patch) ? (major, minor, patch) : (0, 0, 0);
+
+        internal static unsafe bool TryGetMacProductVersion(out int major, out int minor, out int patch)
         {
             int[] cached = s_macProductVersion;
-            if (cached != null) return (cached[0], cached[1], cached[2]);
+            if (cached != null)
+            {
+                major = cached[0];
+                minor = cached[1];
+                patch = cached[2];
+                return true;
+            }
             byte* value = stackalloc byte[64];
             nuint length = 64;
             fixed (byte* name = "kern.osproductversion\0"u8)
-                if (sysctlbyname(name, value, &length, null, 0) != 0 || length == 0) return (0, 0, 0);
+                if (sysctlbyname(name, value, &length, null, 0) != 0 || length == 0)
+                {
+                    major = minor = patch = 0;
+                    return false;
+                }
             int len = length < 64 ? (int)length : 63;
             while (len > 0 && value[len - 1] == 0) len--;
             int p0 = 0, p1 = 0, p2 = 0, part = 0, cur = 0;
@@ -125,7 +138,10 @@ namespace CsharpcCoreLib
             }
             // Publish all three components behind one volatile reference write so readers never observe a partial tuple.
             s_macProductVersion = new[] { p0, p1, p2 };
-            return (p0, p1, p2);
+            major = p0;
+            minor = p1;
+            patch = p2;
+            return true;
         }
 #endif
 

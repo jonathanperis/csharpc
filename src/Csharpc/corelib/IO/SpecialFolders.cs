@@ -29,12 +29,18 @@ namespace CsharpcCoreLib
         }
 
 #if !CSHARPC_TARGET_WINDOWS
+#if CSHARPC_TARGET_WASI
         [DllImport("libc")] private static extern int access(byte* path, int mode);
+#endif
 
         private static bool Readable(string path)
         {
             byte* p = Utf8.ToNative(path);
+#if CSHARPC_TARGET_WASI
             int rv = access(p, 4 /* R_OK */);
+#else
+            int rv = SystemNative.access(p, 4 /* R_OK */);
+#endif
             Libc.free(p);
             return rv == 0;
         }
@@ -102,7 +108,6 @@ namespace CsharpcCoreLib
         [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector, nuint directory, nuint domains);
         [DllImport(ObjC)] private static extern nint objc_autoreleasePoolPush();
         [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(nint pool);
-        [DllImport("libc")] private static extern nint dlopen(byte* path, int mode);
         private static volatile bool s_foundation;
         private static readonly object s_foundationLock = new object();
 
@@ -158,7 +163,7 @@ namespace CsharpcCoreLib
                     {
                         nint loaded;
                         fixed (byte* framework = "/System/Library/Frameworks/Foundation.framework/Foundation\0"u8)
-                            loaded = dlopen(framework, 1 /* RTLD_LAZY */);
+                            loaded = Posix.dlopen(framework, 1 /* RTLD_LAZY */);
                         if (loaded == 0) return null;
                         s_foundation = true;
                     }

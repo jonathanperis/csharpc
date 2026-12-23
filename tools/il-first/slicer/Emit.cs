@@ -16,6 +16,7 @@ sealed class Emitter
     readonly Dictionary<FieldDefinition, FieldDefinition> _fields = new();
     readonly Dictionary<string, AssemblyNameReference> _asmRefs = new(StringComparer.Ordinal);
     int _skippedMembers;
+    int _nullCheckedGetterCount;
 
     static readonly HashSet<string> CopiedAttributes = ["System.Runtime.CompilerServices.IsByRefLikeAttribute", "System.Runtime.CompilerServices.ExtensionAttribute",
         "System.Reflection.DefaultMemberAttribute", "System.Runtime.CompilerServices.IsReadOnlyAttribute", "System.Runtime.CompilerServices.InlineArrayAttribute",
@@ -471,7 +472,7 @@ sealed class Emitter
                 // A member of an interface the slice carries (IUtfChar<TChar>.CastFrom): named after that interface's member. Anything else (a
                 // `host:` root: `Log2`, or `System.Numerics.INumberBase<System.Int32>.IsNegative` implementing a reference-pack interface) keeps its
                 // own metadata name, which is what the compiler looks up.
-                var declared = m.Overrides.Select(o => o.Resolve()).FirstOrDefault(d => d is not null && _types.ContainsKey(d.DeclaringType));
+                var declared = m.Overrides.Select(Slice.SafeResolve).FirstOrDefault(d => d is not null && _types.ContainsKey(d.DeclaringType));
                 var hostName = declared is not null ? declared.DeclaringType.FullName.Replace('/', '+') + "." + declared.Name : m.Name;
                 var nm = new MethodDefinition(hostName, MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, _m.TypeSystem.Void)
                     { ImplAttributes = m.ImplAttributes, CallingConvention = shift > 0 ? MethodCallingConvention.Generic : m.CallingConvention };
@@ -655,7 +656,7 @@ sealed class Emitter
             switch (i.OpCode.Code)
             {
                 case Code.Call or Code.Callvirt when i.Operand is MethodReference callee:
-                    if (callee.Resolve() == m) return true;
+                    if (Slice.SafeResolve(callee) == m) return true;
                     knownConstantPushed = callee.Name == "IsKnownConstant" && callee.DeclaringType.FullName == "System.Runtime.CompilerServices.RuntimeHelpers";
                     i = i.Next;
                     break;
@@ -773,7 +774,7 @@ sealed class Emitter
                 continue;
             }
             var nb = nm.Body;
-            nb.InitLocals = ob.InitLocals; nb.MaxStackSize = ob.MaxStackSize;
+            nb.InitLocals = ob.InitLocals; nb.MaxStackSize = Math.Max(ob.MaxStackSize, 1);
             var vars = new List<VariableDefinition>();
             foreach (var v in ob.Variables) { var nv = new VariableDefinition(Type(v.VariableType)); nb.Variables.Add(nv); vars.Add(nv); }
             var live = _s.LiveInstructions(ob);
@@ -997,7 +998,9 @@ sealed class Emitter
         var pv = _types[propertyValue];
         var ts = _m.TypeSystem;
         var func = (GenericInstanceType)funcType;
-        var wrapper = new TypeDefinition(pv.Namespace, "NullCheckedPropertyGetter", TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, ts.Object);
+        var wrapperIdx = _nullCheckedGetterCount++;
+        var wrapperName = wrapperIdx == 0 ? "NullCheckedPropertyGetter" : $"NullCheckedPropertyGetter_{wrapperIdx}";
+        var wrapper = new TypeDefinition(pv.Namespace, wrapperName, TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit, ts.Object);
         _m.Types.Add(wrapper);
         var inner = new FieldDefinition("inner", FieldAttributes.Private | FieldAttributes.InitOnly, funcType);
         wrapper.Fields.Add(inner);

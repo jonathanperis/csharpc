@@ -264,64 +264,8 @@ namespace CsharpcCoreLib
             string[] filters = _filters.GetFilters();
             if (filters.Length == 0) return true;
             foreach (string filter in filters)
-                if (MatchesSimpleExpression(filter, name, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())) return true;
+                if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filter, name, OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())) return true;
             return false;
-        }
-
-        /// <summary>FileSystemName.MatchesSimpleExpression: '*' any run, '?' one char, '\' escapes (iterative O(N*M), immune to ReDoS).</summary>
-        internal static bool MatchesSimpleExpression(ReadOnlySpan<char> expression, ReadOnlySpan<char> name, bool ignoreCase)
-        {
-            if (expression.Length == 0 || name.Length == 0) return false;
-            if (expression.Length == 1 && expression[0] == '*') return true;
-
-            int pi = 0, si = 0;
-            int starPi = -1, matchSi = 0;
-
-            while (si < name.Length)
-            {
-                if (pi < expression.Length)
-                {
-                    char c = expression[pi];
-                    if (c == '*')
-                    {
-                        while (pi < expression.Length && expression[pi] == '*') pi++;
-                        if (pi == expression.Length) return true;
-                        starPi = pi;
-                        matchSi = si;
-                        continue;
-                    }
-                    if (c == '?')
-                    {
-                        pi++;
-                        si++;
-                        continue;
-                    }
-                    int nextPi = pi + 1;
-                    if (c == '\\' && nextPi < expression.Length)
-                    {
-                        c = expression[nextPi];
-                        nextPi++;
-                    }
-                    char d = name[si];
-                    if (c == d || (ignoreCase && char.ToUpperInvariant(c) == char.ToUpperInvariant(d)))
-                    {
-                        pi = nextPi;
-                        si++;
-                        continue;
-                    }
-                }
-
-                if (starPi != -1)
-                {
-                    pi = starPi;
-                    si = ++matchSi;
-                    continue;
-                }
-                return false;
-            }
-
-            while (pi < expression.Length && expression[pi] == '*') pi++;
-            return pi == expression.Length;
         }
 
         private static InternalBufferOverflowException CreateBufferOverflowException(string directoryPath) =>

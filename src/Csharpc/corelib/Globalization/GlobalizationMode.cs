@@ -177,28 +177,16 @@ namespace CsharpcCoreLib.Globalization
             string? str = global::System.Environment.GetEnvironmentVariable(envVariable);
             if (str != null)
             {
-                if (str == "1" || IsAsciiIgnoreCase(str, "true"))
+                if (str == "1" || BooleanTrueFalseText.IsTrueStringIgnoreCase(str))
                 {
                     return true;
                 }
-                if (str == "0" || IsAsciiIgnoreCase(str, "false"))
+                if (str == "0" || BooleanTrueFalseText.IsFalseStringIgnoreCase(str))
                 {
                     return false;
                 }
             }
             return CsharpcCoreLib.AppContextImpl.TryGetConfigSwitch(switchName, out bool value) ? value : defaultValue;
-        }
-
-        // bool.IsTrueStringIgnoreCase / IsFalseStringIgnoreCase (upstream's test): ASCII letters only, which is
-        // also what OrdinalIgnoreCase gives against an ASCII word, without its Unicode case tables.
-        private static bool IsAsciiIgnoreCase(string str, string lowerWord)
-        {
-            if (str.Length != lowerWord.Length) return false;
-            for (int i = 0; i < str.Length; i++)
-            {
-                if ((str[i] | 0x20) != lowerWord[i]) return false;
-            }
-            return true;
         }
 
         private static string GetIcuLoadFailureMessage()

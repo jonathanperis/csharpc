@@ -25,6 +25,7 @@ namespace CsharpcCoreLib
         [DllImport("__Internal")] public static extern void* csrt_pinvoke_load_library_from(byte* name, byte throwOnError, byte appFirst);
         [DllImport("__Internal")] public static extern void* csrt_native_library_get_export(void* handle, byte* entry, byte throwOnError);
         [DllImport("__Internal")] public static extern void* csrt_pinvoke_resolve(byte* library, byte* entry);
+        [DllImport("__Internal")] public static extern void* csrt_array_data(IntPtr array);
 
         public static void* Alloc(nuint size)
         {
@@ -505,7 +506,7 @@ namespace CsharpcCoreLib
             if (errorCode < 0) throw GetExceptionForHR(errorCode, errorInfo);
         }
 
-        private static string Hex8(int value)
+        internal static string Hex8(int value)
         {
             Span<char> digits = stackalloc char[8];
             uint v = (uint)value;
@@ -665,7 +666,7 @@ namespace CsharpcCoreLib
         }
 
 #if CSHARPC_TARGET_WINDOWS
-        [DllImport("oleaut32")] private static extern void* SysAllocStringLen(char* text, uint length);
+        [DllImport("oleaut32")] internal static extern void* SysAllocStringLen(char* text, uint length);
         [DllImport("oleaut32")] private static extern void SysFreeString(void* bstr);
 #endif
 
@@ -836,38 +837,15 @@ namespace CsharpcCoreLib
         [Shadows("System.Runtime.InteropServices.Marshalling.AnsiStringMarshaller+ManagedToUnmanagedIn")]
         internal unsafe ref struct AnsiManagedToUnmanagedIn
         {
-            private byte* _native;
-            private bool _allocated;
+            private Utf8StringMarshallerImpl.Utf8ManagedToUnmanagedIn _inner;
 
-            public static int BufferSize => 0x100;
+            public static int BufferSize => Utf8StringMarshallerImpl.Utf8ManagedToUnmanagedIn.BufferSize;
 
-            public void FromManaged(string managed, Span<byte> buffer)
-            {
-                _allocated = false;
-                if (managed == null) { _native = null; return; }
-                int needed = checked(Utf8.GetByteCount(managed) + 1);
-                if (needed <= buffer.Length)
-                {
-                    fixed (byte* b = buffer)
-                    {
-                        int n = Utf8.Encode(managed, b);
-                        b[n] = 0;
-                        _native = b; // stackalloc'd by the caller: stays valid for the call
-                    }
-                }
-                else
-                {
-                    _native = Utf8.ToNative(managed);
-                    _allocated = true;
-                }
-            }
+            public void FromManaged(string managed, Span<byte> buffer) => _inner.FromManaged(managed, buffer);
 
-            public byte* ToUnmanaged() => _native;
+            public byte* ToUnmanaged() => _inner.ToUnmanaged();
 
-            public void Free()
-            {
-                if (_allocated) Libc.free(_native);
-            }
+            public void Free() => _inner.Free();
         }
     }
 
@@ -1144,10 +1122,8 @@ namespace CsharpcCoreLib
         [DllImport("ole32")] public static extern void* CoTaskMemRealloc(void* mem, nuint bytes);
         [DllImport("kernel32", SetLastError = true)] private static extern int WideCharToMultiByte(uint codePage, uint flags, char* wide, int wideCount,
             byte* multi, int multiCount, byte* defaultChar, int* usedDefault);
-        [DllImport("kernel32")] private static extern int MultiByteToWideChar(uint codePage, uint flags, byte* multi, int multiCount,
+        [DllImport("kernel32")] internal static extern int MultiByteToWideChar(uint codePage, uint flags, byte* multi, int multiCount,
             char* wide, int wideCount);
-        [DllImport("kernel32")] private static extern int FormatMessageW(uint flags, void* source, uint messageId, uint languageId,
-            char* buffer, uint size, void* arguments);
 
         private const uint CP_ACP = 0, WC_NO_BEST_FIT_CHARS = 0x400;
 
@@ -1210,7 +1186,7 @@ namespace CsharpcCoreLib
         {
             const uint FROM_SYSTEM = 0x1000, IGNORE_INSERTS = 0x200, ARGUMENT_ARRAY = 0x2000;
             char* buffer = stackalloc char[256];
-            int length = FormatMessageW(FROM_SYSTEM | IGNORE_INSERTS | ARGUMENT_ARRAY, null, (uint)error, 0, buffer, 256, null);
+            int length = (int)Posix.FormatMessageW(FROM_SYSTEM | IGNORE_INSERTS | ARGUMENT_ARRAY, null, (uint)error, 0, buffer, 256, null);
             if (length <= 0) return "Unknown error (0x" + ((uint)error).ToString("x") + ")";
             while (length > 0 && buffer[length - 1] <= ' ') length--;
             return new string(buffer, 0, length);

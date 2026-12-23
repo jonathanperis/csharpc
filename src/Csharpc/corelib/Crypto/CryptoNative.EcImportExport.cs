@@ -24,6 +24,13 @@ namespace CsharpcCoreLib
             return (IntPtr)fn;
         }
 
+        private static IntPtr CreateEcGroup(bool isChar2, IntPtr p, IntPtr a, IntPtr b)
+        {
+            if (!isChar2) return EC_GROUP_new_curve_GFp(p, a, b, IntPtr.Zero);
+            IntPtr gf2m = EcGroupNewCurveGf2m();
+            return gf2m != IntPtr.Zero ? ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(p, a, b, IntPtr.Zero) : IntPtr.Zero;
+        }
+
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_get_utf8_string_param(IntPtr pkey, byte* keyName, byte* str, nuint maxBufSize, nuint* outLen);
         [DllImport(LibCrypto)] private static extern IntPtr EVP_PKEY_get0_provider(IntPtr pkey);
         [DllImport(LibCrypto)] private static extern int EVP_PKEY_todata(IntPtr pkey, int selection, IntPtr* parameters);
@@ -180,15 +187,7 @@ namespace CsharpcCoreLib
                 if (!okP) goto error;
                 byte* fieldType = stackalloc byte[64];
                 bool isChar2 = GetUtf8Param(pkey, "field-type\0"u8, fieldType, 64) && CStringEquals(fieldType, "characteristic-two-field\0"u8);
-                if (isChar2)
-                {
-                    IntPtr gf2m = EcGroupNewCurveGf2m();
-                    if (gf2m != IntPtr.Zero) group = ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(ecP, ecA, ecB, IntPtr.Zero);
-                }
-                else
-                {
-                    group = EC_GROUP_new_curve_GFp(ecP, ecA, ecB, IntPtr.Zero);
-                }
+                group = CreateEcGroup(isChar2, ecP, ecA, ecB);
                 if (group == IntPtr.Zero) goto error;
             }
             point = EC_POINT_new(group);
@@ -207,14 +206,14 @@ namespace CsharpcCoreLib
                 }
                 *d = dBn;
                 dBn = IntPtr.Zero;
-                *cbD = (BN_num_bits(*d) + 7) / 8;
+                *cbD = GetBigNumBytes(*d);
             }
             *qx = xBn;
             xBn = IntPtr.Zero;
-            *cbQx = (BN_num_bits(*qx) + 7) / 8;
+            *cbQx = GetBigNumBytes(*qx);
             *qy = yBn;
             yBn = IntPtr.Zero;
-            *cbQy = (BN_num_bits(*qy) + 7) / 8;
+            *cbQy = GetBigNumBytes(*qy);
             rc = 1;
             goto exit;
         error:
@@ -273,8 +272,8 @@ namespace CsharpcCoreLib
                 yBn = BN_new();
                 if (xBn != IntPtr.Zero && yBn != IntPtr.Zero && EC_POINT_get_affine_coordinates(group, q, xBn, yBn, IntPtr.Zero) != 0)
                 {
-                    *qx = xBn; *cbQx = BnNumBytes(xBn);
-                    *qy = yBn; *cbQy = BnNumBytes(yBn);
+                    *qx = xBn; *cbQx = GetBigNumBytes(xBn);
+                    *qy = yBn; *cbQy = GetBigNumBytes(yBn);
                     if (includePrivate == 0)
                     {
                         *d = IntPtr.Zero;
@@ -285,7 +284,7 @@ namespace CsharpcCoreLib
                     if (privateKey != IntPtr.Zero)
                     {
                         *d = privateKey;
-                        *cbD = BnNumBytes(privateKey);
+                        *cbD = GetBigNumBytes(privateKey);
                         return 1;
                     }
                     rc = -1;
@@ -382,18 +381,8 @@ namespace CsharpcCoreLib
             if (!ok || bBn == IntPtr.Zero) goto error;
             *curveType = NIDToCurveType(fieldTypeNid);
             if (*curveType == CurveUnspecified) goto error;
-            if (group == IntPtr.Zero)
-            {
-                if (fieldTypeNid == 407)
-                {
-                    IntPtr gf2m = EcGroupNewCurveGf2m();
-                    if (gf2m != IntPtr.Zero) group = ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(pBn, aBn, bBn, IntPtr.Zero);
-                }
-                else if (fieldTypeNid == 406)
-                {
-                    group = EC_GROUP_new_curve_GFp(pBn, aBn, bBn, IntPtr.Zero);
-                }
-            }
+            if (group == IntPtr.Zero && (fieldTypeNid == 407 || fieldTypeNid == 406))
+                group = CreateEcGroup(fieldTypeNid == 407, pBn, aBn, bBn);
             if (group == IntPtr.Zero) goto error;
             fixed (byte* generatorName = "generator\0"u8)
             {
@@ -426,13 +415,13 @@ namespace CsharpcCoreLib
                     ERR_clear_error();
                 }
             }
-            *gx = xBn; *cbGx = BnNumBytes(xBn);
-            *gy = yBn; *cbGy = BnNumBytes(yBn);
-            *p = pBn; *cbP = BnNumBytes(pBn);
-            *a = aBn; *cbA = BnNumBytes(aBn);
-            *b = bBn; *cbB = BnNumBytes(bBn);
-            *order = orderBn; *cbOrder = BnNumBytes(orderBn);
-            *cofactor = cofactorBn; *cbCofactor = BnNumBytes(cofactorBn);
+            *gx = xBn; *cbGx = GetBigNumBytes(xBn);
+            *gy = yBn; *cbGy = GetBigNumBytes(yBn);
+            *p = pBn; *cbP = GetBigNumBytes(pBn);
+            *a = aBn; *cbA = GetBigNumBytes(aBn);
+            *b = bBn; *cbB = GetBigNumBytes(bBn);
+            *order = orderBn; *cbOrder = GetBigNumBytes(orderBn);
+            *cofactor = cofactorBn; *cbCofactor = GetBigNumBytes(cofactorBn);
             rc = 1;
             goto exit;
         error:
@@ -644,15 +633,7 @@ namespace CsharpcCoreLib
                 bBn = BN_bin2bn(b, bLength, IntPtr.Zero);
                 if (pBn == IntPtr.Zero || aBn == IntPtr.Zero || bBn == IntPtr.Zero) goto error;
                 if (OSSL_PARAM_BLD_push_BN(bld, pKey, pBn) == 0 || OSSL_PARAM_BLD_push_BN(bld, aKey, aBn) == 0 || OSSL_PARAM_BLD_push_BN(bld, bKey, bBn) == 0) goto error;
-                if (curveType == CurveCharacteristic2)
-                {
-                    IntPtr gf2m = EcGroupNewCurveGf2m();
-                    if (gf2m != IntPtr.Zero) group = ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr>)gf2m)(pBn, aBn, bBn, IntPtr.Zero);
-                }
-                else
-                {
-                    group = EC_GROUP_new_curve_GFp(pBn, aBn, bBn, IntPtr.Zero);
-                }
+                group = CreateEcGroup(curveType == CurveCharacteristic2, pBn, aBn, bBn);
                 if (group == IntPtr.Zero) goto error;
                 g = EC_POINT_new(group);
                 gxBn = BN_bin2bn(gx, gxLength, IntPtr.Zero);

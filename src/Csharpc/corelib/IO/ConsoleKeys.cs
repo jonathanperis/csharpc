@@ -40,7 +40,7 @@ namespace CsharpcCoreLib
     [ShadowMembers("System.Console")]
     internal static unsafe partial class ConsoleKeys
     {
-        [DllImport("__Internal")] private static extern void csrt_console_flush();
+        [DllImport("__Internal")] internal static extern void csrt_console_flush();
 
         private static Encoding s_outputEncoding, s_inputEncoding;
 
@@ -75,16 +75,17 @@ namespace CsharpcCoreLib
         }
 
 #if !CSHARPC_TARGET_WINDOWS
-        [DllImport("libc")] private static extern int isatty(int fd);
 #if CSHARPC_TARGET_WASI
+        [DllImport("libc")] private static extern int isatty(int fd);
         // WASI has no terminal control (termios): a terminal stays in line mode, as tcgetattr failing does elsewhere.
         private static int tcgetattr(int fd, byte* termios) => -1;
         private static int tcsetattr(int fd, int action, byte* termios) => -1;
 #else
+        private static int isatty(int fd) => SystemNative.isatty(fd);
         [DllImport("libc")] private static extern int tcgetattr(int fd, byte* termios);
         [DllImport("libc")] private static extern int tcsetattr(int fd, int action, byte* termios);
 #endif
-        [DllImport("libc", SetLastError = true)] private static extern int poll(void* fds, nuint count, int timeout);
+        [DllImport("libc", SetLastError = true)] internal static extern int poll(void* fds, nuint count, int timeout);
 
         public static bool IsInputRedirected => isatty(0) == 0;
         public static bool IsOutputRedirected => isatty(1) == 0;

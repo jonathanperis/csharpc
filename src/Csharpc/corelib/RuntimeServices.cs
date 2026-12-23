@@ -31,8 +31,6 @@ namespace CsharpcCoreLib
     {
         private IntPtr _handle;
 
-        [DllImport("__Internal")] private static extern void* csrt_array_data(IntPtr array);
-
 #if CSHARPC_TARGET_WASI
         private const int IndexBits = 20;
         private const uint IndexMask = 0xFFFFFu;
@@ -211,7 +209,7 @@ namespace CsharpcCoreLib
                 fixed (char* chars = s) return (IntPtr)chars;
             }
             if (target is Array)
-                return (IntPtr)csrt_array_data(CoreIntrinsics.ObjectToPointer(target));
+                return (IntPtr)Libc.csrt_array_data(CoreIntrinsics.ObjectToPointer(target));
             return (IntPtr)(CoreIntrinsics.ObjectAddress(target) + sizeof(IntPtr));
         }
 

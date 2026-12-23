@@ -64,9 +64,6 @@ namespace CsharpcCoreLib
             [DllImport("libc", SetLastError = true)] private static extern int inotify_init1(int flags);
             [DllImport("libc", SetLastError = true)] private static extern int inotify_add_watch(int fd, byte* path, uint mask);
             [DllImport("libc", SetLastError = true)] private static extern int inotify_rm_watch(int fd, int wd);
-            [DllImport("libc", SetLastError = true)] private static extern nint read(int fd, byte* buffer, nuint count);
-            [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
-            [DllImport("libc", SetLastError = true)] private static extern int poll(long* fds, nuint count, int timeout);
 
             private const int INotifyEventSize = 16;
             private const int BufferSize = 16384;
@@ -133,7 +130,7 @@ namespace CsharpcCoreLib
                 lock (_addLock) _isThreadStopping = true;
                 if (Interlocked.Exchange(ref _handleClosed, 1) == 0)
                 {
-                    close(_inotifyHandle);
+                    Posix.close(_inotifyHandle);
                 }
             }
 
@@ -381,7 +378,7 @@ namespace CsharpcCoreLib
                         // struct pollfd { int fd; short events; short revents; }: a short wait for the MOVED_TO.
                         long pollfd = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
                         int ready;
-                        while ((ready = poll(&pollfd, 1, 2)) < 0 && Marshal.GetLastPInvokeError() == EINTR) { }
+                        while ((ready = ConsoleKeys.poll(&pollfd, 1, 2)) < 0 && Marshal.GetLastPInvokeError() == EINTR) { }
                         eventAvailable = ready > 0 && (pollfd >> 48) != 0;
                     }
                     if (eventAvailable)
@@ -538,7 +535,7 @@ namespace CsharpcCoreLib
                     nint n;
                     fixed (byte* buf = &_buffer[0])
                     {
-                        do n = read(_inotifyHandle, buf, (nuint)_buffer.Length);
+                        do n = Posix.read(_inotifyHandle, buf, (nuint)_buffer.Length);
                         while (n < 0 && Marshal.GetLastPInvokeError() == EINTR);
                     }
                     if (n < 0) throw Posix.IOError(Marshal.GetLastPInvokeError(), string.Empty, false);

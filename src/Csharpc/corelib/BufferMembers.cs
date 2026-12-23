@@ -32,10 +32,6 @@ namespace CsharpcCoreLib
         public static void Memmove<T>(ref T destination, ref T source, nuint elementCount) =>
             System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref source, checked((int)elementCount)).CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref destination, checked((int)elementCount)));
 
-        [DllImport("__Internal")] private static extern void* csrt_array_data(IntPtr array);
-
-        // Buffer.MemoryCopy: the ranges may overlap; a destination smaller than the byte count is refused,
-        // and negative or >nuint.MaxValue byte counts throw OverflowException (matching .NET's checked((nuint)...)).
         public static void MemoryCopy(void* source, void* destination, long destinationSizeInBytes, long sourceBytesToCopy)
         {
             if (sourceBytesToCopy > destinationSizeInBytes) throw new ArgumentOutOfRangeException("sourceBytesToCopy");
@@ -86,7 +82,7 @@ namespace CsharpcCoreLib
                     {
                         int elemSize = PrimitiveSize(array.GetType().GetElementType());
                         if (elemSize > 0)
-                            return new Span<byte>(csrt_array_data(CoreIntrinsics.ObjectToPointer(array)), checked(array.Length * elemSize));
+                            return new Span<byte>(Libc.csrt_array_data(CoreIntrinsics.ObjectToPointer(array)), checked(array.Length * elemSize));
                     }
                     throw new ArgumentException("Object must be an array of primitives.", paramName);
             }

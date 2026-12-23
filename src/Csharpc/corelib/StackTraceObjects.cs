@@ -22,9 +22,6 @@ namespace CsharpcCoreLib
 
         private readonly StackFrame[] _frames;
 
-        [DllImport("__Internal", EntryPoint = "csrt_trace_capture")]
-        private static extern int CaptureStack(int skip, int needFileInfo, int skipSelf, int maxFrames, out nint frames);
-
         [DllImport("__Internal", EntryPoint = "csrt_trace_from_exception")]
         private static extern int CaptureFromException(nint exception, int skip, int needFileInfo, out nint frames);
 
@@ -33,14 +30,14 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.NoInlining)]
         public StackTraceImpl()
         {
-            int count = CaptureStack(0, 0, 1, 0, out nint raw);
+            int count = StackFrameImpl.CaptureStack(0, 0, 1, 0, out nint raw);
             _frames = MaterializeFrames(raw, count);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public StackTraceImpl(bool fNeedFileInfo)
         {
-            int count = CaptureStack(0, fNeedFileInfo ? 1 : 0, 1, 0, out nint raw);
+            int count = StackFrameImpl.CaptureStack(0, fNeedFileInfo ? 1 : 0, 1, 0, out nint raw);
             _frames = MaterializeFrames(raw, count);
         }
 
@@ -48,7 +45,7 @@ namespace CsharpcCoreLib
         public StackTraceImpl(int skipFrames)
         {
             if (skipFrames < 0) throw new ArgumentOutOfRangeException(nameof(skipFrames), "Non-negative number required.");
-            int count = CaptureStack(skipFrames, 0, 1, 0, out nint raw);
+            int count = StackFrameImpl.CaptureStack(skipFrames, 0, 1, 0, out nint raw);
             _frames = MaterializeFrames(raw, count);
         }
 
@@ -56,7 +53,7 @@ namespace CsharpcCoreLib
         public StackTraceImpl(int skipFrames, bool fNeedFileInfo)
         {
             if (skipFrames < 0) throw new ArgumentOutOfRangeException(nameof(skipFrames), "Non-negative number required.");
-            int count = CaptureStack(skipFrames, fNeedFileInfo ? 1 : 0, 1, 0, out nint raw);
+            int count = StackFrameImpl.CaptureStack(skipFrames, fNeedFileInfo ? 1 : 0, 1, 0, out nint raw);
             _frames = MaterializeFrames(raw, count);
         }
 

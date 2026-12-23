@@ -70,7 +70,7 @@ namespace CsharpcCoreLib
         private static bool TryGetMilliseconds(TimeSpan value, out uint milliseconds)
         {
             long ms = (long)value.TotalMilliseconds;
-            if ((ms >= 1 && ms <= 0xFFFFFFFE) || value == Timeout.InfiniteTimeSpan)
+            if ((ms >= 1 && ms <= WaitTimeouts.MaxTimerMilliseconds) || value == Timeout.InfiniteTimeSpan)
             {
                 milliseconds = (uint)ms;
                 return true;
