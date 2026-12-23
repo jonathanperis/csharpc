@@ -428,16 +428,14 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef TaskResult(LLVMValueRef task, ITypeSymbol? resultType)
     {
         if (resultType is null || resultType.SpecialType == SpecialType.System_Void) return default;
-        var payload = CallRuntime("csrt_task_result_ptr", L.Ptr, [L.Ptr], task);
-        if (T.Target.SizeOf(T.Storage(resultType)) <= ZeroPayloadSize) return LoadPayload(payload, resultType);
-        // A null task (default(ValueTask<T>)) reads csrt's zeroed payload, which is only ZeroPayloadSize bytes:
-        // a larger default result is built here instead of reading past it.
+        // A null task (default(ValueTask<T>)) yields default(T) without calling csrt_task_result_ptr.
         var isNull = _b.ICmp(LLVMIntPredicate.EQ, task, LlvmContext.Null(L.Ptr));
         var fromTask = NewBlock("result.task");
         var join = NewBlock("result.done");
         var entry = _b.InsertBlock;
         _b.CondBr(isNull, join, fromTask);
         _b.PositionAtEnd(fromTask);
+        var payload = _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]);
         var loaded = LoadPayload(payload, resultType);
         var loadedEnd = _b.InsertBlock;
         _b.Br(join);
@@ -447,9 +445,6 @@ public sealed partial class FunctionCodeGen
         IrBuilder.AddIncoming(phi, loaded, loadedEnd);
         return phi;
     }
-
-    /// <summary>The size of csrt's zeroed payload (async.c s_zero_payload), what a null task's result reads.</summary>
-    private const ulong ZeroPayloadSize = 64;
 
     /// <summary>Task.FromResult: the shared task .NET keeps for this result (TaskCache.Cached), or a new completed one.</summary>
     internal LLVMValueRef CachedOrCompletedTask(LLVMValueRef value, ITypeSymbol resultType)
@@ -492,29 +487,14 @@ public sealed partial class FunctionCodeGen
         if (value is null || type is null)
             return tryMode ? CallRuntime("csrt_task_try_complete", L.I1, [L.Ptr], task)
                 : CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
-        var pending = NewBlock("tcs.pending");
-        var done = NewBlock("tcs.done");
-        var already = CallRuntime("csrt_task_is_completed", L.I1, [L.Ptr], task);
-        if (tryMode)
-        {
-            var result = NewTemp(L.I8, "tcs.ok");
-            _b.Store(L.ConstInt(L.I8, 0), result);
-            _b.CondBr(already, done, pending);
-            _b.PositionAtEnd(pending);
-            StorePayload(value.Value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), type);
-            CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
-            _b.Store(L.ConstInt(L.I8, 1), result);
-            _b.Br(done);
-            _b.PositionAtEnd(done);
-            return _b.Cast(LLVMOpcode.Trunc, _b.Load(L.I8, result), L.I1);
-        }
-        _b.CondBr(already, done, pending); // completed: csrt_task_complete below throws InvalidOperationException
-        _b.PositionAtEnd(pending);
-        StorePayload(value.Value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), type);
-        _b.Br(done);
-        _b.PositionAtEnd(done);
-        CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
-        return default;
+        var storageType = T.Storage(type);
+        var tmp = NewTemp(storageType, "tcs.val");
+        _b.Store(ToStorage(value.Value, type), tmp);
+        var bytes = L.ConstInt(L.I32, (long)T.Target.SizeOf(storageType));
+        var hasRefs = L.ConstInt(L.I1, Optimizations.IsReferenceOrContainsReferences(type) ? 1 : 0);
+        return tryMode
+            ? CallRuntime("csrt_task_try_complete_with_result", L.I1, [L.Ptr, L.Ptr, L.I32, L.I1], task, tmp, bytes, hasRefs)
+            : CallRuntime("csrt_task_complete_with_result", L.Void, [L.Ptr, L.Ptr, L.I32, L.I1], task, tmp, bytes, hasRefs);
     }
 
     /// <summary>

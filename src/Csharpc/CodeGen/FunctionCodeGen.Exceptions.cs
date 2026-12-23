@@ -538,6 +538,7 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private List<IMethodSymbol> GetObjectDataOverrides()
     {
+        if (_m._getObjectDataOverrides is { } cached) return cached;
         var found = new List<IMethodSymbol>();
         foreach (var symbol in _m.Compilation.GetSymbolsWithName(n => n == "GetObjectData", SymbolFilter.Member))
             if (symbol is IMethodSymbol { IsOverride: true, IsStatic: false, Parameters.Length: 2, ContainingType.TypeKind: TypeKind.Class } method && OverridesExceptionMember(method)
@@ -546,7 +547,8 @@ public sealed partial class FunctionCodeGen
         foreach (var assembly in _m.Il.Assemblies)
             if (!assembly.IsCoreLib && !assembly.IsFramework) CollectOverrides(assembly.Symbol.GlobalNamespace, found);
         static int Depth(IMethodSymbol m) { var d = 0; for (var t = m.ContainingType.BaseType; t is not null; t = t.BaseType) d++; return d; }
-        return [.. found.OrderByDescending(Depth)];
+        List<IMethodSymbol> sorted = [.. found.OrderByDescending(Depth)];
+        return System.Threading.Interlocked.CompareExchange(ref _m._getObjectDataOverrides, sorted, null) ?? sorted;
 
         static void CollectOverrides(INamespaceOrTypeSymbol container, List<IMethodSymbol> found)
         {

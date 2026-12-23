@@ -854,8 +854,8 @@ public sealed partial class ModuleCodeGen
             Llvm.AddFunctionAttribute(fn, "noreturn");
             Llvm.AddFunctionAttribute(fn, "cold");
         }
-        // Array covariance slow paths: only covariant (or runtime-made) arrays get there.
-        if (name is "csrt_array_store_check" or "csrt_array_exact_check") Llvm.AddFunctionAttribute(fn, "cold");
+        // Array covariance slow paths and unsupported-method stubs.
+        if (name is "csrt_array_store_check" or "csrt_array_exact_check" or "csrt_unsupported_method") Llvm.AddFunctionAttribute(fn, "cold");
         if (!RuntimeMayThrow(name))
         {
             Llvm.AddFunctionAttribute(fn, "nounwind");
@@ -871,6 +871,18 @@ public sealed partial class ModuleCodeGen
         if (name is "csrt_alloc" or "csrt_new_array") Llvm.AddReturnAttribute(fn, "noalias");
         if (name.StartsWith("csrt_", StringComparison.Ordinal)) Optimizations.AnnotateRuntimeDeclaration(Llvm, fn, ret, parameters);
         return _runtime[name] = new LoweredFunction(fn, type);
+    }
+
+    internal List<IMethodSymbol>? _getObjectDataOverrides;
+
+    internal void GuardUnsupportedBuiltinSlots(ITypeSymbol builtinType, INamedTypeSymbol itf, LLVMValueRef slots)
+    {
+        if (builtinType is IArrayTypeSymbol || (!slots.IsNull && Native.LLVMIsNull(slots) == 0)) return;
+        var slotCount = InterfaceSlots(itf).Count;
+        if (slotCount > 64)
+            throw CompileError.Unsupported(
+                $"builtin type '{builtinType}' registered for interface '{itf}' with {slotCount} slots (exceeds csrt's 64-slot unsupported fallback table)",
+                itf);
     }
 
     private readonly HashSet<nint> _noThrow = [];
@@ -2047,6 +2059,7 @@ public sealed partial class ModuleCodeGen
                 var slots = isTask ? BuiltinSlotTable(itf, "csrt.tasktbl.IAsyncResult", LLVMLinkage.Private, TaskAsyncResultMember)
                     : builtinType.SpecialType != SpecialType.System_String && builtinType is not IArrayTypeSymbol
                     ? DeferredPrimitiveInterfaceSlots(builtinType, itf, mtName) : LlvmContext.Null(Llvm.Ptr);
+                GuardUnsupportedBuiltinSlots(builtinType, itf, slots);
                 b.Call(registerBuiltin.Type, registerBuiltin.Fn, [mt, InterfaceMethodTable(itf), slots]);
             }
 

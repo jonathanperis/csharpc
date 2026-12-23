@@ -1,0 +1,10 @@
+int set: 42
+int double: IOE kept=42
+int try2: False kept=42
+str try1: True
+str try2: False val=first
+pair try1: True val=7:ok
+null set: NRE
+null try: NRE
+vt default: small=0 large=0,0
+race 50x4: OK
