@@ -798,6 +798,10 @@ static void worker_loop(void) {
 }
 
 static void timer_loop(void);
+static void pool_enter_blocking_wait(void);
+static void pool_leave_blocking_wait(void);
+extern void (*csrt_pool_blocking_enter_hook)(void);
+extern void (*csrt_pool_blocking_leave_hook)(void);
 
 static __attribute__((noinline, cold)) void spawn_workers_unlocked(int count, bool start_timer) {
     int failed = 0;
@@ -838,6 +842,9 @@ static __attribute__((noinline, cold)) int pool_start_locked(void) {
 #endif
     if (n < 2) n = 2;
     if (n > MAX_WORKERS) n = MAX_WORKERS;
+    // Publish blocking-wait hooks before any worker thread can be spawned (#1128).
+    __atomic_store_n(&csrt_pool_blocking_enter_hook, pool_enter_blocking_wait, __ATOMIC_RELEASE);
+    __atomic_store_n(&csrt_pool_blocking_leave_hook, pool_leave_blocking_wait, __ATOMIC_RELEASE);
     s_workers += n;
     return n;
 }
@@ -2567,15 +2574,12 @@ bool csrt_scheduler_yield(void) {
 /// blocked and inject another worker if every worker would otherwise be stuck. Without this,
 /// BlockingCollection producers that fill a bounded collection can occupy every pool thread in
 /// SemaphoreSlim.Wait while consumers sit queued — a hang under load (macOS CI flake on 544).
-void csrt_pool_enter_blocking_wait(void) {
+static void pool_enter_blocking_wait(void) {
     if (!tl_worker) return;
     if (tl_blocking_depth++ > 0) return;
     bool has_local = tl_worker_id >= 0 && local_count_approx(&s_local_queues[tl_worker_id]) > 0;
-    int init_workers = 0;
-    bool start_timer = false;
     bool spawn = false;
     pthread_mutex_lock(&s_qlock);
-    if (!s_pool_started) { init_workers = pool_start_locked(); start_timer = true; }
     s_blocked++;
     Sleeper* sleeper = has_local ? wake_worker_locked(&spawn) : NULL;
     if (!sleeper && !spawn && s_wake.idle == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) {
@@ -2583,11 +2587,10 @@ void csrt_pool_enter_blocking_wait(void) {
         spawn = true;
     }
     unlock_and_signal(sleeper);
-    if (init_workers > 0 || spawn || start_timer)
-        spawn_workers_unlocked(init_workers + (spawn ? 1 : 0), start_timer);
+    if (spawn) spawn_workers_unlocked(1, false);
 }
 
-void csrt_pool_leave_blocking_wait(void) {
+static void pool_leave_blocking_wait(void) {
     if (!tl_worker) return;
     if (--tl_blocking_depth > 0) return;
     pthread_mutex_lock(&s_qlock);
@@ -2606,7 +2609,7 @@ void csrt_task_wait(csrt_Task* t) {
         pthread_mutex_unlock(&s_qlock);
         if (init_workers > 0 || start_timer) spawn_workers_unlocked(init_workers, start_timer);
     }
-    csrt_pool_enter_blocking_wait();
+    pool_enter_blocking_wait();
     // Under the task's lock: either try_finish sees the flag, or we see the task completed.
     task_lock(t);
     if (task_state(t) == T_PENDING) __atomic_or_fetch(&t->flags, TF_WAITED, __ATOMIC_RELAXED);
@@ -2618,13 +2621,8 @@ void csrt_task_wait(csrt_Task* t) {
         csrt_thread_wait_leave();
     }
     pthread_mutex_unlock(&s_wlock);
-    csrt_pool_leave_blocking_wait();
+    pool_leave_blocking_wait();
 }
-#endif
-
-#ifdef __wasi__
-void csrt_pool_enter_blocking_wait(void) {}
-void csrt_pool_leave_blocking_wait(void) {}
 #endif
 
 // ---------------------------------------------------------------------------------------------
