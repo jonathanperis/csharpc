@@ -166,7 +166,7 @@ static void* try_open(const char* name) { (void)name; return NULL; }
 static void* find_symbol(void* handle, const char* entry) { (void)handle; (void)entry; return NULL; }
 #define dlerror() "WebAssembly (WASI) has no dynamic libraries"
 #else
-static void* try_open(const char* name) { return dlopen(name, RTLD_LAZY | RTLD_GLOBAL); }
+static void* try_open(const char* name) { return dlopen(name, RTLD_LAZY | RTLD_LOCAL); }
 static void* find_symbol(void* handle, const char* entry) { return dlsym(handle, entry); }
 #endif
 #define LIBRARY_KIND "shared library"
@@ -607,7 +607,7 @@ char* csrt_console_read_to_end_utf8(void) {
 
 /// new string(char[] value, int startIndex, int length)
 csrt_String* csrt_string_new_from_char_range(csrt_Array* chars, int32_t start, int32_t length) {
-    if (!chars) csrt_throw_null_reference();
-    if (start < 0 || length < 0 || (int64_t)start + length > chars->length) csrt_throw_index_out_of_range();
+    if (!chars) { csrt_throw_null_reference(); return NULL; }
+    if (start < 0 || length < 0 || (int64_t)start + length > chars->length) { csrt_throw_index_out_of_range(); return NULL; }
     return csrt_string_new_from_utf16((const uint16_t*)chars->data + start, length);
 }

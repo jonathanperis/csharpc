@@ -90,7 +90,6 @@ public sealed partial class ModuleCodeGen
     {
         var real = synthesized.OfType<AttributeInstance>().ToList();
         var pseudo = new List<AttributeInstance>();
-        var pseudoNames = new List<string>();
         foreach (var a in declared)
         {
             var name = a.AttributeClass?.ToDisplayString() ?? "";
@@ -100,25 +99,19 @@ public sealed partial class ModuleCodeGen
             if (derivesInOutOptional && name is InAttributeName or OutAttributeName or OptionalAttributeName) continue;
             if (FromAttributeData(a) is not { } instance) { unknown = true; continue; }
             if (name == DllImportName) { } // NativeAOT keeps no [DllImport] in a method's attributes (the JIT rebuilds it), only its PreserveSig
-            else if (s_pseudoAttributes.Contains(name)) { pseudo.Add(instance); pseudoNames.Add(name); }
+            else if (s_pseudoAttributes.Contains(name)) pseudo.Add(instance);
             else real.Add(instance);
             // [DllImport] implies PreserveSig unless it says otherwise: CoreCLR lists it right after.
             if (name == DllImportName)
             {
                 if (a.NamedArguments.Any(n => n.Key == "PreserveSig")) unknown = true;
                 else if (!declared.Any(d => d.AttributeClass?.ToDisplayString() == PreserveSigName) && PseudoAttribute(PreserveSigName) is { } preserve)
-                {
                     pseudo.Add(preserve);
-                    pseudoNames.Add(PreserveSigName);
-                }
             }
         }
         if (derivedPseudo is not null)
             foreach (var d in derivedPseudo.OfType<AttributeInstance>())
-            {
                 pseudo.Add(d);
-                pseudoNames.Add(d.Constructor.ContainingType.ToDisplayString());
-            }
         // The order of several pseudo attributes among themselves is not known.
         if (pseudo.Count > 1) unknown = true;
         var instances = real;

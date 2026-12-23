@@ -2250,7 +2250,12 @@ static bool named_path(csrt_Event* s, char* path, size_t size, bool make_directo
     const char* tmp = getenv("TMPDIR");
     int n = snprintf(path, size, "%s/.csharpc-sync-%u", tmp && *tmp ? tmp : "/tmp", (unsigned)getuid());
     if (n <= 0 || (size_t)n + 20 > size) return false;
-    if (make_directory && mkdir(path, 0700) != 0 && errno != EEXIST) return false;
+    if (make_directory) {
+        if (mkdir(path, 0700) != 0 && errno != EEXIST) return false;
+        struct stat st;
+        if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077) != 0)
+            return false;
+    }
     snprintf(path + n, size - (size_t)n, "/%016llx", (unsigned long long)hash);
     return true;
 }
@@ -2258,8 +2263,13 @@ static bool named_path(csrt_Event* s, char* path, size_t size, bool make_directo
 static bool named_claim(csrt_Event* s) {
     char path[512];
     if (!named_path(s, path, sizeof path, true)) return true;
-    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return true;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid()) {
+        close(fd);
+        return true;
+    }
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         bool taken = errno == EWOULDBLOCK;
         close(fd);

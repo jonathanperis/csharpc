@@ -466,7 +466,7 @@ public sealed partial class FunctionCodeGen
         _m.NoteMethodReturnTypeSources(_method, IlTypeExprsOf(value));
     }
 
-    private void RecordIlTransferFlow(IlBlock target, List<IlEntry> values, bool first)
+    private void RecordIlTransferFlow(IlBlock target, List<IlEntry> values)
     {
         for (var i = 0; i < values.Count; i++)
         {

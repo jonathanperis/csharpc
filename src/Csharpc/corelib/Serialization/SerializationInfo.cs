@@ -22,7 +22,6 @@ namespace CsharpcCoreLib
 
     internal static class SerializationStrings
     {
-        internal const string Argument_MustBeRuntimeType = "Type must be a runtime Type object.";
         internal const string InvalidOperation_EnumOpCantHappen = "Enumeration has either not started or has already finished.";
         internal const string Serialization_NotFound = "Member '{0}' was not found.";
         internal const string Serialization_SameNameTwice = "Cannot add the same member twice to a SerializationInfo object.";
@@ -301,42 +300,6 @@ namespace CsharpcCoreLib
             _count++;
         }
 
-        /// <summary>
-        /// Finds the value if it exists in the current data. If it does, we replace
-        /// the values, if not, we append it to the end. This is useful to the
-        /// ObjectManager when it's performing fixups.
-        ///
-        /// All error checking is done with asserts. Although public in coreclr,
-        /// it's not exposed in a contract and is only meant to be used by other runtime libraries.
-        ///
-        /// This isn't a public API, but it gets invoked dynamically by
-        /// BinaryFormatter
-        ///
-        /// This should not be used by clients: exposing out this functionality would allow children
-        /// to overwrite their parent's values. It is public in order to give other runtime libraries access to it for
-        /// its ObjectManager implementation, but it should not be exposed out of a contract.
-        /// </summary>
-        /// <param name="name"> The name of the data to be updated.</param>
-        /// <param name="value"> The new value.</param>
-        /// <param name="type"> The type of the data being added.</param>
-        internal void UpdateValue(string name, object value, Type type)
-        {
-            Debug.Assert(null != name, "[SerializationInfo.UpdateValue]name!=null");
-            Debug.Assert(null != value, "[SerializationInfo.UpdateValue]value!=null");
-            Debug.Assert(type is not null, "[SerializationInfo.UpdateValue]type!=null");
-
-            int index = FindElement(name);
-            if (index < 0)
-            {
-                AddValueInternal(name, value, type);
-            }
-            else
-            {
-                _values[index] = value;
-                _types[index] = type;
-            }
-        }
-
         private int FindElement(string name)
         {
             ArgumentNullException.ThrowIfNull(name);
@@ -372,23 +335,6 @@ namespace CsharpcCoreLib
             return _values[index];
         }
 
-        private object? GetElementNoThrow(string name, out Type? foundType)
-        {
-            int index = FindElement(name);
-            if (index == -1)
-            {
-                foundType = null;
-                return null;
-            }
-
-            Debug.Assert(index < _values.Length, "[SerializationInfo.GetElement]index<_values.Length");
-            Debug.Assert(index < _types.Length, "[SerializationInfo.GetElement]index<_types.Length");
-
-            foundType = _types[index];
-            Debug.Assert(foundType is not null, "[SerializationInfo.GetElement]foundType!=null");
-            return _values[index];
-        }
-
         public object? GetValue(string name, Type type)
         {
             ArgumentNullException.ThrowIfNull(type);
@@ -403,25 +349,6 @@ namespace CsharpcCoreLib
             }
 
             Debug.Assert(_converter != null, "[SerializationInfo.GetValue]_converter!=null");
-            return _converter.Convert(value, type);
-        }
-
-        internal object? GetValueNoThrow(string name, Type type)
-        {
-            Debug.Assert(type is not null, "[SerializationInfo.GetValue]type ==null");
-
-
-            object? value = GetElementNoThrow(name, out Type? foundType);
-            if (value == null)
-                return null;
-
-            if (ReferenceEquals(foundType, type) || type.IsAssignableFrom(foundType))
-            {
-                return value;
-            }
-
-            Debug.Assert(_converter != null, "[SerializationInfo.GetValue]_converter!=null");
-
             return _converter.Convert(value, type);
         }
 
