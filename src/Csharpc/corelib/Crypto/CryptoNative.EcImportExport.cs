@@ -18,7 +18,6 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int OSSL_PARAM_get_octet_string_ptr(IntPtr p, void** val, nuint* usedLen);
         [DllImport(LibCrypto)] private static extern IntPtr EC_GROUP_new_by_curve_name(int nid);
         [DllImport(LibCrypto)] private static extern IntPtr EC_GROUP_new_curve_GFp(IntPtr p, IntPtr a, IntPtr b, IntPtr ctx);
-        [DllImport(LibCrypto)] private static extern IntPtr EC_GROUP_new_curve_GF2m(IntPtr p, IntPtr a, IntPtr b, IntPtr ctx);
         [DllImport(LibCrypto)] private static extern void EC_GROUP_free(IntPtr group);
         [DllImport(LibCrypto)] private static extern int EC_GROUP_get_degree(IntPtr group);
         [DllImport(LibCrypto)] private static extern IntPtr EC_POINT_new(IntPtr group);
@@ -225,11 +224,10 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern IntPtr EC_GROUP_method_of(IntPtr group);
         [DllImport(LibCrypto)] private static extern int EC_METHOD_get_field_type(IntPtr method);
         [DllImport(LibCrypto)] private static extern IntPtr EC_GFp_mont_method();
-        [DllImport(LibCrypto)] private static extern IntPtr EC_GFp_simple_method();
         [DllImport(LibCrypto)] private static extern IntPtr BN_dup(IntPtr a);
 
         // ECCurveType (pal_ecc_import_export.h).
-        private const int CurveUnspecified = 0, CurvePrimeShortWeierstrass = 1, CurvePrimeTwistedEdwards = 2, CurvePrimeMontgomery = 3, CurveCharacteristic2 = 4;
+        private const int CurveUnspecified = 0, CurvePrimeShortWeierstrass = 1, CurvePrimeMontgomery = 3, CurveCharacteristic2 = 4;
 
         private static int MethodToCurveType(IntPtr method)
         {

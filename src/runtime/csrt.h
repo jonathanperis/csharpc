@@ -722,6 +722,9 @@ bool csrt_string_equals(csrt_String* a, csrt_String* b);
 int32_t csrt_string_get_hash_code(csrt_String* s); // Marvin, seeded per process
 void csrt_string_hash_init(void);                  // draws the seed (csrt_init)
 void csrt_os_random(void* buffer, size_t count);   // OS entropy; stops the program if it fails
+// Atomic Task<T> result claim + payload write + completion (CF-P0-13).
+bool csrt_task_try_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs);
+void csrt_task_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs);
 bool csrt_string_is_null_or_empty(csrt_String* s);
 csrt_String* csrt_string_from_i32(int32_t v);
 csrt_String* csrt_string_from_i64(int64_t v);

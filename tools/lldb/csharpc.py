@@ -4,69 +4,39 @@
 #
 # Matches tools/gdb/csharpc.py: System.String, T[], Span<T>/ReadOnlySpan<T>,
 # List<T>, Nullable<T>, and System.Decimal.
-import re
+import importlib.util
+import os
 
 try:
     import lldb
 except ImportError:
     lldb = None
 
-MAX_ELEMENTS = 64
-MAX_STRING_CHARS = 4096
 
-_LIST_RE = re.compile(r"^(CsharpcCoreLib\.Upstream\.)?System\.Collections\.Generic\.List<.*>$")
-_SPAN_RE = re.compile(r"^System\.(ReadOnly)?Span<.*>$")
-_NULLABLE_RE = re.compile(r"^(System\.Nullable<.*>|.+\?)$")
+def _load_common():
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "csharpc_pretty_common.py")
+    spec = importlib.util.spec_from_file_location("csharpc_pretty_common", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_common = _load_common()
+MAX_ELEMENTS = _common.MAX_ELEMENTS
+MAX_STRING_CHARS = _common.MAX_STRING_CHARS
+is_list_name = _common.is_list_name
+is_span_name = _common.is_span_name
+is_char_span_name = _common.is_char_span_name
+is_nullable_name = _common.is_nullable_name
+format_utf16_bytes = _common.format_utf16_bytes
+format_decimal_parts = _common.format_decimal_parts
+
 _DEFAULT_INVALID_ADDRESS = 0xFFFFFFFFFFFFFFFF
 
 
 def _is_valid_addr(addr):
     invalid = getattr(lldb, "LLDB_INVALID_ADDRESS", _DEFAULT_INVALID_ADDRESS)
     return addr not in (0, invalid)
-
-
-def is_list_name(name):
-    return bool(name and _LIST_RE.match(name))
-
-
-def is_span_name(name):
-    return bool(name and _SPAN_RE.match(name))
-
-
-def is_char_span_name(name):
-    return name in ("System.Span<char>", "System.ReadOnlySpan<char>")
-
-
-def is_nullable_name(name):
-    return bool(name and _NULLABLE_RE.match(name))
-
-
-def format_utf16_bytes(data, total_length=None):
-    text = data.decode("utf-16-le", errors="replace")
-    escaped = (
-        text.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\r", "\\r")
-        .replace("\n", "\\n")
-        .replace("\t", "\\t")
-    )
-    suffix = "..." if total_length is not None and total_length > MAX_STRING_CHARS else ""
-    return '"' + escaped + '"' + suffix
-
-
-def format_decimal_parts(flags, hi, lo):
-    flags = int(flags) & 0xFFFFFFFF
-    hi = int(hi) & 0xFFFFFFFF
-    lo = int(lo) & 0xFFFFFFFFFFFFFFFF
-    neg = (flags & 0x80000000) != 0
-    scale = (flags >> 16) & 0xFF
-    digits = str((hi << 64) | lo)
-    if scale > 0:
-        if len(digits) <= scale:
-            digits = "0." + ("0" * (scale - len(digits))) + digits
-        else:
-            digits = digits[:-scale] + "." + digits[-scale:]
-    return ("-" if neg else "") + digits
 
 
 def _non_synth(valobj):

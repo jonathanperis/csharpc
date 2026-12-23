@@ -267,7 +267,7 @@ public sealed partial class ModuleCodeGen
         // is a compiler-generated `<Acc>e__FixedBuffer` struct (.size = 8 * 8, one element field), addressed
         // through ldflda + FixedElementField + pointer arithmetic; in C# source, the field reference is the
         // pointer to its first element (FunctionCodeGen.EmitValue) and indexing it is pointer arithmetic.
-        if (custom is { Explicit: false, Pack: 0, Size: > 0 } && Il.OwnerOf(type) is { } bufferOwner
+        if (custom is { Explicit: false, Pack: 0, Size: > 0 } && Il.OwnerOf(type) is not null
             && type.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.UnsafeValueTypeAttribute")
             && InstanceFields(type).ToList() is [var element])
         {

@@ -94,9 +94,9 @@ public sealed partial class ModuleCodeGen
     /// The method's own function for MethodInfo.CreateDelegate: an instance method of a class is called as a delegate
     /// calls its function, (target, args...); a static method through the thunk with the delegate calling convention
     /// (an ignored target first); null otherwise.
-    /// </summary>
     /// A method csharpc can't compile (a parameter of a type it doesn't support) has none: CreateDelegate of it throws
     /// NotSupportedException, as invoking it does (ReflectionInvoker).
+    /// </summary>
     private void AssignRecordFunction(MethodRecordData record)
     {
         if (record.Method is not { } method) return;

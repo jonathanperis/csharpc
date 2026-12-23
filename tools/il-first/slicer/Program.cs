@@ -116,7 +116,7 @@ else slice.Report(a.Out);
 
 sealed class Cli
 {
-    public string Command = "analyze", CoreLib = "", RefDir = "", Out = "", Corelib = "", Extra = "";
+    public string Command = "analyze", CoreLib = "", RefDir = "", Out = "", Corelib = "";
     public List<string> Roots = [];
     public List<string> Stop = [];
     /// <summary>"Ns.Type::Method" -> "Assembly:Ns.Type::Method": the slice calls the target with the same arguments instead of running the method's IL (the contract).</summary>

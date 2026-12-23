@@ -971,7 +971,6 @@ public sealed partial class FunctionCodeGen
                         args.Add(slot);
                         if (p.HasOut)
                         {
-                            var localIdx = i;
                             cleanupSizeParamArrays.Add(() =>
                             {
                                 var nData = _b.Load(L.Ptr, slot);
@@ -1108,7 +1107,6 @@ public sealed partial class FunctionCodeGen
                     var nl = p.Layout!;
                     var fns = m.GetStructMarshalFns(nl);
                     var elemType = S(((IArrayTypeSymbol)p.Type).ElementType);
-                    var elemManagedSize = (long)T.Target.SizeOf(T.Storage(elemType));
                     var nArrSlot = _allocas.Alloca(L.Ptr, "starr.nat");
                     var origSlot = _allocas.Alloca(L.Ptr, "starr.orig");
                     _b.Store(LlvmContext.Null(L.Ptr), nArrSlot);

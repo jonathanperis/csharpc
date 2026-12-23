@@ -521,14 +521,12 @@ namespace CsharpcCoreLib
     internal sealed class RuntimeCustomAttributeDataImpl : CustomAttributeData
     {
         private readonly Type _attributeType;
-        private readonly Type[] _parameterTypes;
         private readonly IList<CustomAttributeTypedArgument> _arguments;
         private readonly IList<CustomAttributeNamedArgument> _named;
 
-        private RuntimeCustomAttributeDataImpl(Type attributeType, Type[] parameterTypes, IList<CustomAttributeTypedArgument> arguments, IList<CustomAttributeNamedArgument> named)
+        private RuntimeCustomAttributeDataImpl(Type attributeType, IList<CustomAttributeTypedArgument> arguments, IList<CustomAttributeNamedArgument> named)
         {
             _attributeType = attributeType;
-            _parameterTypes = parameterTypes;
             _arguments = arguments;
             _named = named;
         }
@@ -543,9 +541,7 @@ namespace CsharpcCoreLib
             byte* shape = (byte*)*(nint*)data;
             byte* values = (byte*)data + p;
             int parameterCount = *(int*)(shape + p), fixedCount = *(int*)(shape + p + 4), namedCount = *(int*)(shape + p + 8);
-            byte* items = shape + p + 16;
-            var parameterTypes = new Type[parameterCount];
-            for (int i = 0; i < parameterTypes.Length; i++, items += p) parameterTypes[i] = ReflectionRuntime.TypeOf(*(nint*)items);
+            byte* items = shape + p + 16 + (nint)parameterCount * p;
             var arguments = new CustomAttributeTypedArgument[fixedCount];
             for (int i = 0; i < arguments.Length; i++, items += p, values += p)
                 arguments[i] = Typed(ReflectionRuntime.TypeOf(*(nint*)items), *(nint*)values);
@@ -556,7 +552,7 @@ namespace CsharpcCoreLib
                 Type type = ReflectionRuntime.TypeOf(*(nint*)(items + p));
                 named[i] = (CustomAttributeNamedArgument)(object)new CustomAttributeNamedArgumentImpl(name.Substring(2), name[0] == 'F', type, Typed(type, *(nint*)values));
             }
-            return new RuntimeCustomAttributeDataImpl(ReflectionRuntime.TypeOf(*(nint*)shape), parameterTypes,
+            return new RuntimeCustomAttributeDataImpl(ReflectionRuntime.TypeOf(*(nint*)shape),
                 new ReadOnlyCollection<CustomAttributeTypedArgument>(arguments), new ReadOnlyCollection<CustomAttributeNamedArgument>(named));
         }
 
@@ -1892,7 +1888,7 @@ namespace CsharpcCoreLib
             uint described = (uint)ReflectionRecords.InfoDescribed(info);
             // 4096: incomplete, but its [Nullable] attributes are exact (what NullabilityInfoContext reads).
             if ((described & 128) != 0 && !(s_nullabilityReads > 0 && (described & 4096) != 0))
-                throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type" + "" + ".");
+                throw new NotSupportedException("The custom attributes of '" + type + "' are not supported by csharpc yet: it can't reproduce the list .NET reports for this type.");
             if ((described & 16) == 0)
             {
                 if (HasEmptyAttributes(type) || CoreIntrinsics.TrimmedReflection()) return null;
@@ -1989,32 +1985,6 @@ namespace CsharpcCoreLib
             CheckInherited(type, inherit);
             return info == null ? CreateAttributes(null, 0, attributeType)
                 : CreateAttributes(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType);
-        }
-
-        /// <summary>Whether `type` or a base type carries an attribute named `fullName`: 1 yes, 0 no (every
-        /// level's attributes are described), -1 unknown (metadata not kept). Never throws.</summary>
-        internal static int HasTypeAttributeNamed(Type type, string fullName)
-        {
-            for (Type t = type; t != null && t != typeof(object) && t != typeof(ValueType); t = t.BaseType)
-            {
-                byte* info = AttributeInfoOf(t);
-                if (info == null)
-                {
-                    if (HasEmptyAttributes(t)) continue;
-                    return -1;
-                }
-                uint described = (uint)ReflectionRecords.InfoDescribed(info);
-                if ((described & 128) != 0 || (described & 16) == 0)
-                {
-                    if ((described & 128) == 0 && HasEmptyAttributes(t)) continue;
-                    return -1;
-                }
-                byte* records = ReflectionRecords.InfoAttributes(info);
-                int count = ReflectionRecords.InfoAttributeCount(info) & 0xFFFFFF; // the flag bits of ModuleCodeGen.AttributeCount
-                for (int i = 0; i < count; i++)
-                    if (TypeOf(ReflectionRecords.AttributeType(records + i * ReflectionRecords.AttributeSize)).FullName == fullName) return 1;
-            }
-            return 0;
         }
 
         /// <summary>

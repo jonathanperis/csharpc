@@ -129,10 +129,6 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// Types that only appeared while lowering the closed dispatchers' last cases would be missing from the
-    /// switch: report them instead of dispatching wrongly.
-    /// </summary>
-    /// <summary>
     /// The implementation a generic virtual method (or generic interface method) <paramref name="target"/> runs for
     /// <paramref name="type"/>, or null when the type has none or is not one the dispatcher handles. A fact of the symbols
     /// alone: it never changes once the type exists.

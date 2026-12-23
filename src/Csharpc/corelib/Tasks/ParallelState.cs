@@ -107,8 +107,6 @@ namespace CsharpcCoreLib
         private static int Degree(ParallelOptions options) =>
             options.MaxDegreeOfParallelism == -1 ? Math.Max(1, Environment.ProcessorCount) : options.MaxDegreeOfParallelism;
 
-        private static readonly ParallelOptions s_defaults = new ParallelOptions();
-
         /// <summary>Runs `worker` on `degree` threads (the calling one included) and rethrows what the loop collected.</summary>
         private static void RunWorkers(int degree, TaskScheduler scheduler, Action worker, ConcurrentQueue<Exception> exceptions, Action onAbort)
         {

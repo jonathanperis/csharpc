@@ -128,8 +128,10 @@ int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start)
     return 0;
 }
 
-/// Processors the process may run on (its affinity mask), as winpthreads counted them.
+/// Total logical processors across all processor groups (falls back to process affinity mask).
 int pthread_num_processors_np(void) {
+    DWORD active = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    if (active > 0) return (int)active;
     DWORD_PTR process, system;
     int n = GetProcessAffinityMask(GetCurrentProcess(), &process, &system) ? __builtin_popcountll((unsigned long long)process) : 0;
     return n > 0 ? n : 1;

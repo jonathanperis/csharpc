@@ -50,8 +50,8 @@ namespace CsharpcCoreLib
             int targetLevel = taskScheduler.MaximumConcurrencyLevel;
             if (targetLevel > 0 && targetLevel < _maxConcurrencyLevel) _maxConcurrencyLevel = targetLevel;
             _maxItemsPerTask = maxItemsPerTask == -1 ? int.MaxValue : maxItemsPerTask;
-            _concurrent = new PairScheduler(this, _maxConcurrencyLevel, exclusive: false);
-            _exclusive = new PairScheduler(this, 1, exclusive: true);
+            _concurrent = new PairScheduler(this, _maxConcurrencyLevel);
+            _exclusive = new PairScheduler(this, 1);
         }
 
         public TaskScheduler ConcurrentScheduler => (TaskScheduler)(object)_concurrent;
@@ -187,7 +187,7 @@ namespace CsharpcCoreLib
             private readonly int _maxConcurrencyLevel;
             internal readonly Queue<Task> Queue = new Queue<Task>();
 
-            internal PairScheduler(ConcurrentExclusiveSchedulerPairImpl pair, int maxConcurrencyLevel, bool exclusive)
+            internal PairScheduler(ConcurrentExclusiveSchedulerPairImpl pair, int maxConcurrencyLevel)
             {
                 _pair = pair;
                 _maxConcurrencyLevel = maxConcurrencyLevel;

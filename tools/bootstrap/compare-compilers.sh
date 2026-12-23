@@ -27,7 +27,7 @@ for input in "$@"; do
     dir="$NEW"; [[ $which == base ]] && dir="$BASE"
     "$DOTNET" "$dir/csharpc.dll" "$input" "$OPT" "${EMIT[@]}" -v -o "$WORK/$which.out" > "$WORK/$which.log" 2>&1 || { echo "FAIL $name: the $which compiler failed"; tail -5 "$WORK/$which.log"; status=1; continue 2; }
   done
-  if cmp -s "$WORK/base.out" "$WORK/new.out"; then echo "SAME $name ($OPT${EMIT[*]:+ ${EMIT[*]}}): $(stat -c %s "$WORK/new.out") bytes"; else echo "DIFFERENT $name ($OPT)"; status=1; fi
+  if cmp -s "$WORK/base.out" "$WORK/new.out"; then echo "SAME $name ($OPT${EMIT[*]:+ ${EMIT[*]}}): $(stat -c %s "$WORK/new.out" 2>/dev/null || stat -f %z "$WORK/new.out") bytes"; else echo "DIFFERENT $name ($OPT)"; status=1; fi
   for which in base new; do
     echo "  $which: $(grep -E ' lower CFG' "$WORK/$which.log" | cut -c1-70)"
     grep -E "steps \(ms" "$WORK/$which.log" | sed 's/^ */    /' | cut -c1-1500

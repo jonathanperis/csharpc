@@ -9,7 +9,7 @@ namespace CsharpcCoreLib
     internal static class BoxedSpanFormattable
     {
         // The slot of one boxed type (ModuleCodeGen.PrimitiveSlot instantiates it per primitive): only that type's formatter, so a program that
-        // boxes an int does not carry the decimal, DateTime, TimeSpan and Int128 formatters the switch below reaches.
+        // boxes an int does not carry the decimal, DateTime, TimeSpan and Int128 formatters.
         public static bool TryFormatOf<T>(object self, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider provider)
             where T : ISpanFormattable
         {
@@ -38,61 +38,6 @@ namespace CsharpcCoreLib
             }
             charsWritten = 0;
             return false;
-        }
-
-        public static bool TryFormat(object self, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider provider)
-        {
-            switch (self)
-            {
-                case char v: return CharTryFormat.TryFormat(v, destination, out charsWritten, format, provider);
-                case sbyte v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case byte v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case short v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case ushort v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case int v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case uint v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case long v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case ulong v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case float v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case double v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case decimal v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case DateTime v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case TimeSpan v: return v.TryFormat(destination, out charsWritten, format, provider);
-                case Int128 v: return Int128TryFormat(v, destination, out charsWritten, format, provider);
-                case UInt128 v: return UInt128TryFormat(v, destination, out charsWritten, format, provider);
-            }
-            throw new InvalidCastException();
-        }
-
-        // Int128's and UInt128's TryFormat are the framework's own (hosted from their IL, #426).
-        private static bool Int128TryFormat(Int128 v, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider provider) =>
-            v.TryFormat(destination, out charsWritten, format, provider);
-
-        private static bool UInt128TryFormat(UInt128 v, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider provider) =>
-            v.TryFormat(destination, out charsWritten, format, provider);
-
-        public static bool TryFormat(object self, Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider provider)
-        {
-            switch (self)
-            {
-                case char v: return CharTryFormat.TryFormat(v, utf8Destination, out bytesWritten, format, provider);
-                case sbyte v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case byte v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case short v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case ushort v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case int v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case uint v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case long v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case ulong v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case float v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case double v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case decimal v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case DateTime v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case TimeSpan v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case Int128 v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-                case UInt128 v: return v.TryFormat(utf8Destination, out bytesWritten, format, provider);
-            }
-            throw new InvalidCastException();
         }
     }
 

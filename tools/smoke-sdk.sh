@@ -58,6 +58,7 @@ path = sys.argv[1]
 required = [
     "README.md",
     "Csharpc.Sdk.nuspec",
+    "build/Csharpc.Common.targets",
     "build/Csharpc.Sdk.props",
     "build/Csharpc.Sdk.targets",
     "build/Csharpc.PublishAot.targets",
@@ -98,6 +99,7 @@ else
   for req in \
     "README.md" \
     "Csharpc.Sdk.nuspec" \
+    "build/Csharpc.Common.targets" \
     "build/Csharpc.Sdk.props" \
     "build/Csharpc.Sdk.targets" \
     "build/Csharpc.PublishAot.targets" \
