@@ -91,11 +91,9 @@ public sealed partial class FunctionCodeGen
     /// <summary>The types the method's body names with typeof (ldtoken followed by Type.GetTypeFromHandle).</summary>
     private IEnumerable<ITypeSymbol> IlTypeofOperandsOfMethod()
     {
-        var instructions = IlBody.Instructions;
-        for (var i = 1; i < instructions.Length; i++)
-            if (instructions[i] is { OpCode: ILOpCode.Call, Token: var call } && instructions[i - 1].OpCode == ILOpCode.Ldtoken
-                && IlMethod(call) is { Name: "GetTypeFromHandle" } getter && IsSystemType(getter.ContainingType))
-                yield return ResolveIlType(instructions[i - 1].Token);
+        for (var i = 1; i < IlBody.Instructions.Length; i++)
+            if (TryDecodeTypeofHandle(i - 1, i) is { } type)
+                yield return type;
     }
 
     private IReadOnlyList<ITypeSymbol> IlTypeofStoredIn(int local)
@@ -111,11 +109,9 @@ public sealed partial class FunctionCodeGen
                     : op is ILOpCode.Stloc_s or ILOpCode.Stloc ? (int)instructions[i].Int : null;
                 if (stored is not { } index) continue;
                 ITypeSymbol? type = null;
-                if (instructions[i - 1] is { OpCode: ILOpCode.Call, Token: var call }
-                    && instructions[i - 2].OpCode == ILOpCode.Ldtoken
-                    && IlMethod(call) is { Name: "GetTypeFromHandle" } getter && IsSystemType(getter.ContainingType))
+                if (TryDecodeTypeofHandle(i - 2, i - 1) is { } typeofType)
                 {
-                    type = ResolveIlType(instructions[i - 2].Token);
+                    type = typeofType;
                 }
                 else if (instructions[i - 1] is { OpCode: ILOpCode.Call, Token: var getTypeCall }
                     && IlMethod(getTypeCall) is { } getTypeMethod && IsGetTypeByName(getTypeMethod))

@@ -113,7 +113,7 @@ public sealed partial class FunctionCodeGen
             var done = NewBlock("reflect.nullable.done");
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, boxed, LlvmContext.Null(L.Ptr)), done, set);
             _b.PositionAtEnd(set);
-            _b.Store(Coerce(LoadPayload(_b.InBoundsGep(L.I8, boxed, [L.ConstInt(L.I64, 8)]), underlying), underlying, st), result);
+            _b.Store(Coerce(LoadPayload(BoxPayload(boxed), underlying), underlying, st), result);
             _b.Br(done);
             _b.PositionAtEnd(done);
             return _b.Load(T.Value(st), result);
@@ -124,7 +124,7 @@ public sealed partial class FunctionCodeGen
         var end = NewBlock("reflect.unbox.done");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, boxed, LlvmContext.Null(L.Ptr)), end, load);
         _b.PositionAtEnd(load);
-        _b.Store(LoadPayload(_b.InBoundsGep(L.I8, boxed, [L.ConstInt(L.I64, 8)]), st), value);
+        _b.Store(LoadPayload(BoxPayload(boxed), st), value);
         _b.Br(end);
         _b.PositionAtEnd(end);
         return _b.Load(T.Value(st), value);
@@ -180,8 +180,8 @@ public sealed partial class FunctionCodeGen
             {
                 var owner = method.ContainingType;
                 instance = owner.IsValueType
-                    ? new IlValueOperation(syntax, owner, () => LoadValue(_b.InBoundsGep(L.I8, target, [L.ConstInt(L.I64, 8)]), S(owner)),
-                        address: _b.InBoundsGep(L.I8, target, [L.ConstInt(L.I64, 8)]))
+                    ? new IlValueOperation(syntax, owner, () => LoadValue(BoxPayload(target), S(owner)),
+                        address: BoxPayload(target))
                     : new IlValueOperation(syntax, owner, () => target, nonNull: true);
             }
             var isVirtual = !method.IsStatic && (method.IsVirtual || method.IsAbstract || method.IsOverride || method.ContainingType.TypeKind == TypeKind.Interface);
@@ -273,7 +273,7 @@ public sealed partial class FunctionCodeGen
         }
         LLVMValueRef address;
         if (field.IsStatic) address = StaticFieldAddress(field);
-        else if (field.ContainingType.IsValueType) address = FieldAddressOn(_b.InBoundsGep(L.I8, target, [L.ConstInt(L.I64, 8)]), field);
+        else if (field.ContainingType.IsValueType) address = FieldAddressOn(BoxPayload(target), field);
         else if (_m.IsUserType(field.ContainingType)) address = FieldAddressOn(target, field);
         else throw CompileError.Unsupported($"field '{field}' of a library type", field);
         if (set)

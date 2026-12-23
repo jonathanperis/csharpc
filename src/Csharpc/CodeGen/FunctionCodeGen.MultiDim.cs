@@ -145,7 +145,7 @@ public sealed partial class FunctionCodeGen
         var storage = T.Storage(element);
         var rank = _b.Cast(LLVMOpcode.ZExt, CallRuntime("csrt_array_rank", L.I32, [L.Ptr], array), L.I64);
         var align = (long)T.Target.AlignOf(storage);
-        var offset = _b.BinOp(LLVMOpcode.Add, L.ConstInt(L.I64, 16 + align - 1), _b.BinOp(LLVMOpcode.Mul, rank, L.ConstInt(L.I64, 8)));
+        var offset = _b.BinOp(LLVMOpcode.Add, L.ConstInt(L.I64, (long)T.Target.OffsetOf(T.ArrayHeader(L.I8), 2) + align - 1), _b.BinOp(LLVMOpcode.Mul, rank, L.ConstInt(L.I64, 8)));
         offset = _b.BinOp(LLVMOpcode.And, offset, L.ConstInt(L.I64, -align));
         var data = _b.InBoundsGep(L.I8, array, [offset]);
         return LoadValue(DataAddress(_b.InBoundsGep(storage, data, [index]), DataKind.ArrayElement), element);

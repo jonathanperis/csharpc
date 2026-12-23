@@ -318,20 +318,6 @@ public sealed partial class FunctionCodeGen
             return Factory("Property", [Expr, MethodInfoType], [receiver, MethodInfo(getter)]);
         }
 
-        private static IMethodSymbol? GetterOf(IPropertySymbol property)
-        {
-            for (var p = property; p is not null; p = p.OverriddenProperty)
-                if (p.GetMethod is { } getter) return getter;
-            return null;
-        }
-
-        private static IMethodSymbol? SetterOf(IPropertySymbol property)
-        {
-            for (var p = property; p is not null; p = p.OverriddenProperty)
-                if (p.SetMethod is { } setter) return setter;
-            return null;
-        }
-
         private LLVMValueRef VisitInvocation(IInvocationOperation call)
         {
             var method = call.TargetMethod;

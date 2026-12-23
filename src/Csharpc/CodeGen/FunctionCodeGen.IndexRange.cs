@@ -8,7 +8,7 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class FunctionCodeGen
 {
-    private LLVMValueRef BoxedPayload(LLVMValueRef box, ITypeSymbol type) => LoadValue(_b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]), type);
+    private LLVMValueRef BoxedPayload(LLVMValueRef box, ITypeSymbol type) => LoadValue(BoxPayload(box), type);
 
     internal void EmitIndexRangeBoxToString(ITypeSymbol type)
     {

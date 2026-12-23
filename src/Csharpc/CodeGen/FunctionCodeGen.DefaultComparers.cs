@@ -115,16 +115,20 @@ public sealed partial class FunctionCodeGen
         var slow = NewBlock("defcmp.slow");
         var done = NewBlock("defcmp.done");
         var isString = element.SpecialType == SpecialType.System_String;
+        void EmitWrappedDefaultFastPath(ITypeSymbol eqType)
+        {
+            var wrappedFast = NewBlock("defcmp.wrapped.fast");
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow);
+            _b.PositionAtEnd(wrappedFast);
+            _b.Store(target.Name == "Equals" ? EqualsOf(eqType, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
+            _b.Br(done);
+        }
+
         if (isCanonMarker)
         {
             // Shared generic collections (Dictionary<__Canon0, ...>, HashSet<__Canon0>): IEqualityComparer<T> is invariant, so a
             // receiver pointer-equal to the string wrapper singleton proves T == string and keeps string hashing/equality inline.
-            var stringType = _m.Compilation.GetSpecialType(SpecialType.System_String);
-            var wrappedFast = NewBlock("defcmp.wrapped.fast");
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow);
-            _b.PositionAtEnd(wrappedFast);
-            _b.Store(target.Name == "Equals" ? EqualsOf(stringType, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
-            _b.Br(done);
+            EmitWrappedDefaultFastPath(_m.Compilation.GetSpecialType(SpecialType.System_String));
         }
         else
         {
@@ -140,12 +144,8 @@ public sealed partial class FunctionCodeGen
             {
                 // The string collections of the framework's IL hold a wrapper around the default comparer (UpstreamNonRandomizedStringEqualityComparer: the
                 // fast unseeded hash until too many collisions, and the alternate-key side of AlternateLookup); it compares as the default does.
-                var wrappedFast = NewBlock("defcmp.wrapped.fast");
                 _b.PositionAtEnd(wrapped);
-                _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow);
-                _b.PositionAtEnd(wrappedFast);
-                _b.Store(target.Name == "Equals" ? EqualsOf(element, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
-                _b.Br(done);
+                EmitWrappedDefaultFastPath(element);
             }
         }
 

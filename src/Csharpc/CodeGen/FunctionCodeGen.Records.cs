@@ -191,7 +191,7 @@ public sealed partial class FunctionCodeGen
             _b.Ret(ShortCircuit(isAnd: true,
             [
                 () => isR,
-                () => DirectCall(TypedEquals, [_this, LoadValue(_b.InBoundsGep(L.I8, obj, [L.ConstInt(L.I64, 8)]), RecordType)]),
+                () => DirectCall(TypedEquals, [_this, LoadValue(BoxPayload(obj), RecordType)]),
             ]));
             return;
         }

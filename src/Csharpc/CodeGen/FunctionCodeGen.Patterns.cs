@@ -54,12 +54,12 @@ public sealed partial class FunctionCodeGen
                 {
                     var contents = UnionValue(value, (INamedTypeSymbol)inputType!);
                     rightValue = narrowed.IsValueType && !TypeMapper.IsNullable(narrowed)
-                        ? LoadValue(_b.InBoundsGep(L.I8, contents, [L.ConstInt(L.I64, 8)]), narrowed) // unbox (test passed)
+                        ? LoadValue(BoxPayload(contents), narrowed) // unbox (test passed)
                         : contents;
                     return PatternTest(rightValue, narrowed, binary.RightPattern);
                 }
                 if (narrowed is { IsValueType: true } && value.Type.IsPointer && !TypeMapper.IsNullable(narrowed))
-                    rightValue = LoadValue(_b.InBoundsGep(L.I8, value, [L.ConstInt(L.I64, 8)]), narrowed); // unbox (test passed)
+                    rightValue = LoadValue(BoxPayload(value), narrowed); // unbox (test passed)
                 else if (narrowed is not null && inputType is not null && !value.Type.IsPointer)
                     rightValue = Coerce(value, inputType, narrowed);
                 return PatternTest(rightValue, narrowed ?? inputType, binary.RightPattern);
@@ -80,7 +80,7 @@ public sealed partial class FunctionCodeGen
         {
             // Narrow (unbox when a value type is matched out of a reference), then bind `var` designation.
             narrowed = matched.IsValueType && value.Type.IsPointer
-                ? LoadValue(_b.InBoundsGep(L.I8, value, [L.ConstInt(L.I64, 8)]), matched)
+                ? LoadValue(BoxPayload(value), matched)
                 : value;
             if (pattern.DeclaredSymbol is ILocalSymbol local)
                 StoreValue(ToStorage(Coerce(narrowed, matched, S(local.Type)), S(local.Type)), LocalSlot(local));
@@ -337,7 +337,7 @@ public sealed partial class FunctionCodeGen
         var done = NewBlock("const.done");
         _b.CondBr(IsInstance(value, inputType, constantType, constant), compare, done);
         _b.PositionAtEnd(compare);
-        var unboxed = constantType.IsValueType ? LoadValue(_b.InBoundsGep(L.I8, value, [L.ConstInt(L.I64, 8)]), constantType) : value;
+        var unboxed = constantType.IsValueType ? LoadValue(BoxPayload(value), constantType) : value;
         var match = IsNaNConstant(constant)
             ? IsNaN(unboxed)
             : Arithmetic(BinaryOperatorKind.Equals, unboxed, EmitValue(constant.Value), constantType, constantType, constant);
@@ -359,7 +359,7 @@ public sealed partial class FunctionCodeGen
         var done = NewBlock("rel.done");
         _b.CondBr(IsInstance(value, inputType, relationalType, relational), compare, done);
         _b.PositionAtEnd(compare);
-        var unboxed = LoadValue(_b.InBoundsGep(L.I8, value, [L.ConstInt(L.I64, 8)]), relationalType);
+        var unboxed = LoadValue(BoxPayload(value), relationalType);
         _b.Store(Arithmetic(relational.OperatorKind, unboxed, EmitValue(relational.Value), relationalType, relationalType, relational), result);
         _b.Br(done);
         _b.PositionAtEnd(done);

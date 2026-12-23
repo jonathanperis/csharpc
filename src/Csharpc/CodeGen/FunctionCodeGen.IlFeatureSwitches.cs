@@ -238,19 +238,34 @@ public sealed partial class FunctionCodeGen
     /// `if (typeof(T) == typeof(string)) ... else general-path` from compiling the general path (and everything it reaches) for T = string, as
     /// ILCompiler's dead-branch elimination does; the framework's collections and formatting are full of it.
     /// </summary>
+    private ITypeSymbol? TryDecodeTypeofHandle(int tokenIndex, int getIndex)
+    {
+        var instructions = IlBody.Instructions;
+        if (instructions[tokenIndex].OpCode != ILOpCode.Ldtoken || instructions[getIndex].OpCode != ILOpCode.Call) return null;
+        var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(instructions[tokenIndex].Token);
+        if (handle.Kind is not (HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)) return null;
+        return IlAssembly.ResolveMember(instructions[getIndex].Token, IlBody.Context) is IMethodSymbol { Name: "GetTypeFromHandle" } getter
+            && IsSystemType(getter.ContainingType)
+            ? ResolveIlType(instructions[tokenIndex].Token)
+            : null;
+    }
+
+    private bool IsUnsupportedOsVersionAtLeast(IMethodSymbol method) => method.Name switch
+    {
+        "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
+        "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
+        "IsAndroidVersionAtLeast" => !_m.Types.Target.IsAndroid,
+        "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
+            or "IsWatchOSVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
+        _ => false,
+    };
+
     private bool? IlTypeEqualityConstant(IlBlock block, int callIndex, IMethodSymbol equality)
     {
         if (equality is not { Name: "op_Equality" or "op_Inequality", ContainingType: { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
             || callIndex - 4 < block.First) return null;
-        var instructions = IlBody.Instructions;
-        ITypeSymbol? TypeLoadedAt(int tokenIndex, int getIndex)
-        {
-            if (instructions[tokenIndex].OpCode != ILOpCode.Ldtoken || instructions[getIndex].OpCode != ILOpCode.Call) return null;
-            var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(instructions[tokenIndex].Token);
-            if (handle.Kind is not (HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)) return null;
-            if (IlAssembly.ResolveMember(instructions[getIndex].Token, IlBody.Context) is not IMethodSymbol { Name: "GetTypeFromHandle", ContainingType.Name: "Type" }) return null;
-            return S(ResolveIlType(instructions[tokenIndex].Token));
-        }
+        ITypeSymbol? TypeLoadedAt(int tokenIndex, int getIndex) =>
+            TryDecodeTypeofHandle(tokenIndex, getIndex) is { } loaded ? S(loaded) : null;
         if (TypeLoadedAt(callIndex - 4, callIndex - 3) is not { } left || TypeLoadedAt(callIndex - 2, callIndex - 1) is not { } right) return null;
         if (left is ITypeParameterSymbol || right is ITypeParameterSymbol) return null;
         var same = SymbolEqualityComparer.Default.Equals(left, right);
@@ -296,12 +311,8 @@ public sealed partial class FunctionCodeGen
     {
         if (query is not { Name: "get_IsEnum" or "get_IsValueType", ContainingType: { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
             || callIndex - 2 < block.First) return null;
-        var instructions = IlBody.Instructions;
-        if (instructions[callIndex - 2].OpCode != ILOpCode.Ldtoken || instructions[callIndex - 1].OpCode != ILOpCode.Call) return null;
-        var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(instructions[callIndex - 2].Token);
-        if (handle.Kind is not (HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)) return null;
-        if (IlAssembly.ResolveMember(instructions[callIndex - 1].Token, IlBody.Context) is not IMethodSymbol { Name: "GetTypeFromHandle", ContainingType.Name: "Type" }) return null;
-        var type = S(ResolveIlType(instructions[callIndex - 2].Token));
+        if (TryDecodeTypeofHandle(callIndex - 2, callIndex - 1) is not { } rawType) return null;
+        var type = S(rawType);
         if (type is ITypeParameterSymbol) return null;
         return query.Name == "get_IsEnum" ? type.TypeKind == TypeKind.Enum : type.IsValueType;
     }
@@ -311,12 +322,8 @@ public sealed partial class FunctionCodeGen
     {
         if (method is not { IsStatic: true, Name: "GetTypeCode", Parameters.Length: 1, ContainingType: { Name: "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
             || callIndex - 2 < block.First) return null;
-        var instructions = IlBody.Instructions;
-        if (instructions[callIndex - 2].OpCode != ILOpCode.Ldtoken || instructions[callIndex - 1].OpCode != ILOpCode.Call) return null;
-        var handle = System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(instructions[callIndex - 2].Token);
-        if (handle.Kind is not (HandleKind.TypeDefinition or HandleKind.TypeReference or HandleKind.TypeSpecification)) return null;
-        if (IlAssembly.ResolveMember(instructions[callIndex - 1].Token, IlBody.Context) is not IMethodSymbol { Name: "GetTypeFromHandle", ContainingType.Name: "Type" }) return null;
-        var type = S(ResolveIlType(instructions[callIndex - 2].Token));
+        if (TryDecodeTypeofHandle(callIndex - 2, callIndex - 1) is not { } rawType) return null;
+        var type = S(rawType);
         if (type is ITypeParameterSymbol || _m.IsCanonDependent(type)) return null;
         return IlKnownTypeCode(type) is { } tc ? (int)tc : null;
     }
@@ -370,16 +377,7 @@ public sealed partial class FunctionCodeGen
             if (method.Name == "IsOSPlatform" && method.Parameters.Length == 1 && callIndex - 1 >= block.First
                 && instructions[callIndex - 1].OpCode == ILOpCode.Ldstr)
                 return TargetOSPlatformName(IlAssembly.UserString(instructions[callIndex - 1].Token), _m.Types.Target);
-            bool alwaysFalse = method.Name switch
-            {
-                "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
-                "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
-                "IsAndroidVersionAtLeast" => !_m.Types.Target.IsAndroid,
-                "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
-                    or "IsWatchOSVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
-                _ => false,
-            };
-            if (alwaysFalse && method.Parameters.Length > 0 && callIndex - method.Parameters.Length >= block.First)
+            if (IsUnsupportedOsVersionAtLeast(method) && method.Parameters.Length > 0 && callIndex - method.Parameters.Length >= block.First)
             {
                 for (var k = 1; k <= method.Parameters.Length; k++)
                     if (IlConstInt(instructions[callIndex - k]) is not >= 0) return null;
@@ -1105,16 +1103,7 @@ public sealed partial class FunctionCodeGen
         {
             if (method.Name == "IsOSPlatform" && args is [{ Constant: string plat }])
                 return TargetOSPlatformName(plat, _m.Types.Target);
-            bool alwaysFalse = method.Name switch
-            {
-                "IsWindowsVersionAtLeast" => !_m.Types.Target.IsWindows,
-                "IsMacOSVersionAtLeast" => !_m.Types.Target.IsDarwin,
-                "IsAndroidVersionAtLeast" => !_m.Types.Target.IsAndroid,
-                "IsIOSVersionAtLeast" or "IsMacCatalystVersionAtLeast" or "IsTvOSVersionAtLeast"
-                    or "IsWatchOSVersionAtLeast" or "IsFreeBSDVersionAtLeast" => true,
-                _ => false,
-            };
-            if (alwaysFalse && args.Length > 0 && args.All(a => a.Constant is int v && v >= 0))
+            if (IsUnsupportedOsVersionAtLeast(method) && args.Length > 0 && args.All(a => a.Constant is int v && v >= 0))
                 return false;
         }
         return null;

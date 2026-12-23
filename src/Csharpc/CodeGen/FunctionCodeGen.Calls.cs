@@ -395,26 +395,39 @@ public sealed partial class FunctionCodeGen
 
         var dispatch = isVirtual && hasThis && (target.IsVirtual || target.IsAbstract || target.IsOverride)
             && !target.IsSealed && !target.ContainingType.IsSealed;
+        var exactGate = isVirtual && hasThis && receiver is not null ? ExactClassOf(receiver, []) : null;
+        var exactImpl = dispatch && !target.IsGenericMethod ? ExactReceiverImplementation(target, receiver) : null;
+        return EmitDevirtualizedOrVirtualCall(
+            target, target.ContainingType, self, args, receiver?.Type,
+            exactGate, exactImpl,
+            isVirtual, hasThis, allowGatedNonDispatch: !instanceShadow && receiver is not null);
+    }
+
+    private LLVMValueRef EmitDevirtualizedOrVirtualCall(
+        IMethodSymbol target, INamedTypeSymbol owner, LLVMValueRef self, LLVMValueRef[] args,
+        ITypeSymbol? receiverType, INamedTypeSymbol? exactGate, IMethodSymbol? exactImpl,
+        bool isVirtual, bool hasThis, bool allowGatedNonDispatch)
+    {
+        var dispatch = isVirtual && hasThis && (target.IsVirtual || target.IsAbstract || target.IsOverride)
+            && !target.IsSealed && !owner.IsSealed;
         if (dispatch && target.IsGenericMethod) return GenericVirtualCall(target, self, args);
         // The receiver's exact class is known from its allocation (FunctionCodeGen.ExactTypes.cs, #370).
-        if (dispatch && ExactReceiverImplementation(target, receiver) is { } exact)
+        if (dispatch && exactImpl is not null)
         {
-            var exactGate = ExactClassOf(receiver!, []) ?? (receiver?.Type is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sr ? sr : null);
-            return exactGate is not null ? DirectCallGated(exact, args, exactGate, exactOnly: true) : DirectCall(exact, args);
+            var dispatchGate = exactGate ?? (receiverType is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sr ? sr : null);
+            return dispatchGate is not null ? DirectCallGated(exactImpl, args, dispatchGate, exactOnly: true) : DirectCall(exactImpl, args);
         }
         if (dispatch && _m.Devirtualize(target) is { } only)
         {
-            var ownerClass = target.ContainingType;
-            var gate = receiver?.Type is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
-                && ModuleCodeGen.DerivesFromOrEquals(rc, ownerClass) ? rc : ownerClass;
+            var gate = receiverType is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
+                && ModuleCodeGen.DerivesFromOrEquals(rc, owner) ? rc : owner;
             return gate is { TypeKind: TypeKind.Class } ? DirectCallGated(only, args, gate, exactOnly: gate.IsSealed) : DirectCall(only, args);
         }
         if (dispatch) return VirtualCall(target, self, args);
-        if (isVirtual && hasThis && !instanceShadow && receiver is not null && target.ContainingType is { TypeKind: TypeKind.Class } targetOwner)
+        if (isVirtual && hasThis && allowGatedNonDispatch && owner is { TypeKind: TypeKind.Class })
         {
-            var exactGate = ExactClassOf(receiver, []);
-            var gate = exactGate ?? (receiver.Type is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
-                && ModuleCodeGen.DerivesFromOrEquals(rc, targetOwner) ? rc : targetOwner);
+            var gate = exactGate ?? (receiverType is { } rt && S(rt) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
+                && ModuleCodeGen.DerivesFromOrEquals(rc, owner) ? rc : owner);
             return DirectCallGated(target, args, gate, exactOnly: exactGate is not null || gate.IsSealed);
         }
         return DirectCall(target, args);
@@ -943,7 +956,9 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>Boxes a primitive: { mt = csrt_Boxed_&lt;T&gt;_MT, payload @ offset 8 }.</summary>
-    internal LLVMValueRef Box(LLVMValueRef value, ITypeSymbol type, IOperation at)
+    internal LLVMValueRef Box(LLVMValueRef value, ITypeSymbol type, IOperation at) => BoxCore(value, type, explicitMt: null, at);
+
+    private LLVMValueRef BoxCore(LLVMValueRef value, ITypeSymbol type, LLVMValueRef? explicitMt, IOperation? at)
     {
         if (TypeMapper.IsNullable(type))
         {
@@ -955,15 +970,16 @@ public sealed partial class FunctionCodeGen
             var done = NewBlock("box.done");
             _b.CondBr(has, boxBlock, done);
             _b.PositionAtEnd(boxBlock);
-            _b.Store(Box(payload, underlying, at), result);
+            _b.Store(BoxCore(payload, underlying, explicitMt, at), result);
             _b.Br(done);
             _b.PositionAtEnd(done);
             return _b.Load(L.Ptr, result);
         }
-        var mt = SharedHandleOf(SharedHandle.Cast, type) ?? MethodTableFor(type, at);
+        var mt = explicitMt ?? SharedHandleOf(SharedHandle.Cast, type) ?? MethodTableFor(type, at!);
         var storage = T.Storage(type);
-        var box = Allocate(mt, L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(storage)));
-        StorePayload(value, _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]), type);
+        var box = Allocate(mt, L.ConstInt(L.I64, BoxPayloadOffset + (long)T.Target.SizeOf(storage)));
+        if (explicitMt is null) StorePayload(value, BoxPayload(box), type);
+        else StoreValue(ToStorage(value, type), BoxPayload(box));
         return box;
     }
 
@@ -1898,7 +1914,7 @@ public sealed partial class FunctionCodeGen
                         var done = NewBlock("pattern.done");
                         _b.CondBr(test, unbox, done);
                         _b.PositionAtEnd(unbox);
-                        StoreValue(ToStorage(LoadValue(_b.InBoundsGep(L.I8, value, [L.ConstInt(L.I64, 8)]), localType), localType), LocalSlot(local));
+                        StoreValue(ToStorage(LoadValue(BoxPayload(value), localType), localType), LocalSlot(local));
                         _b.Br(done);
                         _b.PositionAtEnd(done);
                     }

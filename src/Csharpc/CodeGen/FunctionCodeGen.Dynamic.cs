@@ -669,7 +669,7 @@ public sealed partial class FunctionCodeGen
                 {
                     if (localType.IsValueType)
                     {
-                        var payload = _b.InBoundsGep(L.I8, values[i], [L.ConstInt(L.I64, 8)]);
+                        var payload = BoxPayload(values[i]);
                         // A boxed struct receiver is used in place: the binder's call mutates the box (as on .NET).
                         if (operand.Role is DynamicRole.Receiver or DynamicRole.IndexReceiver) _slots[local] = payload;
                         else

@@ -448,14 +448,14 @@ public sealed partial class FunctionCodeGen
 
     internal void EmitMemoryBoxToString(INamedTypeSymbol memory)
     {
-        _b.Ret(SpanToString(LoadValue(_b.InBoundsGep(L.I8, _fn.Fn.Param(0), [L.ConstInt(L.I64, 8)]), memory), memory));
+        _b.Ret(SpanToString(LoadValue(BoxPayload(_fn.Fn.Param(0)), memory), memory));
         Finish();
     }
 
     internal void EmitMemoryBoxEquals(INamedTypeSymbol memory, LLVMValueRef mt, LLVMValueRef counterpartMt)
     {
         var (self, other) = (_fn.Fn.Param(0), _fn.Fn.Param(1));
-        var value = LoadValue(_b.InBoundsGep(L.I8, self, [L.ConstInt(L.I64, 8)]), memory);
+        var value = LoadValue(BoxPayload(self), memory);
         _b.Ret(ShortCircuit(isAnd: true,
         [
             () => _b.ICmp(LLVMIntPredicate.NE, other, LlvmContext.Null(L.Ptr)),
@@ -464,14 +464,14 @@ public sealed partial class FunctionCodeGen
                 var otherMt = _b.Load(L.Ptr, other);
                 return _b.BinOp(LLVMOpcode.Or, _b.ICmp(LLVMIntPredicate.EQ, otherMt, mt), _b.ICmp(LLVMIntPredicate.EQ, otherMt, counterpartMt));
             },
-            () => MemoryEquals(value, LoadValue(_b.InBoundsGep(L.I8, other, [L.ConstInt(L.I64, 8)]), memory)),
+            () => MemoryEquals(value, LoadValue(BoxPayload(other), memory)),
         ]));
         Finish();
     }
 
     internal void EmitMemoryBoxHash(INamedTypeSymbol memory)
     {
-        _b.Ret(MemoryHash(LoadValue(_b.InBoundsGep(L.I8, _fn.Fn.Param(0), [L.ConstInt(L.I64, 8)]), memory)));
+        _b.Ret(MemoryHash(LoadValue(BoxPayload(_fn.Fn.Param(0)), memory)));
         Finish();
     }
 

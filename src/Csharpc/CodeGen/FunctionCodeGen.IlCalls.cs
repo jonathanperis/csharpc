@@ -95,7 +95,7 @@ public sealed partial class FunctionCodeGen
             // Keep heap box identity when the interface call runs an interface default body, inherited Object/ValueType method, or variant slot rather than a struct method.
             && (!_m.IsUserType(boxedValue) || boxedValue.FindImplementationForInterfaceMember(S(method)) is IMethodSymbol { ContainingType.IsValueType: true }))
         {
-            var payload = _b.InBoundsGep(L.I8, receiver.Value.Value, [L.ConstInt(T.NativeInt, 8)]);
+            var payload = BoxPayload(receiver.Value.Value);
             if (IlInvoke(method, new IlEntry(IlKind.ByRef, payload, boxedValue), args, isVirtual: true, boxedValue) is { } direct) stack.Push(direct);
             return;
         }
@@ -398,28 +398,12 @@ public sealed partial class FunctionCodeGen
                     : Coerce(emitted, S(param.Type), S(mappedParamType));
             }
         }
-        var dispatch = isVirtual && hasThis && (mapped.IsVirtual || mapped.IsAbstract || mapped.IsOverride)
-            && !mapped.IsSealed && !owner.IsSealed;
-        LLVMValueRef callValue;
         var exactReceiver = receiver?.Type is { } recType && S(recType) is INamedTypeSymbol { TypeKind: TypeKind.Class, IsSealed: true } sealedRec ? sealedRec
             : receiver?.ExactClass is { } exactClass && S(exactClass) is INamedTypeSymbol exactNamed ? exactNamed : null;
-        if (dispatch && mapped.IsGenericMethod) callValue = GenericVirtualCall(mapped, self, callArgs);
-        else if (dispatch && exactReceiver is not null && ExactClassImplementation(mapped, exactReceiver) is { } exactImpl)
-            callValue = DirectCallGated(exactImpl, callArgs, exactReceiver, exactOnly: true);
-        else if (dispatch && _m.Devirtualize(mapped) is { } only)
-        {
-            var gate = receiver?.Type is { } devRecType && S(devRecType) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
-                && ModuleCodeGen.DerivesFromOrEquals(rc, owner) ? rc : owner;
-            callValue = DirectCallGated(only, callArgs, gate, exactOnly: gate.IsSealed);
-        }
-        else if (dispatch) callValue = VirtualCall(mapped, self, callArgs);
-        else if (isVirtual && !baseCall && hasThis && !owner.IsValueType)
-        {
-            var gate = exactReceiver ?? (receiver?.Type is { } callRecType && S(callRecType) is INamedTypeSymbol { TypeKind: TypeKind.Class, SpecialType: SpecialType.None } rc
-                && ModuleCodeGen.DerivesFromOrEquals(rc, owner) ? rc : owner);
-            callValue = DirectCallGated(mapped, callArgs, gate, exactOnly: exactReceiver is not null || gate.IsSealed);
-        }
-        else callValue = DirectCall(mapped, callArgs);
+        var exactImpl = exactReceiver is not null ? ExactClassImplementation(mapped, exactReceiver) : null;
+        var callValue = EmitDevirtualizedOrVirtualCall(
+            mapped, owner, self, callArgs, receiver?.Type, exactReceiver, exactImpl,
+            isVirtual, hasThis, allowGatedNonDispatch: !baseCall && !owner.IsValueType);
 
         result = method.ReturnsVoid ? null : IlPush(callValue, method.ReturnType);
         if (result is { Kind: IlKind.Ref, ExactClass: null } resVal
@@ -912,7 +896,7 @@ public sealed partial class FunctionCodeGen
             {
                 var array = IlRef(args[0]);
                 NullCheck(array);
-                return new IlEntry(IlKind.ByRef, _b.InBoundsGep(L.I8, array, [L.ConstInt(L.I64, 16)]), method.TypeArguments[0]); // { mt, i64 length, data }
+                return new IlEntry(IlKind.ByRef, _b.InBoundsGep(L.I8, array, [L.ConstInt(L.I64, (long)T.Target.OffsetOf(T.ArrayHeader(L.I8), 2))]), method.TypeArguments[0]); // { mt, i64 length, data }
             }
             case ("System.Runtime.InteropServices.MemoryMarshal", "GetArrayDataReference") when args.Length == 1 && method.TypeArguments.Length == 0: // Array of any rank
             {
