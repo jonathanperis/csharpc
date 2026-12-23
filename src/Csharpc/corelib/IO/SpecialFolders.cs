@@ -108,6 +108,19 @@ namespace CsharpcCoreLib
 
         private static nint Class(string name)
         {
+            if (name.Length <= 120)
+            {
+                byte* buf = stackalloc byte[128];
+                if (name.Length == 0) { buf[0] = 0; return objc_getClass(buf); }
+                bool ascii = true;
+                for (int i = 0; i < name.Length; i++)
+                {
+                    char c = name[i];
+                    if (c >= 0x80) { ascii = false; break; }
+                    buf[i] = (byte)c;
+                }
+                if (ascii) { buf[name.Length] = 0; return objc_getClass(buf); }
+            }
             byte* text = Utf8.ToNative(name);
             nint result = objc_getClass(text);
             Libc.free(text);
@@ -116,6 +129,19 @@ namespace CsharpcCoreLib
 
         private static nint Sel(string name)
         {
+            if (name.Length <= 120)
+            {
+                byte* buf = stackalloc byte[128];
+                if (name.Length == 0) { buf[0] = 0; return sel_registerName(buf); }
+                bool ascii = true;
+                for (int i = 0; i < name.Length; i++)
+                {
+                    char c = name[i];
+                    if (c >= 0x80) { ascii = false; break; }
+                    buf[i] = (byte)c;
+                }
+                if (ascii) { buf[name.Length] = 0; return sel_registerName(buf); }
+            }
             byte* text = Utf8.ToNative(name);
             nint result = sel_registerName(text);
             Libc.free(text);
@@ -130,9 +156,9 @@ namespace CsharpcCoreLib
                 {
                     if (!s_foundation)
                     {
-                        byte* framework = Utf8.ToNative("/System/Library/Frameworks/Foundation.framework/Foundation");
-                        nint loaded = dlopen(framework, 1 /* RTLD_LAZY */);
-                        Libc.free(framework);
+                        nint loaded;
+                        fixed (byte* framework = "/System/Library/Frameworks/Foundation.framework/Foundation\0"u8)
+                            loaded = dlopen(framework, 1 /* RTLD_LAZY */);
                         if (loaded == 0) return null;
                         s_foundation = true;
                     }

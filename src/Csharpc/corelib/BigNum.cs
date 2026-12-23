@@ -32,9 +32,7 @@ namespace CsharpcCoreLib
         {
             if (Len == 0) return 0;
             uint top = W[Len - 1];
-            int bits = 0;
-            while (top != 0) { bits++; top >>= 1; }
-            return (Len - 1) * 32 + bits;
+            return (Len - 1) * 32 + (32 - System.Numerics.BitOperations.LeadingZeroCount(top));
         }
 
         public void MulSmall(uint m)

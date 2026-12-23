@@ -47,21 +47,29 @@ namespace CsharpcCoreLib
                 if (foreground) s_foreground = (int)value;
                 else s_background = (int)value;
                 if (!EmitCodes()) return;
-                var sb = new System.Text.StringBuilder("\u001b[0m");
+                Span<char> buf = stackalloc char[16];
+                "\u001b[0m".AsSpan().CopyTo(buf);
+                int pos = 4;
                 ConsoleColor fg = (ConsoleColor)s_foreground;
                 ConsoleColor bg = (ConsoleColor)s_background;
-                if (fg != UnknownColor) sb.Append(Sequence(true, fg));
-                if (bg != UnknownColor) sb.Append(Sequence(false, bg));
-                Console.Out.Write(sb.ToString());
+                if (fg != UnknownColor) AppendSgr(buf, ref pos, true, fg);
+                if (bg != UnknownColor) AppendSgr(buf, ref pos, false, bg);
+                Console.Out.Write(new string(buf.Slice(0, pos)));
             }
         }
 
         private static readonly byte[] s_ansi = { 0, 4, 2, 6, 1, 5, 3, 7, 8, 12, 10, 14, 9, 13, 11, 15 };
 
-        private static string Sequence(bool foreground, ConsoleColor color)
+        private static void AppendSgr(Span<char> dst, ref int pos, bool foreground, ConsoleColor color)
         {
             int code = s_ansi[(int)color];
-            return code < 8 ? "\u001b[" + (foreground ? 30 : 40) + code + "m" : "\u001b[" + (foreground ? 90 : 100) + (code - 8) + "m";
+            int value = code < 8 ? (foreground ? 30 : 40) + code : (foreground ? 90 : 100) + (code - 8);
+            dst[pos++] = '\u001b';
+            dst[pos++] = '[';
+            if (value >= 100) { dst[pos++] = '1'; value -= 100; }
+            dst[pos++] = (char)('0' + value / 10);
+            dst[pos++] = (char)('0' + value % 10);
+            dst[pos++] = 'm';
         }
 
         private static bool EmitCodes()

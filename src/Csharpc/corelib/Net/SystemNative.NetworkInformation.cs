@@ -157,8 +157,8 @@ namespace CsharpcCoreLib
                 if (family == AF_INET) ip4count++;
                 else if (family == AF_INET6) ip6count++;
             }
-            int entries = count + ip4count + ip6count;
-            byte* block = (byte*)calloc((nuint)Math.Max(entries, 1), NiiSize);
+            nuint totalBytes = checked((nuint)count * NiiSize + (nuint)(ip4count + ip6count) * 24);
+            byte* block = (byte*)calloc(1, totalBytes == 0 ? 1 : totalBytes);
             if (block == null)
             {
                 freeifaddrs(head);

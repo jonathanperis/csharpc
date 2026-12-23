@@ -59,7 +59,15 @@ namespace CsharpcCoreLib
             else Append(Builder(handler), value ?? "", alignment);
         }
 
-        public static void AppendSpan(object handler, ReadOnlySpan<char> value, int alignment) => Append(Builder(handler), value.ToString(), alignment);
+        public static void AppendSpan(object handler, ReadOnlySpan<char> value, int alignment)
+        {
+            var builder = Builder(handler);
+            int width = alignment < 0 ? -alignment : alignment;
+            int padding = width - value.Length;
+            if (padding > 0 && alignment > 0) builder.Append(' ', padding);
+            builder.Append(value);
+            if (padding > 0 && alignment < 0) builder.Append(' ', padding);
+        }
 
         private static void Append(System.Text.StringBuilder builder, string text, int alignment)
         {

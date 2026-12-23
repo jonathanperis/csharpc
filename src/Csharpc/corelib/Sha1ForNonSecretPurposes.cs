@@ -2,21 +2,23 @@
 // AssemblyName (corelib/Reflection/AssemblyName.cs) is the last 8 bytes of the key's SHA-1, as .NET computes it without the crypto stack.
 // It lived in the old EventSource shadow (deleted when tracing came from the framework's IL, #423), which used it for event source GUIDs.
 #nullable disable
+using System;
 namespace CsharpcCoreLib
 {
     internal static class Sha1ForNonSecretPurposes
     {
         public static byte[] HashData(byte[] source)
         {
-            uint[] w = new uint[85];
+            Span<uint> w = stackalloc uint[85];
             w[80] = 0x67452301;
             w[81] = 0xEFCDAB89;
             w[82] = 0x98BADCFE;
             w[83] = 0x10325476;
             w[84] = 0xC3D2E1F0;
             int full = source.Length / 64 * 64;
-            for (int offset = 0; offset < full; offset += 64) Block(w, source, offset);
-            byte[] tail = new byte[128];
+            ReadOnlySpan<byte> src = source;
+            for (int offset = 0; offset < full; offset += 64) Block(w, src, offset);
+            Span<byte> tail = stackalloc byte[128];
             int pos = 0;
             for (int i = full; i < source.Length; i++) tail[pos++] = source[i];
             tail[pos++] = 0x80;
@@ -38,7 +40,7 @@ namespace CsharpcCoreLib
 
         private static uint Rol(uint value, int count) => (value << count) | (value >> (32 - count));
 
-        private static void Block(uint[] w, byte[] data, int offset)
+        private static void Block(Span<uint> w, ReadOnlySpan<byte> data, int offset)
         {
             for (int i = 0; i < 16; i++)
             {

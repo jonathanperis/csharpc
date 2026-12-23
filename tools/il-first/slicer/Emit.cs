@@ -709,14 +709,15 @@ sealed class Emitter
                 literal.Emit(OpCodes.Ret);
                 continue;
             }
-            if (_cli.Replacement(m) is "const:true" or "const:false" && _cli.Replacement(m) is { } constVal)
+            var replacement = _cli.Replacement(m);
+            if (replacement is "const:true" or "const:false")
             {
                 var constIl = nm.Body.GetILProcessor();
-                constIl.Emit(constVal == "const:true" ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                constIl.Emit(replacement == "const:true" ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
                 constIl.Emit(OpCodes.Ret);
                 continue;
             }
-            if (_cli.Replacement(m) == "unreachable")
+            if (replacement == "unreachable")
             {
                 var uIl = nm.Body.GetILProcessor();
                 var ex = new TypeReference("System", "InvalidOperationException", _m, AsmRef(_s.RefAssemblyOf["System.InvalidOperationException"]));
@@ -724,7 +725,7 @@ sealed class Emitter
                 uIl.Emit(OpCodes.Throw);
                 continue;
             }
-            if (_cli.Replacement(m) is { } selfForward && _cli.SelfTarget(_s.Core, selfForward) is { } self)
+            if (replacement is { } selfForward && _cli.SelfTarget(_s.Core, selfForward) is { } self)
             {
                 // "self:": a call of the slice's own copy of another CoreLib method, with the same arguments.
                 var selfIl = nm.Body.GetILProcessor();
@@ -735,7 +736,7 @@ sealed class Emitter
                 selfIl.Emit(OpCodes.Ret);
                 continue;
             }
-            if (_cli.Replacement(m) is { } forward)
+            if (replacement is { } forward)
             {
                 // "Assembly:Ns.Type::Method": forward every argument to csharpc's own implementation of the contract member.
                 var colon = forward.IndexOf(':'); var sep = forward.IndexOf("::", StringComparison.Ordinal);

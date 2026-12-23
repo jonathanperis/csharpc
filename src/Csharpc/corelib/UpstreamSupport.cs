@@ -162,9 +162,28 @@ namespace CsharpcCoreLib
         // The rest upper-cased (Ordinal.ToUpperOrdinal), then the same loop.
         private static int HashOrdinalIgnoreCaseSlow(uint hash1, uint hash2, ReadOnlySpan<char> rest)
         {
-            string upper = OrdinalCasing.ToUpperOrdinal(new string(rest));
-            int length = upper.Length, i = 0;
-            ReadOnlySpan<char> u = upper.AsSpan();
+            if (rest.Length <= 128)
+            {
+                bool hasSurrogate = false;
+                for (int k = 0; k < rest.Length; k++)
+                    if (char.IsSurrogate(rest[k])) { hasSurrogate = true; break; }
+                if (!hasSurrogate)
+                {
+                    Span<char> buf = stackalloc char[128];
+                    for (int k = 0; k < rest.Length; k++)
+                    {
+                        char c = rest[k];
+                        buf[k] = c == '\u017F' ? c : OrdinalCasing.ToUpperTable(c);
+                    }
+                    return FinishHashIgnoreCase(hash1, hash2, buf.Slice(0, rest.Length));
+                }
+            }
+            return FinishHashIgnoreCase(hash1, hash2, OrdinalCasing.ToUpperOrdinal(new string(rest)).AsSpan());
+        }
+
+        private static int FinishHashIgnoreCase(uint hash1, uint hash2, ReadOnlySpan<char> u)
+        {
+            int length = u.Length, i = 0;
             while (length > 2)
             {
                 length -= 4;

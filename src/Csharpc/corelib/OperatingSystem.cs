@@ -90,16 +90,42 @@ namespace CsharpcCoreLib
         [System.Runtime.InteropServices.DllImport("libc")]
         private static extern unsafe int sysctlbyname(byte* name, byte* value, nuint* length, byte* newValue, nuint newLength);
 
+        private static (int, int, int) s_macProductVersion;
+        private static bool s_hasMacProductVersion;
+
         private static unsafe (int, int, int) MacProductVersion()
         {
+            if (s_hasMacProductVersion) return s_macProductVersion;
             byte* value = stackalloc byte[64];
             nuint length = 64;
             fixed (byte* name = "kern.osproductversion\0"u8)
                 if (sysctlbyname(name, value, &length, null, 0) != 0 || length == 0) return (0, 0, 0);
-            value[length < 64 ? (int)length : 63] = 0;
-            string[] parts = Utf8.FromNative(value).Split('.');
-            int Part(int i) => parts.Length > i && int.TryParse(parts[i], out int v) ? v : 0;
-            return (Part(0), Part(1), Part(2));
+            int len = length < 64 ? (int)length : 63;
+            while (len > 0 && value[len - 1] == 0) len--;
+            int p0 = 0, p1 = 0, p2 = 0, part = 0, cur = 0;
+            bool any = false, valid = true;
+            for (int i = 0; i <= len; i++)
+            {
+                if (i < len && value[i] != (byte)'.')
+                {
+                    byte b = value[i];
+                    if (b >= (byte)'0' && b <= (byte)'9') { cur = cur * 10 + (b - '0'); any = true; }
+                    else valid = false;
+                }
+                else
+                {
+                    int val = any && valid ? cur : 0;
+                    if (part == 0) p0 = val;
+                    else if (part == 1) p1 = val;
+                    else if (part == 2) p2 = val;
+                    part++;
+                    cur = 0; any = false; valid = true;
+                    if (part == 3) break;
+                }
+            }
+            s_macProductVersion = (p0, p1, p2);
+            s_hasMacProductVersion = true;
+            return s_macProductVersion;
         }
 #endif
 

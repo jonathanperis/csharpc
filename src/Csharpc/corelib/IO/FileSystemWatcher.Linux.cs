@@ -190,17 +190,16 @@ namespace CsharpcCoreLib
                         else
                         {
                             string name = System.IO.Path.GetFileName(directoryPath);
-                            int idx = parent.FindChild(name);
-                            if (idx != -1)
+                            dir = parent.FindChild(name);
+                            if (dir != null)
                             {
-                                dir = parent.Children[idx];
                                 if (dir.Watch == watch) return dir;
                                 bool removeINotifyWatches = false;
                                 RemoveWatchedDirectoryFromParentAndWatches(dir, ref removeINotifyWatches);
                                 if (removeINotifyWatches) inotifyWatchesToRemove = dir;
                             }
                             dir = new WatchedDirectory(watch, watcher, name, parent);
-                            parent.InitializedChildren.Add(dir);
+                            parent.InitializedChildren[name] = dir;
                         }
                         lock (watch) watch.Watchers.Add(dir);
                     }
@@ -234,7 +233,7 @@ namespace CsharpcCoreLib
             {
                 if (dir.Children is { } children)
                 {
-                    foreach (WatchedDirectory child in children)
+                    foreach (WatchedDirectory child in children.Values)
                     {
                         RemoveINotifyWatchWhenNoMoreWatchers(child.Watch, ignoredFd);
                         RemoveUnusedChildrenINotifyWatches(child, ignoredFd);
@@ -273,9 +272,7 @@ namespace CsharpcCoreLib
                     }
                     else
                     {
-                        int idx = dir.Parent.FindChild(dir.Name);
-                        if (idx == -1) return;
-                        dir.Parent.Children.RemoveAt(idx);
+                        if (dir.Parent.Children == null || !dir.Parent.Children.Remove(dir.Name)) return;
                     }
                     RemoveFromWatchRecursive(dir, ref removeINotifyWatches);
                 }
@@ -291,7 +288,7 @@ namespace CsharpcCoreLib
                 }
                 if (dir.Children is { } children)
                 {
-                    foreach (WatchedDirectory child in children)
+                    foreach (WatchedDirectory child in children.Values)
                         RemoveFromWatchRecursive(child, ref removeINotifyWatches);
                 }
             }
@@ -348,30 +345,30 @@ namespace CsharpcCoreLib
                     return false;
                 }
 
-                WatchedDirectory[] movedFromDirs = Slice(_dirBuffer, 0, moved.WatchCount);
+                int movedCount = moved.WatchCount;
 
                 // Synchronize with AddOrUpdateWatchedDirectory: newly added watch descriptors are in _wdToWatch.
                 lock (_addLock) { }
                 Watch watch;
                 lock (_wdToWatch) _wdToWatch.TryGetValue(nextEvent.wd, out watch);
 
-                WatchedDirectory[] dirs = watch != null ? GetWatchedDirectories(watch, ref _dirBuffer, movedFromDirs.Length) : Array.Empty<WatchedDirectory>();
-                // GetWatchedDirectories may have grown _dirBuffer: the moved-from entries are copied with it.
-                movedFromDirs = Slice(_dirBuffer, 0, movedFromDirs.Length);
+                int dirsCount = watch != null ? GetWatchedDirectories(watch, ref _dirBuffer, movedCount) : 0;
+                int activeMovedCount = 0;
 
-                if (movedFromDirs.Length != 0)
+                if (movedCount != 0)
                 {
                     bool isMatchingMovedTo = (mask & IN_MOVED_TO) != 0 && moved.Cookie == nextEvent.cookie;
-                    foreach (var movedFrom in movedFromDirs)
+                    for (int i = 0; i < movedCount; i++)
                     {
-                        bool isRename = isMatchingMovedTo && FindMatchingWatchedDirectory(dirs, movedFrom.Watcher) != null;
+                        WatchedDirectory movedFrom = _dirBuffer[i];
+                        bool isRename = isMatchingMovedTo && FindMatchingWatchedDirectory(_dirBuffer, movedCount, dirsCount, movedFrom.Watcher) != null;
                         if (isRename) continue;
                         if (moved.IsDir) RemoveWatchedDirectoryChild(movedFrom, moved.Name);
                         var watcher = movedFrom.Watcher;
                         if (!IsIgnoredEvent(watcher, IN_DELETE, moved.IsDir))
                             watcher.QueueEvent(WatcherEvent.Deleted(movedFrom, moved.Name));
                     }
-                    if (!isMatchingMovedTo) movedFromDirs = Array.Empty<WatchedDirectory>();
+                    if (isMatchingMovedTo) activeMovedCount = movedCount;
                 }
 
                 bool isDir = (mask & (IN_ISDIR | IN_IGNORED)) != 0;
@@ -390,8 +387,9 @@ namespace CsharpcCoreLib
                     if (eventAvailable)
                     {
                         moved.Name = nextEvent.name;
-                        Array.Copy(dirs, 0, _dirBuffer, 0, dirs.Length);
-                        moved.WatchCount = dirs.Length;
+                        if (movedCount != 0 && dirsCount != 0)
+                            Array.Copy(_dirBuffer, movedCount, _dirBuffer, 0, dirsCount);
+                        moved.WatchCount = dirsCount;
                         moved.Cookie = nextEvent.cookie;
                         moved.IsDir = isDir;
                         return true;
@@ -399,10 +397,11 @@ namespace CsharpcCoreLib
                 }
                 moved.WatchCount = 0;
 
-                foreach (WatchedDirectory dir in dirs)
+                for (int i = 0; i < dirsCount; i++)
                 {
+                    WatchedDirectory dir = _dirBuffer[movedCount + i];
                     Watcher watcher = dir.Watcher;
-                    WatchedDirectory matchingFrom = (mask & IN_MOVED_TO) != 0 ? FindMatchingWatchedDirectory(movedFromDirs, watcher) : null;
+                    WatchedDirectory matchingFrom = activeMovedCount != 0 ? FindMatchingWatchedDirectory(_dirBuffer, 0, activeMovedCount, watcher) : null;
 
                     if (isDir && watcher.IncludeSubdirectories)
                     {
@@ -462,26 +461,15 @@ namespace CsharpcCoreLib
                 return true;
             }
 
-            private static WatchedDirectory[] Slice(WatchedDirectory[] buffer, int offset, int count)
-            {
-                var result = new WatchedDirectory[count];
-                Array.Copy(buffer, offset, result, 0, count);
-                return result;
-            }
-
             private void RemoveWatchedDirectoryChild(WatchedDirectory dir, string movedFromName)
             {
                 Watcher watcher = dir.Watcher;
-                WatchedDirectory child = null;
-                lock (watcher)
-                {
-                    int idx = dir.FindChild(movedFromName);
-                    if (idx != -1) child = dir.Children[idx];
-                }
+                WatchedDirectory child;
+                lock (watcher) child = dir.FindChild(movedFromName);
                 if (child != null) RemoveWatchedDirectory(child);
             }
 
-            private static WatchedDirectory[] GetWatchedDirectories(Watch watch, ref WatchedDirectory[] buffer, int offset)
+            private static int GetWatchedDirectories(Watch watch, ref WatchedDirectory[] buffer, int offset)
             {
                 lock (watch)
                 {
@@ -489,14 +477,15 @@ namespace CsharpcCoreLib
                     int lengthNeeded = watchersCount + offset;
                     if (lengthNeeded > buffer.Length) Array.Resize(ref buffer, lengthNeeded);
                     watch.Watchers.CopyTo(buffer, offset);
-                    return Slice(buffer, offset, watchersCount);
+                    return watchersCount;
                 }
             }
 
-            private static WatchedDirectory FindMatchingWatchedDirectory(WatchedDirectory[] dirs, Watcher watcher)
+            private static WatchedDirectory FindMatchingWatchedDirectory(WatchedDirectory[] dirs, int offset, int count, Watcher watcher)
             {
-                foreach (var d in dirs)
-                    if (d.Watcher == watcher) return d;
+                int end = offset + count;
+                for (int i = offset; i < end; i++)
+                    if (dirs[i].Watcher == watcher) return dirs[i];
                 return null;
             }
 
@@ -512,16 +501,14 @@ namespace CsharpcCoreLib
                 Watcher watcher = moveFrom.Watcher;
                 lock (watcher)
                 {
-                    int sourceIdx = moveFrom.FindChild(moveFromName);
-                    if (sourceIdx == -1) return;
-                    WatchedDirectory source = moveFrom.Children[sourceIdx];
-                    int dstIdx = moveTo.FindChild(moveToName);
-                    if (dstIdx != -1) sourceToRemove = source;
+                    WatchedDirectory source = moveFrom.FindChild(moveFromName);
+                    if (source == null) return;
+                    if (moveTo.FindChild(moveToName) != null) sourceToRemove = source;
                     else
                     {
-                        moveFrom.Children.RemoveAt(sourceIdx);
+                        moveFrom.Children.Remove(moveFromName);
                         WatchedDirectory renamed = CreateWatchedDirectoryFrom(moveTo, source, moveToName);
-                        moveTo.InitializedChildren.Add(renamed);
+                        moveTo.InitializedChildren[moveToName] = renamed;
                     }
                 }
                 if (sourceToRemove != null) RemoveWatchedDirectory(sourceToRemove);
@@ -539,7 +526,7 @@ namespace CsharpcCoreLib
                     watch.Watchers.Add(newDir);
                 }
                 if (src.Children is { } children)
-                    foreach (var child in children) newDir.InitializedChildren.Add(CreateWatchedDirectoryFrom(newDir, child, child.Name));
+                    foreach (var child in children.Values) newDir.InitializedChildren[child.Name] = CreateWatchedDirectoryFrom(newDir, child, child.Name);
                 return newDir;
             }
 
@@ -819,7 +806,7 @@ namespace CsharpcCoreLib
                 public string Name { get; }
                 public WatchedDirectory Parent { get; }
                 public bool IsRootDir => Parent == null;
-                public List<WatchedDirectory> Children { get; set; }
+                public Dictionary<string, WatchedDirectory> Children { get; set; }
 
                 public WatchedDirectory(Watch watch, Watcher watcher, string name, WatchedDirectory parent)
                 {
@@ -829,20 +816,20 @@ namespace CsharpcCoreLib
                     Parent = parent;
                 }
 
-                public List<WatchedDirectory> InitializedChildren => Children ??= new List<WatchedDirectory>();
+                public Dictionary<string, WatchedDirectory> InitializedChildren => Children ??= new Dictionary<string, WatchedDirectory>();
 
-                public int FindChild(string name)
-                {
-                    var children = Children;
-                    if (children == null) return -1;
-                    for (int i = 0; i < children.Count; i++)
-                        if (children[i].Name == name) return i;
-                    return -1;
-                }
+                public WatchedDirectory FindChild(string name) =>
+                    Children != null && Children.TryGetValue(name, out var child) ? child : null;
 
                 /// <summary>The path relative to the watched root (or the full path).</summary>
                 internal string GetPath(string childName, bool fullPath = false)
                 {
+                    if (Parent == null && !fullPath)
+                    {
+                        if (string.IsNullOrEmpty(Name)) return childName ?? string.Empty;
+                        if (string.IsNullOrEmpty(childName)) return Name;
+                        return Name[Name.Length - 1] == '/' ? Name + childName : Name + "/" + childName;
+                    }
                     var sb = new StringBuilder();
                     AppendPath(sb, childName, fullPath);
                     return sb.ToString();

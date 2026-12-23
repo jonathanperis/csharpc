@@ -285,8 +285,13 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_LINUX
                 try
                 {
-                    string[] fields = System.IO.File.ReadAllText("/proc/self/statm").Split(' ');
-                    return long.Parse(fields[1]) * Environment.SystemPageSize;
+                    ReadOnlySpan<char> text = System.IO.File.ReadAllText("/proc/self/statm").AsSpan();
+                    int first = text.IndexOf(' ');
+                    if (first < 0) return 0;
+                    ReadOnlySpan<char> rest = text.Slice(first + 1);
+                    int second = rest.IndexOf(' ');
+                    ReadOnlySpan<char> rss = second < 0 ? rest : rest.Slice(0, second);
+                    return long.Parse(rss) * Environment.SystemPageSize;
                 }
                 catch (Exception) { return 0; }
 #elif CSHARPC_TARGET_MACOS
@@ -403,6 +408,7 @@ namespace CsharpcCoreLib
 
         private static readonly object s_firstChanceLock = new object();
         private static EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs> s_firstChance;
+        private static bool s_firstChanceRegistered;
 
         [DllImport("__Internal", EntryPoint = "csrt_first_chance_exception_register")]
         private static extern void FirstChanceExceptionRegister();
@@ -412,8 +418,10 @@ namespace CsharpcCoreLib
             add
             {
                 lock (s_firstChanceLock)
+                {
                     s_firstChance = (EventHandler<System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs>)Delegate.Combine(s_firstChance, value);
-                FirstChanceExceptionRegister();
+                    if (!s_firstChanceRegistered) { s_firstChanceRegistered = true; FirstChanceExceptionRegister(); }
+                }
             }
             remove
             {
@@ -448,13 +456,17 @@ namespace CsharpcCoreLib
         // the output is flushed (runtime/csrt.c); not after a crash. The first handler registers the raiser with the runtime.
         private static readonly object s_processExitLock = new object();
         private static EventHandler s_processExit;
+        private static bool s_processExitRegistered;
 
         public event EventHandler ProcessExit
         {
             add
             {
-                lock (s_processExitLock) s_processExit = (EventHandler)Delegate.Combine(s_processExit, value);
-                CoreIntrinsics.csrt_process_exit_register();
+                lock (s_processExitLock)
+                {
+                    s_processExit = (EventHandler)Delegate.Combine(s_processExit, value);
+                    if (!s_processExitRegistered) { s_processExitRegistered = true; CoreIntrinsics.csrt_process_exit_register(); }
+                }
             }
             remove
             {
@@ -476,13 +488,17 @@ namespace CsharpcCoreLib
         // handler, before the runtime prints it and terminates the process (runtime/eh.c); the first handler registers the raiser.
         private static readonly object s_unhandledLock = new object();
         private static UnhandledExceptionEventHandler s_unhandled;
+        private static bool s_unhandledRegistered;
 
         public event UnhandledExceptionEventHandler UnhandledException
         {
             add
             {
-                lock (s_unhandledLock) s_unhandled = (UnhandledExceptionEventHandler)Delegate.Combine(s_unhandled, value);
-                CoreIntrinsics.csrt_unhandled_exception_register();
+                lock (s_unhandledLock)
+                {
+                    s_unhandled = (UnhandledExceptionEventHandler)Delegate.Combine(s_unhandled, value);
+                    if (!s_unhandledRegistered) { s_unhandledRegistered = true; CoreIntrinsics.csrt_unhandled_exception_register(); }
+                }
             }
             remove
             {
