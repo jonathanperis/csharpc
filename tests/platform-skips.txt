@@ -416,3 +416,4 @@ wasi 2024_corelib_crypto_p0  known gap: no OpenSSL on WebAssembly (WASI): X.509/
 wasi 2026_corelib_io_net_threading_p0  needs threads, sockets, and FileSystemWatcher: PlatformNotSupportedException on WebAssembly
 wasi 2027_runtime_races_oom_p0  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2033_tcs_atomic_result            needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 2034_monitor_wait_timespan          needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly

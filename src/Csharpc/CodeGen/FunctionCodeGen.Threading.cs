@@ -242,29 +242,88 @@ public sealed partial class FunctionCodeGen
 
         if (IsThreading(owner, "Monitor"))
         {
-            var obj = TArg(inv, 0);
-            void SetTaken(int ordinal, LLVMValueRef taken) => StoreValue(_b.Cast(LLVMOpcode.ZExt, taken, L.I8), ArgAddress(inv, ordinal));
-            var refIndex = m.Parameters.FirstOrDefault(p => p.RefKind == RefKind.Ref)?.Ordinal ?? -1;
-            var timeoutIndex = m.Parameters.FirstOrDefault(p => p.RefKind == RefKind.None && p.Ordinal > 0 && p.Type.SpecialType == SpecialType.System_Int32)?.Ordinal ?? -1;
-            if (m.Parameters.Any(p => p.Ordinal > 0 && p.RefKind == RefKind.None && p.Type.SpecialType != SpecialType.System_Int32))
-                return false; // TimeSpan overloads: not mapped
+            var refIndex = -1;
+            var timeoutIndex = -1;
+            var isTimeSpan = false;
+            var exitContextIndex = -1;
+            for (var i = 1; i < n; i++)
+            {
+                var p = m.Parameters[i];
+                if (p.RefKind == RefKind.Ref && refIndex < 0 && m.Name is "Enter" or "TryEnter" && p.Type.SpecialType == SpecialType.System_Boolean)
+                    refIndex = i;
+                else if (p.RefKind == RefKind.None && timeoutIndex < 0 && p.Type.SpecialType == SpecialType.System_Int32)
+                    timeoutIndex = i;
+                else if (p.RefKind == RefKind.None && timeoutIndex < 0 && BclValueTypes.IsTimeSpan(p.Type))
+                {
+                    timeoutIndex = i;
+                    isTimeSpan = true;
+                }
+                else if (p.RefKind == RefKind.None && exitContextIndex < 0 && m.Name == "Wait" && p.Type.SpecialType == SpecialType.System_Boolean)
+                    exitContextIndex = i;
+                else
+                    return false;
+            }
+            if (m.Name is not ("Enter" or "TryEnter" or "Exit" or "IsEntered" or "Wait" or "Pulse" or "PulseAll"))
+                return false;
+
+            // Evaluate arguments once in strict left-to-right ordinal order before any validation checks.
+            LLVMValueRef obj = default, timeoutArg = default, lockTakenAddr = default;
+            for (var i = 0; i < n; i++)
+            {
+                if (i == 0) obj = TArg(inv, 0);
+                else if (i == refIndex) lockTakenAddr = ArgAddress(inv, i);
+                else if (i == timeoutIndex) timeoutArg = TArg(inv, i);
+                else if (i == exitContextIndex) _ = TArg(inv, i); // .NET 11 ignores exitContext; evaluate for side effects.
+            }
+            void CheckLockTaken()
+            {
+                var initial = _b.ICmp(LLVMIntPredicate.NE, _b.Load(L.I8, lockTakenAddr), L.ConstInt(L.I8, 0));
+                CallCoreLib("WaitTimeouts", "CheckLockTaken", initial);
+            }
+            void StoreLockTaken(LLVMValueRef taken) => StoreValue(_b.Cast(LLVMOpcode.ZExt, taken, L.I8), lockTakenAddr);
+
             switch (m.Name)
             {
                 case "Enter":
+                    if (refIndex >= 0)
+                    {
+                        // Roslyn's CFG lowers `lock (obj)` to Monitor.Enter(obj, ref syntheticLocal) without emitting
+                        // `syntheticLocal = false`; initialize it here (also safe across loop iterations and `lock (null)`).
+                        var isLockStmt = inv is not IlOperation
+                            && inv.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == refIndex)?.Value is ILocalReferenceOperation { Local.IsImplicitlyDeclared: true };
+                        if (isLockStmt) StoreLockTaken(L.False);
+                        else CheckLockTaken();
+                    }
                     Rt("csrt_monitor_enter", L.Void, [L.Ptr], obj);
-                    if (refIndex >= 0) SetTaken(refIndex, L.True);
+                    if (refIndex >= 0) StoreLockTaken(L.True);
                     return true;
                 case "TryEnter":
                 {
-                    var taken = Rt("csrt_monitor_try_enter", L.I1, [L.Ptr, L.I32], obj, timeoutIndex >= 0 ? TArg(inv, timeoutIndex) : I32(0));
-                    if (refIndex >= 0) SetTaken(refIndex, taken); else result = taken;
+                    LLVMValueRef ms;
+                    if (timeoutIndex >= 0 && isTimeSpan)
+                    {
+                        ms = CallCoreLib("WaitTimeouts", "TimeoutMilliseconds", timeoutArg);
+                        if (refIndex >= 0) CheckLockTaken();
+                    }
+                    else
+                    {
+                        if (refIndex >= 0) CheckLockTaken();
+                        ms = timeoutIndex >= 0 ? CallCoreLib("WaitTimeouts", "Milliseconds", timeoutArg) : I32(0);
+                    }
+                    var taken = Rt("csrt_monitor_try_enter", L.I1, [L.Ptr, L.I32], obj, ms);
+                    if (refIndex >= 0) StoreLockTaken(taken); else result = taken;
                     return true;
                 }
                 case "Exit": Rt("csrt_monitor_exit", L.Void, [L.Ptr], obj); return true;
                 case "IsEntered": result = Rt("csrt_monitor_is_entered", L.I1, [L.Ptr], obj); return true;
                 case "Wait":
-                    result = Rt("csrt_monitor_wait", L.I1, [L.Ptr, L.I32], obj, timeoutIndex >= 0 ? TArg(inv, timeoutIndex) : I32(-1));
+                {
+                    var ms = timeoutIndex < 0 ? I32(-1)
+                        : isTimeSpan ? CallCoreLib("WaitTimeouts", "TimeoutMilliseconds", timeoutArg)
+                        : CallCoreLib("WaitTimeouts", "MonitorWaitMilliseconds", obj, timeoutArg);
+                    result = Rt("csrt_monitor_wait", L.I1, [L.Ptr, L.I32], obj, ms);
                     return true;
+                }
                 case "Pulse": Rt("csrt_monitor_pulse", L.Void, [L.Ptr], obj); return true;
                 case "PulseAll": Rt("csrt_monitor_pulse_all", L.Void, [L.Ptr], obj); return true;
             }
@@ -279,8 +338,22 @@ public sealed partial class FunctionCodeGen
                 case "Enter": Rt("csrt_lock_enter", L.Void, [L.Ptr], self); return true;
                 case "Exit": Rt("csrt_lock_exit", L.Void, [L.Ptr], self); return true;
                 case "TryEnter" when n == 0: result = Rt("csrt_lock_try_enter", L.I1, [L.Ptr, L.I32], self, I32(0)); return true;
-                case "TryEnter" when m.Parameters[0].Type.SpecialType == SpecialType.System_Int32:
-                    result = Rt("csrt_lock_try_enter", L.I1, [L.Ptr, L.I32], self, TArg(inv, 0)); return true;
+                case "TryEnter" when n == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Int32:
+                {
+                    var arg0 = TArg(inv, 0);
+                    NullCheck(self);
+                    var ms = CallCoreLib("WaitTimeouts", "Milliseconds", arg0);
+                    result = Rt("csrt_lock_try_enter", L.I1, [L.Ptr, L.I32], self, ms);
+                    return true;
+                }
+                case "TryEnter" when n == 1 && BclValueTypes.IsTimeSpan(m.Parameters[0].Type):
+                {
+                    var arg0 = TArg(inv, 0);
+                    NullCheck(self);
+                    var ms = CallCoreLib("WaitTimeouts", "TimeoutMilliseconds", arg0);
+                    result = Rt("csrt_lock_try_enter", L.I1, [L.Ptr, L.I32], self, ms);
+                    return true;
+                }
                 case "EnterScope": result = Rt("csrt_lock_enter_scope", L.Ptr, [L.Ptr], self); return true;
                 case "Dispose": Rt("csrt_lock_exit", L.Void, [L.Ptr], self); return true; // Lock.Scope
             }
