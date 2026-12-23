@@ -550,9 +550,12 @@ namespace CsharpcCoreLib
     {
         private const int IntrosortSizeThreshold = 16;
 
+        private static Span<T> ArraySlice(T[] keys, int index, int length) =>
+            MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(keys), keys.Length).Slice(index, length);
+
         // .NET's ArraySortHelper entry points: whatever the comparison throws surfaces wrapped (LibraryThrowHelper.SortFailed).
         public static void Sort(T[] keys, int index, int length, IComparer<T> comparer) =>
-            Sort(keys.AsSpan(index, length), comparer);
+            Sort(ArraySlice(keys, index, length), comparer);
 
         public static void Sort(Span<T> keys, IComparer<T> comparer)
         {
@@ -582,7 +585,7 @@ namespace CsharpcCoreLib
 
         // ---- default comparer ----------------------------------------------------------------
 
-        public static void SortDefault(T[] keys, int index, int length) => SortDefault(keys.AsSpan(index, length));
+        public static void SortDefault(T[] keys, int index, int length) => SortDefault(ArraySlice(keys, index, length));
 
         public static void SortDefault(Span<T> keys)
         {
@@ -677,7 +680,7 @@ namespace CsharpcCoreLib
         // ---- Comparison<T> -------------------------------------------------------------------
 
         public static void Sort(T[] keys, int index, int length, Comparison<T> comparer) =>
-            Sort(keys.AsSpan(index, length), comparer);
+            Sort(ArraySlice(keys, index, length), comparer);
 
         public static void Sort(Span<T> keys, Comparison<T> comparer)
         {

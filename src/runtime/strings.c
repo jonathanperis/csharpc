@@ -84,9 +84,7 @@ uint64_t csrt_string_hash_seed(void) {
     return ((uint64_t)s_marvin_p1 << 32) | s_marvin_p0;
 }
 
-int32_t csrt_string_hash_chars(const uint16_t* chars, int32_t length) {
-    const uint8_t* p = (const uint8_t*)chars;
-    uint32_t count = length > 0 ? (uint32_t)length * 2u : 0u; // always even
+static inline int32_t marvin_hash_bytes(const uint8_t* p, uint32_t count) {
     uint32_t p0 = s_marvin_p0, p1 = s_marvin_p1;
     uint32_t v;
     while (count >= 8) {
@@ -112,7 +110,11 @@ int32_t csrt_string_hash_chars(const uint16_t* chars, int32_t length) {
     return (int32_t)(p1 ^ p0);
 }
 
+int32_t csrt_string_hash_chars(const uint16_t* chars, int32_t length) {
+    return marvin_hash_bytes((const uint8_t*)chars, length > 0 ? (uint32_t)length * 2u : 0u);
+}
+
 int32_t csrt_string_get_hash_code(csrt_String* s) {
     if (!s) { csrt_throw_null_reference(); return 0; }
-    return csrt_string_hash_chars(s->chars, s->length);
+    return marvin_hash_bytes((const uint8_t*)s->chars, (uint32_t)s->length * 2u);
 }

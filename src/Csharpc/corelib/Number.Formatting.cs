@@ -341,7 +341,7 @@ namespace CsharpcCoreLib
 
         /// <summary>string.Format(provider, format, args); an ICustomFormatter from the provider formats each argument first.</summary>
         internal static string FormatCompositeWith(IFormatProvider provider, string format, object[] args) =>
-            FormatCompositeCore(provider, format, args == null ? 0 : args.Length, null, null, null, args == null ? default : args.AsSpan());
+            FormatCompositeCore(provider, format, args == null ? 0 : args.Length, null, null, null, args == null ? default : new ReadOnlySpan<object>(args));
 
         internal static string FormatCompositeSpanWith(IFormatProvider provider, string format, ReadOnlySpan<object> args) =>
             FormatCompositeCore(provider, format, args.Length, null, null, null, args);

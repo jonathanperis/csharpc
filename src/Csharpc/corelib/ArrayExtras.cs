@@ -3,6 +3,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
@@ -82,7 +83,10 @@ namespace CsharpcCoreLib
                 return;
             }
             // Sorts items along with keys in-place using the same introsort.
-            SortHelper<TKey>.SortPairs(keys.AsSpan(index, length), items.AsSpan(index, length), comparer);
+            SortHelper<TKey>.SortPairs(
+                MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(keys), keys.Length).Slice(index, length),
+                MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(items), items.Length).Slice(index, length),
+                comparer);
         }
 
         public static void Reverse<T>(T[] array)
@@ -187,14 +191,20 @@ namespace CsharpcCoreLib
         public static void Fill<T>(T[] array, T value)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
-            new Span<T>(array).Fill(value);
+            if (typeof(T).IsValueType || array.GetType() == typeof(T[]))
+                new Span<T>(array).Fill(value);
+            else
+                for (int i = 0; i < array.Length; i++) array[i] = value;
         }
 
         public static void Fill<T>(T[] array, T value, int startIndex, int count)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
             ArrayChecks.StartIndexCount(array.Length, startIndex, count);
-            new Span<T>(array, startIndex, count).Fill(value);
+            if (typeof(T).IsValueType || array.GetType() == typeof(T[]))
+                new Span<T>(array, startIndex, count).Fill(value);
+            else
+                for (int i = startIndex; i < startIndex + count; i++) array[i] = value;
         }
 
         // One instance per element type, as .NET's (ReferenceEquals(Array.Empty<T>(), Array.Empty<T>()) holds).
