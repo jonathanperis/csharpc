@@ -136,7 +136,7 @@ When you run `csharpc -g app.dll`, `csharpc` reads `DISubprogram` names, sequenc
 - Direct lambda capture expressions cover 1-, 2-, 4-, and 8-byte captures; larger structs can still be inspected through `*__env`.
 - `[ThreadStatic]` fields and delegate targets are omitted.
 - Field initializers on partial classes may report constructor lines.
-- Async and iterator coroutines pass a 1-byte dummy promise to `llvm.coro.id` when `-g` is enabled so LLVM 18's `CoroSplit` never dereferences a missing promise slot.
+- Async and iterator coroutines pass a 1-byte dummy promise to `llvm.coro.id` when `-g` is enabled so LLVM's `CoroSplit` never dereferences a missing promise slot.
 - Watch and print expressions use C++ syntax (for example `shape->Radius`).
 
 ## Profiling and throw tracing

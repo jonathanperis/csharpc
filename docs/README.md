@@ -1,6 +1,6 @@
 # csharpc documentation
 
-Guides, references, internals, and architecture decisions for **csharpc** (C# 14 / .NET 11 to LLVM 18). You can also browse the hosted site at **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, return to the [repository README](../README.md), or read the contributor rules in [AGENTS.md](../AGENTS.md).
+Guides, references, internals, and architecture decisions for **csharpc** (C# 14 / .NET 11 to LLVM 20). You can also browse the hosted site at **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)**, return to the [repository README](../README.md), or read the contributor rules in [AGENTS.md](../AGENTS.md).
 
 ## Using csharpc
 

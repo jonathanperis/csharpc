@@ -22,8 +22,8 @@ if [[ ! -f "$CSHARPC_DLL" ]]; then
   echo "error: missing $CSHARPC_DLL (build src/Csharpc -c Release first)" >&2
   exit 1
 fi
-if ! command -v llvm-objdump-18 >/dev/null 2>&1; then
-  echo "error: llvm-objdump-18 not found on PATH" >&2
+if ! command -v llvm-objdump-20 >/dev/null 2>&1; then
+  echo "error: llvm-objdump-20 not found on PATH" >&2
   exit 1
 fi
 
@@ -54,7 +54,7 @@ cat > "$WORK/hello/Hello.cs" << 'EOF'
 using System;
 
 Console.Write("Hello from native C# ");
-Console.WriteLine("(LLVM 18 + csrt)!");
+Console.WriteLine("(LLVM 20 + csrt)!");
 EOF
 write_temp_csproj "$WORK/hello" "Hello"
 
@@ -184,7 +184,7 @@ compile_and_verify() {
 
   dotnet "$CSHARPC_DLL" "$dir/$input_arg" -O2 --no-strip -o "$sym" >/dev/null
   dotnet "$CSHARPC_DLL" "$dir/$input_arg" -O2 --emit llvm-ir -o "$ll" >/dev/null
-  llvm-objdump-18 -d --no-show-raw-insn --demangle "$sym" > "$dir/objdump.txt"
+  llvm-objdump-20 -d --no-show-raw-insn --demangle "$sym" > "$dir/objdump.txt"
 }
 
 compile_and_verify "hello" "Hello" "hello" "Hello.cs"
@@ -272,7 +272,7 @@ hello_bytes = int(read_text(hello_dir / "bytes.txt").strip())
 hello_kib = round(hello_bytes / 1024)
 hello_ir_lines = extract_llvm_func(read_text(hello_dir / "hello.ll"), r"@main\(")
 hello_asm_fn = extract_asm_func(read_text(hello_dir / "objdump.txt"), r"main")
-w_idx = find_idx(hello_asm_fn, r"callq\s+.*<write_utf16>", "hello write_utf16")
+w_idx = find_idx(hello_asm_fn, r"callq\s+.*<write_utf16(?:_mode)?>", "hello write_utf16")
 hello_asm_lines = hello_asm_fn[max(0, w_idx - 3) : min(len(hello_asm_fn), w_idx + 15)]
 
 # 2. sealed-switch

@@ -1,25 +1,25 @@
 # Quick Start
 
-`csharpc` compiles C# source files, `.csproj` projects, and precompiled .NET assemblies straight to native executables or WebAssembly using Roslyn and LLVM 18. You can use it as a standalone CLI compiler like `rustc`, or wire it into `dotnet build` and `dotnet publish -p:PublishAot=true`.
+`csharpc` compiles C# source files, `.csproj` projects, and precompiled .NET assemblies straight to native executables or WebAssembly using Roslyn and LLVM 20. You can use it as a standalone CLI compiler like `rustc`, or wire it into `dotnet build` and `dotnet publish -p:PublishAot=true`.
 
 ## Install
 
-Prebuilt releases include `csharpc`, the runtime bitcode, `.NET 11` framework IL, the bundled corelib, and `libLLVM` 18, so you do not need the .NET SDK installed to compile single `.cs` files. You only need a local `clang` and `lld` toolchain to compile the runtime shim and link the final binary.
+Prebuilt releases include `csharpc`, the runtime bitcode, `.NET 11` framework IL, the bundled corelib, and `libLLVM` 20, so you do not need the .NET SDK installed to compile single `.cs` files. You only need a local `clang` and `lld` toolchain to compile the runtime shim and link the final binary.
 
 ### Linux (x86-64 and ARM64)
 
 ```bash
-sudo apt install clang-18 lld-18
+sudo apt install clang-20 lld-20
 curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 ```
 
 ### macOS (ARM64)
 
-Make sure the Xcode Command Line Tools are installed, then install LLVM 18 via Homebrew:
+Make sure the Xcode Command Line Tools are installed, then install LLVM 20 via Homebrew:
 
 ```bash
-brew install llvm@18
-export PATH="$(brew --prefix llvm@18)/bin:$PATH"
+brew install llvm@20
+export PATH="$(brew --prefix llvm@20)/bin:$PATH"
 curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 ```
 
@@ -46,7 +46,7 @@ dotnet tool install -g csharpc --prerelease --add-source https://nuget.pkg.githu
 
 ### Building from source
 
-To build `csharpc` yourself, install the `.NET 11` SDK, `LLVM 18` (`libLLVM-18`), and `clang`:
+To build `csharpc` yourself, install the `.NET 11` SDK, `LLVM 20` (`libLLVM-20`), and `clang`:
 
 ```bash
 git clone https://github.com/jonathanperis/csharpc
@@ -81,7 +81,7 @@ On Windows, write to `hello.exe` and run `.\hello.exe`. On Linux x86-64, that pr
 | **Single `.cs` file** | `csharpc hello.cs -o hello` | Quick tools, scripts, and standalone apps. Pass `-r Lib.dll` to reference precompiled libraries. Uses file-based AOT defaults. |
 | **`.csproj` project** | `csharpc App.csproj -c Release -o app` | Full MSBuild projects with `PackageReference`, `ProjectReference`, and source generators. You can also use `dotnet build -p:UseCsharpc=true` or `dotnet publish -p:PublishCsharpc=true`. |
 | **Precompiled `.dll`** | `dotnet build App.csproj -c Release && csharpc bin/Release/net11.0/App.dll -o app` | When you already have compiled IL assemblies. `csharpc` lowers `Main` and its reachable dependencies straight from IL. |
-| **WebAssembly (`wasm32-wasip1`)** | `csharpc --target wasm32-wasip1 app.cs -o app.wasm` | Requires WASI SDK 24 (`WASI_SDK_PATH`). Run with `wasmtime run --dir=. app.wasm`. Currently single-threaded, without sockets or dynamic libraries. |
+| **WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`)** | `csharpc --target wasm32-wasip1 app.cs -o app.wasm` | Requires WASI SDK 27 (`WASI_SDK_PATH`) and `wasmtime` (`v48+`). Supports Preview 1 command modules, `--nativelib` WASI reactors (with WIT exports / `--exportsfile`), and native `wasm32-wasip2` components. Single-threaded, without sockets or dynamic libraries. |
 | **Android (`aarch64-linux-android`)** | `csharpc --target aarch64-linux-android app.cs -o app` | Auto-detects the NDK via `ANDROID_NDK_HOME` or `ANDROID_HOME/ndk`, or uses `CSHARPC_CC`. Defaults to API 28 (`android24` and `android30` also supported). Add `--nativelib` to emit a shared `.so`. |
 | **Drop-in `PublishAot=true`** | `dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true` | Replaces NativeAOT's `ilc` step with `csharpc` via `Csharpc.Sdk`. On the zero-ILCompiler fork SDK, plain `dotnet publish -p:PublishAot=true` works without extra flags. |
 

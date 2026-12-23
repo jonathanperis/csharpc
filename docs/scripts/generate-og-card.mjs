@@ -244,14 +244,14 @@ const ogHtml = `<!doctype html>
         ${inlineLogo}
         <span>csharpc</span>
       </div>
-      <div class="eyebrow">C# 14 &middot; .NET 11 &middot; LLVM 18</div>
+      <div class="eyebrow">C# 14 &middot; .NET 11 &middot; LLVM 20</div>
     </div>
 
     <div class="main">
       <div>
         <h1>Compile C#<br/>straight to native.</h1>
         <p class="subtitle">
-          Roslyn front-end and LLVM 18 backend &mdash; standalone CLI or drop-in <code>PublishAot</code>.
+          Roslyn front-end and LLVM 20 backend &mdash; standalone CLI or drop-in <code>PublishAot</code>.
         </p>
       </div>
 
@@ -264,7 +264,7 @@ const ogHtml = `<!doctype html>
           <div><span class="tok-kw">using</span> <span class="tok-ty">System</span>;</div>
           <div style="height: 6px;"></div>
           <div><span class="tok-ty">Console</span>.<span class="tok-fn">Write</span>(<span class="tok-str">"Hello from native C# "</span>);</div>
-          <div><span class="tok-ty">Console</span>.<span class="tok-fn">WriteLine</span>(<span class="tok-str">"(LLVM 18 + csrt)!"</span>);</div>
+          <div><span class="tok-ty">Console</span>.<span class="tok-fn">WriteLine</span>(<span class="tok-str">"(LLVM 20 + csrt)!"</span>);</div>
           <div class="wb-cmd">
             <div><span class="tok-green">$</span> csharpc Hello.cs -O2 -o hello</div>
             <div class="tok-dim"># PIE &middot; Full RELRO &middot; NX &middot; Canary &middot; FORTIFY</div>

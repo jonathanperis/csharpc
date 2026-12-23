@@ -42,7 +42,7 @@ Formatting and parsing for integers, `Int128`/`UInt128`, `float`, `double`, `Hal
 
 ### Exceptions and stack traces
 
-Native targets unwind with Itanium exception handling through `csrt_personality` ([ADR 0005](adr/0005-exceptions.md)). WebAssembly checks `csrt_pending_exception` instead ([ADR 0011](adr/0011-wasm32.md)).
+Native targets unwind with Itanium exception handling through `csrt_personality` ([ADR 0005](adr/0005-exceptions.md)). On WebAssembly, `ExnRefLowering` (default on LLVM 20+, `CSRT_WASM_EXNREF`) lowers exceptions onto finalized `exnref` Wasm EH, falling back to `csrt_pending_exception` polling on LLVM 18–19 or when `CSHARPC_WASM_EH=polling` is set ([ADR 0011](adr/0011-wasm32.md)).
 
 When an exception goes uncaught, the runtime runs active `finally` blocks, flushes stdout, prints `Unhandled exception. <ToString()>`, and aborts: exit code `134` on Unix, `0xE0434352` on Windows (and `0xC0000005` on a null dereference).
 
@@ -69,15 +69,15 @@ Platform-specific C code is isolated behind `__ANDROID__`, `__APPLE__`, `_WIN32`
 | **Static / TLS roots** | `PT_LOAD` minus `RELRO` / `PT_TLS` | `LC_SEGMENT_64` (`dladdr`) / TLV | Writable PE (`GetModuleHandleExW`) / TEB | `__global_base..__data_end` / globals |
 | **Heap / Stack** | `mmap` + trim / `__libc_stack_end`, `pthread_getattr_np` | `mmap` + trim / `pthread_get_stackaddr_np` | `VirtualAlloc` / `GetCurrentThreadStackLimits` | `aligned_alloc` / linear stack + `RootSpilling` |
 | **STW / Waits** | `SIGPWR`/`SIGXCPU` / `CLOCK_MONOTONIC` | `SIGUSR1`/`SIGXCPU` / relative `timedwait` | `SuspendThread` + `GetThreadContext` / SRW | Single thread / deadline or deadlock abort |
-| **EH / Abort** | `libgcc_s` / `abort()` (`134`) | `libSystem` / `abort()` (`134`) | libunwind over SEH `.pdata` / `0xE0434352` | `csrt_pending_exception` / trap (`134`) |
+| **EH / Abort** | `libgcc_s` / `abort()` (`134`) | `libSystem` / `abort()` (`134`) | libunwind over SEH `.pdata` / `0xE0434352` | `exnref` Wasm EH (polling fallback) / trap (`134`) |
 | **P/Invoke & ICU** | `.so` probe / `libicuuc.so.NN` (`LC_ALL`) | `.dylib` / `libicucore.dylib` (`CFLocale`) | `LoadLibraryExW` / `icu.dll` (`GetLocaleInfoEx`) | Static wasi-libc / invariant mode |
 
 - **Android (`aarch64-linux-android`, `x86_64-linux-android`):** Reuses the Linux ELF and POSIX runtime paths on top of the NDK and Bionic libc. `__ANDROID__` selects `arc4random_buf` in `strings.c` (declared in `<stdlib.h>` on every API level) and defines `TARGET_ANDROID` in `globalization/config.h`. See [02-architecture.md](02-architecture.md#5-link-srccsharpcdrivertoolchaincs) for linker flags and NDK API settings.
 - **Windows:** `_gnu_exception_handler` resumes SEH so `finally` blocks run. `eh.c` provides `csrt_trap_save` and `csrt_trap_restore` assembly helpers, `win32.c` supplies `roundeven`, and `msvc_compat.c` links only when Windows native shims are used ([16-interop-io.md](16-interop-io.md#binding)).
 
-### WebAssembly (`wasm32-wasip1`)
+### WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`)
 
-See [ADR 0011](adr/0011-wasm32.md) for the full design. `ExceptionLowering` and `RootSpilling` rewrite the IR so exceptions and GC roots work without native unwinding or stack scanning (`CSRT_GC_STRESS=N` exercises root tracking).
+See [ADR 0011](adr/0011-wasm32.md) for the full design. `ExnRefLowering` (default on LLVM 20+, with `ExceptionLowering` polling fallback on LLVM 18–19 or `CSHARPC_WASM_EH=polling`) and `RootSpilling` handle exceptions and GC roots without native unwinding or stack scanning (`CSRT_GC_STRESS=N` exercises root tracking).
 
 - `Thread.Start` throws `PlatformNotSupportedException`, and `Environment.ProcessorCount` is `1`.
 - Blocking waits drain queued `Task.Run` work and timers; unresolvable infinite waits abort with `134`.
@@ -94,7 +94,7 @@ csharpc supports NativeAOT-compatible hosting flags (`tests/hosting.sh`):
 - `--exportsfile:<file>`
 - `--export-unmanaged-entrypoints`
 
-Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` methods (`ModuleCodeGen.NativeCalls.cs`, diagnostic `CSLLVM0011`) emit entry wrappers that call `csrt_init_once` and attach foreign threads via `csrt_gc_attach_native_thread`. WASI `NativeLib`/`--splitinit` and `libxamarin-dotnet-nativeaot.a` are not supported.
+Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` methods (`ModuleCodeGen.NativeCalls.cs`, diagnostic `CSLLVM0011`) emit entry wrappers that call `csrt_init_once` and attach foreign threads via `csrt_gc_attach_native_thread`. On WebAssembly, `--nativelib` reactors with `[UnmanagedCallersOnly]` / WIT exports and `--exportsfile` are supported (`tests/wasm-reactor.sh`); WASI `--splitinit` and `libxamarin-dotnet-nativeaot.a` are not supported.
 
 ### Module initializers
 

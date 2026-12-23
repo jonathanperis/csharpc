@@ -6,7 +6,7 @@ To keep the backlog focused, open issues are capped at **5** at a time. Every ch
 
 ## Set up your environment
 
-Install the `.NET 11` SDK, `LLVM 18` (`libLLVM-18`), and `clang` (see [Quick Start](getting-started.md) and [README](../README.md#quick-install)), then build the compiler and run the core suites:
+Install the `.NET 11` SDK, `LLVM 20` (`libLLVM-20`), and `clang` (see [Quick Start](getting-started.md) and [README](../README.md#quick-install)), then build the compiler and run the core suites:
 
 ```bash
 dotnet build src/Csharpc -c Release

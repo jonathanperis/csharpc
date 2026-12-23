@@ -38,13 +38,13 @@ export const GET: APIRoute = async ({ site }) => {
   const lines: string[] = [
     '# csharpc',
     '',
-    '> Compile C# straight to native. Turn C# source, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 18 — standalone like `rustc`, or behind `PublishAot` on a zero-ILCompiler .NET 11 fork SDK.',
+    '> Compile C# straight to native. Turn C# source, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 20 — standalone like `rustc`, or behind `PublishAot` on a zero-ILCompiler .NET 11 fork SDK.',
     '',
-    'csharpc lowers Roslyn ControlFlowGraph (MIR) and .NET IL straight to LLVM 18 IR with whole-program LTO, a compact C runtime (`csrt` for GC, exceptions, threads, and OS boundaries), DWARF 4 (`-g`) debugging with bundled GDB/LLDB pretty-printers and a DAP adapter, reproducible builds, and `.NET` framework IL support, with zero JIT and zero CoreCLR at runtime.',
+    'csharpc lowers Roslyn ControlFlowGraph (MIR) and .NET IL straight to LLVM 20 IR with whole-program LTO, a compact C runtime (`csrt` for GC, exceptions, threads, and OS boundaries), DWARF 4 (`-g`) debugging with bundled GDB/LLDB pretty-printers and a DAP adapter, reproducible builds, and `.NET` framework IL support, with zero JIT and zero CoreCLR at runtime.',
     '',
     'License: `MIT OR Apache-2.0`.',
     '',
-    'Targets (7 target triples): Linux (`x86_64`, `aarch64`), macOS (`arm64`), Windows (`x86_64`), and WebAssembly (`wasm32-wasip1`) runtime-tested in CI, plus Android (`aarch64-linux-android` and `x86_64-linux-android`) cross-compilation.',
+    'Targets (8 target triples): Linux (`x86_64`, `aarch64`), macOS (`arm64`), Windows (`x86_64`), and WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, plus `--nativelib` WASI reactors) runtime-tested in CI, plus Android (`aarch64-linux-android` and `x86_64-linux-android`) cross-compilation.',
     '',
     '## Key Verified Metrics',
     '',
@@ -78,7 +78,7 @@ export const GET: APIRoute = async ({ site }) => {
     `- [Codebase Map](${rootUrl}/codebase/): interactive treemap of compiler, runtime, corelib, and tests`,
     `- [Sitemap](${rootUrl}/sitemap-index.xml): XML sitemap of all documentation pages`,
     '- [GitHub Repository](https://github.com/jonathanperis/csharpc): full C# and C source tree',
-    '- [GitHub Releases](https://github.com/jonathanperis/csharpc/releases): prebuilt binaries with bundled libLLVM 18',
+    '- [GitHub Releases](https://github.com/jonathanperis/csharpc/releases): prebuilt binaries with bundled libLLVM 20',
     '',
   ];
 

@@ -19,7 +19,7 @@ Culture-aware formatting, parsing, calendars, collation, and casing run from .NE
 ## Culture resolution & invariant mode
 
 - **OS defaults:** Linux checks `LC_ALL`, then `LC_MESSAGES`, then `LANG` (`C`, `POSIX`, and `C.*` stay invariant). macOS queries `CFLocale`. Windows calls `GetLocaleInfoEx` and `GetUserPreferredUILanguages`, applying registry overrides via `UpstreamWindows.cs`.
-- **WASI (`wasm32-wasip1`):** Runs in invariant mode without dynamic library loading. Linguistic comparisons approximate ICU Latin root collation (`csrt_root_collation_compare` in `bclmisc.c`) unless invariant mode is explicitly enabled.
+- **WASI (`wasm32-wasip1`, `wasm32-wasip2`):** Runs in invariant mode without dynamic library loading. Linguistic comparisons approximate ICU Latin root collation (`csrt_root_collation_compare` in `bclmisc.c`) unless invariant mode is explicitly enabled.
 - **Context flow:** `CurrentCulture`, `CurrentUICulture`, and `DefaultThreadCurrent*` flow across `Thread.Start`, `Task.Run`, `QueueUserWorkItem`, and `await` through `csrt_tl_flow` (`threads.c`, `async.c`, `FunctionCodeGen.Async.cs`).
 - **Invariant mode (`AppContextConfigHelper` precedence):** Checked in order:
   1. `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`

@@ -20,8 +20,8 @@ const ev = loadEvidence();
 const helloKiB = ev.benchmarks.sizeScale[0]?.csharpcKiB ?? ev.helloWorld.sizeKiB;
 const defaultTitle = 'csharpc — Compile C# straight to native through LLVM';
 const defaultDescription =
-  `Compile C# and .NET IL straight to small, fast, hardened native executables via Roslyn and LLVM 18 — ${helloKiB} KiB Hello World, ${ev.helloWorld.startupMs} start, drop-in PublishAot.`;
-const defaultOgImageAlt = 'csharpc — Compile C# straight to native executables through Roslyn and LLVM 18';
+  `Compile C# and .NET IL straight to small, fast, hardened native executables via Roslyn and LLVM 20 — ${helloKiB} KiB Hello World, ${ev.helloWorld.startupMs} start, drop-in PublishAot.`;
+const defaultOgImageAlt = 'csharpc — Compile C# straight to native executables through Roslyn and LLVM 20';
 
 const {
   title = defaultTitle,
@@ -65,7 +65,7 @@ const softwareNode = {
   sameAs: 'https://github.com/jonathanperis/csharpc',
   isAccessibleForFree: true,
   programmingLanguage: ['C#', 'C'],
-  runtimePlatform: 'Native (LLVM 18) / WebAssembly (WASI)',
+  runtimePlatform: 'Native (LLVM 20) / WebAssembly (WASI)',
   license: 'https://github.com/jonathanperis/csharpc/blob/main/LICENSE',
   offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
   author: { '@id': authorNode['@id'] },

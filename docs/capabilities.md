@@ -1,16 +1,16 @@
 # Capabilities & Platform Support
 
-`csharpc` compiles C# 14 and .NET 11 source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`) using Roslyn and LLVM 18. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
+`csharpc` compiles C# 14 and .NET 11 source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`) using Roslyn and LLVM 20. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
 
 ## Quality Bar
 
-Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,097** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
+Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,115** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
 
 Whenever a language or library construct is outside what `csharpc` supports, the compiler emits an explicit diagnostic (`CSLLVM0001`) instead of guessing or silently miscompiling.
 
 ## Supported Targets
 
-Five targets run in CI on every change, and two Android NDK targets are available for cross-compilation.
+Five platforms run in CI on every change (`x86-64`, `arm64`, `macos-arm64`, `windows-x64`, and `wasm32-wasi`, covering both `wasm32-wasip1` and `wasm32-wasip2`), and two Android NDK targets are available for cross-compilation (8 target triples total).
 
 | Target | Output & Linking | Notes |
 |---|---|---|
@@ -18,7 +18,8 @@ Five targets run in CI on every change, and two Android NDK targets are availabl
 | `aarch64-unknown-linux-gnu` | Executables, shared/static `--nativelib`, and `--static` (`-static-pie`, glibc) | Tested by CI job `test (arm64)`. Uses 4 KiB separate-code with 64 KiB-congruent segments via `lld`, OpenSSL 3 for TLS, and `gdb` with DWARF 4. |
 | `arm64-apple-macosx14.0` | Executables and shared/static `--nativelib` (`--static` is not supported) | Tested by CI job `test (macos-arm64)`. Uses pthreads, `SIGUSR1`/`SIGXCPU` stop-the-world GC, `libSystem` unwinding, Apple TLS shim, and `lldb` with DWARF 4. |
 | `x86_64-w64-windows-gnu` | Executables, shared/static `--nativelib`, and `CustomNativeMain` via LLVM-MinGW | Tested by CI job `test (windows-x64)`. Links with `-lssp`, `--dynamicbase`, `--high-entropy-va`, and `--nxcompat`. Uses SRW/CV locks, `SuspendThread` stop-the-world GC, libunwind over SEH `.pdata`, and SChannel/CNG for TLS. |
-| `wasm32-wasip1` | Static `wasi-libc` `.wasm` modules (`--nativelib` is not supported) | Tested by CI job `test (wasm32-wasi)` under `wasmtime`. Requires WASI SDK 24. Single-threaded with invariant culture; no `Thread.Start`, sockets, TLS, OS crypto, or child processes. Uses linear-stack root spilling and exception lowering. |
+| `wasm32-wasip1` | Static `wasi-libc` `.wasm` command modules and `--nativelib` WASI reactors (WIT exports / `--exportsfile`) | Tested by CI job `test (wasm32-wasi)` and `tests/wasm-reactor.sh` under `wasmtime v48+`. Requires WASI SDK 27. Single-threaded with invariant culture; no `Thread.Start`, sockets, TLS, OS crypto, or child processes. Uses finalized `exnref` Wasm EH (LLVM 20+; polling fallback on LLVM 18–19) and post-opt `RootSpilling`. |
+| `wasm32-wasip2` | Native WASI Preview 2 component modules and reactors | Tested by `tests/wasm-wasip2.sh` in CI `suites (wasm32-wasi)` under `wasmtime v48+`. Shares WASI SDK 27, finalized `exnref` Wasm EH, `RootSpilling`, and single-threaded WASI boundaries (`wasm64` and `wasi-threads` remain explicit diagnostics). |
 | `aarch64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF build; no emulator CI yet). Defaults to API 28 (API 24 and 30 supported). Uses bionic `libc.so` with 16 KiB `p_align`, multi-threaded GC, `Task.Run`, exceptions, and `OperatingSystem.IsAndroid()`. |
 | `x86_64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF build; no emulator CI yet). Defaults to API 28. Uses bionic `libc.so`, multi-threaded GC, `Task.Run`, exceptions, and `OperatingSystem.IsAndroid()`. |
 
@@ -30,8 +31,8 @@ All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, dual-li
 
 | Mode | Where to get it | What is included |
 |---|---|---|
-| **Release archives** | GitHub Releases (`latest-main`, `0.1.0-alpha.<run>`, `v*` tags) | Bundles `csharpc`, corelib, `runtime/`, `CsharpcUpstream.dll`, `libLLVM` 18, and GDB/LLDB pretty-printers. Requires host `clang` and `lld`. |
-| **`dotnet tool`** | `nuget.org` (`v*` tags) and GitHub Packages | Global CLI (`dotnet tool install -g csharpc --prerelease`) with bundled `libLLVM` 18 and pretty-printers. Requires host `clang` and `lld`. |
+| **Release archives** | GitHub Releases (`latest-main`, `0.1.0-alpha.<run>`, `v*` tags) | Bundles `csharpc`, corelib, `runtime/`, `CsharpcUpstream.dll`, `libLLVM` 20, and GDB/LLDB pretty-printers. Requires host `clang` and `lld`. |
+| **`dotnet tool`** | `nuget.org` (`v*` tags) and GitHub Packages | Global CLI (`dotnet tool install -g csharpc --prerelease`) with bundled `libLLVM` 20 and pretty-printers. Requires host `clang` and `lld`. |
 | **Container image** | `ghcr.io/jonathanperis/csharpc:latest-main` | Preinstalled compiler, LLVM, and linker toolchain for CI and headless builds. |
 | **`Csharpc.Sdk` (MSBuild)** | NuGet (`UseCsharpc`, `PublishCsharpc`, `UseCsharpcPublishAot`) | Pure-IL package (requires host `libLLVM` 18–20 and `clang`). Integrates with `dotnet build`, `dotnet publish`, and `PublishAot=true` ([08-drop-in.md](08-drop-in.md)). |
 | **Zero-ILCompiler fork SDK** | [`tools/dotnet-fork/build-sdk.sh`](../tools/dotnet-fork/README.md) | Patched `.NET 11` SDK that imports `Csharpc.NativeAot.targets`, letting plain `dotnet publish -p:PublishAot=true` run with zero `ILCompiler` or NativeAOT downloads. |
@@ -54,11 +55,11 @@ Features marked **Supported** are differential-tested against `.NET 11`. Feature
 | Threading & sync | Supported | `Thread`, `Monitor`, `Interlocked`, `Parallel`, the thread pool, and `WaitHandle` (`EventMultiWaiter`). Cross-process named `Mutex` remains a diagnostic. |
 | Reflection | Partial | `Type` predicates, generic inspection, `Assembly` metadata, member lookup, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, and `[Nullable]` metadata on annotated or constant `typeof(C)` flows. Unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, and `Reflection.Emit` throw `NotSupportedException`. |
 | Debug info | Supported | `-g` emits DWARF 4 for source files and portable PDBs, covering enums, `Span<T>`, `Nullable<T>`, named `ValueTuple`, `decimal`, `List<T>`, closures, and static fields. Ships with GDB/LLDB pretty-printers and DAP configs ([13-debugging.md](13-debugging.md)). |
-| Collections, Regex & JSON | Supported | Compiles from framework IL: `System.Collections*`, `Regex` (including `[GeneratedRegex]`), and `System.Text.Json`. Source-gen JSON is the AOT default, and reflection JSON is opt-in like NativeAOT. |
+| Collections, Regex & JSON | Supported | Compiles from framework IL: `System.Collections*`, `Regex` (including `[GeneratedRegex]`), `System.Text.Json`, and SIMD `Vector<T>` / `Vector128<T>` / `Vector256<T>`. Source-gen JSON is the AOT default, and reflection JSON is opt-in like NativeAOT. |
 | File I/O, sockets & HTTP | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, and gzip/deflate/brotli compression ([16-interop-io.md](16-interop-io.md)). |
 | TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 on Linux, Apple's TLS shim on macOS, and SChannel/CNG on Windows ([ADR 0022](adr/0022-tls.md)). WASI throws `PlatformNotSupportedException`. |
 
-The bundled corelib stays compact at **212 files (~61.4k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **39** framework libraries compile directly from upstream .NET IL ([12-corelib.md](12-corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
+The bundled corelib stays compact at **204 files (~59.0k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **39** framework libraries compile directly from upstream .NET IL ([12-corelib.md](12-corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
 
 ## Closed-World Boundaries & Diagnostics
 
@@ -77,9 +78,9 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 
 | Toolchain | Targets | Pipeline | Runtime & GC | Wasm Approach | Key Strengths & Trade-Offs |
 |---|---|---|---|---|---|
-| **`csharpc`** | Native (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `android-arm64`) + `wasm32-wasip1` | Roslyn CFG + direct IL front-end → LLVM 18 IR + runtime bitcode LTO (no RyuJIT/ILCompiler) | Compact C runtime (`csrt`) + sliced `.NET 11` IL; conservative non-moving mark-sweep default (`--gc-nursery` / `--gc-concurrent` opt-in) | Post-opt LLVM IR `RootSpilling` + whole-module `csrt_pending_exception` lowering (`wasi-libc`, single-threaded) | Standalone CLI and drop-in `PublishAot=true`; smallest binaries (`28 KiB` Hello World), lower TechEmpower peak RSS, Full RELRO + FORTIFY; slower whole-program LLVM compile times on large apps |
+| **`csharpc`** | Native (`linux-x64`, `linux-arm64`, `osx-arm64`, `win-x64`, `android-arm64`, `android-x64`) + `wasm32-wasip1` / `wasm32-wasip2` | Roslyn CFG + direct IL front-end → LLVM 20 IR + runtime bitcode LTO (no RyuJIT/ILCompiler) | Compact C runtime (`csrt`) + sliced `.NET 11` IL; conservative non-moving mark-sweep default (`--gc-nursery` / `--gc-concurrent` opt-in) | Finalized `exnref` Wasm EH (`ExnRefLowering`, LLVM 20+; polling fallback on LLVM 18–19) + post-opt `RootSpilling`; WASI Preview 1/2 + reactors | Standalone CLI and drop-in `PublishAot=true`; smallest binaries (`28 KiB` Hello World), lower TechEmpower peak RSS, Full RELRO + FORTIFY; slower whole-program LLVM compile times on large apps |
 | **`.NET 11 NativeAOT`** | Native desktop/server/mobile OS targets | ILCompiler + RyuJIT → native machine code | Full CoreCLR/NativeAOT C++ runtime with precise moving GC | Not supported directly (experimental fork below) | Fastest large-app AOT compile times and broadest Microsoft-supported `PublishAot` surface; larger baseline binaries (`~1.3 MiB` Hello World) and higher TechEmpower peak RSS |
-| **`NativeAOT-LLVM`** (`dotnet/runtimelab`, `feature/NativeAOT-LLVM`) | WebAssembly only (`browser-wasm`, `wasi-wasm`); experimental NuGet packages outside `PublishAot=true` | ILCompiler + RyuJIT C++ LLVM IR backend (`src/coreclr/jit/llvm*.cpp`) | Full NativeAOT C++ runtime; conservative GC on Wasm with pre-LLVM `LSSA` shadow stack | `VirtualUnwindFrame` shadow-stack chain + native Wasm/JS unwinding; Emscripten / WASI SDK 29 | Ahead on `browser-wasm`, JS interop (`dotnet.js`), WASI SDK 29 / `componentize-dotnet`, and non-throwing Wasm EH overhead; no native x64/ARM64 targets or `PublishAot=true` integration |
+| **`NativeAOT-LLVM`** (`dotnet/runtimelab`, `feature/NativeAOT-LLVM`) | WebAssembly only (`browser-wasm`, `wasi-wasm`); experimental NuGet packages outside `PublishAot=true` | ILCompiler + RyuJIT C++ LLVM IR backend (`src/coreclr/jit/llvm*.cpp`) | Full NativeAOT C++ runtime; conservative GC on Wasm with pre-LLVM `LSSA` shadow stack | `VirtualUnwindFrame` shadow-stack chain + native Wasm/JS unwinding; Emscripten / WASI SDK 29 | Ahead on `browser-wasm`, JS interop (`dotnet.js`), WASI SDK 29 / `componentize-dotnet`, and full upstream NativeAOT runtime coverage on Wasm; no native x64/ARM64 targets or `PublishAot=true` integration |
 | **`Mono AOT`** | Mobile (iOS/Android via .NET MAUI) and Blazor `browser-wasm` | Mono AOT (optional LLVM backend + interpreter fallback) | Full Mono runtime (`libmono`) | Emscripten / `dotnet.js` with optional interpreter | Mature mobile/Blazor ecosystem and dynamic fallback options; carries full Mono runtime footprint rather than minimal closed-world executables |
 
 `csharpc` benchmarks today compare against official `.NET 11` NativeAOT (RyuJIT) and `.NET 11` JIT on native x86-64/ARM64 targets; no head-to-head `wasi-wasm` benchmark against `NativeAOT-LLVM` has been run yet.
@@ -89,7 +90,7 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 - **Compile speed:** Whole-program LLVM optimization over framework IL takes longer than NativeAOT on large applications (`8.9 vs 6.5 s` compatibility median; `84 vs 27 s` on TechEmpower CLI; `119 vs 33 s` under `PublishAot`).
 - **Explicit safety checks and floating-point ordering:** `csharpc` keeps explicit null checks (`NullReferenceException`, never relying on hardware fault traps) and avoids reassociating floating-point reductions. That preserves exact .NET semantics and hardening at a modest cost on select loops.
 - **Closed-world reflection and `dynamic`:** `Reflection.Emit` and dynamic `Assembly.LoadFrom` are unsupported. Reflection targets outside `[DynamicallyAccessedMembers]` or unreachable types throw `NotSupportedException`, and `dynamic` binds at compile time ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
-- **Opt-in GC modes:** The default conservative non-moving stop-the-world mark-sweep GC keeps binary size and idle RSS low. The generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`, incompatible with the nursery and `wasm32-wasip1`) are opt-in.
+- **Opt-in GC modes:** The default conservative non-moving stop-the-world mark-sweep GC keeps binary size and idle RSS low. The generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`, incompatible with the nursery and `wasm32`) are opt-in.
 - **Runtime and baseline-size gaps:** A few Linux and ARM64 microbenchmarks and wake-up-sensitive paths (`asyncfanout`, `fileio`, AES-CBC 1 MiB decryption, and thread-pool loopback wake-up) currently trail NativeAOT. Culture and TLS startup also add noticeable baseline size to small networking or formatted-output apps ([benchmarks.md](benchmarks.md)).
 
 See also: [Benchmarks](benchmarks.md), [Compatibility](18-compatibility.md), [Drop-in .NET & PublishAot](08-drop-in.md), [Security & Hardening](17-security.md), and [Testing & Reproducible Builds](05-testing.md).

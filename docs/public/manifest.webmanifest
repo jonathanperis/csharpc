@@ -2,7 +2,7 @@
   "id": "/csharpc/",
   "name": "csharpc — C# LLVM Native Compiler",
   "short_name": "csharpc",
-  "description": "Compile C# and .NET IL straight to small, fast, hardened native executables through Roslyn and LLVM 18.",
+  "description": "Compile C# and .NET IL straight to small, fast, hardened native executables through Roslyn and LLVM 20.",
   "start_url": "/csharpc/",
   "scope": "/csharpc/",
   "display": "standalone",
