@@ -209,6 +209,17 @@ public sealed partial class FunctionCodeGen
         var element = lanes == 0 ? type : Native.LLVMGetElementType(type);
         var isDouble = element.Kind == LLVMTypeKind.Double;
         var target = _m.Types.Target;
+        if (lanes > 0 && lanes * (isDouble ? 64u : 32u) > 128u)
+        {
+            var half = lanes / 2;
+            var loMask = Native.LLVMConstVector([.. Enumerable.Range(0, (int)half).Select(i => L.ConstInt(L.I32, i))], half);
+            var hiMask = Native.LLVMConstVector([.. Enumerable.Range((int)half, (int)half).Select(i => L.ConstInt(L.I32, i))], half);
+            var joinMask = Native.LLVMConstVector([.. Enumerable.Range(0, (int)lanes).Select(i => L.ConstInt(L.I32, i))], lanes);
+            var poison = Native.LLVMGetPoison(type);
+            var lo = EmitFma(_b.ShuffleVector(x, poison, loMask), _b.ShuffleVector(y, poison, loMask), _b.ShuffleVector(z, poison, loMask));
+            var hi = EmitFma(_b.ShuffleVector(x, poison, hiMask), _b.ShuffleVector(y, poison, hiMask), _b.ShuffleVector(z, poison, hiMask));
+            return _b.ShuffleVector(lo, hi, joinMask);
+        }
         LLVMValueRef PureAsm(string text, string constraints, LLVMValueRef[] args)
         {
             var fnType = L.FunctionType(type, type, type, type);
@@ -351,7 +362,7 @@ public sealed partial class FunctionCodeGen
         // constant-fold (+0, -0) with unspecified sign (matching IEEE 754-2008 minNum rather than 2019 minimumNumber).
         LLVMValueRef Number(bool min)
         {
-            if (_m.Types.Target.IsAArch64)
+            if (_m.Types.Target.IsAArch64 && e.Width <= 128)
             {
                 var vector = VectorOf(e);
                 var instruction = min ? "fminnm" : "fmaxnm";
@@ -413,7 +424,7 @@ public sealed partial class FunctionCodeGen
             case "get_Pi": return Bits(BitConverter.SingleToInt32Bits(MathF.PI), BitConverter.DoubleToInt64Bits(Math.PI));
             case "get_Tau": return Bits(BitConverter.SingleToInt32Bits(MathF.Tau), BitConverter.DoubleToInt64Bits(Math.Tau));
             case "Abs" when a.Length == 1: return Abs(a[0]);
-            case "Sqrt" when a.Length == 1: return Float("sqrt", 0);
+            case "Sqrt" or "SquareRoot" when a.Length == 1: return Float("sqrt", 0);
             case "Floor" when a.Length == 1: return Float("floor", 0);
             case "Ceiling" when a.Length == 1: return Float("ceil", 0);
             case "Truncate" when a.Length == 1: return Float("trunc", 0);

@@ -44,15 +44,19 @@ public sealed partial class FunctionCodeGen
         type.ContainingNamespace is { Name: "Numerics", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
 
     internal static bool IsVector64Struct(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector64", Arity: 1 } n && InIntrinsicsNamespace(n);
+    internal static bool IsVector256Struct(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector256", Arity: 1 } n && InIntrinsicsNamespace(n);
+    private static bool IsVector256Class(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector256", Arity: 0 } n && InIntrinsicsNamespace(n);
 
-    /// <summary>Vector128&lt;T&gt;, Vector&lt;T&gt;, and on arm64 Vector64&lt;T&gt;: the types on LLVM vectors.</summary>
+    /// <summary>Vector128&lt;T&gt;, Vector256&lt;T&gt;, Vector&lt;T&gt;, and on arm64 Vector64&lt;T&gt;: the types lowered onto LLVM vectors.</summary>
     private static bool IsSimdStruct(ITypeSymbol? type) =>
         type is INamedTypeSymbol { Name: "Vector128", Arity: 1 } n && InIntrinsicsNamespace(n)
+        || IsVector256Struct(type)
         || Vector64Accelerated && IsVector64Struct(type)
         || type is INamedTypeSymbol { Name: "Vector", Arity: 1, ContainingType: null } v && InNumericsNamespace(v);
 
     private static bool IsSimdClass(ITypeSymbol? type) =>
         type is INamedTypeSymbol { Name: "Vector128", Arity: 0 } n && InIntrinsicsNamespace(n)
+        || IsVector256Class(type)
         || Vector64Accelerated && IsVector64Class(type)
         || type is INamedTypeSymbol { Name: "Vector", Arity: 0, ContainingType: null } v && InNumericsNamespace(v);
 
@@ -87,7 +91,7 @@ public sealed partial class FunctionCodeGen
     private SimdElement ElementOfVector(INamedTypeSymbol vector, IOperation? at = null)
     {
         var e = ElementOf(vector.TypeArguments[0], at);
-        return IsVector64Struct(vector) ? e with { Width = 64 } : e;
+        return IsVector64Struct(vector) ? e with { Width = 64 } : IsVector256Struct(vector) ? e with { Width = 256 } : e;
     }
 
     private LLVMTypeRef VectorOf(SimdElement e) => Native.LLVMVectorType(e.Llvm, (uint)e.Count);
@@ -96,11 +100,33 @@ public sealed partial class FunctionCodeGen
     private LLVMTypeRef RawVector64 => Native.LLVMVectorType(L.I8, 8);
     private LLVMTypeRef RawVector256 => Native.LLVMVectorType(L.I8, 32);
     private LLVMTypeRef RawVector512 => Native.LLVMVectorType(L.I8, 64);
-    private LLVMTypeRef RawOf(SimdElement e) => e.Width == 64 ? RawVector64 : RawVector;
+    private LLVMTypeRef RawOf(SimdElement e) => e.Width switch { 64 => RawVector64, 256 => RawVector256, _ => RawVector };
 
-    private LLVMValueRef View(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, VectorOf(e));
-    private LLVMValueRef IntView(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, raw, IntVectorOf(e));
-    private LLVMValueRef Raw(LLVMValueRef typed) => _b.Cast(LLVMOpcode.BitCast, typed, T.Target.SizeOf(typed.Type) == 8 ? RawVector64 : RawVector);
+    private LLVMTypeRef Vector256PairType => LlvmContext.Array(RawVector, 2);
+
+    private LLVMValueRef ToFlat256(LLVMValueRef value)
+    {
+        if (T.Target.IsX86_64 || value.Handle == IntPtr.Zero || value.Type != Vector256PairType) return value;
+        var lo = _b.ExtractValue(value, 0);
+        var hi = _b.ExtractValue(value, 1);
+        return ShuffleConst(lo, hi, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+    }
+
+    private LLVMValueRef FromFlat256(LLVMValueRef flat)
+    {
+        if (T.Target.IsX86_64 || flat.Handle == IntPtr.Zero || flat.Type != RawVector256) return flat;
+        var poison = Native.LLVMGetPoison(RawVector256);
+        var lo = ShuffleConst(flat, poison, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        var hi = ShuffleConst(flat, poison, [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+        var arr = Native.LLVMGetPoison(Vector256PairType);
+        arr = _b.InsertValue(arr, lo, 0);
+        return _b.InsertValue(arr, hi, 1);
+    }
+
+    private LLVMValueRef View(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, ToFlat256(raw), VectorOf(e));
+    private LLVMValueRef IntView(LLVMValueRef raw, SimdElement e) => _b.Cast(LLVMOpcode.BitCast, ToFlat256(raw), IntVectorOf(e));
+    private LLVMValueRef Raw(LLVMValueRef typed) => _b.Cast(LLVMOpcode.BitCast, typed, T.Target.SizeOf(typed.Type) switch { 8 => RawVector64, 32 => RawVector256, _ => RawVector });
 
     private LLVMValueRef Splat(LLVMValueRef scalar, SimdElement e)
     {
@@ -197,10 +223,10 @@ public sealed partial class FunctionCodeGen
             return EmitSimd(property.GetMethod!, property.ContainingType, EmitValue(p.Instance), [EmitValue(p.Arguments[0].Value)], p);
         if (!property.IsStatic) return null;
         if (property.Name == "IsSupported" && IsHardwareIntrinsicClass(property.ContainingType)) return IsaSupportedValue(property.ContainingType);
-        if (IsSimdClass(property.ContainingType) && property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
         // Vector64 (x64) /256/512.IsHardwareAccelerated: false, as NativeAOT's default targets answer (IlFeatureSwitches folds the same in IL)
         if (property.Name == "IsHardwareAccelerated" && property.ContainingType is { Name: "Vector64" or "Vector256" or "Vector512", Arity: 0 } other
-            && InIntrinsicsNamespace(other)) return L.False;
+            && InIntrinsicsNamespace(other) && !(other.Name == "Vector64" && Vector64Accelerated)) return L.False;
+        if (IsSimdClass(property.ContainingType) && property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
         // Vector64/256/512<T>.Count / IsSupported: lane count and element-type support, constants the framework reads next to IsHardwareAccelerated.
         if (property.Name is "Count" or "IsSupported" && property.ContainingType is INamedTypeSymbol { Name: "Vector64" or "Vector256" or "Vector512", Arity: 1 } wide
             && InIntrinsicsNamespace(wide))
@@ -211,16 +237,17 @@ public sealed partial class FunctionCodeGen
         }
         var vector = SimdVectorOf(property.ContainingType, p.ConstrainedToType);
         if (vector is null) return null;
-        if (property.Name == "IsHardwareAccelerated") return Vector128Accelerated ? L.True : L.False;
+        if (property.Name == "IsHardwareAccelerated") return IsVector256Struct(vector) ? L.False : Vector128Accelerated ? L.True : L.False;
         if (property.Name == "IsSupported") return IsSupportedVectorElement(S(vector.TypeArguments[0])) ? L.True : L.False;
         var element = ElementOfVector(vector, p);
+        LLVMValueRef WrapProp(LLVMValueRef v) => element.Width == 256 ? FromFlat256(v) : v;
         return property.Name switch
         {
-            "Zero" => LlvmContext.Null(RawOf(element)),
-            "One" => Raw(Splat(element.IsFloat ? LlvmContext.ConstReal(element.Llvm, 1) : L.ConstInt(element.Llvm, 1), element)),
-            "AllBitsSet" => ConstAllOnes(element),
+            "Zero" => WrapProp(LlvmContext.Null(RawOf(element))),
+            "One" => WrapProp(Raw(Splat(element.IsFloat ? LlvmContext.ConstReal(element.Llvm, 1) : L.ConstInt(element.Llvm, 1), element))),
+            "AllBitsSet" => WrapProp(ConstAllOnes(element)),
             "Count" or "ElementCount" => L.ConstInt(L.I32, element.Count),
-            "Indices" => Raw(Native.LLVMConstVector([.. Enumerable.Range(0, element.Count).Select(i => element.IsFloat ? LlvmContext.ConstReal(element.Llvm, i) : L.ConstInt(element.Llvm, i))], (uint)element.Count)),
+            "Indices" => WrapProp(Raw(Native.LLVMConstVector([.. Enumerable.Range(0, element.Count).Select(i => element.IsFloat ? LlvmContext.ConstReal(element.Llvm, i) : L.ConstInt(element.Llvm, i))], (uint)element.Count))),
             _ => null,
         };
     }
@@ -247,7 +274,10 @@ public sealed partial class FunctionCodeGen
         var parameter = S(constructor.Parameters[0].Type);
         var element = ElementOfVector(type, creation);
         if (SymbolEqualityComparer.Default.Equals(parameter, element.Type))
-            return Raw(Splat(EmitArgumentValue(creation.Arguments[0]), element));
+        {
+            var splatted = Raw(Splat(EmitArgumentValue(creation.Arguments[0]), element));
+            return element.Width == 256 ? FromFlat256(splatted) : splatted;
+        }
         if (parameter is INamedTypeSymbol { Name: "ReadOnlySpan" or "Span", TypeArguments: [var spanElement] } && TypeMapper.IsSpan(parameter))
         {
             var span = EmitArgumentValue(creation.Arguments[0]);
@@ -258,7 +288,8 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(tooShort);
             ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'values')");
             _b.PositionAtEnd(ok);
-            return LoadRaw(SpanPointer(span), RawOf(element));
+            var loaded = LoadRaw(SpanPointer(span), RawOf(element));
+            return element.Width == 256 ? FromFlat256(loaded) : loaded;
         }
         return null;
     }
@@ -283,20 +314,45 @@ public sealed partial class FunctionCodeGen
         var instance = inv.Instance is null ? default : EmitValue(inv.Instance);
         if (vector is not null) return EmitSimd(target, vector, instance, arguments, inv);
         var generic = target.IsGenericMethod ? target.TypeArguments[0] : null;
-        return EmitSimd(target, generic is null ? null : ElementOf(generic, inv) with { Width = IsVector64Class(owner) ? 64 : 128 }, instance, arguments, inv);
+        return EmitSimd(target, generic is null ? null : ElementOf(generic, inv) with { Width = IsVector64Class(owner) ? 64 : IsVector256Class(owner) ? 256 : 128 }, instance, arguments, inv);
     }
 
     private LLVMValueRef EmitSimd(IMethodSymbol target, INamedTypeSymbol vector, LLVMValueRef instance, LLVMValueRef[] a, IOperation at) =>
         EmitSimd(target, ElementOfVector(vector, at), instance, a, at);
 
-    private LLVMValueRef EmitSimd(IMethodSymbol target, SimdElement? element, LLVMValueRef instance, LLVMValueRef[] a, IOperation at)
+    private LLVMValueRef EmitSimd(IMethodSymbol target, SimdElement? element, LLVMValueRef instance, LLVMValueRef[] origArgs, IOperation at)
+    {
+        var flatInstance = ToFlat256(instance);
+        LLVMValueRef[] a = origArgs;
+        if (!T.Target.IsX86_64)
+        {
+            for (var i = 0; i < origArgs.Length; i++)
+            {
+                if (origArgs[i].Handle == IntPtr.Zero || origArgs[i].Type != Vector256PairType) continue;
+                if (ReferenceEquals(a, origArgs)) a = [.. origArgs];
+                a[i] = ToFlat256(origArgs[i]);
+            }
+        }
+        var res = EmitSimdCore(target, element, flatInstance, a, origArgs, at);
+        if (res.Handle != IntPtr.Zero && !target.ReturnsVoid && !T.Target.IsX86_64 && res.Type == RawVector256 && IsVector256Struct(S(target.ReturnType)))
+            return FromFlat256(res);
+        return res;
+    }
+
+    private LLVMValueRef EmitSimdCore(IMethodSymbol target, SimdElement? element, LLVMValueRef instance, LLVMValueRef[] a, LLVMValueRef[] origArgs, IOperation at)
     {
         var name = target.Name;
         if (TrySimdNumericsConversion(target, a, at) is { } numerics) return numerics;
-        // Members that name no element type: conversions between element views are the identity on the raw bytes.
-        if (name is "As" or "AsByte" or "AsSByte" or "AsUInt16" or "AsInt16" or "AsUInt32" or "AsInt32" or "AsUInt64" or "AsInt64" or "AsSingle" or "AsDouble" or "AsNInt" or "AsNUInt"
-            || name.StartsWith("AsVector", StringComparison.Ordinal)) // Vector.AsVectorInt32 ...
-            return a[0];
+        // Same-width reinterpretations between element views are the identity on the raw bytes.
+        if ((name is "As" or "AsByte" or "AsSByte" or "AsUInt16" or "AsInt16" or "AsUInt32" or "AsInt32" or "AsUInt64" or "AsInt64" or "AsSingle" or "AsDouble" or "AsNInt" or "AsNUInt"
+            || name.StartsWith("AsVector", StringComparison.Ordinal))
+            && a.Length == 1 && !target.ReturnsVoid && T.Storage(S(target.ReturnType)) == origArgs[0].Type)
+            return origArgs[0];
+        if (name == "AsVector128" && a.Length == 1 && a[0].Type == RawVector256)
+            return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector256), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        if (name is "ToVector256" or "ToVector256Unsafe" or "AsVector256" or "AsVector256Unsafe" && a.Length == 1 && a[0].Type == RawVector)
+            return ShuffleConst(a[0], LlvmContext.Null(RawVector), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                                                     16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
         if (element is not { } e) throw CompileError.Unsupported($"'{target}'", at);
         var raw = RawOf(e);
         LLVMValueRef Zero() => LlvmContext.Null(raw);
@@ -319,7 +375,9 @@ public sealed partial class FunctionCodeGen
         switch (name)
         {
             case "get_Zero": return Zero();
+            case "get_One": return Raw(Splat(e.IsFloat ? LlvmContext.ConstReal(e.Llvm, 1) : L.ConstInt(e.Llvm, 1), e));
             case "get_AllBitsSet": return ConstAllOnes(e);
+            case "get_Indices": return Raw(Native.LLVMConstVector([.. Enumerable.Range(0, e.Count).Select(i => e.IsFloat ? LlvmContext.ConstReal(e.Llvm, i) : L.ConstInt(e.Llvm, i))], (uint)e.Count));
             case "get_Count" or "get_ElementCount": return L.ConstInt(L.I32, e.Count);
             case "Create" when a.Length == 1 && a[0].Type.Kind == LLVMTypeKind.Struct: // Create(ReadOnlySpan<T>): the first vector's worth
             {
@@ -398,8 +456,15 @@ public sealed partial class FunctionCodeGen
                 var tuple = (INamedTypeSymbol)target.ReturnType;
                 var wide = ElementOfVector((INamedTypeSymbol)tuple.TupleElements[0].Type, at);
                 var pair = Native.LLVMGetPoison(T.Storage(tuple));
-                pair = _b.InsertValue(pair, WidenHalf(a[0], e, wide, 0), 0);
-                return _b.InsertValue(pair, WidenHalf(a[0], e, wide, e.Count / 2), 1);
+                var lo = WidenHalf(a[0], e, wide, 0);
+                var hi = WidenHalf(a[0], e, wide, e.Count / 2);
+                if (wide.Width == 256)
+                {
+                    lo = FromFlat256(lo);
+                    hi = FromFlat256(hi);
+                }
+                pair = _b.InsertValue(pair, lo, 0);
+                return _b.InsertValue(pair, hi, 1);
             }
             case "Narrow" when a.Length == 2: // Narrow(lower, upper): each lane truncated to half its width, lower's lanes first (not saturating, as .NET's)
             {
@@ -422,10 +487,30 @@ public sealed partial class FunctionCodeGen
                 return FormatSimd(instance, e, at);
             case "GetHashCode" when a.Length == 0 && instance.Handle != IntPtr.Zero:
                 return SimdHash(e, instance, at);
-            case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128<T>, T>.Alignment: the vector's size
+            case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128/256<T>, T>.Alignment: the vector's size
             case "Create" when a.Length == 2 && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]); // Create(Vector64<T> lower, Vector64<T> upper)
+            case "Create" when a.Length == 2 && a[0].Type == RawVector && a[1].Type == RawVector && e.Width == 256:
+                return ShuffleConst(a[0], a[1], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                                   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+            case "GetLower" or "GetUpper" when a.Length == 1 && a[0].Type == RawVector256:
+                return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector256), name == "GetLower"
+                    ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+                    : [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
             case "GetLower" or "GetUpper" when a.Length == 1:
                 return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector), name == "GetLower" ? [0, 1, 2, 3, 4, 5, 6, 7] : [8, 9, 10, 11, 12, 13, 14, 15]);
+            case "WithLower" or "WithUpper" when a.Length == 2 && a[0].Type == RawVector256:
+            {
+                var poison = Native.LLVMGetPoison(RawVector256);
+                int[] full = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+                if (name == "WithLower")
+                {
+                    var upper = ShuffleConst(a[0], poison, [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
+                    return ShuffleConst(a[1], upper, full);
+                }
+                var lower = ShuffleConst(a[0], poison, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+                return ShuffleConst(lower, a[1], full);
+            }
             case "WithLower" or "WithUpper" when a.Length == 2: // the other half kept
             {
                 var halves = VecType(L.I64, 2);
@@ -433,6 +518,24 @@ public sealed partial class FunctionCodeGen
             }
             case "ToVector128" or "ToVector128Unsafe" when a.Length == 1 && a[0].Type == RawVector64: return ArmToVector128(a[0]); // (Unsafe leaves the upper half undefined)
             case "Sum" when a.Length == 1: return PairwiseSum(View(a[0], e), e); // the order is only visible for floats
+            case "TryCopyTo" when a.Length == (target.IsStatic ? 2 : 1) && a[^1].Type.Kind == LLVMTypeKind.Struct:
+            {
+                var (vectorValue, destination) = target.IsStatic ? (a[0], a[1]) : (instance, a[0]);
+                var ok = NewBlock("simd.trycopy.ok");
+                var fail = NewBlock("simd.trycopy.fail");
+                var done = NewBlock("simd.trycopy.done");
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.SLT, SpanLength(destination), L.ConstInt(L.I32, e.Count)), fail, ok);
+                _b.PositionAtEnd(ok);
+                Native.LLVMSetAlignment(_b.Store(vectorValue, SpanPointer(destination)), 1);
+                _b.Br(done);
+                _b.PositionAtEnd(fail);
+                _b.Br(done);
+                _b.PositionAtEnd(done);
+                var phi = _b.Phi(L.I1, "copied");
+                IrBuilder.AddIncoming(phi, L.True, ok);
+                IrBuilder.AddIncoming(phi, L.False, fail);
+                return phi;
+            }
             case "CopyTo" when a.Length == (target.IsStatic ? 2 : 1) && a[^1].Type.Kind == LLVMTypeKind.Struct: // CopyTo(Span<T> destination), as an instance (Vector<T>) or an extension (Vector128)
             {
                 var (vectorValue, destination) = target.IsStatic ? (a[0], a[1]) : (instance, a[0]);
@@ -446,10 +549,17 @@ public sealed partial class FunctionCodeGen
                 return default;
             }
             case "Create" or "CreateScalarUnsafe" or "CreateScalar" when a.Length == 1 && a[0].Type == e.Llvm:
-                if (name == "Create") return Raw(Splat(a[0], e));
+                if (name == "Create")
+                {
+                    if (Native.LLVMIsConstant(a[0]) != 0)
+                        return Native.LLVMConstBitCast(Native.LLVMConstVector([.. Enumerable.Repeat(a[0], e.Count)], (uint)e.Count), raw);
+                    return Raw(Splat(a[0], e));
+                }
                 return Raw(_b.InsertElement(name == "CreateScalar" ? LlvmContext.Null(VectorOf(e)) : Native.LLVMGetPoison(VectorOf(e)), a[0], L.ConstInt(L.I32, 0)));
             case "Create" when a.Length == e.Count && a.All(x => x.Type == e.Llvm):
             {
+                if (a.All(x => Native.LLVMIsConstant(x) != 0))
+                    return Native.LLVMConstBitCast(Native.LLVMConstVector(a, (uint)a.Length), raw);
                 var v = LlvmContext.Null(VectorOf(e));
                 for (var i = 0; i < a.Length; i++) v = _b.InsertElement(v, a[i], L.ConstInt(L.I32, i));
                 return Raw(v);
@@ -503,7 +613,10 @@ public sealed partial class FunctionCodeGen
                 return IntMinMax(true, e, IntMinMax(false, e, a[0], a[1]), a[2]);
             case "ConditionalSelect": return _b.BinOp(LLVMOpcode.Or, _b.BinOp(LLVMOpcode.And, a[1], a[0]), _b.BinOp(LLVMOpcode.And, a[2], _b.Not(a[0])));
             case "ExtractMostSignificantBits":
-                return _b.Cast(LLVMOpcode.ZExt, MaskBits(a[0], e), L.I32);
+            {
+                var bits = MaskBits(a[0], e);
+                return bits.Type.IntWidth == 32 ? bits : _b.Cast(LLVMOpcode.ZExt, bits, L.I32);
+            }
             // ISimdVector's helpers, which the generic span code uses over comparison masks:
             case "AnyWhereAllBitsSet": return AnySet(AllBits(), e);
             case "AllWhereAllBitsSet": return AllSet(AllBits(), e);
@@ -536,11 +649,11 @@ public sealed partial class FunctionCodeGen
                 CheckLane(a[1], e, target.ContainingType.Name == "Vector" || Vector64Accelerated ? " (Parameter 'index')" : "");
                 return Raw(_b.InsertElement(View(a[0], e), a[2], a[1]));
             // arm64, bytes by run-time indices: TBL, which also gives zero for an index outside the table
-            case "Shuffle" when Vector64Accelerated && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
+            case "Shuffle" when Vector64Accelerated && e.Width <= 128 && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
                 return ArmIntrinsic($"neon.tbl1.v{e.Count}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], a[1]);
             // The platform's instruction, as NativeAOT: each lane's low index byte scaled to bytes, plus the byte's place in its lane. x64's PSHUFB then
             // gives zero for a byte with its high bit set and wraps the others; arm64's TBL gives zero past the table.
-            case "ShuffleNative" when Vector64Accelerated || e.Width == 128 && _m.Types.Target.HasX86Feature("ssse3"):
+            case "ShuffleNative" when e.Width <= 128 && (Vector64Accelerated || e.Width == 128 && _m.Types.Target.HasX86Feature("ssse3")):
             {
                 var (size, bytes) = (e.Bits / 8, e.Width / 8);
                 var control = a[1];
@@ -578,8 +691,8 @@ public sealed partial class FunctionCodeGen
             case "GetElementUnsafe": return _b.ExtractElement(View(LoadRaw(a[0], raw), e), a[1]);
             default:
                 if (TrySimdFloat(name, target, e, a, at) is { } floatResult) return floatResult;
-                if (target.IsStatic && HostedBuiltinMember(target, (at as IInvocationOperation)?.ConstrainedToType) is { } hosted) return DirectCall(hosted, a);
-                throw CompileError.Unsupported($"'{target}' (Vector128 is lowered for the operations the framework's span helpers and System.Numerics use)", at);
+                if (target.IsStatic && HostedBuiltinMember(target, (at as IInvocationOperation)?.ConstrainedToType) is { } hosted) return DirectCall(hosted, origArgs);
+                throw CompileError.Unsupported($"'{target}' ({target.ContainingType.Name} is lowered for the operations the framework's span helpers and System.Numerics use)", at);
         }
     }
 
@@ -594,9 +707,7 @@ public sealed partial class FunctionCodeGen
 
     private static bool IsVector64Class(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector64", Arity: 0 } n && InIntrinsicsNamespace(n);
     private static int? WideVectorBits(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Arity: 0 } n && InIntrinsicsNamespace(n)
-            ? n.Name switch { "Vector256" => 256, "Vector512" => 512, _ => null }
-            : null;
+        type is INamedTypeSymbol { Name: "Vector512", Arity: 0 } n && InIntrinsicsNamespace(n) ? 512 : null;
     private static bool IsWideVectorStruct(ITypeSymbol? type, int widthBits) =>
         type is INamedTypeSymbol { Arity: 1 } n && InIntrinsicsNamespace(n)
         && n.Name == (widthBits == 256 ? "Vector256" : "Vector512");
@@ -748,7 +859,7 @@ public sealed partial class FunctionCodeGen
     {
         var f = zeroIsPoison ? _m.Intrinsic($"llvm.{name}.i{bits.Type.IntWidth}", bits.Type, bits.Type, L.I1) : _m.Intrinsic($"llvm.{name}.i{bits.Type.IntWidth}", bits.Type, bits.Type);
         var r = zeroIsPoison ? _b.Call(f.Type, f.Fn, [bits, L.True]) : _b.Call(f.Type, f.Fn, [bits]);
-        return _b.Cast(bits.Type.IntWidth < 32 ? LLVMOpcode.ZExt : LLVMOpcode.Trunc, r, L.I32);
+        return bits.Type.IntWidth == 32 ? r : _b.Cast(bits.Type.IntWidth < 32 ? LLVMOpcode.ZExt : LLVMOpcode.Trunc, r, L.I32);
     }
 
     private LLVMValueRef IntMinMax(bool min, SimdElement e, LLVMValueRef rawA, LLVMValueRef rawB)
