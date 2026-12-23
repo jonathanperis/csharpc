@@ -84,9 +84,6 @@
 #ifndef __wasi__
 #include <setjmp.h>
 #include <signal.h>
-#if defined(__linux__) && defined(__x86_64__)
-#include <ucontext.h>
-#endif
 #endif
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -2803,9 +2800,6 @@ CSRT_MINSIZE static void scan_roots(void) {
         else {
 #ifdef _WIN32
             scan_range(t->context, (const CONTEXT*)t->context + 1);  // registers (GetThreadContext)
-#elif defined(__linux__) && defined(__x86_64__)
-            if (t->reg_lo) scan_range(t->reg_lo, t->reg_hi);
-            if (t->fp_lo) scan_range(t->fp_lo, t->fp_hi);
 #endif
             scan_range((const void*)t->stack_top, t->stack_bottom);
         }
@@ -2857,70 +2851,6 @@ static void resume_world(void) {
         if (t->state == THREAD_RUNNING && t != tl_self) ResumeThread(t->handle);
 }
 #else
-#if defined(__linux__) && defined(__x86_64__)
-CSRT_MINSIZE static void suspend_handler(int sig, siginfo_t* info, void* uctx) {
-    (void)sig;
-    (void)info;
-    int saved_errno = errno;
-    csrt_GcThread* me = tl_self;
-    int epoch = atomic_load(&g.stop_epoch);
-    jmp_buf registers;
-    volatile uintptr_t marker = 0;
-    if (me) {
-        bool used_ucontext = false;
-        if (uctx) {
-            const ucontext_t* uc = (const ucontext_t*)uctx;
-            uintptr_t sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
-            uintptr_t here = (uintptr_t)&marker;
-            // On Linux x86-64, SIG_SUSPEND is delivered on the same stack below the 128-byte SysV red zone,
-            // so the interrupted RSP lies shortly above `here` and <= stack_bottom. Scan only the live
-            // interrupted stack (including its 128-byte red zone) plus the kernel-saved GPRs and XMMs —
-            // never the kernel's rt_sigframe, whose unwritten __fpregs_mem hole exposes stale dead stack.
-            if (sp > here && sp >= 128 && sp <= (uintptr_t)me->stack_bottom && (sp - here) < (64u * 1024u) && (sp - 128) >= here) {
-                me->reg_lo = &uc->uc_mcontext.gregs;
-                me->reg_hi = (const char*)&uc->uc_mcontext.gregs + sizeof(uc->uc_mcontext.gregs);
-                if (uc->uc_mcontext.fpregs) {
-                    me->fp_lo = &uc->uc_mcontext.fpregs->_xmm;
-                    me->fp_hi = (const char*)&uc->uc_mcontext.fpregs->_xmm + sizeof(uc->uc_mcontext.fpregs->_xmm);
-                } else {
-                    me->fp_lo = me->fp_hi = NULL;
-                }
-                me->stack_top = (void*)(sp - 128);
-                used_ucontext = true;
-            }
-        }
-        if (!used_ucontext) {
-            setjmp(registers);
-            __builtin_unwind_init();
-            const void* top = (const void*)&marker;
-            if ((const void*)registers < top) top = (const void*)registers;
-            me->reg_lo = me->reg_hi = me->fp_lo = me->fp_hi = NULL;
-            me->stack_top = (void*)top;
-        }
-    }
-    ack_post();
-    sigset_t mask;
-    sigfillset(&mask);
-    sigdelset(&mask, SIG_RESUME);
-    while (atomic_load(&g.world_stopped) && atomic_load(&g.stop_epoch) == epoch) sigsuspend(&mask);
-    if (me) { me->reg_lo = me->reg_hi = me->fp_lo = me->fp_hi = NULL; }
-    errno = saved_errno;
-}
-
-static void resume_handler(int sig) { (void)sig; }
-
-static void install_signal_handlers(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_flags = SA_RESTART | SA_SIGINFO;
-    sigfillset(&sa.sa_mask);
-    sa.sa_sigaction = suspend_handler;
-    sigaction(SIG_SUSPEND, &sa, NULL);
-    sa.sa_flags = SA_RESTART;
-    sa.sa_handler = resume_handler;
-    sigaction(SIG_RESUME, &sa, NULL);
-}
-#else
 CSRT_MINSIZE static void suspend_handler(int sig) {
     (void)sig;
     int saved_errno = errno;
@@ -2953,7 +2883,6 @@ static void install_signal_handlers(void) {
     sa.sa_handler = resume_handler;
     sigaction(SIG_RESUME, &sa, NULL);
 }
-#endif
 
 static int stop_world(void) {
     if (!s_multithreaded) return 0;
@@ -4389,6 +4318,16 @@ __attribute__((noinline)) static bool fin_run_one(void) {
 /// caller-saved general-purpose and vector/SIMD registers before the finalizer thread
 /// sleeps in pthread_cond_wait, so conservative GC scanning cannot pin a re-registered
 /// object alive (#981).
+#if defined(__x86_64__) && !defined(__AVX__)
+static bool x86_has_avx_state(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    if ((ecx & ((1u << 27) | (1u << 28))) != ((1u << 27) | (1u << 28))) return false;
+    uint32_t xlo, xhi;
+    __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(xlo), "=d"(xhi) : "c"(0));  // xgetbv
+    return (xlo & 0x6u) == 0x6u;  // OS enabled XMM + YMM state
+}
+#endif
 #if defined(__x86_64__)
 #ifdef __AVX__
 #define CSRT_ZERO_XMM(n) "vxorps %%xmm" #n ", %%xmm" #n ", %%xmm" #n "\n"
@@ -4403,6 +4342,16 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
     // separate padded stack slots and leave unscrubbed holes across the frame (#981).
     __asm__ volatile("" : "+r"(p) :: "memory");
     for (size_t i = 0; i < 128; i++) p[i] = 0;
+#if defined(__x86_64__)
+#ifdef __AVX__
+    __asm__ volatile("vzeroupper\n" ::: "memory");
+#else
+    // Clear upper YMM/ZMM halves (volatile on both SysV and Win64 ABIs) before legacy xorps
+    // so AVX2/AVX-512 state left by memcpy/vectorized copies cannot pin finalized objects,
+    // while avoiding AVX-SSE transition penalties.
+    if (x86_has_avx_state()) __asm__ volatile(".byte 0xc5, 0xf8, 0x77\n" ::: "memory");
+#endif
+#endif
 #if defined(__x86_64__) && !defined(_WIN32)
     __asm__ volatile(
         "xorl %%eax, %%eax\n"
@@ -4659,9 +4608,6 @@ CSRT_GC_NO_SANITIZE CSRT_MINSIZE static void retired_chunk_sets_collect(uintptr_
             if (t->state != THREAD_RUNNING || t == tl_self) continue;
 #ifdef _WIN32
             if (t->context && range_has_ptr(t->context, (const CONTEXT*)t->context + 1, lo, hi)) pinned = true;
-#elif defined(__linux__) && defined(__x86_64__)
-            if (!pinned && t->reg_lo && range_has_ptr(t->reg_lo, t->reg_hi, lo, hi)) pinned = true;
-            if (!pinned && t->fp_lo && range_has_ptr(t->fp_lo, t->fp_hi, lo, hi)) pinned = true;
 #endif
             if (!pinned && t->stack_top && t->stack_bottom && range_has_ptr(t->stack_top, t->stack_bottom, lo, hi)) pinned = true;
         }

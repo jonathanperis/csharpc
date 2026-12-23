@@ -25,11 +25,6 @@ struct csrt_GcThread {
 #ifdef _WIN32
     void* handle;               // HANDLE for SuspendThread / GetThreadContext
     void* context;              // CONTEXT: the registers of the stopped thread (scanned as roots)
-#elif defined(__linux__) && defined(__x86_64__)
-    const void* volatile reg_lo;  // saved GPRs in signal ucontext while stopped
-    const void* volatile reg_hi;
-    const void* volatile fp_lo;   // saved XMM regs in signal ucontext while stopped
-    const void* volatile fp_hi;
 #endif
 };
 
