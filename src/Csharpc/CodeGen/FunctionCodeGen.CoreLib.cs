@@ -445,27 +445,8 @@ public sealed partial class FunctionCodeGen
         }
     }
 
-    private LLVMValueRef BoxWithMethodTable(LLVMValueRef value, ITypeSymbol type, LLVMValueRef mt)
-    {
-        if (TypeMapper.IsNullable(type))
-        {
-            var (has, payload, underlying) = NullableParts(value, type);
-            var result = NewTemp(L.Ptr, "box.nullable");
-            _b.Store(LlvmContext.Null(L.Ptr), result);
-            var boxBlock = NewBlock("box");
-            var done = NewBlock("box.done");
-            _b.CondBr(has, boxBlock, done);
-            _b.PositionAtEnd(boxBlock);
-            _b.Store(BoxWithMethodTable(payload, underlying, mt), result);
-            _b.Br(done);
-            _b.PositionAtEnd(done);
-            return _b.Load(L.Ptr, result);
-        }
-        var storage = T.Storage(type);
-        var box = Allocate(mt, L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(storage)));
-        StoreValue(ToStorage(value, type), _b.InBoundsGep(L.I8, box, [L.ConstInt(L.I64, 8)]));
-        return box;
-    }
+    private LLVMValueRef BoxWithMethodTable(LLVMValueRef value, ITypeSymbol type, LLVMValueRef mt) =>
+        BoxCore(value, type, explicitMt: mt, at: null);
 
     private LLVMValueRef WithSharedMethodTableOrThrow(LLVMValueRef mt, string message, LLVMTypeRef resultType, Func<LLVMValueRef> body)
     {

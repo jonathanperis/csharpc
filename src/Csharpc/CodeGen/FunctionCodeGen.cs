@@ -207,30 +207,24 @@ public sealed partial class FunctionCodeGen
             if (!onEntry && _method is { } cm && SymbolEqualityComparer.Default.Equals(cm.ContainingType, mappedType)
                 && (cm.MethodKind == MethodKind.StaticConstructor || _m.TriggersClassInitOnEntry(cm))) return;
             if (SymbolEqualityComparer.Default.Equals(_initializingType, mappedType)) return;
+            var canonStateType = ClassInitStateType;
             var canonBody = _m.CanonicalClassInitBody(mappedType);
             var descPtr = SharedHandleOf(canonBody is not null ? SharedHandle.ClassInitCompactDesc : SharedHandle.ClassInitDesc, mappedType)!.Value;
             var descType = canonBody is not null ? _m.ClassInitCompactDescType : _m.ClassInitDescType;
             var statePtr = _b.Load(L.Ptr, _b.StructGep(descType, descPtr, 0), "cctor.state.ptr");
-            var canonStateType = L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
-            var canonState = _b.Load(L.I32, _b.StructGep(canonStateType, statePtr, 0), "cctor.state");
-            Native.LLVMSetOrdering(canonState, LLVMAtomicOrdering.Acquire);
-            Native.LLVMSetAlignment(canonState, 4);
-            var canonSlow = NewBlock("cctor.run");
-            var canonCont = NewBlock("cctor.done");
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, canonState, L.ConstInt(L.I32, 2)), canonCont, canonSlow);
-            _b.PositionAtEnd(canonSlow);
-            if (canonBody is { } bodyFn)
+            EmitClassInitStateCheck(statePtr, canonStateType, () =>
             {
-                var slowCompact = _m.ClassInitSlowCompact();
-                _b.Call(slowCompact.Type, slowCompact.Fn, [descPtr, bodyFn, _m.ClassInitTypeName(mappedType)]);
-            }
-            else
-            {
-                var slowDesc = _m.ClassInitSlowDesc();
-                _b.Call(slowDesc.Type, slowDesc.Fn, [descPtr, _m.ClassInitTypeName(mappedType)]);
-            }
-            _b.Br(canonCont);
-            _b.PositionAtEnd(canonCont);
+                if (canonBody is { } bodyFn)
+                {
+                    var slowCompact = _m.ClassInitSlowCompact();
+                    _b.Call(slowCompact.Type, slowCompact.Fn, [descPtr, bodyFn, _m.ClassInitTypeName(mappedType)]);
+                }
+                else
+                {
+                    var slowDesc = _m.ClassInitSlowDesc();
+                    _b.Call(slowDesc.Type, slowDesc.Fn, [descPtr, _m.ClassInitTypeName(mappedType)]);
+                }
+            });
             return;
         }
         if (_method is null) _m.ForbidPreinit(type);
@@ -240,19 +234,34 @@ public sealed partial class FunctionCodeGen
         // Code of a type whose members check on entry has already initialized it (or is doing so).
         if (!onEntry && _method is { } m && (SymbolEqualityComparer.Default.Equals(m.ContainingType.OriginalDefinition, init.Type)
             || SymbolEqualityComparer.Default.Equals(m.ContainingType, init.Type)) && _m.TriggersClassInitOnEntry(m)) return;
-        var stateType = L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
-        var state = _b.Load(L.I32, _b.StructGep(stateType, init.State, 0), "cctor.state");
+        EmitClassInitStateCheck(init.State, ClassInitStateType, () =>
+        {
+            var slowFn = _m.ClassInitSlow();
+            _b.Call(slowFn.Type, slowFn.Fn, [init.State, init.Body, init.Arg, _m.ClassInitTypeName(init)]);
+        });
+    }
+
+    private LLVMTypeRef ClassInitStateType => L.Struct(L.I32, L.I32, L.Ptr, L.Ptr);
+
+    private void EmitClassInitStateCheck(LLVMValueRef statePtr, LLVMTypeRef stateType, Action emitSlow)
+    {
+        var state = _b.Load(L.I32, _b.StructGep(stateType, statePtr, 0), "cctor.state");
         Native.LLVMSetOrdering(state, LLVMAtomicOrdering.Acquire);
         Native.LLVMSetAlignment(state, 4);
         var slow = NewBlock("cctor.run");
         var cont = NewBlock("cctor.done");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), cont, slow);
         _b.PositionAtEnd(slow);
-        var slowFn = _m.ClassInitSlow();
-        _b.Call(slowFn.Type, slowFn.Fn, [init.State, init.Body, init.Arg, _m.ClassInitTypeName(init)]);
+        emitSlow();
         _b.Br(cont);
         _b.PositionAtEnd(cont);
     }
+
+    /// <summary>Byte offset of a boxed value type's payload, mirroring BOX_PAYLOAD in src/runtime/csrt.c.</summary>
+    internal const int BoxPayloadOffset = 8;
+
+    private LLVMValueRef BoxPayload(LLVMValueRef box) =>
+        _b.InBoundsGep(L.I8, box, [L.ConstInt(T.NativeInt, BoxPayloadOffset)]);
 
     /// <summary>Address of a static field, after its type's lazy static initialization.</summary>
     internal LLVMValueRef StaticFieldAddress(IFieldSymbol field)

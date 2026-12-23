@@ -220,7 +220,7 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(matches);
         }
         var payload = isTryCast
-            ? _b.InBoundsGep(L.I8, obj, [L.ConstInt(L.I64, 8)]) // BOX_PAYLOAD (src/runtime/csrt.c): mt already matched above
+            ? BoxPayload(obj) // BOX_PAYLOAD (src/runtime/csrt.c): mt already matched above
             : CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, underlyingMt);
         _b.Store(MakeNullable(nullableType, L.True, LoadValue(payload, underlying)), result);
         _b.Br(done);
@@ -711,7 +711,7 @@ public sealed partial class FunctionCodeGen
         {
             var length = _b.ExtractValue(value, 1);
             if (element.SpecialType == SpecialType.System_Char)
-                return CallRuntime("csrt_string_new_from_utf16", L.Ptr, [L.Ptr, L.I32], _b.ExtractValue(value, 0), length);
+                return CallRuntime("csrt_string_from_chars", L.Ptr, [L.Ptr, L.I32], _b.ExtractValue(value, 0), length);
             if (element is INamedTypeSymbol { IsGenericType: false } named && !_m.IsCanonDependent(named))
             {
                 var prefix = _m.LoadStringLiteral(_b, $"System.{span.MetadataName[..^2]}<{named.MetadataName}>[", cold: true);

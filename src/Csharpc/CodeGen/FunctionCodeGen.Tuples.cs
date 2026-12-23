@@ -24,7 +24,7 @@ public sealed partial class FunctionCodeGen
                 return ShortCircuit(isAnd: true,
                 [
                     () => _b.ICmp(LLVMIntPredicate.NE, CallRuntime("csrt_isinst_class", L.Ptr, [L.Ptr, L.Ptr], other, mt), LlvmContext.Null(L.Ptr)),
-                    () => TupleEquals(self, LoadValue(_b.InBoundsGep(L.I8, other, [L.ConstInt(L.I64, 8)]), tuple), tuple),
+                    () => TupleEquals(self, LoadValue(BoxPayload(other), tuple), tuple),
                 ]);
             }
             case ("CompareTo", 1) when args[0].Parameter!.Type.IsTupleType():
@@ -108,7 +108,7 @@ public sealed partial class FunctionCodeGen
 
     internal void EmitTupleBoxToString(INamedTypeSymbol tuple)
     {
-        var value = LoadValue(_b.InBoundsGep(L.I8, _fn.Fn.Param(0), [L.ConstInt(L.I64, 8)]), tuple);
+        var value = LoadValue(BoxPayload(_fn.Fn.Param(0)), tuple);
         _b.Ret(FormatValue(value, tuple, null!));
         Finish();
     }
@@ -116,19 +116,19 @@ public sealed partial class FunctionCodeGen
     internal void EmitTupleBoxEquals(INamedTypeSymbol tuple, LLVMValueRef mt)
     {
         var (self, other) = (_fn.Fn.Param(0), _fn.Fn.Param(1));
-        var value = LoadValue(_b.InBoundsGep(L.I8, self, [L.ConstInt(L.I64, 8)]), tuple);
+        var value = LoadValue(BoxPayload(self), tuple);
         _b.Ret(ShortCircuit(isAnd: true,
         [
             () => _b.ICmp(LLVMIntPredicate.NE, other, LlvmContext.Null(L.Ptr)),
             () => _b.ICmp(LLVMIntPredicate.EQ, _b.Load(L.Ptr, other), mt),
-            () => TupleEquals(value, LoadValue(_b.InBoundsGep(L.I8, other, [L.ConstInt(L.I64, 8)]), tuple), tuple),
+            () => TupleEquals(value, LoadValue(BoxPayload(other), tuple), tuple),
         ]));
         Finish();
     }
 
     internal void EmitTupleBoxHash(INamedTypeSymbol tuple)
     {
-        var value = LoadValue(_b.InBoundsGep(L.I8, _fn.Fn.Param(0), [L.ConstInt(L.I64, 8)]), tuple);
+        var value = LoadValue(BoxPayload(_fn.Fn.Param(0)), tuple);
         _b.Ret(TupleHash(value, tuple));
         Finish();
     }

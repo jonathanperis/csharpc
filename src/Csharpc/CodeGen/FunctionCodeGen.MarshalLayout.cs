@@ -116,7 +116,7 @@ public sealed partial class FunctionCodeGen
     {
         var fail = NewBlock("null.arg");
         var ok = NewBlock("arg.ok");
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, reference, LlvmContext.Null(L.Ptr)), fail, ok);
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, reference, LlvmContext.Null(reference.Type)), fail, ok);
         _b.PositionAtEnd(fail);
         CallCoreLib("ThrowHelper", "MarshalArgumentNull", _m.StringLiteral(paramName));
         _b.Unreachable();
@@ -381,13 +381,7 @@ public sealed partial class FunctionCodeGen
             ThrowMarshalIfNull(value, "structure");
             source = value;
         }
-        var failPtr = NewBlock("null.ptr");
-        var ok = NewBlock("ptr.ok");
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, address, LlvmContext.Null(L.Ptr)), failPtr, ok);
-        _b.PositionAtEnd(failPtr);
-        CallCoreLib("ThrowHelper", "MarshalArgumentNull", _m.StringLiteral("ptr"));
-        _b.Unreachable();
-        _b.PositionAtEnd(ok);
+        ThrowMarshalIfNull(address, "ptr");
 
         if (ModuleCodeGen.NativeLayoutHasManagedResources(layout) || (layout.Kind == ModuleCodeGen.NativeKind.Struct && !ModuleCodeGen.NativeLayoutIsBlittable(layout)))
         {
@@ -425,13 +419,7 @@ public sealed partial class FunctionCodeGen
         {
             // .NET 11 checks ptr before structuretype even when structuretype is null.
             var nullPtr = EmitArgument(arguments[0], target);
-            var nullFail = NewBlock("null.ptr");
-            var nullTypeOk = NewBlock("ptr.ok");
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, nullPtr, LlvmContext.Null(nullPtr.Type)), nullFail, nullTypeOk);
-            _b.PositionAtEnd(nullFail);
-            CallCoreLib("ThrowHelper", "MarshalArgumentNull", _m.StringLiteral("ptr"));
-            _b.Unreachable();
-            _b.PositionAtEnd(nullTypeOk);
+            ThrowMarshalIfNull(nullPtr, "ptr");
             ThrowMarshalNull("structuretype");
             return default;
         }
@@ -447,13 +435,7 @@ public sealed partial class FunctionCodeGen
         RegisterMarshalOffsetLayout(layout, inv);
         var pointer = EmitArgument(arguments[0], target);
         for (var i = 1; i < arguments.Length; i++) EmitArgument(arguments[i], target);
-        var fail = NewBlock("null.ptr");
-        var ok = NewBlock("ptr.ok");
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, pointer, LlvmContext.Null(pointer.Type)), fail, ok);
-        _b.PositionAtEnd(fail);
-        CallCoreLib("ThrowHelper", "MarshalArgumentNull", _m.StringLiteral("ptr"));
-        _b.Unreachable();
-        _b.PositionAtEnd(ok);
+        ThrowMarshalIfNull(pointer, "ptr");
         DestroyNativeStructure(layout, _b.Cast(LLVMOpcode.IntToPtr, pointer, L.Ptr), origStrings: default, clearConverted: true);
         return default;
     }
@@ -499,7 +481,7 @@ public sealed partial class FunctionCodeGen
         if (type.IsValueType)
         {
             var mt = MethodTableFor(type, null!);
-            var size = L.ConstInt(L.I64, 8 + (long)T.Target.SizeOf(T.Storage(type)));
+            var size = L.ConstInt(L.I64, BoxPayloadOffset + (long)T.Target.SizeOf(T.Storage(type)));
             _b.Ret(Allocate(mt, size));
         }
         else
