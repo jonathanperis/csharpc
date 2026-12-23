@@ -972,11 +972,15 @@ static uint8_t s_zero_payload[64];
 
 static inline int32_t task_state(const csrt_Task* t) { return __atomic_load_n(&t->state, __ATOMIC_ACQUIRE); }
 static inline void task_lock(csrt_Task* t) {
+#ifdef __wasi__
+    while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE)) sched_yield();
+#else
     int spins = 0;
     while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE)) {
         if (spins < 32) { spins++; pool_cpu_relax(); }
         else sched_yield();
     }
+#endif
 }
 static inline void task_unlock(csrt_Task* t) { __atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE); }
 
