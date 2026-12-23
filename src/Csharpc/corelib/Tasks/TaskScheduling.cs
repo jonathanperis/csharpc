@@ -1064,8 +1064,6 @@ namespace CsharpcCoreLib
             return tcs.Task;
         }
 
-        private static readonly Task s_neverCompletes = new TaskCompletionSource().Task;
-
         // Task.WaitAll / WaitAny (Task.cs): validate, wait (for all tasks, or the first), then WaitAll throws one
         // AggregateException of every faulted task's exceptions and a TaskCanceledException per canceled task,
         // in task order.
@@ -1146,7 +1144,7 @@ namespace CsharpcCoreLib
             for (int i = 0; i < tasks.Length; i++) if (tasks[i].IsCompleted) return i; // the first already done, in order
             if (millisecondsTimeout == 0) return -1;
             // No tasks: nothing can complete, so the wait runs into the timeout (or the token).
-            if (tasks.Length == 0) { Wait(s_neverCompletes, millisecondsTimeout, cancellationToken); return -1; }
+            if (tasks.Length == 0) { Wait(new TaskCompletionSource().Task, millisecondsTimeout, cancellationToken); return -1; }
             Task<Task> any = Task.WhenAny(tasks);
             if (!Wait(any, millisecondsTimeout, cancellationToken)) return -1;
             return Array.IndexOf(tasks, any.Result);
