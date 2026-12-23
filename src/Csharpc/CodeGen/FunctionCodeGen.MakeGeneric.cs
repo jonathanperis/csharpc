@@ -11,7 +11,7 @@ public sealed partial class FunctionCodeGen
     private Dictionary<CaptureId, int>? _sourceCaptureSlots;
     private Dictionary<ILocalSymbol, int>? _sourceLocalTypeArraySlots;
     private Dictionary<CaptureId, int>? _sourceCaptureTypeArraySlots;
-    private Dictionary<CaptureId, List<(string? Key, List<ModuleCodeGen.TypeValueExpr> Exprs)>>? _sourceCaptureKeyedStores;
+    private Dictionary<CaptureId, List<(string? Key, IReadOnlyList<ModuleCodeGen.TypeValueExpr> Exprs)>>? _sourceCaptureKeyedStores;
     private Dictionary<IOperation, int>? _sourceMakeGenericSiteIds;
     private Dictionary<int, int>? _ilLocalArraySlotIds;
 
@@ -85,8 +85,23 @@ public sealed partial class FunctionCodeGen
         return new ModuleCodeGen.DirectTypeExpr(st, _m.IsCanonDependent(st) ? _method : null);
     }
 
+    private static readonly ModuleCodeGen.MethodValueExpr[] s_unknownMethodExpr = [ModuleCodeGen.UnknownMethodExpr.Instance];
+    private (INamedTypeSymbol? Scope, ModuleCodeGen.TypeValueExpr[] Exprs) _unknownTypeExprCache;
+    private bool _hasUnknownTypeExprCache;
+
     private ModuleCodeGen.UnknownTypeExpr MakeUnknownTypeExpr() =>
         new(ModuleCodeGen.EnclosingTestScope(_method));
+
+    private ModuleCodeGen.TypeValueExpr[] UnknownTypeExprArray()
+    {
+        var scope = ModuleCodeGen.EnclosingTestScope(_method);
+        if (_hasUnknownTypeExprCache && ReferenceEquals(_unknownTypeExprCache.Scope, scope))
+            return _unknownTypeExprCache.Exprs;
+        var arr = new ModuleCodeGen.TypeValueExpr[] { new ModuleCodeGen.UnknownTypeExpr(scope) };
+        _unknownTypeExprCache = (scope, arr);
+        _hasUnknownTypeExprCache = true;
+        return arr;
+    }
 
     private static IOperation UnwrapFlowConversion(IOperation? op)
     {
@@ -153,9 +168,9 @@ public sealed partial class FunctionCodeGen
         }
     }
 
-    private List<ModuleCodeGen.TypeValueExpr> ExtractSourceTypeExprs(IOperation? raw)
+    private IReadOnlyList<ModuleCodeGen.TypeValueExpr> ExtractSourceTypeExprs(IOperation? raw)
     {
-        if (raw is null) return [MakeUnknownTypeExpr()];
+        if (raw is null) return UnknownTypeExprArray();
         var op = UnwrapFlowConversion(raw);
         switch (op)
         {
@@ -169,8 +184,12 @@ public sealed partial class FunctionCodeGen
                 return [new ModuleCodeGen.LocalTypeExpr(_method, SourceLocalSlot(l.Local))];
             case ILocalReferenceOperation l:
                 if (KnownTypeofValues(l) is { Count: > 0 } fallbackTypes)
-                    return [.. fallbackTypes.Select(MakeDirectTypeExpr)];
-                return [MakeUnknownTypeExpr()];
+                {
+                    var arr = new ModuleCodeGen.TypeValueExpr[fallbackTypes.Count];
+                    for (var i = 0; i < fallbackTypes.Count; i++) arr[i] = MakeDirectTypeExpr(fallbackTypes[i]);
+                    return arr;
+                }
+                return UnknownTypeExprArray();
             case IFlowCaptureReferenceOperation cap when _method is not null && IsSystemType(cap.Type):
                 return [new ModuleCodeGen.LocalTypeExpr(_method, SourceCaptureSlot(cap.Id))];
             case IArrayElementReferenceOperation elem when elem.Indices.Length == 1:
@@ -178,7 +197,7 @@ public sealed partial class FunctionCodeGen
                 int? index = elem.Indices[0].ConstantValue is { HasValue: true, Value: int idx } ? idx : null;
                 if (ExtractSourceTypeArrayId(elem.ArrayReference) is int arrId)
                     return [new ModuleCodeGen.ArrayElementTypeExpr(arrId, index)];
-                return [MakeUnknownTypeExpr()];
+                return UnknownTypeExprArray();
             }
             case IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var keyArg] } indexer
                 when SourceTypeCollectionField(indexer.Instance) is { } collection:
@@ -199,10 +218,10 @@ public sealed partial class FunctionCodeGen
                     return [MakeDirectTypeExpr(byName)];
                 if ((_m.IsUserMethod(target) || target.MethodKind == MethodKind.LocalFunction) && !target.IsVirtual && !target.IsAbstract && IsSystemType(target.ReturnType))
                     return [new ModuleCodeGen.MethodReturnTypeExpr(target)];
-                return [MakeUnknownTypeExpr()];
+                return UnknownTypeExprArray();
             }
             default:
-                return [MakeUnknownTypeExpr()];
+                return UnknownTypeExprArray();
         }
     }
 
@@ -449,7 +468,7 @@ public sealed partial class FunctionCodeGen
         if (entry.Symbol is ITypeSymbol sym) return [MakeDirectTypeExpr(sym)];
         if (entry.FromLocal is int loc && _method is not null)
             return [new ModuleCodeGen.LocalTypeExpr(_method, loc)];
-        return [MakeUnknownTypeExpr()];
+        return UnknownTypeExprArray();
     }
 
     private ModuleCodeGen.MethodValueExpr[] IlMethodExprsOf(IlEntry entry)
@@ -457,7 +476,26 @@ public sealed partial class FunctionCodeGen
         if (entry.MethodSources is { Length: > 0 } ms) return ms;
         if (entry.MethodFromLocal is int loc && _method is not null)
             return [new ModuleCodeGen.LocalMethodExpr(_method, loc)];
-        return [ModuleCodeGen.UnknownMethodExpr.Instance];
+        return s_unknownMethodExpr;
+    }
+
+    private static void AddUniqueExpr<T>(List<T> list, T item) where T : notnull
+    {
+        for (var i = 0; i < list.Count; i++)
+            if (EqualityComparer<T>.Default.Equals(list[i], item)) return;
+        list.Add(item);
+    }
+
+    private static void AddUniqueExprs<T>(List<T> list, T[] items) where T : notnull
+    {
+        if (list.Count + items.Length <= 16)
+        {
+            foreach (var item in items) AddUniqueExpr(list, item);
+            return;
+        }
+        var seen = new HashSet<T>(list);
+        foreach (var item in items)
+            if (seen.Add(item)) list.Add(item);
     }
 
     private void RecordIlReturnFlow(IlEntry value)
@@ -475,15 +513,18 @@ public sealed partial class FunctionCodeGen
             {
                 target.EntryTypeSources ??= new List<ModuleCodeGen.TypeValueExpr>?[values.Count];
                 var list = target.EntryTypeSources[i] ??= [];
-                foreach (var e in IlTypeExprsOf(v))
-                    if (!list.Contains(e)) list.Add(e);
+                if (v.TypeSources is { Length: > 0 } ts) AddUniqueExprs(list, ts);
+                else if (v.Symbol is ITypeSymbol sym) AddUniqueExpr(list, MakeDirectTypeExpr(sym));
+                else if (v.FromLocal is int loc && _method is not null) AddUniqueExpr(list, new ModuleCodeGen.LocalTypeExpr(_method, loc));
+                else AddUniqueExpr(list, UnknownTypeExprArray()[0]);
             }
             if (IsMethodInfoType(v.Type) || v.MethodSources is not null || v.MethodFromLocal is not null)
             {
                 target.EntryMethodSources ??= new List<ModuleCodeGen.MethodValueExpr>?[values.Count];
                 var list = target.EntryMethodSources[i] ??= [];
-                foreach (var e in IlMethodExprsOf(v))
-                    if (!list.Contains(e)) list.Add(e);
+                if (v.MethodSources is { Length: > 0 } ms) AddUniqueExprs(list, ms);
+                else if (v.MethodFromLocal is int loc && _method is not null) AddUniqueExpr(list, new ModuleCodeGen.LocalMethodExpr(_method, loc));
+                else AddUniqueExpr(list, ModuleCodeGen.UnknownMethodExpr.Instance);
             }
             if (IsTypeArray(v.Type is not null ? S(v.Type) : null) || v.ArraySlotId is not null || target.EntryArraySlotIds?[i] is not null)
             {

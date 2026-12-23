@@ -49,7 +49,9 @@ public sealed partial class ModuleCodeGen
             using var b = new IrBuilder(Llvm);
             b.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_bclBoxRegister)));
             var register = Runtime("csrt_register_builtin_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
-            b.Call(register.Type, register.Fn, [table, InterfaceMethodTable(itf), DeferredPrimitiveInterfaceSlots(type, itf, mt)]);
+            var slots = DeferredPrimitiveInterfaceSlots(type, itf, mt);
+            GuardUnsupportedBuiltinSlots(type, itf, slots);
+            b.Call(register.Type, register.Fn, [table, InterfaceMethodTable(itf), slots]);
             any = true;
         }
         return any;

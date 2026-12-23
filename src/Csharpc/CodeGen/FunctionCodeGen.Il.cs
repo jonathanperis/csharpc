@@ -254,6 +254,7 @@ public sealed partial class FunctionCodeGen
         public List<IlBlock> Blocks { get; } = [];
         public Dictionary<int, IlBlock> BlockAt { get; } = [];
         public List<IlTry> Trys { get; } = [];
+        public Dictionary<int, List<IlTry>> TrysByStart { get; } = [];
         /// <summary>The block being lowered (stack traces: which finally an exception would leave).</summary>
         public IlBlock? CurrentBlock { get; set; }
         public List<IlClause> Clauses { get; } = [];
@@ -447,28 +448,120 @@ public sealed partial class FunctionCodeGen
     private void BuildIlRegions(IlState il)
     {
         if (il.Body.Regions.IsEmpty) return;
+        var tryByRange = new Dictionary<(int Start, int End), IlTry>();
         foreach (var region in il.Body.Regions)
         {
-            var owner = il.Trys.FirstOrDefault(t => t.Start == region.TryOffset && t.End == region.TryOffset + region.TryLength);
-            if (owner is null) il.Trys.Add(owner = new IlTry(region.TryOffset, region.TryOffset + region.TryLength));
+            var end = region.TryOffset + region.TryLength;
+            var key = (region.TryOffset, end);
+            if (!tryByRange.TryGetValue(key, out var owner))
+            {
+                owner = new IlTry(region.TryOffset, end);
+                tryByRange[key] = owner;
+                il.Trys.Add(owner);
+                if (!il.TrysByStart.TryGetValue(owner.Start, out var bucket))
+                    il.TrysByStart[owner.Start] = bucket = [];
+                bucket.Add(owner);
+            }
             var clause = new IlClause(region, owner);
             if (region.Kind == ExceptionRegionKind.Catch)
                 clause.CatchType = IlAssembly.ResolveType(region.CatchType, IlBody.Context).Type;
             owner.Clauses.Add(clause);
             il.Clauses.Add(clause);
         }
+        // Sort outermost-first per start offset so EmitIlBlock pushes EH frames in outer-to-inner order.
+        il.Trys.Sort(static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : b.End.CompareTo(a.End));
+        foreach (var bucket in il.TrysByStart.Values)
+            if (bucket.Count > 1)
+                bucket.Sort(static (a, b) => b.End.CompareTo(a.End));
+        var tryStack = new Stack<IlTry>();
+        var trysNested = true;
         foreach (var t in il.Trys)
-            t.Outer = il.Trys.Where(o => o != t && o.Start <= t.Start && o.End >= t.End && (o.End - o.Start) > (t.End - t.Start))
-                .MinBy(o => o.End - o.Start);
+        {
+            while (tryStack.Count > 0 && tryStack.Peek().End <= t.Start) tryStack.Pop();
+            if (tryStack.Count > 0)
+            {
+                if (tryStack.Peek().End >= t.End) t.Outer = tryStack.Peek();
+                else trysNested = false;
+            }
+            tryStack.Push(t);
+        }
+        if (!trysNested)
+        {
+            foreach (var t in il.Trys)
+                t.Outer = il.Trys.Where(o => o != t && o.Start <= t.Start && o.End >= t.End && (o.End - o.Start) > (t.End - t.Start))
+                    .MinBy(o => o.End - o.Start);
+        }
         // A filter is lowered into a function of its own, without exception regions of its own.
-        if (il.Trys.FirstOrDefault(t => il.Clauses.Any(c => c.InFilter(t.Start))) is { } nested)
-            throw new IlException($"try block at IL_{nested.Start:X4} inside an exception filter");
+        List<(int Start, int End)>? filterRanges = null;
+        foreach (var c in il.Clauses)
+            if (c.Kind == ExceptionRegionKind.Filter)
+                (filterRanges ??= []).Add((c.Region.FilterOffset, c.HandlerStart));
+        if (filterRanges is not null)
+        {
+            foreach (var t in il.Trys)
+                foreach (var (fStart, fEnd) in filterRanges)
+                    if (t.Start >= fStart && t.Start < fEnd)
+                        throw new IlException($"try block at IL_{t.Start:X4} inside an exception filter");
+        }
+        // Sweep sorted try intervals across sorted blocks (falling back to MinBy only if intervals overlap).
+        tryStack.Clear();
+        var ti = 0;
         foreach (var block in il.Blocks)
         {
-            block.Try = il.Trys.Where(t => t.Contains(block.Start)).MinBy(t => t.End - t.Start);
-            // The innermost handler (or filter) whose code contains the block: nested ranges are shorter.
-            block.Handler = il.Clauses.Where(c => c.InHandler(block.Start))
-                .MinBy(c => block.Start >= c.HandlerStart ? c.HandlerEnd - c.HandlerStart : c.HandlerStart - c.Region.FilterOffset);
+            if (trysNested)
+            {
+                while (ti < il.Trys.Count && il.Trys[ti].Start <= block.Start)
+                {
+                    var next = il.Trys[ti++];
+                    while (tryStack.Count > 0 && tryStack.Peek().End <= next.Start) tryStack.Pop();
+                    tryStack.Push(next);
+                }
+                while (tryStack.Count > 0 && tryStack.Peek().End <= block.Start) tryStack.Pop();
+                block.Try = tryStack.Count > 0 ? tryStack.Peek() : null;
+            }
+            else
+            {
+                block.Try = il.Trys.Where(t => t.Contains(block.Start)).MinBy(t => t.End - t.Start);
+            }
+        }
+        // Same interval sweep for handlers (including filter bodies as separate intervals).
+        var handlerSpans = new List<(int Start, int End, IlClause Clause)>(il.Clauses.Count + (filterRanges?.Count ?? 0));
+        foreach (var c in il.Clauses)
+        {
+            handlerSpans.Add((c.HandlerStart, c.HandlerEnd, c));
+            if (c.Kind == ExceptionRegionKind.Filter)
+                handlerSpans.Add((c.Region.FilterOffset, c.HandlerStart, c));
+        }
+        handlerSpans.Sort(static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : b.End.CompareTo(a.End));
+        var handlerStack = new Stack<(int Start, int End, IlClause Clause)>();
+        var handlersNested = true;
+        foreach (var h in handlerSpans)
+        {
+            while (handlerStack.Count > 0 && handlerStack.Peek().End <= h.Start) handlerStack.Pop();
+            if (handlerStack.Count > 0 && handlerStack.Peek().End < h.End) { handlersNested = false; break; }
+            handlerStack.Push(h);
+        }
+        handlerStack.Clear();
+        var hi = 0;
+        foreach (var block in il.Blocks)
+        {
+            if (handlersNested)
+            {
+                while (hi < handlerSpans.Count && handlerSpans[hi].Start <= block.Start)
+                {
+                    var next = handlerSpans[hi++];
+                    while (handlerStack.Count > 0 && handlerStack.Peek().End <= next.Start) handlerStack.Pop();
+                    handlerStack.Push(next);
+                }
+                while (handlerStack.Count > 0 && handlerStack.Peek().End <= block.Start) handlerStack.Pop();
+                block.Handler = handlerStack.Count > 0 ? handlerStack.Peek().Clause : null;
+            }
+            else
+            {
+                // The innermost handler (or filter) whose code contains the block: nested ranges are shorter.
+                block.Handler = il.Clauses.Where(c => c.InHandler(block.Start))
+                    .MinBy(c => block.Start >= c.HandlerStart ? c.HandlerEnd - c.HandlerStart : c.HandlerStart - c.Region.FilterOffset);
+            }
         }
         // Handler entries receive the exception object on the stack.
         foreach (var clause in il.Clauses)
@@ -516,9 +609,10 @@ public sealed partial class FunctionCodeGen
         EnableTraceHook();
         // Entering a try whose record the first pass reads (outermost first; csrt_eh_enter ignores a
         // record that is linked in already: a branch back to the try's first instruction).
-        if (il.Trys.Count > 0)
-            foreach (var t in il.Trys.Where(t => t.Start == block.Start && IlNeedsEhFrame(t)).OrderByDescending(t => t.End - t.Start))
+        if (il.TrysByStart.TryGetValue(block.Start, out var startingTrys))
+            foreach (var t in startingTrys)
             {
+                if (!IlNeedsEhFrame(t)) continue;
                 var entered = NewBlock("eh.entered");
                 _b.Br(EhPushTo(IlEhTryOf(t), entered));
                 _b.PositionAtEnd(entered);
