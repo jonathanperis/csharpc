@@ -210,6 +210,13 @@ namespace CsharpcCoreLib
                     v[index] = value;
                     return new ManyEntry(keys, v);
                 }
+                if (keys.Length >= 12)
+                {
+                    var dict = new System.Collections.Generic.Dictionary<object, object>(keys.Length + 4, ReferenceEqualityComparerImpl.Instance);
+                    for (int i = 0; i < keys.Length; i++) dict[keys[i]] = values[i];
+                    dict[key] = value;
+                    return new DictionaryEntry(dict);
+                }
                 var nk = new object[keys.Length + 1];
                 var nv = new object[keys.Length + 1];
                 Array.Copy(keys, nk, keys.Length);
@@ -217,6 +224,31 @@ namespace CsharpcCoreLib
                 nk[keys.Length] = key;
                 nv[keys.Length] = value;
                 return new ManyEntry(nk, nv);
+            }
+        }
+
+        private sealed class DictionaryEntry : ExecutionFlow
+        {
+            private readonly System.Collections.Generic.Dictionary<object, object> _map;
+
+            internal DictionaryEntry(System.Collections.Generic.Dictionary<object, object> map) { _map = map; }
+
+            internal override object GetValue(object key) => _map.TryGetValue(key, out object value) ? value : null;
+
+            internal override ExecutionFlow SetValue(object key, object value)
+            {
+                if (_map.TryGetValue(key, out object existing))
+                {
+                    if (ReferenceEquals(existing, value)) return this;
+                    var copy = new System.Collections.Generic.Dictionary<object, object>(_map, ReferenceEqualityComparerImpl.Instance);
+                    if (value == null) copy.Remove(key);
+                    else copy[key] = value;
+                    return new DictionaryEntry(copy);
+                }
+                if (value == null) return this;
+                var grown = new System.Collections.Generic.Dictionary<object, object>(_map, ReferenceEqualityComparerImpl.Instance);
+                grown[key] = value;
+                return new DictionaryEntry(grown);
             }
         }
     }

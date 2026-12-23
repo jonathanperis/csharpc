@@ -111,6 +111,7 @@ namespace CsharpcCoreLib
         private static void RunWorkers(int degree, TaskScheduler scheduler, Action worker, ConcurrentQueue<Exception> exceptions, Action onAbort)
         {
             degree = ParallelForSupport.CapDegree(degree, scheduler);
+            if (degree <= 1) { worker(); return; }
             var helpers = new Task[degree - 1];
             int started = 0;
             try
@@ -372,7 +373,7 @@ namespace CsharpcCoreLib
             bool customScheduler = scheduler != null && !ReferenceEquals(scheduler, TaskScheduler.Default);
             int degree = ParallelForSupport.CapDegree(Degree(options), scheduler);
             CancellationToken userToken = options.CancellationToken;
-            var linked = CancellationTokenSource.CreateLinkedTokenSource(userToken);
+            var linked = userToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(userToken) : new CancellationTokenSource();
             var exceptions = new ConcurrentQueue<Exception>();
             var completion = new TaskCompletionSource();
             async Task Worker()
@@ -399,30 +400,37 @@ namespace CsharpcCoreLib
             {
                 try
                 {
-                    var workers = new Task[degree];
-                    int started = 0;
-                    try
+                    if (degree == 1 && !customScheduler)
                     {
-                        for (; started < workers.Length; started++)
-                            workers[started] = customScheduler
-                                ? Task.Factory.StartNew(Worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler).Unwrap()
-                                : Worker();
+                        await Worker().ConfigureAwait(false);
                     }
-                    catch (Exception e)
+                    else
                     {
-                        exceptions.Enqueue(e);
-                        try { linked.Cancel(); }
-                        catch (Exception ce) { exceptions.Enqueue(ce); }
-                    }
-                    if (started > 0)
-                    {
-                        Task[] running = workers;
-                        if (started < workers.Length)
+                        var workers = new Task[degree];
+                        int started = 0;
+                        try
                         {
-                            running = new Task[started];
-                            Array.Copy(workers, running, started);
+                            for (; started < workers.Length; started++)
+                                workers[started] = customScheduler
+                                    ? Task.Factory.StartNew(Worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler).Unwrap()
+                                    : Worker();
                         }
-                        await Task.WhenAll(running).ConfigureAwait(false);
+                        catch (Exception e)
+                        {
+                            exceptions.Enqueue(e);
+                            try { linked.Cancel(); }
+                            catch (Exception ce) { exceptions.Enqueue(ce); }
+                        }
+                        if (started > 0)
+                        {
+                            Task[] running = workers;
+                            if (started < workers.Length)
+                            {
+                                running = new Task[started];
+                                Array.Copy(workers, running, started);
+                            }
+                            await Task.WhenAll(running).ConfigureAwait(false);
+                        }
                     }
                 }
                 catch (Exception e) { exceptions.Enqueue(e); }
@@ -440,6 +448,7 @@ namespace CsharpcCoreLib
     [ShadowMembers("System.Threading.Tasks.Parallel")]
     internal static class ParallelStateMembers
     {
+        private static readonly ParallelOptions s_defaultOptions = new ParallelOptions();
         private static void Need(object value, string name) { if (value == null) throw new ArgumentNullException(name); }
 
         // ---- For (int and long) ---------------------------------------------------------------------------------
@@ -447,13 +456,13 @@ namespace CsharpcCoreLib
         public static ParallelLoopResultImpl For(int fromInclusive, int toExclusive, Action<int, ParallelLoopState> body)
         {
             Need(body, "body");
-            return Result(ParallelStateLoops.For(fromInclusive, toExclusive, new ParallelOptions(), (i, s) => body((int)i, s)));
+            return Result(ParallelStateLoops.For(fromInclusive, toExclusive, s_defaultOptions, (i, s) => body((int)i, s)));
         }
 
         public static ParallelLoopResultImpl For(long fromInclusive, long toExclusive, Action<long, ParallelLoopState> body)
         {
             Need(body, "body");
-            return Result(ParallelStateLoops.For(fromInclusive, toExclusive, new ParallelOptions(), body));
+            return Result(ParallelStateLoops.For(fromInclusive, toExclusive, s_defaultOptions, body));
         }
 
         public static ParallelLoopResultImpl For(int fromInclusive, int toExclusive, ParallelOptions parallelOptions, Action<int, ParallelLoopState> body)
@@ -474,14 +483,14 @@ namespace CsharpcCoreLib
             Func<int, ParallelLoopState, TLocal, TLocal> body, Action<TLocal> localFinally)
         {
             NeedLocal(body, localInit, localFinally);
-            return Result(ParallelStateLoops.For<TLocal>(fromInclusive, toExclusive, new ParallelOptions(), localInit, (i, s, l) => body((int)i, s, l), localFinally));
+            return Result(ParallelStateLoops.For<TLocal>(fromInclusive, toExclusive, s_defaultOptions, localInit, (i, s, l) => body((int)i, s, l), localFinally));
         }
 
         public static ParallelLoopResultImpl For<TLocal>(long fromInclusive, long toExclusive, Func<TLocal> localInit,
             Func<long, ParallelLoopState, TLocal, TLocal> body, Action<TLocal> localFinally)
         {
             NeedLocal(body, localInit, localFinally);
-            return Result(ParallelStateLoops.For<TLocal>(fromInclusive, toExclusive, new ParallelOptions(), localInit, body, localFinally));
+            return Result(ParallelStateLoops.For<TLocal>(fromInclusive, toExclusive, s_defaultOptions, localInit, body, localFinally));
         }
 
         public static ParallelLoopResultImpl For<TLocal>(int fromInclusive, int toExclusive, ParallelOptions parallelOptions, Func<TLocal> localInit,
@@ -515,13 +524,13 @@ namespace CsharpcCoreLib
         public static ParallelLoopResultImpl ForEach<TSource>(IEnumerable<TSource> source, Action<TSource, ParallelLoopState> body)
         {
             Need(source, "source"); Need(body, "body");
-            return Result(ParallelStateLoops.ForEachSource<TSource, object>(source, new ParallelOptions(), null, (x, s, i, l) => { body(x, s); return l; }, null));
+            return Result(ParallelStateLoops.ForEachSource<TSource, object>(source, s_defaultOptions, null, (x, s, i, l) => { body(x, s); return l; }, null));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource>(IEnumerable<TSource> source, Action<TSource, ParallelLoopState, long> body)
         {
             Need(source, "source"); Need(body, "body");
-            return Result(ParallelStateLoops.ForEachSource<TSource, object>(source, new ParallelOptions(), null, (x, s, i, l) => { body(x, s, i); return l; }, null));
+            return Result(ParallelStateLoops.ForEachSource<TSource, object>(source, s_defaultOptions, null, (x, s, i, l) => { body(x, s, i); return l; }, null));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource>(IEnumerable<TSource> source, ParallelOptions parallelOptions, Action<TSource, ParallelLoopState> body)
@@ -540,14 +549,14 @@ namespace CsharpcCoreLib
             Func<TSource, ParallelLoopState, TLocal, TLocal> body, Action<TLocal> localFinally)
         {
             Need(source, "source"); NeedLocal(body, localInit, localFinally);
-            return Result(ParallelStateLoops.ForEachSource<TSource, TLocal>(source, new ParallelOptions(), localInit, (x, s, i, l) => body(x, s, l), localFinally));
+            return Result(ParallelStateLoops.ForEachSource<TSource, TLocal>(source, s_defaultOptions, localInit, (x, s, i, l) => body(x, s, l), localFinally));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource, TLocal>(IEnumerable<TSource> source, Func<TLocal> localInit,
             Func<TSource, ParallelLoopState, long, TLocal, TLocal> body, Action<TLocal> localFinally)
         {
             Need(source, "source"); NeedLocal(body, localInit, localFinally);
-            return Result(ParallelStateLoops.ForEachSource<TSource, TLocal>(source, new ParallelOptions(), localInit, body, localFinally));
+            return Result(ParallelStateLoops.ForEachSource<TSource, TLocal>(source, s_defaultOptions, localInit, body, localFinally));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource, TLocal>(IEnumerable<TSource> source, ParallelOptions parallelOptions, Func<TLocal> localInit,
@@ -569,7 +578,7 @@ namespace CsharpcCoreLib
         public static ParallelLoopResultImpl ForEach<TSource>(Partitioner<TSource> source, Action<TSource, ParallelLoopState> body)
         {
             Need(source, "source"); Need(body, "body");
-            return Result(ParallelStateLoops.ForEachPartitioned<TSource, object>(source, new ParallelOptions(), false, null, (x, s, i, l) => { body(x, s); return l; }, null));
+            return Result(ParallelStateLoops.ForEachPartitioned<TSource, object>(source, s_defaultOptions, false, null, (x, s, i, l) => { body(x, s); return l; }, null));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource>(Partitioner<TSource> source, ParallelOptions parallelOptions, Action<TSource> body)
@@ -587,7 +596,7 @@ namespace CsharpcCoreLib
         public static ParallelLoopResultImpl ForEach<TSource>(OrderablePartitioner<TSource> source, Action<TSource, ParallelLoopState, long> body)
         {
             Need(source, "source"); Need(body, "body");
-            return Result(ParallelStateLoops.ForEachPartitioned<TSource, object>(source, new ParallelOptions(), true, null, (x, s, i, l) => { body(x, s, i); return l; }, null));
+            return Result(ParallelStateLoops.ForEachPartitioned<TSource, object>(source, s_defaultOptions, true, null, (x, s, i, l) => { body(x, s, i); return l; }, null));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource>(OrderablePartitioner<TSource> source, ParallelOptions parallelOptions, Action<TSource, ParallelLoopState, long> body)
@@ -600,7 +609,7 @@ namespace CsharpcCoreLib
             Func<TSource, ParallelLoopState, TLocal, TLocal> body, Action<TLocal> localFinally)
         {
             Need(source, "source"); NeedLocal(body, localInit, localFinally);
-            return Result(ParallelStateLoops.ForEachPartitioned<TSource, TLocal>(source, new ParallelOptions(), false, localInit, (x, s, i, l) => body(x, s, l), localFinally));
+            return Result(ParallelStateLoops.ForEachPartitioned<TSource, TLocal>(source, s_defaultOptions, false, localInit, (x, s, i, l) => body(x, s, l), localFinally));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource, TLocal>(Partitioner<TSource> source, ParallelOptions parallelOptions, Func<TLocal> localInit,
@@ -614,7 +623,7 @@ namespace CsharpcCoreLib
             Func<TSource, ParallelLoopState, long, TLocal, TLocal> body, Action<TLocal> localFinally)
         {
             Need(source, "source"); NeedLocal(body, localInit, localFinally);
-            return Result(ParallelStateLoops.ForEachPartitioned<TSource, TLocal>(source, new ParallelOptions(), true, localInit, body, localFinally));
+            return Result(ParallelStateLoops.ForEachPartitioned<TSource, TLocal>(source, s_defaultOptions, true, localInit, body, localFinally));
         }
 
         public static ParallelLoopResultImpl ForEach<TSource, TLocal>(OrderablePartitioner<TSource> source, ParallelOptions parallelOptions, Func<TLocal> localInit,
@@ -629,7 +638,7 @@ namespace CsharpcCoreLib
         public static void Invoke(ParallelOptions parallelOptions, params Action[] actions) => ParallelStateLoops.Invoke(parallelOptions, actions);
 
         public static Task ForEachAsync<TSource>(IEnumerable<TSource> source, Func<TSource, CancellationToken, ValueTask> body) =>
-            ParallelStateLoops.ForEachAsync(source, new ParallelOptions(), body);
+            ParallelStateLoops.ForEachAsync(source, s_defaultOptions, body);
 
         public static Task ForEachAsync<TSource>(IEnumerable<TSource> source, CancellationToken cancellationToken, Func<TSource, CancellationToken, ValueTask> body) =>
             ParallelStateLoops.ForEachAsync(source, new ParallelOptions { CancellationToken = cancellationToken }, body);
@@ -638,7 +647,7 @@ namespace CsharpcCoreLib
             ParallelStateLoops.ForEachAsync(source, parallelOptions, body);
 
         public static Task ForAsync<T>(T fromInclusive, T toExclusive, Func<T, CancellationToken, ValueTask> body) where T : notnull, IBinaryInteger<T> =>
-            ParallelStateLoops.ForAsync(fromInclusive, toExclusive, new ParallelOptions(), body);
+            ParallelStateLoops.ForAsync(fromInclusive, toExclusive, s_defaultOptions, body);
 
         public static Task ForAsync<T>(T fromInclusive, T toExclusive, CancellationToken cancellationToken, Func<T, CancellationToken, ValueTask> body) where T : notnull, IBinaryInteger<T> =>
             ParallelStateLoops.ForAsync(fromInclusive, toExclusive, new ParallelOptions { CancellationToken = cancellationToken }, body);

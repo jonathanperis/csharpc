@@ -35,7 +35,9 @@ namespace CsharpcCoreLib
         /// The module's custom attributes: none are modelled (a source program's module carries none of csc's, and
         /// [NullablePublicOnly], the one NullabilityInfoContext reads, is not kept for IL assemblies yet).
         /// </summary>
-        public virtual IList<CustomAttributeData> GetCustomAttributesData() => new System.Collections.ObjectModel.ReadOnlyCollection<CustomAttributeData>(new CustomAttributeData[0]);
+        private static readonly System.Collections.ObjectModel.ReadOnlyCollection<CustomAttributeData> s_emptyCustomAttributesData =
+            new System.Collections.ObjectModel.ReadOnlyCollection<CustomAttributeData>(Array.Empty<CustomAttributeData>());
+        public virtual IList<CustomAttributeData> GetCustomAttributesData() => s_emptyCustomAttributesData;
         public virtual Type[] GetTypes() => Assembly.GetTypes();
 
         public virtual Type GetType(string className) => GetType(className, false, false);
@@ -106,25 +108,120 @@ namespace CsharpcCoreLib
             }
         }
 
+        private static List<string> s_loadableNames;
+        private static List<string> s_metadataNames;
+        private static Assembly[] s_loadedAssemblies;
+        private static List<string> s_assemblyTypeNames;
+        private static Dictionary<string, (string ScopeName, Guid Mvid)> s_moduleVersionIds;
+        private static Dictionary<string, string[]> s_assemblyReferences;
+        private static Dictionary<string, ManifestResourceEntry> s_manifestResources;
+
+        private sealed class ManifestResourceEntry
+        {
+            internal readonly Dictionary<string, (long Offset, long Length)> ByName;
+            internal readonly string[] Names;
+            internal ManifestResourceEntry(Dictionary<string, (long Offset, long Length)> byName, string[] names) { ByName = byName; Names = names; }
+        }
+
+        private static List<string> GetLoadableAssemblyNames()
+        {
+            var names = Volatile.Read(ref s_loadableNames);
+            if (names != null) return names;
+            names = CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies());
+            return Interlocked.CompareExchange(ref s_loadableNames, names, null) ?? names;
+        }
+
+        private static List<string> GetMetadataAssemblyNames()
+        {
+            var names = Volatile.Read(ref s_metadataNames);
+            if (names != null) return names;
+            names = CompiledBlob.Fields(CoreIntrinsics.MetadataAssemblies());
+            return Interlocked.CompareExchange(ref s_metadataNames, names, null) ?? names;
+        }
+
+        private static Assembly[] GetLoadedAssembliesCached()
+        {
+            var cached = Volatile.Read(ref s_loadedAssemblies);
+            if (cached != null) return cached;
+            var names = GetLoadableAssemblyNames();
+            var coreLib = typeof(object).Assembly;
+            var seen = new HashSet<Assembly> { coreLib };
+            var result = new List<Assembly>(names.Count + 1) { coreLib };
+            foreach (string fullName in names)
+            {
+                var assembly = ForName(fullName);
+                if (seen.Add(assembly)) result.Add(assembly);
+            }
+            var array = result.ToArray();
+            return Interlocked.CompareExchange(ref s_loadedAssemblies, array, null) ?? array;
+        }
+
+        private static List<string> GetAssemblyTypeNames()
+        {
+            var names = Volatile.Read(ref s_assemblyTypeNames);
+            if (names != null) return names;
+            names = CompiledBlob.Fields(CoreIntrinsics.AssemblyTypeNames());
+            return Interlocked.CompareExchange(ref s_assemblyTypeNames, names, null) ?? names;
+        }
+
+        private static Dictionary<string, (string ScopeName, Guid Mvid)> GetModuleVersionIds()
+        {
+            var map = Volatile.Read(ref s_moduleVersionIds);
+            if (map != null) return map;
+            var ids = CompiledBlob.Fields(CoreIntrinsics.ModuleVersionIds());
+            map = new Dictionary<string, (string, Guid)>(ids.Count / 3);
+            for (int i = 0; i + 2 < ids.Count; i += 3)
+                map.TryAdd(ids[i], (ids[i + 1], Guid.Parse(ids[i + 2])));
+            return Interlocked.CompareExchange(ref s_moduleVersionIds, map, null) ?? map;
+        }
+
+        private static Dictionary<string, string[]> GetAssemblyReferences()
+        {
+            var map = Volatile.Read(ref s_assemblyReferences);
+            if (map != null) return map;
+            var fields = CompiledBlob.Fields(CoreIntrinsics.AssemblyReferences());
+            map = new Dictionary<string, string[]>();
+            for (int i = 0; i + 1 < fields.Count;)
+            {
+                int count = int.Parse(fields[i + 1]);
+                if (i + 2 + count > fields.Count) break;
+                string[] refs = count == 0 ? Array.Empty<string>() : new string[count];
+                for (int k = 0; k < count; k++) refs[k] = fields[i + 2 + k];
+                map.TryAdd(fields[i], refs);
+                i += 2 + count;
+            }
+            return Interlocked.CompareExchange(ref s_assemblyReferences, map, null) ?? map;
+        }
+
+        private static Dictionary<string, ManifestResourceEntry> GetManifestResources()
+        {
+            var map = Volatile.Read(ref s_manifestResources);
+            if (map != null) return map;
+            var index = CompiledBlob.Fields(CoreIntrinsics.ManifestResourceIndex());
+            var builders = new Dictionary<string, (Dictionary<string, (long, long)> ByName, List<string> Names)>();
+            for (int i = 0; i + 3 < index.Count; i += 4)
+            {
+                string asm = index[i];
+                if (!builders.TryGetValue(asm, out var b))
+                    builders[asm] = b = (new Dictionary<string, (long, long)>(), new List<string>());
+                string resName = index[i + 1];
+                b.ByName.TryAdd(resName, (long.Parse(index[i + 2]), long.Parse(index[i + 3])));
+                b.Names.Add(resName);
+            }
+            map = new Dictionary<string, ManifestResourceEntry>(builders.Count);
+            foreach (var kv in builders)
+                map[kv.Key] = new ManifestResourceEntry(kv.Value.ByName, kv.Value.Names.ToArray());
+            return Interlocked.CompareExchange(ref s_manifestResources, map, null) ?? map;
+        }
+
         /// <summary>
         /// Assembly.GetAssemblyCount, the System.Runtime counter assembly-count (#455): the assemblies the program has, all of them loaded
         /// from the start in a closed world, as NativeAOT's binder counts the ones compiled in.
         /// </summary>
-        internal static uint GetAssemblyCount() => (uint)LoadedAssemblies().Length;
+        internal static uint GetAssemblyCount() => (uint)GetLoadedAssembliesCached().Length;
 
         /// <summary>AppDomain.GetAssemblies: CoreLib's assembly, then those Assembly.Load finds (corelib/RuntimeMembers.cs).</summary>
-        internal static Assembly[] LoadedAssemblies()
-        {
-            var names = CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies());
-            var coreLib = typeof(object).Assembly;
-            var result = new System.Collections.Generic.List<Assembly>(names.Count + 1) { coreLib };
-            foreach (string fullName in names)
-            {
-                var assembly = ForName(fullName);
-                if (!result.Contains(assembly)) result.Add(assembly);
-            }
-            return result.ToArray();
-        }
+        internal static Assembly[] LoadedAssemblies() => (Assembly[])GetLoadedAssembliesCached().Clone();
 
         /// <summary>Assembly.EntryPoint of a program whose entry method csc bridges (async or Task-returning Main).</summary>
         internal static MethodInfo EntryPointUnsupported() =>
@@ -157,12 +254,12 @@ namespace CsharpcCoreLib
             var coreLib = typeof(object).Assembly;
             if (MatchesLoadableName(assemblyRef, coreLib.FullName))
                 return coreLib;
-            foreach (string fullName in CompiledBlob.Fields(CoreIntrinsics.LoadableAssemblies()))
+            foreach (string fullName in GetLoadableAssemblyNames())
                 if (MatchesLoadableName(assemblyRef, fullName))
                     return ForName(fullName);
             // An assembly whose metadata is compiled in without being one csharpc lowered as IL (System.Console behind Console,
             // mscorlib named by a type name): NativeAOT's binder finds those by simple name too.
-            foreach (string fullName in CompiledBlob.Fields(CoreIntrinsics.MetadataAssemblies()))
+            foreach (string fullName in GetMetadataAssemblyNames())
                 if (MatchesLoadableName(assemblyRef, fullName))
                     return ForName(fullName);
             throw new System.IO.FileNotFoundException("Cannot load assembly '" + assemblyRef.FullName + "'. No metadata found for this assembly.");
@@ -171,8 +268,8 @@ namespace CsharpcCoreLib
         private static bool MatchesLoadableName(AssemblyName assemblyRef, string fullName)
         {
             int comma = fullName.IndexOf(',');
-            string simple = comma < 0 ? fullName : fullName.Substring(0, comma);
-            if (!string.Equals(simple, assemblyRef.Name, StringComparison.OrdinalIgnoreCase)) return false;
+            ReadOnlySpan<char> simple = comma < 0 ? fullName.AsSpan() : fullName.AsSpan(0, comma);
+            if (!simple.Equals(assemblyRef.Name.AsSpan(), StringComparison.OrdinalIgnoreCase)) return false;
             AssemblyName found = AssemblyNameImpl.FromFullName(fullName);
             if (assemblyRef.Version != null && found.Version != null && assemblyRef.Version > found.Version)
                 throw new System.IO.FileLoadException("Cannot load assembly '" + assemblyRef.FullName + "'. The assembly exists but its version " + found.Version + " is lower than the requested version " + assemblyRef.Version + ".");
@@ -281,7 +378,7 @@ namespace CsharpcCoreLib
             if (types != null) { failure = null; return types; }
             Type[] partialTypes = Volatile.Read(ref _partialTypes);
             if (partialTypes != null) { failure = Volatile.Read(ref _typeListFailure); return partialTypes; }
-            var names = CompiledBlob.Fields(CoreIntrinsics.AssemblyTypeNames());
+            var names = GetAssemblyTypeNames();
             for (int i = 0; i + 2 < names.Count; i += 3)
             {
                 if (names[i] != _fullName) continue;
@@ -313,23 +410,17 @@ namespace CsharpcCoreLib
         {
             get
             {
-                if ((object)_manifestModule != null) return _manifestModule;
-                var ids = CompiledBlob.Fields(CoreIntrinsics.ModuleVersionIds());
-                Module module = null;
-                for (int i = 0; i + 2 < ids.Count; i += 3)
-                    if (ids[i] == _fullName)
-                    {
-                        module = (Module)(object)new RuntimeModuleImpl((Assembly)(object)this, ids[i + 1], Guid.Parse(ids[i + 2]), true);
-                        break;
-                    }
-                if ((object)module == null)
+                Module module = Volatile.Read(ref _manifestModule);
+                if ((object)module != null) return module;
+                if (GetModuleVersionIds().TryGetValue(_fullName, out var info))
+                    module = (Module)(object)new RuntimeModuleImpl((Assembly)(object)this, info.ScopeName, info.Mvid, true);
+                else
                 {
                     int comma = _fullName.IndexOf(',');
                     string simple = comma < 0 ? _fullName : _fullName.Substring(0, comma);
                     module = (Module)(object)new RuntimeModuleImpl((Assembly)(object)this, simple + ".dll", default, false);
                 }
-                Interlocked.CompareExchange(ref _manifestModule, module, null);
-                return _manifestModule;
+                return Interlocked.CompareExchange(ref _manifestModule, module, null) ?? module;
             }
         }
 
@@ -350,16 +441,12 @@ namespace CsharpcCoreLib
         /// <summary>The assemblies this one references, from its metadata (a new array of new names per call, as in .NET).</summary>
         public virtual AssemblyName[] GetReferencedAssemblies()
         {
-            var fields = CompiledBlob.Fields(CoreIntrinsics.AssemblyReferences());
-            for (int i = 0; i + 1 < fields.Count; i += 2 + int.Parse(fields[i + 1]))
-            {
-                if (fields[i] != _fullName) continue;
-                int count = int.Parse(fields[i + 1]);
-                var names = new AssemblyName[count];
-                for (int k = 0; k < count; k++) names[k] = AssemblyNameImpl.FromFullName(fields[i + 2 + k]);
-                return names;
-            }
-            throw new NotSupportedException("Assembly.GetReferencedAssemblies of '" + _fullName + "' is not supported by csharpc yet (only the program's own assembly and assemblies compiled from IL have their references).");
+            if (!GetAssemblyReferences().TryGetValue(_fullName, out var refs))
+                throw new NotSupportedException("Assembly.GetReferencedAssemblies of '" + _fullName + "' is not supported by csharpc yet (only the program's own assembly and assemblies compiled from IL have their references).");
+            if (refs.Length == 0) return Array.Empty<AssemblyName>();
+            var names = new AssemblyName[refs.Length];
+            for (int k = 0; k < refs.Length; k++) names[k] = AssemblyNameImpl.FromFullName(refs[k]);
+            return names;
         }
 
         // ---- manifest resources (compiled in: ModuleCodeGen.Resources.cs) ----
@@ -368,10 +455,8 @@ namespace CsharpcCoreLib
         public virtual unsafe System.IO.Stream GetManifestResourceStream(string name)
         {
             ArgumentNullException.ThrowIfNull(name);
-            var index = CompiledBlob.Fields(CoreIntrinsics.ManifestResourceIndex());
-            for (int i = 0; i + 3 < index.Count; i += 4)
-                if (index[i] == _fullName && index[i + 1] == name)
-                    return new ManifestResourceStreamImpl(CoreIntrinsics.ManifestResourceData() + long.Parse(index[i + 2]), long.Parse(index[i + 3]));
+            if (GetManifestResources().TryGetValue(_fullName, out var entry) && entry.ByName.TryGetValue(name, out var res))
+                return new ManifestResourceStreamImpl(CoreIntrinsics.ManifestResourceData() + res.Offset, res.Length);
             return null;
         }
 
@@ -383,14 +468,10 @@ namespace CsharpcCoreLib
             return GetManifestResourceStream(resourceName);
         }
 
-        public virtual string[] GetManifestResourceNames()
-        {
-            var index = CompiledBlob.Fields(CoreIntrinsics.ManifestResourceIndex());
-            var names = new System.Collections.Generic.List<string>();
-            for (int i = 0; i + 3 < index.Count; i += 4)
-                if (index[i] == _fullName) names.Add(index[i + 1]);
-            return names.ToArray();
-        }
+        public virtual string[] GetManifestResourceNames() =>
+            GetManifestResources().TryGetValue(_fullName, out var entry) && entry.Names.Length > 0
+                ? (string[])entry.Names.Clone()
+                : Array.Empty<string>();
 
         /// <summary>NativeAOT's answer: assemblies are compiled into the executable, so they have no file.</summary>
         public virtual string Location => "";
@@ -488,8 +569,22 @@ namespace CsharpcCoreLib
             return result is not null;
         }
 
-        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out Version result) =>
-            TryParse(System.Text.Encoding.UTF8.GetString(utf8Text).AsSpan(), out result);
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out Version result)
+        {
+            if (utf8Text.Length <= 64)
+            {
+                Span<char> chars = stackalloc char[64];
+                bool ascii = true;
+                for (int i = 0; i < utf8Text.Length; i++)
+                {
+                    byte b = utf8Text[i];
+                    if (b >= 0x80) { ascii = false; break; }
+                    chars[i] = (char)b;
+                }
+                if (ascii) return TryParse((ReadOnlySpan<char>)chars.Slice(0, utf8Text.Length), out result);
+            }
+            return TryParse(System.Text.Encoding.UTF8.GetString(utf8Text).AsSpan(), out result);
+        }
 
         public static bool TryParse(ReadOnlySpan<char> input, out Version result)
         {
@@ -605,27 +700,63 @@ namespace CsharpcCoreLib
 
         public override string ToString() => ToString(DefaultFormatFieldCount);
 
-        public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten) =>
-            NumberTryFormat.CopyUtf8(ToString(), utf8Destination, out bytesWritten);
+        private static void AppendNonNegativeInt(Span<char> dst, ref int pos, int value)
+        {
+            if (value == 0) { dst[pos++] = '0'; return; }
+            int start = pos;
+            while (value > 0)
+            {
+                int q = value / 10;
+                dst[pos++] = (char)('0' + (value - q * 10));
+                value = q;
+            }
+            dst.Slice(start, pos - start).Reverse();
+        }
+
+        private static void AppendNonNegativeIntUtf8(Span<byte> dst, ref int pos, int value)
+        {
+            if (value == 0) { dst[pos++] = (byte)'0'; return; }
+            int start = pos;
+            while (value > 0)
+            {
+                int q = value / 10;
+                dst[pos++] = (byte)('0' + (value - q * 10));
+                value = q;
+            }
+            dst.Slice(start, pos - start).Reverse();
+        }
+
+        public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten)
+        {
+            int fieldCount = DefaultFormatFieldCount;
+            Span<byte> buf = stackalloc byte[44];
+            int pos = 0;
+            AppendNonNegativeIntUtf8(buf, ref pos, _Major);
+            if (fieldCount >= 2) { buf[pos++] = (byte)'.'; AppendNonNegativeIntUtf8(buf, ref pos, _Minor); }
+            if (fieldCount >= 3) { buf[pos++] = (byte)'.'; AppendNonNegativeIntUtf8(buf, ref pos, _Build); }
+            if (fieldCount >= 4) { buf[pos++] = (byte)'.'; AppendNonNegativeIntUtf8(buf, ref pos, _Revision); }
+            if (pos > utf8Destination.Length) { bytesWritten = 0; return false; }
+            buf.Slice(0, pos).CopyTo(utf8Destination);
+            bytesWritten = pos;
+            return true;
+        }
 
         public string ToString(int fieldCount)
         {
-            switch (fieldCount)
-            {
-                case 0: return "";
-                case 1: return _Major.ToString();
-                case 2: return _Major.ToString() + "." + _Minor.ToString();
-                default:
-                    if ((uint)fieldCount > 4)
-                        throw new ArgumentException("Argument must be between 0 and 4.", nameof(fieldCount));
-                    if (_Build == -1)
-                        throw new ArgumentException("Argument must be between 0 and 2.", nameof(fieldCount));
-                    if (fieldCount == 3)
-                        return _Major.ToString() + "." + _Minor.ToString() + "." + _Build.ToString();
-                    if (_Revision == -1)
-                        throw new ArgumentException("Argument must be between 0 and 3.", nameof(fieldCount));
-                    return _Major.ToString() + "." + _Minor.ToString() + "." + _Build.ToString() + "." + _Revision.ToString();
-            }
+            if (fieldCount == 0) return "";
+            if ((uint)fieldCount > 4)
+                throw new ArgumentException("Argument must be between 0 and 4.", nameof(fieldCount));
+            if (fieldCount >= 3 && _Build == -1)
+                throw new ArgumentException("Argument must be between 0 and 2.", nameof(fieldCount));
+            if (fieldCount == 4 && _Revision == -1)
+                throw new ArgumentException("Argument must be between 0 and 3.", nameof(fieldCount));
+            Span<char> buf = stackalloc char[44];
+            int pos = 0;
+            AppendNonNegativeInt(buf, ref pos, _Major);
+            if (fieldCount >= 2) { buf[pos++] = '.'; AppendNonNegativeInt(buf, ref pos, _Minor); }
+            if (fieldCount >= 3) { buf[pos++] = '.'; AppendNonNegativeInt(buf, ref pos, _Build); }
+            if (fieldCount >= 4) { buf[pos++] = '.'; AppendNonNegativeInt(buf, ref pos, _Revision); }
+            return new string(buf.Slice(0, pos));
         }
 
         public static bool operator ==(VersionImpl v1, VersionImpl v2) => v2 is null ? v1 is null : ReferenceEquals(v2, v1) || v2.Equals((Version)(object)v1);

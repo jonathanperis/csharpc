@@ -150,21 +150,28 @@ namespace CsharpcCoreLib
                 }
             };
             // The calling thread takes part, as .NET's loop runs its first task inline.
-            var helpers = new Task[degree - 1];
-            int started = 0;
-            try
+            if (degree <= 1)
             {
-                for (; started < helpers.Length; started++) helpers[started] = StartWorker(worker, scheduler);
+                worker();
             }
-            catch (Exception e)
+            else
             {
-                exceptions.Enqueue(e);
-                Volatile.Write(ref stop, 1);
-                DrainStartedWorkers(helpers, started, exceptions);
-                throw new AggregateException(exceptions);
+                var helpers = new Task[degree - 1];
+                int started = 0;
+                try
+                {
+                    for (; started < helpers.Length; started++) helpers[started] = StartWorker(worker, scheduler);
+                }
+                catch (Exception e)
+                {
+                    exceptions.Enqueue(e);
+                    Volatile.Write(ref stop, 1);
+                    DrainStartedWorkers(helpers, started, exceptions);
+                    throw new AggregateException(exceptions);
+                }
+                worker();
+                Task.WaitAll(helpers);
             }
-            worker();
-            if (helpers.Length > 0) Task.WaitAll(helpers);
 
             if (!exceptions.IsEmpty) throw new AggregateException(exceptions);
             token.ThrowIfCancellationRequested();

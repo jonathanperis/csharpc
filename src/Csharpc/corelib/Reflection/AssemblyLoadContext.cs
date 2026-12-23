@@ -101,7 +101,7 @@ namespace CsharpcCoreLib
             {
                 if (ReferenceEquals(this, Default))
                     throw new NotSupportedException("AssemblyLoadContext.Default.Assemblies is not supported by csharpc yet.");
-                return new Assembly[0]; // every assembly is in the default context
+                return Array.Empty<Assembly>(); // every assembly is in the default context
             }
         }
 

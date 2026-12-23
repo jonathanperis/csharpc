@@ -40,8 +40,8 @@ namespace CsharpcCoreLib
 
         public virtual object GetConstantValue() => throw new InvalidOperationException("Operation is not valid due to the current state of the object.");
         public virtual object GetRawConstantValue() => throw new InvalidOperationException("Operation is not valid due to the current state of the object.");
-        public virtual Type[] GetOptionalCustomModifiers() => new Type[0];
-        public virtual Type[] GetRequiredCustomModifiers() => new Type[0];
+        public virtual Type[] GetOptionalCustomModifiers() => Array.Empty<Type>();
+        public virtual Type[] GetRequiredCustomModifiers() => Array.Empty<Type>();
 
         public static bool operator ==(PropertyInfoImpl left, PropertyInfoImpl right) => ReferenceEquals(left, right) || (left is not null && left.Equals((object)right));
         public static bool operator !=(PropertyInfoImpl left, PropertyInfoImpl right) => !(left == right);
@@ -74,7 +74,7 @@ namespace CsharpcCoreLib
         public override Type ReflectedType => _reflected ?? DeclaringType;
         public override PropertyAttributes Attributes => PropertyAttributes.None;
         public override Type[] GetRequiredCustomModifiers() =>
-            (ReflectionRecords.PropertyFlags(_record) & 8) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0]; // CSRT_PROPERTY_MODREQ_IN
+            (ReflectionRecords.PropertyFlags(_record) & 8) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : Array.Empty<Type>(); // CSRT_PROPERTY_MODREQ_IN
         public override bool CanRead => Getter != null;
         public override bool CanWrite => Setter != null;
 
@@ -99,7 +99,7 @@ namespace CsharpcCoreLib
                 Array.Copy(all, index, index.Length);
                 return index;
             }
-            return new ParameterInfo[0];
+            return Array.Empty<ParameterInfo>();
         }
 
         public override object GetValue(object obj, BindingFlags invokeAttr, Binder binder, object[] index, CultureInfo culture)
@@ -183,7 +183,7 @@ namespace CsharpcCoreLib
         internal static PropertyInfo[] GetProperties(Type type, BindingFlags flags)
         {
             byte* info = ReflectionRuntime.Info(type, "properties");
-            if (!ReflectionRuntime.Require(info, type, flags, 32, 64, "properties")) return new PropertyInfo[0];
+            if (!ReflectionRuntime.Require(info, type, flags, 32, 64, "properties")) return Array.Empty<PropertyInfo>();
             var list = new List<PropertyInfo>();
             byte* records = ReflectionRecords.InfoProperties(info);
             int count = ReflectionRecords.InfoPropertyCount(info);

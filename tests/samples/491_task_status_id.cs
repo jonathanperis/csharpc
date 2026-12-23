@@ -30,7 +30,9 @@ class Program
         cts.Cancel();
         var canceled = Task.FromCanceled(cts.Token);
         Console.WriteLine($"{canceled.Status} {Task.CompletedTask.Status} {Task.FromResult(3).Status}");
-        Console.WriteLine($"{Task.CompletedTask.Id == Task.CompletedTask.Id} {Task.Delay(1).Status}");
+        using var waitCts = new CancellationTokenSource();
+        Console.WriteLine($"{Task.CompletedTask.Id == Task.CompletedTask.Id} {Task.Delay(Timeout.Infinite, waitCts.Token).Status}");
+        waitCts.Cancel();
         Task t = Task.Delay(10);
         await t;
         Console.WriteLine($"{t.Status} {t.Id} {(int)TaskStatus.Faulted}");
