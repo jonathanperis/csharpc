@@ -117,6 +117,8 @@ public sealed record IlProgram
         if (runtimeIdentifier is null || !File.Exists(deps)) return (managed, native);
         var rootDir = DirectoryRootWithSeparator(path);
         var chain = Csharpc.Driver.RuntimeIdentifiers.Fallbacks(runtimeIdentifier);
+        var chainRanks = new Dictionary<string, int>(chain.Count, StringComparer.Ordinal);
+        for (var i = 0; i < chain.Count; i++) chainRanks.TryAdd(chain[i], i);
         Dictionary<string, int> bestRank = new(StringComparer.OrdinalIgnoreCase);
         try
         {
@@ -131,8 +133,7 @@ public sealed record IlProgram
                     {
                         if (asset.Value.ValueKind != JsonValueKind.Object || !asset.Value.TryGetProperty("rid", out var ridElement)
                             || !asset.Value.TryGetProperty("assetType", out var typeElement)) continue;
-                        var rank = chain.ToList().IndexOf(ridElement.GetString() ?? "");
-                        if (rank < 0) continue;
+                        if (!chainRanks.TryGetValue(ridElement.GetString() ?? "", out var rank)) continue;
                         var relative = asset.Value.TryGetProperty("localPath", out var local) && local.GetString() is { Length: > 0 } l ? l : asset.Name;
                         if (ResolveContainedPath(rootDir, relative) is not { } file || !File.Exists(file)) continue;
                         switch (typeElement.GetString())

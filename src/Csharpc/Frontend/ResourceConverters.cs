@@ -182,7 +182,11 @@ public static class ResourceConverters
         return [.. names];
     }
 
-    private static string TypeName(ITypeSymbol type) =>
+    /// <summary>
+    /// Formats a type for generated converter construction and typeof() expressions (special keywords and expanded nullable
+    /// syntax), distinct from FullyQualifiedFormat used for Stream-constructor instantiation above.
+    /// </summary>
+    private static string ConverterTypeName(ITypeSymbol type) =>
         "global::" + type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat.WithMiscellaneousOptions(
             SymbolDisplayMiscellaneousOptions.UseSpecialTypes | SymbolDisplayMiscellaneousOptions.ExpandNullable));
 
@@ -221,8 +225,8 @@ public static class ResourceConverters
         // ReflectTypeDescriptionProvider.CreateInstance: a constructor taking the Type first, else the parameterless one.
         var constructors = converter.InstanceConstructors.Where(c => compilation.IsSymbolAccessibleWithin(c, compilation.Assembly)).ToList();
         if (constructors.Any(c => c.Parameters.Length == 1 && c.Parameters[0].Type is { Name: "Type", ContainingNamespace.Name: "System" }))
-            return $"new {TypeName(converter)}(typeof({TypeName(type)}))";
-        return constructors.Any(c => c.Parameters.Length == 0) ? $"new {TypeName(converter)}()" : null;
+            return $"new {ConverterTypeName(converter)}(typeof({ConverterTypeName(type)}))";
+        return constructors.Any(c => c.Parameters.Length == 0) ? $"new {ConverterTypeName(converter)}()" : null;
     }
 
     /// <summary>"Ns.Type, Assembly, Version=..." (an attribute's type name string) to its metadata name "Ns.Type".</summary>

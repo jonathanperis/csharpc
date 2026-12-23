@@ -1,3 +1,4 @@
+using System.Text;
 using Csharpc.Llvm;
 using static Csharpc.Llvm.Native;
 
@@ -181,7 +182,7 @@ public static class Hardening
         LLVMMetadataRef[] operands =
         [
             LLVMValueAsMetadata(llvm.ConstInt(llvm.I32, behavior)),
-            LLVMMDStringInContext2(llvm.Ref, key, (nuint)key.Length),
+            LLVMMDStringInContext2(llvm.Ref, key, (nuint)Encoding.UTF8.GetByteCount(key)),
             LLVMValueAsMetadata(llvm.ConstInt(llvm.I32, value)),
         ];
         var node = LLVMMDNodeInContext2(llvm.Ref, operands, (nuint)operands.Length);

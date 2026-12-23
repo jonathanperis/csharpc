@@ -141,10 +141,7 @@ public sealed class LlvmContext : IDisposable
         CountFloatingLeaves(type, ref scalars, ref vectors);
         if (scalars == 0 || scalars + vectors <= 2) return _carriers[type.Handle] = type;
         var carrier = LLVMStructCreateNamed(Ref, "csharpc.x87free.ret");
-        var body = type.Kind == LLVMTypeKind.Struct
-            ? Enumerable.Range(0, (int)LLVMCountStructElementTypes(type)).Select(i => IntegerTwin(LLVMStructGetTypeAtIndex(type, (uint)i))).ToArray()
-            : [IntegerTwin(type)];
-        LLVMStructSetBody(carrier, body, (uint)body.Length, type.Kind == LLVMTypeKind.Struct ? LLVMIsPackedStruct(type) : 0);
+        SetStructTwinBody(carrier, type);
         _carried[carrier.Handle] = type;
         return _carriers[type.Handle] = carrier;
     }
@@ -173,14 +170,49 @@ public sealed class LlvmContext : IDisposable
         }
     }
 
+    private unsafe void SetStructTwinBody(LLVMTypeRef target, LLVMTypeRef source)
+    {
+        if (source.Kind != LLVMTypeKind.Struct)
+        {
+            var single = IntegerTwin(source);
+            LLVMStructSetBodyPtr(target, &single, 1, 0);
+            return;
+        }
+        var count = LLVMCountStructElementTypes(source);
+        var packed = LLVMIsPackedStruct(source);
+        if (count <= 16)
+        {
+            Span<LLVMTypeRef> body = stackalloc LLVMTypeRef[(int)count];
+            for (uint i = 0; i < count; i++) body[(int)i] = IntegerTwin(LLVMStructGetTypeAtIndex(source, i));
+            fixed (LLVMTypeRef* p = body) LLVMStructSetBodyPtr(target, p, count, packed);
+            return;
+        }
+        var rented = new LLVMTypeRef[count];
+        for (uint i = 0; i < count; i++) rented[i] = IntegerTwin(LLVMStructGetTypeAtIndex(source, i));
+        LLVMStructSetBody(target, rented, count, packed);
+    }
+
+    private unsafe LLVMTypeRef StructTwin(LLVMTypeRef type)
+    {
+        var count = LLVMCountStructElementTypes(type);
+        var packed = LLVMIsPackedStruct(type);
+        if (count <= 16)
+        {
+            Span<LLVMTypeRef> body = stackalloc LLVMTypeRef[(int)count];
+            for (uint i = 0; i < count; i++) body[(int)i] = IntegerTwin(LLVMStructGetTypeAtIndex(type, i));
+            fixed (LLVMTypeRef* p = body) return LLVMStructTypeInContextPtr(Ref, p, count, packed);
+        }
+        var rented = new LLVMTypeRef[count];
+        for (uint i = 0; i < count; i++) rented[i] = IntegerTwin(LLVMStructGetTypeAtIndex(type, i));
+        return LLVMStructTypeInContext(Ref, rented, count, packed);
+    }
+
     // The same layout with every float and double as an integer of its width.
     private LLVMTypeRef IntegerTwin(LLVMTypeRef type) => type.Kind switch
     {
         LLVMTypeKind.Float => I32,
         LLVMTypeKind.Double => I64,
-        LLVMTypeKind.Struct => LLVMStructTypeInContext(Ref,
-            Enumerable.Range(0, (int)LLVMCountStructElementTypes(type)).Select(i => IntegerTwin(LLVMStructGetTypeAtIndex(type, (uint)i))).ToArray(),
-            LLVMCountStructElementTypes(type), LLVMIsPackedStruct(type)),
+        LLVMTypeKind.Struct => StructTwin(type),
         LLVMTypeKind.Array => LLVMArrayType2(IntegerTwin(LLVMGetElementType(type)), LLVMGetArrayLength2(type)),
         _ => type,
     };
@@ -243,7 +275,7 @@ public sealed class LlvmContext : IDisposable
         var key = (name, value);
         if (_enumAttrs.TryGetValue(key, out var cached)) return cached;
         if (!_attrKinds.TryGetValue(name, out var kind))
-            _attrKinds[name] = kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
+            _attrKinds[name] = kind = LLVMGetEnumAttributeKindForName(name, (nuint)Encoding.UTF8.GetByteCount(name));
         var attr = LLVMCreateEnumAttribute(Ref, kind, value);
         _enumAttrs[key] = attr;
         return attr;
