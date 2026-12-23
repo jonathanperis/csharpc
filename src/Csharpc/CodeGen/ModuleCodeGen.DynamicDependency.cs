@@ -30,7 +30,7 @@ public sealed partial class ModuleCodeGen
         foreach (var attribute in member.GetAttributes())
         {
             if (attribute.AttributeClass is not { Name: "DynamicDependencyAttribute" } c
-                || c.ContainingNamespace?.ToDisplayString() != "System.Diagnostics.CodeAnalysis") continue;
+                || !IsInNamespace(c, "System.Diagnostics.CodeAnalysis")) continue;
             var args = attribute.ConstructorArguments;
             // (memberTypes, Type) / (memberTypes, typeName, assemblyName): the members of those kinds, methods
             // included, as NativeAOT keeps them. A method's invoker and function (which compile it) are made only

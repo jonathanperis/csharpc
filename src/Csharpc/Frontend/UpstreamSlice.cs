@@ -41,7 +41,7 @@ public static class UpstreamSlice
 
     /// <summary>
     /// An error when the compiler ships a 64-bit slice but not the 32-bit one a 32-bit target needs: such a target never falls back to the
-    /// 64-bit slice.
+    /// 64-bit slice. Csharpc.csproj passes <c>--wasi</c> when cutting <c>upstream32</c> because <c>wasm32-wasip1</c> is the only supported 32-bit target today.
     /// </summary>
     public static string? MissingSliceError => s_pointer32 && File.Exists(Map64) && !File.Exists(Map32)
         ? $"the CoreLib slice for 32-bit targets ({Map32}) is missing next to the compiler; csharpc does not compile a 32-bit target from the 64-bit slice (rebuild src/Csharpc, which cuts both)"

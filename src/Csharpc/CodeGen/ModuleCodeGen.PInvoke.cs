@@ -912,8 +912,7 @@ public sealed partial class FunctionCodeGen
                         if (p.HasOut) cleanupNonArray.Add(() =>
                         {
                             var outPtr = _b.Cast(LLVMOpcode.PtrToInt, _b.Load(L.Ptr, slot), T.NativeInt);
-                            var thunksCls = m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!;
-                            var fromPtr = thunksCls.GetMembers("FromPointerOrNull").OfType<IMethodSymbol>().Single().Construct(dType);
+                            var fromPtr = m.DelegateThunksMethod("FromPointerOrNull", dType);
                             _b.Store(DirectCall(fromPtr, [outPtr]), value);
                         });
                         break;
@@ -1372,8 +1371,7 @@ public sealed partial class FunctionCodeGen
             case ModuleCodeGen.ParamKind.Delegate:
             {
                 var dType = (INamedTypeSymbol)S(method.ReturnType);
-                var thunksCls = m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!;
-                var fromPtr = thunksCls.GetMembers("FromPointerOrNull").OfType<IMethodSymbol>().Single().Construct(dType);
+                var fromPtr = m.DelegateThunksMethod("FromPointerOrNull", dType);
                 _b.Ret(DirectCall(fromPtr, [_b.Cast(LLVMOpcode.PtrToInt, result, T.NativeInt)]));
                 break;
             }

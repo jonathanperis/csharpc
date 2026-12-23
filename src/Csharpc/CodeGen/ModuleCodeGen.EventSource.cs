@@ -33,10 +33,10 @@ public sealed partial class ModuleCodeGen
             // TraceLogging reads as properties.
             if (current is INamedTypeSymbol enumerable)
                 foreach (var itf in enumerable.AllInterfaces.Prepend(enumerable))
-                    if (itf is { Name: "IEnumerable", TypeArguments: [var element] } && itf.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic")
+                    if (itf is { Name: "IEnumerable", TypeArguments: [var element] } && IsInNamespace(itf, "System.Collections.Generic"))
                     {
                         if (element is INamedTypeSymbol { Name: "KeyValuePair", TypeArguments.Length: 2 } pair
-                            && pair.ContainingNamespace?.ToDisplayString() == "System.Collections.Generic")
+                            && IsInNamespace(pair, "System.Collections.Generic"))
                         {
                             MarkDynamicallyAccessed(pair, DamPublicProperties);
                             foreach (var argument in pair.TypeArguments) pending.Push(argument);

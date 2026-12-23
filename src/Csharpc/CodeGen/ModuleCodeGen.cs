@@ -19,6 +19,22 @@ public sealed partial class ModuleCodeGen
     public LlvmModule Module { get; }
     public TypeMapper Types { get; }
 
+    internal IMethodSymbol DelegateThunksMethod(string name, INamedTypeSymbol? typeArg = null)
+    {
+        var m = Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!
+            .GetMembers(name).OfType<IMethodSymbol>().Single();
+        return typeArg is null ? m : m.Construct(typeArg);
+    }
+
+    internal ProgramAssembly? AssemblyUnitOf(ISymbol? symbol)
+    {
+        var path = symbol?.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree?.FilePath;
+        var unit = ProgramAssemblies.Count > 1 && path is not null
+            ? ProgramAssemblies.FirstOrDefault(a => a.Files.Contains(Path.GetFullPath(path)))
+            : null;
+        return unit ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot);
+    }
+
     /// <summary>True when <paramref name="type"/> lives directly in the dot-separated namespace rooted at global.</summary>
     internal static bool IsInNamespace(ITypeSymbol? type, string @namespace)
     {
@@ -325,7 +341,7 @@ public sealed partial class ModuleCodeGen
         | Timed("runtime marshal registry", EmitRuntimeMarshalRegistryRound)
         | Timed("delegate thunk map", EmitDelegateThunkMapRound)
         | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound)
-        | Timed("type maps", TypeMapRound) | HasPendingBranchRelowers();
+        | Timed("type maps", TypeMapRound) | HasPendingInstantiations();
 
     /// <summary>Runs a module-level lowering step, adding its time to <see cref="LoweringStats.Steps"/> (csharpc -v).</summary>
     private bool Timed(string step, Func<bool> action)

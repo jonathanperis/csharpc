@@ -133,7 +133,7 @@ public sealed partial class ModuleCodeGen
             ClearFunctionBody(lowered.Fn);
     }
 
-    private bool HasPendingBranchRelowers() => _pendingInstantiations.Count > 0;
+    private bool HasPendingInstantiations() => _pendingInstantiations.Count > 0;
 
     private static void ClearFunctionBody(LLVMValueRef fn)
     {

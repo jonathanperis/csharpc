@@ -817,37 +817,51 @@ public sealed partial class ModuleCodeGen
     /// segmented collections keyed by ReadOnlyMemory&lt;char&gt;). Equals accepts the other memory type of the
     /// same T, as .NET's Equals(object) does. Like boxed tuples, no interface map.
     /// </summary>
-    public LLVMValueRef MemoryMethodTable(INamedTypeSymbol memory)
+    private LLVMValueRef EmitBoxValueMethodTable(
+        string globalName, string thunkPrefix, INamedTypeSymbol symbol, LLVMValueRef nameField, uint flags,
+        Action<LLVMValueRef> register, Action<LLVMValueRef, LoweredFunction, LoweredFunction, LoweredFunction> emitThunks)
     {
-        if (IsCanonDependent(memory)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
-        if (_memoryMethodTables.TryGetValue(memory, out var existing)) return MarkRuntimeHandle(existing);
-        var index = _memoryMethodTables.Count;
         var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
-        var global = Module.AddGlobal($"__memory{index}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
-        _memoryMethodTables[memory] = global;
-        RegisterTypeMethodTable(global, memory); // the Type object of a boxed Memory<T> is typeof(Memory<T>)
-        LoweredFunction Make(string name, LLVMTypeRef ret, params LLVMTypeRef[] ps)
+        var global = Module.AddGlobal(globalName, mtType, constant: true, linkage: LLVMLinkage.Internal);
+        register(global);
+        RegisterTypeMethodTable(global, symbol);
+        LoweredFunction Make(string suffix, LLVMTypeRef ret, params LLVMTypeRef[] ps)
         {
             var type = Llvm.FunctionType(ret, ps);
-            var fn = Module.AddFunction($"__memory{index}_{name}", type);
+            var fn = Module.AddFunction($"{thunkPrefix}_{suffix}", type);
             Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
             return new LoweredFunction(fn, type);
         }
         var toString = Make("ToString", Llvm.Ptr, Llvm.Ptr);
         var equals = Make("Equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr);
         var hash = Make("GetHashCode", Llvm.I32, Llvm.Ptr);
-        var size = 8 + Types.Target.SizeOf(Types.Value(memory));
-        var (memMtName, memMtNameFlag) = MtNameField(ClrName(memory));
-        Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), memMtName,
-            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | memMtNameFlag), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+        var size = 8 + Types.Target.SizeOf(Types.Value(symbol));
+        Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), nameField,
+            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstUInt(Llvm.I32, flags), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, toString.Fn, equals.Fn, hash.Fn)));
+        emitThunks(global, toString, equals, hash);
+        return global;
+    }
+
+    public LLVMValueRef MemoryMethodTable(INamedTypeSymbol memory)
+    {
+        if (IsCanonDependent(memory)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
+        if (_memoryMethodTables.TryGetValue(memory, out var existing)) return MarkRuntimeHandle(existing);
+        var index = _memoryMethodTables.Count;
+        var (memMtName, memMtNameFlag) = MtNameField(ClrName(memory));
         var counterpart = Compilation.GetTypeByMetadataName(memory.MetadataName == "Memory`1" ? "System.ReadOnlyMemory`1" : "System.Memory`1")!
             .Construct(memory.TypeArguments[0]);
-        var counterpartMt = MemoryMethodTable(counterpart);
-        new FunctionCodeGen(this, null, toString).EmitMemoryBoxToString(memory);
-        new FunctionCodeGen(this, null, equals).EmitMemoryBoxEquals(memory, global, counterpartMt);
-        new FunctionCodeGen(this, null, hash).EmitMemoryBoxHash(memory);
-        return global;
+        // Register in _memoryMethodTables before recursing into counterpart so mutually referenced Memory/ReadOnlyMemory terminate.
+        return EmitBoxValueMethodTable(
+            $"__memory{index}_MT", $"__memory{index}", memory, memMtName, 64u /* CSRT_MT_VALUE_TYPE */ | memMtNameFlag,
+            global => _memoryMethodTables[memory] = global,
+            (global, toString, equals, hash) =>
+            {
+                var counterpartMt = MemoryMethodTable(counterpart);
+                new FunctionCodeGen(this, null, toString).EmitMemoryBoxToString(memory);
+                new FunctionCodeGen(this, null, equals).EmitMemoryBoxEquals(memory, global, counterpartMt);
+                new FunctionCodeGen(this, null, hash).EmitMemoryBoxHash(memory);
+            });
     }
 
     private readonly Dictionary<INamedTypeSymbol, LLVMValueRef> _tupleMethodTables = new(SymbolEqualityComparer.Default);
@@ -859,32 +873,19 @@ public sealed partial class ModuleCodeGen
         tuple = (INamedTypeSymbol)TypeSubstitution.EraseTupleNames(tuple, Compilation);
         if (_tupleMethodTables.TryGetValue(tuple, out var existing)) return MarkRuntimeHandle(existing);
         var index = _tupleMethodTables.Count;
-        var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
-        var global = Module.AddGlobal($"__tuple{index}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
-        _tupleMethodTables[tuple] = global;
-        RegisterTypeMethodTable(global, tuple);
-        LoweredFunction Make(string name, LLVMTypeRef ret, params LLVMTypeRef[] ps)
-        {
-            var type = Llvm.FunctionType(ret, ps);
-            var fn = Module.AddFunction($"__tuple{index}_{name}", type);
-            Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
-            return new LoweredFunction(fn, type);
-        }
-        var toString = Make("ToString", Llvm.Ptr, Llvm.Ptr);
-        var equals = Make("Equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr);
-        var hash = Make("GetHashCode", Llvm.I32, Llvm.Ptr);
         var tupleValueType = Types.Value(tuple);
-        var size = 8 + Types.Target.SizeOf(tupleValueType);
         var name = TupleClrName(tuple.TupleElements.Select(e => e.Type).ToList());
         var (tupleMtName, tupleMtNameFlag) = MtNameField(name);
         var tupleNoRefsFlag = TypeHasNoReferences(tuple) && !LlvmTypeContainsPointer(tupleValueType) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
-        Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), tupleMtName,
-            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | tupleNoRefsFlag | tupleMtNameFlag), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
-            LlvmContext.ConstArray(Llvm.Ptr, toString.Fn, equals.Fn, hash.Fn)));
-        new FunctionCodeGen(this, null, toString).EmitTupleBoxToString(tuple);
-        new FunctionCodeGen(this, null, equals).EmitTupleBoxEquals(tuple, global);
-        new FunctionCodeGen(this, null, hash).EmitTupleBoxHash(tuple);
-        return global;
+        return EmitBoxValueMethodTable(
+            $"__tuple{index}_MT", $"__tuple{index}", tuple, tupleMtName, 64u /* CSRT_MT_VALUE_TYPE */ | tupleNoRefsFlag | tupleMtNameFlag,
+            global => _tupleMethodTables[tuple] = global,
+            (global, toString, equals, hash) =>
+            {
+                new FunctionCodeGen(this, null, toString).EmitTupleBoxToString(tuple);
+                new FunctionCodeGen(this, null, equals).EmitTupleBoxEquals(tuple, global);
+                new FunctionCodeGen(this, null, hash).EmitTupleBoxHash(tuple);
+            });
     }
 
     private readonly Dictionary<bool, LLVMValueRef> _indexRangeMethodTables = [];
@@ -897,28 +898,15 @@ public sealed partial class ModuleCodeGen
     {
         if (_indexRangeMethodTables.TryGetValue(isRange, out var existing)) return MarkRuntimeHandle(existing);
         var name = isRange ? "Range" : "Index";
-        var mtType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32, LlvmContext.Array(Llvm.Ptr, ClassLayout.ObjectSlotCount));
-        var global = Module.AddGlobal($"__{name}_MT", mtType, constant: true, linkage: LLVMLinkage.Internal);
-        _indexRangeMethodTables[isRange] = global;
         var symbol = Compilation.GetTypeByMetadataName("System." + name)!;
-        RegisterTypeMethodTable(global, symbol);
-        LoweredFunction Make(string suffix, LLVMTypeRef ret, params LLVMTypeRef[] ps)
-        {
-            var type = Llvm.FunctionType(ret, ps);
-            var fn = Module.AddFunction($"__{name}_{suffix}", type);
-            Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
-            return new LoweredFunction(fn, type);
-        }
-        var toString = Make("ToString", Llvm.Ptr, Llvm.Ptr);
-        var equals = Make("Equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr);
-        var hash = Make("GetHashCode", Llvm.I32, Llvm.Ptr);
-        var size = 8 + Types.Target.SizeOf(Types.Value(symbol));
-        Native.LLVMSetInitializer(global, Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString("System." + name),
-            Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstInt(Llvm.I32, 8 | 64 /* CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE */), LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
-            LlvmContext.ConstArray(Llvm.Ptr, toString.Fn, equals.Fn, hash.Fn)));
-        new FunctionCodeGen(this, null, toString).EmitIndexRangeBoxToString(symbol);
-        new FunctionCodeGen(this, null, equals).EmitIndexRangeBoxEquals(symbol, global);
-        new FunctionCodeGen(this, null, hash).EmitIndexRangeBoxHash(symbol);
-        return global;
+        return EmitBoxValueMethodTable(
+            $"__{name}_MT", $"__{name}", symbol, CString("System." + name), 8u | 64u /* CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE */,
+            global => _indexRangeMethodTables[isRange] = global,
+            (global, toString, equals, hash) =>
+            {
+                new FunctionCodeGen(this, null, toString).EmitIndexRangeBoxToString(symbol);
+                new FunctionCodeGen(this, null, equals).EmitIndexRangeBoxEquals(symbol, global);
+                new FunctionCodeGen(this, null, hash).EmitIndexRangeBoxHash(symbol);
+            });
     }
 }

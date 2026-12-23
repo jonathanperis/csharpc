@@ -47,7 +47,11 @@ public sealed class MemoryFacts(LlvmContext llvm)
     private uint Kind(ref uint? cache, string name) => cache ??= LLVMGetMDKindIDInContext(llvm.Ref, name, (uint)name.Length);
 
     private LLVMMetadataRef Node(params LLVMMetadataRef[] operands) => LLVMMDNodeInContext2(llvm.Ref, operands, (nuint)operands.Length);
-    private LLVMMetadataRef String(string s) => LLVMMDStringInContext2(llvm.Ref, s, (nuint)s.Length);
+    private LLVMMetadataRef String(string s)
+    {
+        var len = System.Text.Encoding.UTF8.GetByteCount(s);
+        return LLVMMDStringInContext2(llvm.Ref, s, (nuint)len);
+    }
     private LLVMMetadataRef Int(long value, LLVMTypeRef? type = null) => LLVMValueAsMetadata(llvm.ConstInt(type ?? llvm.I64, value));
     private LLVMValueRef AsValue(LLVMMetadataRef md) => LLVMMetadataAsValue(llvm.Ref, md);
 

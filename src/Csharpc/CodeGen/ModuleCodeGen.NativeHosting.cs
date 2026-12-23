@@ -87,9 +87,7 @@ public sealed partial class ModuleCodeGen
     private string ExportAssemblyName(IMethodSymbol method)
     {
         if (Il.OwnerOf(method.OriginalDefinition) is { } owner) return owner.Name;
-        var path = method.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree?.FilePath;
-        var unit = ProgramAssemblies.Count > 1 && path is not null ? ProgramAssemblies.FirstOrDefault(a => a.Files.Contains(Path.GetFullPath(path))) : null;
-        unit ??= ProgramAssemblies.FirstOrDefault(a => a.IsRoot);
+        var unit = AssemblyUnitOf(method);
         return unit is { IsRoot: false } ? unit.Name : Compilation.AssemblyName ?? unit?.Name ?? "";
     }
 
@@ -124,7 +122,7 @@ public sealed partial class ModuleCodeGen
     private static (string? EntryPoint, ITypeSymbol? AssociatedSourceType) UnmanagedCallersOnlyArgs(IMethodSymbol method)
     {
         var attribute = method.GetAttributes().FirstOrDefault(a => a.AttributeClass is { Name: "UnmanagedCallersOnlyAttribute" } c
-            && c.ContainingNamespace?.ToDisplayString() == "System.Runtime.InteropServices");
+            && IsInNamespace(c, "System.Runtime.InteropServices"));
         if (attribute is null) return (null, null);
         string? entryPoint = null;
         ITypeSymbol? associatedSourceType = null;
@@ -425,7 +423,7 @@ public sealed partial class ModuleCodeGen
                 b.PositionAtEnd(b.AppendBlock(fn, "entry"));
                 var (fencePad, wasmBarrier) = BeginNativeExceptionFence(b, fn);
                 b.Call(_runtimeInit.Type, _runtimeInit.Fn, [Llvm.ConstInt(Llvm.I32, -1), LlvmContext.Null(Llvm.Ptr)]);
-                EmitNativeThreadAttach(b);
+                // NativeEntryThunk (inner) calls EmitNativeThreadAttach before entering managed code.
                 var parameters = Native.LLVMCountParams(fn);
                 var args = new LLVMValueRef[parameters];
                 for (uint i = 0; i < parameters; i++) args[i] = fn.Param(i);

@@ -659,7 +659,10 @@ public sealed partial class ModuleCodeGen
         }
         var chain = new List<object>();
         if (type is INamedTypeSymbol { TypeKind: not TypeKind.Interface } named)
-            for (var t = named; t is not null; t = t.BaseType) chain.Insert(0, t);
+        {
+            for (var t = named; t is not null; t = t.BaseType) chain.Add(t);
+            chain.Reverse();
+        }
         else chain.Add(type);
         foreach (var t in chain)
             foreach (var itf in DeclaredInterfaces(t, ref ok)) Expand(itf);
@@ -1675,10 +1678,7 @@ public sealed partial class ModuleCodeGen
     internal string? ProgramAssemblyName(ISymbol? symbol)
     {
         if (MainIl is not null) return MainIl.Symbol.Identity.GetDisplayName();
-        var unit = ProgramAssemblies.Count > 1 && symbol?.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree?.FilePath is { } path
-            ? ProgramAssemblies.FirstOrDefault(a => a.Files.Contains(Path.GetFullPath(path)))
-            : null;
-        unit ??= ProgramAssemblies.FirstOrDefault(a => a.IsRoot);
+        var unit = AssemblyUnitOf(symbol);
         var name = unit?.IsRoot != false ? Compilation.AssemblyName ?? unit?.Name : unit.Name;
         var version = unit is null ? "1.0.0.0" : unit.Version;
         if (version == "source")

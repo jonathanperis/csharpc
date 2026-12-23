@@ -640,40 +640,9 @@ public sealed partial class ModuleCodeGen
             var hasUnbox = _unboxingThunks.TryGetValue(stub.Handle, out var unbox);
             var unboxAddrSig = hasUnbox && _addressSignificantFunctions.Contains(unbox.Handle);
 
-            if (!stubAddrSig)
+            void CollapseUnbox()
             {
-                if (stubReps.TryGetValue(key, out var repStub))
-                {
-                    if (hasUnbox && !unboxAddrSig)
-                    {
-                        if (unboxReps.TryGetValue(key, out var repUnbox))
-                        {
-                            Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
-                            Native.LLVMDeleteFunction(unbox);
-                        }
-                        else
-                            unboxReps[key] = unbox;
-                    }
-                    if (_functions.TryGetValue(exact, out var oldLowered))
-                        _functions[exact] = new LoweredFunction(repStub, oldLowered.Type);
-                    Native.LLVMReplaceAllUsesWith(stub, repStub);
-                    Native.LLVMDeleteFunction(stub);
-                    continue;
-                }
-                stubReps[key] = stub;
-                if (hasUnbox && !unboxAddrSig)
-                {
-                    if (unboxReps.TryGetValue(key, out var repUnbox))
-                    {
-                        Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
-                        Native.LLVMDeleteFunction(unbox);
-                    }
-                    else
-                        unboxReps[key] = unbox;
-                }
-            }
-            else if (hasUnbox && !unboxAddrSig)
-            {
+                if (!hasUnbox || unboxAddrSig) return;
                 if (unboxReps.TryGetValue(key, out var repUnbox))
                 {
                     Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
@@ -682,6 +651,21 @@ public sealed partial class ModuleCodeGen
                 else
                     unboxReps[key] = unbox;
             }
+
+            if (!stubAddrSig)
+            {
+                if (stubReps.TryGetValue(key, out var repStub))
+                {
+                    CollapseUnbox();
+                    if (_functions.TryGetValue(exact, out var oldLowered))
+                        _functions[exact] = new LoweredFunction(repStub, oldLowered.Type);
+                    Native.LLVMReplaceAllUsesWith(stub, repStub);
+                    Native.LLVMDeleteFunction(stub);
+                    continue;
+                }
+                stubReps[key] = stub;
+            }
+            CollapseUnbox();
         }
         _instantiatingStubs.Clear();
         _resolvedMethodDictionaries.Clear();

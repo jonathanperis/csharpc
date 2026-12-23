@@ -94,12 +94,7 @@ public sealed partial class ModuleCodeGen
     private List<IMethodSymbol> OrderSourceModuleInitializers(List<IMethodSymbol> initializers)
     {
         if (ProgramAssemblies.Count <= 1) return initializers;
-        int OrderOf(IMethodSymbol method)
-        {
-            var path = method.Locations.FirstOrDefault(l => l.IsInSource)?.SourceTree?.FilePath;
-            var unit = path is null ? null : ProgramAssemblies.FirstOrDefault(a => a.Files.Contains(Path.GetFullPath(path)));
-            return (unit ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot))?.InitOrder ?? int.MaxValue;
-        }
+        int OrderOf(IMethodSymbol method) => AssemblyUnitOf(method)?.InitOrder ?? int.MaxValue;
         return [.. initializers.Select((m, i) => (m, i)).OrderBy(p => OrderOf(p.m)).ThenBy(p => p.i).Select(p => p.m)];
     }
 
