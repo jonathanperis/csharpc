@@ -61,3 +61,4 @@ System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
 System.Resources.NeutralResourcesLanguageAttribute
 System.Buffers.Text.Utf8Parser
 System.Buffers.Text.Utf8Formatter
+System.Version
