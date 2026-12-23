@@ -14,38 +14,47 @@ namespace CsharpcCoreLib
 {
     internal sealed class HmacEngine : IDisposable
     {
-        private readonly HashEngine _inner, _outer;
-        private readonly byte[] _innerPad, _outerPad;
+        private readonly HashEngine _inner, _outer, _innerBase, _outerBase;
 
         public HmacEngine(HashAlgorithmName name, ReadOnlySpan<byte> key)
         {
             _inner = HashEngine.For(name);
             _outer = HashEngine.For(name);
-            int BlockSize = _inner.BlockSizeInBytes;
-            byte[] k = new byte[BlockSize];
+            int blockSize = _inner.BlockSizeInBytes;
+            Span<byte> k = stackalloc byte[blockSize];
+            Span<byte> innerPad = stackalloc byte[blockSize];
+            Span<byte> outerPad = stackalloc byte[blockSize];
             try
             {
-                if (key.Length > BlockSize)
+                if (key.Length > blockSize)
                 {
                     _inner.Append(key);
-                    byte[] hashedKey = _inner.Finish();
-                    try { hashedKey.CopyTo(k, 0); }
+                    Span<byte> hashedKey = stackalloc byte[_inner.HashSizeInBytes];
+                    try
+                    {
+                        _inner.Finish(hashedKey);
+                        hashedKey.CopyTo(k);
+                    }
                     finally { CryptographicOperationsMembers.ZeroMemory(hashedKey); }
                 }
                 else key.CopyTo(k);
-                _innerPad = new byte[BlockSize];
-                _outerPad = new byte[BlockSize];
-                for (int i = 0; i < BlockSize; i++)
+                for (int i = 0; i < blockSize; i++)
                 {
-                    _innerPad[i] = (byte)(k[i] ^ 0x36);
-                    _outerPad[i] = (byte)(k[i] ^ 0x5C);
+                    innerPad[i] = (byte)(k[i] ^ 0x36);
+                    outerPad[i] = (byte)(k[i] ^ 0x5C);
                 }
+                // Precompute post-pad midstates once so Finish/PBKDF2 skips 2 compressions per call.
+                _inner.Append(innerPad);
+                _outer.Append(outerPad);
+                _innerBase = _inner.Clone();
+                _outerBase = _outer.Clone();
             }
             finally
             {
                 CryptographicOperationsMembers.ZeroMemory(k);
+                CryptographicOperationsMembers.ZeroMemory(innerPad);
+                CryptographicOperationsMembers.ZeroMemory(outerPad);
             }
-            _inner.Append(_innerPad);
         }
 
         public int HashSizeInBytes => _inner.HashSizeInBytes;
@@ -55,14 +64,18 @@ namespace CsharpcCoreLib
         /// <summary>The MAC of everything appended; the engine is ready for the next message with the same key.</summary>
         public byte[] Finish()
         {
-            byte[] innerHash = _inner.Finish();
+            byte[] mac = new byte[HashSizeInBytes];
+            Finish(mac);
+            return mac;
+        }
+
+        /// <summary>Writes the MAC directly into destination (no heap allocation); restores precomputed pad midstates.</summary>
+        public void Finish(Span<byte> destination)
+        {
+            Span<byte> innerHash = stackalloc byte[HashSizeInBytes];
             try
             {
-                _outer.Append(_outerPad);
-                _outer.Append(innerHash);
-                byte[] mac = _outer.Finish();
-                _inner.Append(_innerPad);
-                return mac;
+                Finish(destination, innerHash);
             }
             finally
             {
@@ -70,12 +83,22 @@ namespace CsharpcCoreLib
             }
         }
 
+        /// <summary>Writes the MAC into destination using caller-owned innerHash scratch (caller wipes innerHash in finally).</summary>
+        internal void Finish(Span<byte> destination, Span<byte> innerHash)
+        {
+            _inner.FinishNoReset(innerHash);
+            _outer.Append(innerHash);
+            _outer.FinishNoReset(destination);
+            _inner.CopyStateFrom(_innerBase);
+            _outer.CopyStateFrom(_outerBase);
+        }
+
         public void Dispose()
         {
             _inner.Reset();
             _outer.Reset();
-            CryptographicOperationsMembers.ZeroMemory(_innerPad);
-            CryptographicOperationsMembers.ZeroMemory(_outerPad);
+            _innerBase?.Reset();
+            _outerBase?.Reset();
         }
     }
 
@@ -176,38 +199,39 @@ namespace CsharpcCoreLib
             if (destination.IsEmpty) return;
             using var hmac = new HmacEngine(hashAlgorithm, password);
             int hashLength = hmac.HashSizeInBytes;
-            byte[] counter = new byte[4];
-            uint block = 1;
-            for (int offset = 0; offset < destination.Length; block++)
+            Span<byte> counter = stackalloc byte[4];
+            Span<byte> u = stackalloc byte[hashLength];
+            Span<byte> t = stackalloc byte[hashLength];
+            Span<byte> innerHash = stackalloc byte[hashLength];
+            try
             {
-                counter[0] = (byte)(block >> 24); counter[1] = (byte)(block >> 16); counter[2] = (byte)(block >> 8); counter[3] = (byte)block;
-                // T_i = U_1 xor ... xor U_c, U_1 = PRF(P, S || INT(i)), U_j = PRF(P, U_{j-1})
-                hmac.Append(salt);
-                hmac.Append(counter);
-                byte[] u = hmac.Finish();
-                byte[] t = null;
-                try
+                uint block = 1;
+                for (int offset = 0; offset < destination.Length; block++)
                 {
-                    t = (byte[])u.Clone();
+                    counter[0] = (byte)(block >> 24); counter[1] = (byte)(block >> 16); counter[2] = (byte)(block >> 8); counter[3] = (byte)block;
+                    // T_i = U_1 xor ... xor U_c, U_1 = PRF(P, S || INT(i)), U_j = PRF(P, U_{j-1})
+                    hmac.Append(salt);
+                    hmac.Append(counter);
+                    hmac.Finish(u, innerHash);
+                    u.CopyTo(t);
                     for (int j = 1; j < iterations; j++)
                     {
                         hmac.Append(u);
-                        byte[] next = hmac.Finish();
-                        CryptographicOperationsMembers.ZeroMemory(u);
-                        u = next;
+                        hmac.Finish(u, innerHash);
                         for (int k = 0; k < t.Length; k++) t[k] ^= u[k];
                     }
                     int remaining = destination.Length - offset;
                     int n = Math.Min(hashLength, remaining);
-                    new ReadOnlySpan<byte>(t, 0, n).CopyTo(destination.Slice(offset));
+                    t.Slice(0, n).CopyTo(destination.Slice(offset));
                     if (remaining <= hashLength) break;
                     offset += hashLength;
                 }
-                finally
-                {
-                    CryptographicOperationsMembers.ZeroMemory(u);
-                    if (t != null) CryptographicOperationsMembers.ZeroMemory(t);
-                }
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(innerHash);
+                CryptographicOperationsMembers.ZeroMemory(u);
+                CryptographicOperationsMembers.ZeroMemory(t);
             }
         }
     }
@@ -234,16 +258,8 @@ namespace CsharpcCoreLib
             using var hmac = new HmacEngine(name, key);
             if (destination.Length < hmac.HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
             hmac.Append(source);
-            byte[] mac = hmac.Finish();
-            try
-            {
-                mac.CopyTo(destination);
-                return mac.Length;
-            }
-            finally
-            {
-                CryptographicOperationsMembers.ZeroMemory(mac);
-            }
+            hmac.Finish(destination);
+            return hmac.HashSizeInBytes;
         }
 
         internal static bool TryHash(HashAlgorithmName name, ReadOnlySpan<byte> key, ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
@@ -251,17 +267,9 @@ namespace CsharpcCoreLib
             using var hmac = new HmacEngine(name, key);
             if (destination.Length < hmac.HashSizeInBytes) { bytesWritten = 0; return false; }
             hmac.Append(source);
-            byte[] mac = hmac.Finish();
-            try
-            {
-                mac.CopyTo(destination);
-                bytesWritten = mac.Length;
-                return true;
-            }
-            finally
-            {
-                CryptographicOperationsMembers.ZeroMemory(mac);
-            }
+            hmac.Finish(destination);
+            bytesWritten = hmac.HashSizeInBytes;
+            return true;
         }
     }
 

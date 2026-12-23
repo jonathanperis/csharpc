@@ -9,14 +9,15 @@
 #if CSHARPC_TARGET_WASI
 #nullable disable
 using System;
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace CsharpcCoreLib
 {
     internal sealed class Sha3Engine : HashEngine
     {
-        private static ulong[] s_roundConstants;
-        private static ulong[] RoundConstants => s_roundConstants ??= new ulong[]
+        private static readonly ulong[] RoundConstants =
         {
             0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000, 0x000000000000808B, 0x0000000080000001,
             0x8000000080008081, 0x8000000000008009, 0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
@@ -24,14 +25,9 @@ namespace CsharpcCoreLib
             0x000000000000800A, 0x800000008000000A, 0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
         };
 
-        // Rotation offsets and lane order of the combined rho and pi steps.
-        private static readonly int[] RhoOffsets = { 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44 };
-        private static readonly int[] PiLanes = { 10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1 };
-
         private readonly int _digestBytes;
         private readonly int _rate;
         private readonly ulong[] _state = new ulong[25];
-        private readonly ulong[] _scratch = new ulong[5];
         private readonly byte[] _block;
         private int _filled;
 
@@ -45,10 +41,24 @@ namespace CsharpcCoreLib
         public override int HashSizeInBytes => _digestBytes;
         public override int BlockSizeInBytes => _rate;
 
+        public override HashEngine Clone()
+        {
+            var copy = new Sha3Engine(_digestBytes);
+            copy.CopyStateFrom(this);
+            return copy;
+        }
+
+        public override void CopyStateFrom(HashEngine source)
+        {
+            var s = (Sha3Engine)source;
+            s._state.AsSpan().CopyTo(_state);
+            s._block.AsSpan(0, _rate).CopyTo(_block);
+            _filled = s._filled;
+        }
+
         public override void Reset()
         {
             Array.Clear(_state, 0, 25);
-            Array.Clear(_scratch, 0, 5);
             CryptographicOperations.ZeroMemory(_block);
             _filled = 0;
         }
@@ -56,72 +66,164 @@ namespace CsharpcCoreLib
         public override void Append(ReadOnlySpan<byte> data)
         {
             int i = 0;
-            while (i < data.Length)
+            int rate = _rate;
+            if (_filled > 0)
             {
-                int n = Math.Min(_rate - _filled, data.Length - i);
-                data.Slice(i, n).CopyTo(new Span<byte>(_block, _filled, n));
+                int n = Math.Min(rate - _filled, data.Length);
+                data.Slice(0, n).CopyTo(new Span<byte>(_block, _filled, n));
                 _filled += n;
-                i += n;
-                if (_filled == _rate) { Absorb(); _filled = 0; }
+                i = n;
+                if (_filled == rate) { Absorb(_block, rate >> 3, _state); _filled = 0; }
+            }
+            while (data.Length - i >= rate)
+            {
+                Absorb(data.Slice(i, rate), rate >> 3, _state);
+                i += rate;
+            }
+            int rem = data.Length - i;
+            if (rem > 0)
+            {
+                data.Slice(i, rem).CopyTo(new Span<byte>(_block, 0, rem));
+                _filled = rem;
             }
         }
 
         public override byte[] Finish()
         {
+            var digest = new byte[_digestBytes];
+            Finish(digest);
+            return digest;
+        }
+
+        public override void Finish(Span<byte> destination)
+        {
+            FinishNoReset(destination);
+            Reset();
+        }
+
+        public override void FinishNoReset(Span<byte> destination)
+        {
             // pad10*1 with the SHA-3 domain separation bits 01: 0x06 after the message, 0x80 in the block's last byte.
             Array.Clear(_block, _filled, _rate - _filled);
             _block[_filled] ^= 0x06;
             _block[_rate - 1] ^= 0x80;
-            Absorb();
-            var digest = new byte[_digestBytes];
-            for (int i = 0; i < _digestBytes; i++) digest[i] = (byte)(_state[i / 8] >> (8 * (i % 8)));
-            Reset();
-            return digest;
+            Absorb(_block, _rate >> 3, _state);
+            WriteDigest(_state, _digestBytes, destination);
         }
 
-        private void Absorb()
+        internal static void HashTo(int digestBytes, ReadOnlySpan<byte> source, Span<byte> destination)
         {
-            for (int lane = 0; lane < _rate / 8; lane++)
+            int rate = 200 - 2 * digestBytes;
+            int rateWords = rate >> 3;
+            Span<ulong> state = stackalloc ulong[25];
+            Span<byte> block = stackalloc byte[rate];
+            int i = 0;
+            while (source.Length - i >= rate)
             {
-                ulong value = 0;
-                for (int b = 7; b >= 0; b--) value = (value << 8) | _block[lane * 8 + b];
-                _state[lane] ^= value;
+                Absorb(source.Slice(i, rate), rateWords, state);
+                i += rate;
             }
-            Permute();
+            int rem = source.Length - i;
+            if (rem > 0) source.Slice(i, rem).CopyTo(block);
+            block.Slice(rem).Clear();
+            block[rem] ^= 0x06;
+            block[rate - 1] ^= 0x80;
+            Absorb(block, rateWords, state);
+            WriteDigest(state, digestBytes, destination);
+            CryptographicOperationsMembers.ZeroMemory(block);
+            CryptographicOperationsMembers.ZeroMemory(MemoryMarshal.AsBytes(state));
+        }
+
+        private static void WriteDigest(ReadOnlySpan<ulong> state, int digestBytes, Span<byte> destination)
+        {
+            int fullWords = digestBytes >> 3;
+            for (int w = 0; w < fullWords; w++) BinaryPrimitives.WriteUInt64LittleEndian(destination.Slice(w * 8, 8), state[w]);
+            for (int i = fullWords * 8; i < digestBytes; i++) destination[i] = (byte)(state[i >> 3] >> ((i & 7) << 3));
+        }
+
+        private static void Absorb(ReadOnlySpan<byte> block, int rateWords, Span<ulong> state)
+        {
+            for (int lane = 0; lane < rateWords; lane++)
+                state[lane] ^= BinaryPrimitives.ReadUInt64LittleEndian(block.Slice(lane * 8, 8));
+            Permute(state);
         }
 
         private static ulong Rotl(ulong x, int n) => (x << n) | (x >> (64 - n));
 
-        private void Permute()
+        private static void Permute(Span<ulong> state)
         {
-            ulong[] a = _state, c = _scratch, rc = RoundConstants;
+            ulong a0 = state[0], a1 = state[1], a2 = state[2], a3 = state[3], a4 = state[4];
+            ulong a5 = state[5], a6 = state[6], a7 = state[7], a8 = state[8], a9 = state[9];
+            ulong a10 = state[10], a11 = state[11], a12 = state[12], a13 = state[13], a14 = state[14];
+            ulong a15 = state[15], a16 = state[16], a17 = state[17], a18 = state[18], a19 = state[19];
+            ulong a20 = state[20], a21 = state[21], a22 = state[22], a23 = state[23], a24 = state[24];
+            ulong[] rc = RoundConstants;
             for (int round = 0; round < 24; round++)
             {
                 // theta
-                for (int x = 0; x < 5; x++) c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20];
-                for (int x = 0; x < 5; x++)
-                {
-                    ulong d = c[(x + 4) % 5] ^ Rotl(c[(x + 1) % 5], 1);
-                    for (int y = 0; y < 25; y += 5) a[y + x] ^= d;
-                }
+                ulong c0 = a0 ^ a5 ^ a10 ^ a15 ^ a20;
+                ulong c1 = a1 ^ a6 ^ a11 ^ a16 ^ a21;
+                ulong c2 = a2 ^ a7 ^ a12 ^ a17 ^ a22;
+                ulong c3 = a3 ^ a8 ^ a13 ^ a18 ^ a23;
+                ulong c4 = a4 ^ a9 ^ a14 ^ a19 ^ a24;
+                ulong d0 = c4 ^ Rotl(c1, 1);
+                ulong d1 = c0 ^ Rotl(c2, 1);
+                ulong d2 = c1 ^ Rotl(c3, 1);
+                ulong d3 = c2 ^ Rotl(c4, 1);
+                ulong d4 = c3 ^ Rotl(c0, 1);
+                a0 ^= d0; a5 ^= d0; a10 ^= d0; a15 ^= d0; a20 ^= d0;
+                a1 ^= d1; a6 ^= d1; a11 ^= d1; a16 ^= d1; a21 ^= d1;
+                a2 ^= d2; a7 ^= d2; a12 ^= d2; a17 ^= d2; a22 ^= d2;
+                a3 ^= d3; a8 ^= d3; a13 ^= d3; a18 ^= d3; a23 ^= d3;
+                a4 ^= d4; a9 ^= d4; a14 ^= d4; a19 ^= d4; a24 ^= d4;
+
                 // rho and pi
-                ulong carry = a[1];
-                for (int i = 0; i < 24; i++)
-                {
-                    int lane = PiLanes[i];
-                    ulong next = a[lane];
-                    a[lane] = Rotl(carry, RhoOffsets[i]);
-                    carry = next;
-                }
+                ulong t, u;
+                t = a10; a10 = Rotl(a1, 1);
+                u = a7; a7 = Rotl(t, 3); t = u;
+                u = a11; a11 = Rotl(t, 6); t = u;
+                u = a17; a17 = Rotl(t, 10); t = u;
+                u = a18; a18 = Rotl(t, 15); t = u;
+                u = a3; a3 = Rotl(t, 21); t = u;
+                u = a5; a5 = Rotl(t, 28); t = u;
+                u = a16; a16 = Rotl(t, 36); t = u;
+                u = a8; a8 = Rotl(t, 45); t = u;
+                u = a21; a21 = Rotl(t, 55); t = u;
+                u = a24; a24 = Rotl(t, 2); t = u;
+                u = a4; a4 = Rotl(t, 14); t = u;
+                u = a15; a15 = Rotl(t, 27); t = u;
+                u = a23; a23 = Rotl(t, 41); t = u;
+                u = a19; a19 = Rotl(t, 56); t = u;
+                u = a13; a13 = Rotl(t, 8); t = u;
+                u = a12; a12 = Rotl(t, 25); t = u;
+                u = a2; a2 = Rotl(t, 43); t = u;
+                u = a20; a20 = Rotl(t, 62); t = u;
+                u = a14; a14 = Rotl(t, 18); t = u;
+                u = a22; a22 = Rotl(t, 39); t = u;
+                u = a9; a9 = Rotl(t, 61); t = u;
+                u = a6; a6 = Rotl(t, 20); t = u;
+                a1 = Rotl(t, 44);
+
                 // chi
-                for (int y = 0; y < 25; y += 5)
-                {
-                    for (int x = 0; x < 5; x++) c[x] = a[y + x];
-                    for (int x = 0; x < 5; x++) a[y + x] = c[x] ^ (~c[(x + 1) % 5] & c[(x + 2) % 5]);
-                }
+                c0 = a0; c1 = a1; c2 = a2; c3 = a3; c4 = a4;
+                a0 = c0 ^ (~c1 & c2); a1 = c1 ^ (~c2 & c3); a2 = c2 ^ (~c3 & c4); a3 = c3 ^ (~c4 & c0); a4 = c4 ^ (~c0 & c1);
+                c0 = a5; c1 = a6; c2 = a7; c3 = a8; c4 = a9;
+                a5 = c0 ^ (~c1 & c2); a6 = c1 ^ (~c2 & c3); a7 = c2 ^ (~c3 & c4); a8 = c3 ^ (~c4 & c0); a9 = c4 ^ (~c0 & c1);
+                c0 = a10; c1 = a11; c2 = a12; c3 = a13; c4 = a14;
+                a10 = c0 ^ (~c1 & c2); a11 = c1 ^ (~c2 & c3); a12 = c2 ^ (~c3 & c4); a13 = c3 ^ (~c4 & c0); a14 = c4 ^ (~c0 & c1);
+                c0 = a15; c1 = a16; c2 = a17; c3 = a18; c4 = a19;
+                a15 = c0 ^ (~c1 & c2); a16 = c1 ^ (~c2 & c3); a17 = c2 ^ (~c3 & c4); a18 = c3 ^ (~c4 & c0); a19 = c4 ^ (~c0 & c1);
+                c0 = a20; c1 = a21; c2 = a22; c3 = a23; c4 = a24;
+                a20 = c0 ^ (~c1 & c2); a21 = c1 ^ (~c2 & c3); a22 = c2 ^ (~c3 & c4); a23 = c3 ^ (~c4 & c0); a24 = c4 ^ (~c0 & c1);
+
                 // iota
-                a[0] ^= rc[round];
+                a0 ^= rc[round];
             }
+            state[0] = a0; state[1] = a1; state[2] = a2; state[3] = a3; state[4] = a4;
+            state[5] = a5; state[6] = a6; state[7] = a7; state[8] = a8; state[9] = a9;
+            state[10] = a10; state[11] = a11; state[12] = a12; state[13] = a13; state[14] = a14;
+            state[15] = a15; state[16] = a16; state[17] = a17; state[18] = a18; state[19] = a19;
+            state[20] = a20; state[21] = a21; state[22] = a22; state[23] = a23; state[24] = a24;
         }
     }
 
@@ -144,22 +246,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha3Engine(HashSizeInBytes);
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha3Engine.HashTo(HashSizeInBytes, source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -184,22 +286,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha3Engine(HashSizeInBytes);
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha3Engine.HashTo(HashSizeInBytes, source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }
@@ -224,22 +326,22 @@ namespace CsharpcCoreLib
 
         public static byte[] HashData(ReadOnlySpan<byte> source)
         {
-            var engine = new Sha3Engine(HashSizeInBytes);
-            engine.Append(source);
-            return engine.Finish();
+            byte[] digest = new byte[HashSizeInBytes];
+            Sha3Engine.HashTo(HashSizeInBytes, source, digest);
+            return digest;
         }
 
         public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
         {
             if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
             return HashSizeInBytes;
         }
 
         public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
         {
             if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            HashData(source).AsSpan().CopyTo(destination);
+            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
             bytesWritten = HashSizeInBytes;
             return true;
         }

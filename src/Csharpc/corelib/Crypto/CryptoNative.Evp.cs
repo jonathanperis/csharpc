@@ -922,12 +922,25 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpDes3Cbc", Trigger + "CryptoNative_EvpDes3Cbc")] public static IntPtr EvpDes3Cbc() => EVP_des_ede3_cbc();
 
         // RC2 and ChaCha20-Poly1305 may be compiled out of a distribution's libcrypto: null then, as the shim's API_EXISTS gives.
+        private static nint s_evpRc2Ecb = -1, s_evpRc2Cbc = -1, s_evpChaCha20Poly1305 = -1;
+
+        private static IntPtr CallCachedEvpCipher(ref nint slot, string exportName)
+        {
+            nint fn = Volatile.Read(ref slot);
+            if (fn == -1)
+            {
+                fn = (nint)OptionalExport(exportName);
+                Volatile.Write(ref slot, fn);
+            }
+            return fn != 0 ? ((delegate* unmanaged<IntPtr>)fn)() : IntPtr.Zero;
+        }
+
         [RuntimeExport("CryptoNative_EvpRC2Ecb", Trigger + "CryptoNative_EvpRC2Ecb")]
-        public static IntPtr EvpRC2Ecb() => OptionalExport("EVP_rc2_ecb") is var f && f != IntPtr.Zero ? ((delegate* unmanaged<IntPtr>)f)() : IntPtr.Zero;
+        public static IntPtr EvpRC2Ecb() => CallCachedEvpCipher(ref s_evpRc2Ecb, "EVP_rc2_ecb");
         [RuntimeExport("CryptoNative_EvpRC2Cbc", Trigger + "CryptoNative_EvpRC2Cbc")]
-        public static IntPtr EvpRC2Cbc() => OptionalExport("EVP_rc2_cbc") is var f && f != IntPtr.Zero ? ((delegate* unmanaged<IntPtr>)f)() : IntPtr.Zero;
+        public static IntPtr EvpRC2Cbc() => CallCachedEvpCipher(ref s_evpRc2Cbc, "EVP_rc2_cbc");
         [RuntimeExport("CryptoNative_EvpChaCha20Poly1305", Trigger + "CryptoNative_EvpChaCha20Poly1305")]
-        public static IntPtr EvpChaCha20Poly1305() => OptionalExport("EVP_chacha20_poly1305") is var f && f != IntPtr.Zero ? ((delegate* unmanaged<IntPtr>)f)() : IntPtr.Zero;
+        public static IntPtr EvpChaCha20Poly1305() => CallCachedEvpCipher(ref s_evpChaCha20Poly1305, "EVP_chacha20_poly1305");
 
         // ---- EVP_KDF: HKDF and SP 800-108 (pal_evp_kdf.c) --------------------------------------------------------------
         [RuntimeExport("CryptoNative_EvpKdfFree", Trigger + "CryptoNative_EvpKdfFree")]

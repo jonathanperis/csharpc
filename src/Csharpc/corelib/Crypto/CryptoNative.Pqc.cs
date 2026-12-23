@@ -228,29 +228,29 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SlhDsaExportPublicKey", Trigger + "CryptoNative_SlhDsaExportPublicKey")]
         public static int SlhDsaExportPublicKey(IntPtr pKey, byte* destination, int destinationLength) => ExportOctet(pKey, "pub\0"u8, destination, destinationLength);
 
-        private static readonly string[] s_slhDsaNames =
-        [
-            "SLH-DSA-SHA2-128s", "SLH-DSA-SHAKE-128s", "SLH-DSA-SHA2-128f", "SLH-DSA-SHAKE-128f", "SLH-DSA-SHA2-192s", "SLH-DSA-SHAKE-192s",
-            "SLH-DSA-SHA2-192f", "SLH-DSA-SHAKE-192f", "SLH-DSA-SHA2-256s", "SLH-DSA-SHAKE-256s", "SLH-DSA-SHA2-256f", "SLH-DSA-SHAKE-256f",
-        ];
+        private static bool IsSlhDsaName(IntPtr pKey, ReadOnlySpan<byte> utf8Name)
+        {
+            fixed (byte* name = utf8Name)
+                return EVP_PKEY_is_a(pKey, name) != 0;
+        }
 
         [RuntimeExport("CryptoNative_SlhDsaGetPalId", Trigger + "CryptoNative_SlhDsaGetPalId")]
         public static int SlhDsaGetPalId(IntPtr pKey, int* slhDsaTypeId)
         {
             ERR_clear_error();
-            *slhDsaTypeId = 0;
-            byte* name = stackalloc byte[24];
-            for (int i = 0; i < s_slhDsaNames.Length; i++)
-            {
-                string s = s_slhDsaNames[i];
-                for (int j = 0; j < s.Length; j++) name[j] = (byte)s[j];
-                name[s.Length] = 0;
-                if (EVP_PKEY_is_a(pKey, name) != 0)
-                {
-                    *slhDsaTypeId = i + 1;
-                    break;
-                }
-            }
+            *slhDsaTypeId =
+                IsSlhDsaName(pKey, "SLH-DSA-SHA2-128s\0"u8) ? 1 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHAKE-128s\0"u8) ? 2 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHA2-128f\0"u8) ? 3 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHAKE-128f\0"u8) ? 4 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHA2-192s\0"u8) ? 5 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHAKE-192s\0"u8) ? 6 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHA2-192f\0"u8) ? 7 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHAKE-192f\0"u8) ? 8 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHA2-256s\0"u8) ? 9 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHAKE-256s\0"u8) ? 10 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHA2-256f\0"u8) ? 11 :
+                IsSlhDsaName(pKey, "SLH-DSA-SHAKE-256f\0"u8) ? 12 : 0;
             return 1;
         }
 

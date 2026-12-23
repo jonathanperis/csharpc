@@ -141,7 +141,29 @@ namespace CsharpcCoreLib
         public static void GetHexString(Span<char> destination, bool lowercase = false)
         {
             if (destination.IsEmpty) return;
-            GetItemsCore((lowercase ? "0123456789abcdef" : "0123456789ABCDEF").AsSpan(), destination);
+            ReadOnlySpan<char> hex = (lowercase ? "0123456789abcdef" : "0123456789ABCDEF").AsSpan();
+            Span<byte> random = stackalloc byte[128];
+            try
+            {
+                int pos = 0;
+                while (pos < destination.Length)
+                {
+                    int charsLeft = destination.Length - pos;
+                    int byteCount = Math.Min(random.Length, (charsLeft + 1) >> 1);
+                    Span<byte> chunk = random.Slice(0, byteCount);
+                    FillSpan(chunk);
+                    for (int i = 0; i < byteCount && pos < destination.Length; i++)
+                    {
+                        byte b = chunk[i];
+                        destination[pos++] = hex[b >> 4];
+                        if (pos < destination.Length) destination[pos++] = hex[b & 0xF];
+                    }
+                }
+            }
+            finally
+            {
+                CryptographicOperationsMembers.ZeroMemory(random);
+            }
         }
 
         public static string GetHexString(int stringLength, bool lowercase = false)
@@ -249,10 +271,31 @@ namespace CsharpcCoreLib
 
         // Volatile writes prevent LLVM -O2 dead-store elimination from removing secret wipes.
         [MethodImpl(MethodImplOptions.NoInlining | MethodImplOptions.NoOptimization)]
-        public static void ZeroMemory(Span<byte> buffer)
+        public static unsafe void ZeroMemory(Span<byte> buffer)
         {
-            for (int i = 0; i < buffer.Length; i++)
-                System.Threading.Volatile.Write(ref buffer[i], (byte)0);
+            fixed (byte* ptr = buffer)
+            {
+                byte* p = ptr;
+                int len = buffer.Length;
+                while (len > 0 && (((nuint)p & 7) != 0))
+                {
+                    System.Threading.Volatile.Write(ref *p, (byte)0);
+                    p++;
+                    len--;
+                }
+                while (len >= 8)
+                {
+                    System.Threading.Volatile.Write(ref *(ulong*)p, 0UL);
+                    p += 8;
+                    len -= 8;
+                }
+                while (len > 0)
+                {
+                    System.Threading.Volatile.Write(ref *p, (byte)0);
+                    p++;
+                    len--;
+                }
+            }
         }
     }
 }

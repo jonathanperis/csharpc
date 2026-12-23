@@ -46,6 +46,7 @@ namespace CsharpcCoreLib
             public nuint ReturnSize;
         }
         private const uint OSSL_PARAM_INTEGER = 1, OSSL_PARAM_UTF8_STRING = 4, OSSL_PARAM_OCTET_STRING = 5;
+        // nuint.MaxValue is not a C# constant expression (CS0133 on Linux corelib compile).
         private static readonly nuint OSSL_PARAM_UNMODIFIED = nuint.MaxValue;
 
         // The OSSL_PARAM_construct_* helpers, which return the struct by value: the same fields, filled here.

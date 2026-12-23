@@ -41,6 +41,7 @@ namespace CsharpcCoreLib
         private const int BIO_FLAGS_READ = 0x01, BIO_FLAGS_WRITE = 0x02, BIO_FLAGS_RWS = 0x07, BIO_FLAGS_SHOULD_RETRY = 0x08;
         private const int EINTR = 4, EBADF = 9, EAGAIN = 11 /* = EWOULDBLOCK on Linux */, MSG_NOSIGNAL = 0x4000;
         private const int ManagedSpanSpillInitial = 4096;
+        private const int ManagedSpanSpillShrinkThreshold = 64 * 1024;
 
         // The BIO_clear_retry_flags / BIO_set_retry_read / BIO_set_retry_write macros.
         private static void BioClearRetryFlags(IntPtr b) => BIO_clear_flags(b, BIO_FLAGS_RWS | BIO_FLAGS_SHOULD_RETRY);
@@ -62,6 +63,7 @@ namespace CsharpcCoreLib
             public int WritePos;
             public byte* SpillBuf;
             public int SpillCapacity;
+            public int SpillPos;
             public int SpillLen;
         }
 
@@ -144,9 +146,19 @@ namespace CsharpcCoreLib
             if (remaining > 0)
             {
                 // Both non-negative: the sum must fit before it sizes the buffer.
-                if (remaining > int.MaxValue - ctx->SpillLen) return -1;
-                int needed = ctx->SpillLen + remaining;
-                if (!ManagedSpanBioGrowSpill(ctx, needed)) return -1;
+                int unread = ctx->SpillLen - ctx->SpillPos;
+                if (remaining > int.MaxValue - unread) return -1;
+                if (remaining > ctx->SpillCapacity - ctx->SpillLen)
+                {
+                    if (ctx->SpillPos > 0)
+                    {
+                        if (unread > 0) Buffer.MemoryCopy(ctx->SpillBuf + ctx->SpillPos, ctx->SpillBuf, ctx->SpillCapacity, unread);
+                        ctx->SpillPos = 0;
+                        ctx->SpillLen = unread;
+                    }
+                    if (remaining > ctx->SpillCapacity - ctx->SpillLen && !ManagedSpanBioGrowSpill(ctx, unread + remaining))
+                        return -1;
+                }
                 Buffer.MemoryCopy(src, ctx->SpillBuf + ctx->SpillLen, remaining, remaining);
                 ctx->SpillLen += remaining;
             }
@@ -258,19 +270,32 @@ namespace CsharpcCoreLib
             if (spillLen != null) *spillLen = 0;
             if (!TryGetManagedSpanBioCtx(bio, out var ctx)) return;
             if (writtenToWindow != null) *writtenToWindow = ctx->WritePos;
-            if (spillLen != null) *spillLen = ctx->SpillLen;
+            if (spillLen != null) *spillLen = ctx->SpillLen - ctx->SpillPos;
         }
 
         [RuntimeExport("CryptoNative_BioDrainSpill", Trigger + "CryptoNative_BioDrainSpill")]
         public static int BioDrainSpill(IntPtr bio, byte* dst, int dstLen)
         {
             if (dst == null || dstLen <= 0 || !TryGetManagedSpanBioCtx(bio, out var ctx)) return 0;
-            if (ctx->SpillLen == 0) return 0;
-            int toCopy = dstLen < ctx->SpillLen ? dstLen : ctx->SpillLen;
-            Buffer.MemoryCopy(ctx->SpillBuf, dst, dstLen, toCopy);
-            int remaining = ctx->SpillLen - toCopy;
-            if (remaining > 0) Buffer.MemoryCopy(ctx->SpillBuf + toCopy, ctx->SpillBuf, ctx->SpillCapacity, remaining);
-            ctx->SpillLen = remaining;
+            int unread = ctx->SpillLen - ctx->SpillPos;
+            if (unread <= 0) return 0;
+            int toCopy = dstLen < unread ? dstLen : unread;
+            Buffer.MemoryCopy(ctx->SpillBuf + ctx->SpillPos, dst, dstLen, toCopy);
+            ctx->SpillPos += toCopy;
+            if (ctx->SpillPos == ctx->SpillLen)
+            {
+                ctx->SpillPos = 0;
+                ctx->SpillLen = 0;
+                if (ctx->SpillCapacity > ManagedSpanSpillShrinkThreshold)
+                {
+                    var shrunk = (byte*)Libc.realloc(ctx->SpillBuf, ManagedSpanSpillInitial);
+                    if (shrunk != null)
+                    {
+                        ctx->SpillBuf = shrunk;
+                        ctx->SpillCapacity = ManagedSpanSpillInitial;
+                    }
+                }
+            }
             return toCopy;
         }
 
