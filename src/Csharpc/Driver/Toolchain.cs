@@ -510,15 +510,20 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     }
 
     /// <summary>
-    /// The exports file as ILC writes it (--exportsfile): an ELF version script, an Apple exported-symbols list or a Windows
-    /// .def, listing <paramref name="symbols"/> (docs/04-runtime.md, "Native hosting").
+    /// The exports file as ILC writes it (--exportsfile): a newline-separated symbol list on WebAssembly, an ELF version script,
+    /// an Apple exported-symbols list or a Windows .def, listing <paramref name="symbols"/> (docs/04-runtime.md, "Native hosting").
     /// </summary>
     public void WriteExportsFile(string path, IEnumerable<string> symbols, IReadOnlySet<string>? dataSymbols = null)
     {
         var list = symbols.ToList();
-        foreach (var name in list) ValidateExportSymbol(name);
+        if (target.IsWasm)
+            foreach (var name in list) ValidateWasmExportSymbol(name);
+        else
+            foreach (var name in list) ValidateExportSymbol(name);
         var text = new StringBuilder();
-        if (target.IsDarwin) foreach (var name in list) text.Append('_').Append(name).Append('\n');
+        if (target.IsWasm)
+            foreach (var name in list) text.Append(name).Append('\n');
+        else if (target.IsDarwin) foreach (var name in list) text.Append('_').Append(name).Append('\n');
         else if (target.IsWindows)
         {
             text.Append("EXPORTS\n");

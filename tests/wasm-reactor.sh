@@ -174,8 +174,19 @@ done
 wasm_il="$WORK/reactor-il.wasm"
 if "$DOTNET" "$CSHARPC_DLL" "$REACTOR_DLL" -r "$HIDDEN_DLL" \
     --target wasm32-wasip1 --nativelib --generateunmanagedentrypoints:HiddenLib,HIDDEN \
+    --exportsfile:"$WORK/reactor-il.exports" --export-unmanaged-entrypoints \
     -O2 -o "$wasm_il" >"$WORK/log" 2>&1; then
   check_reactor "IL (-O2)" "$wasm_il"
+  if grep -Fxq 'example:calc/ops@0.1.0#add' "$WORK/reactor-il.exports"; then
+    ok "IL (-O2) --exportsfile WIT symbol"
+  else
+    bad "IL (-O2) --exportsfile WIT symbol" "missing example:calc/ops@0.1.0#add in $(cat "$WORK/reactor-il.exports")"
+  fi
+  if ! grep -Fxq 'secret_hidden_export' "$WORK/reactor-il.exports"; then
+    ok "IL (-O2) --exportsfile excludes hidden"
+  else
+    bad "IL (-O2) --exportsfile excludes hidden" "secret_hidden_export leaked into exports file"
+  fi
 else
   bad "compile IL (-O2)" "$(cat "$WORK/log")"
 fi
