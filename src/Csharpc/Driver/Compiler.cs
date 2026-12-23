@@ -53,9 +53,9 @@ public sealed class Compiler(CompilerOptions options)
         }
         catch (InvalidOperationException e) { return Fail(e.Message); }
         if (wasm && WasmTargetError(triple) is { } wasmError) return Fail(wasmError);
-        if (wasm) options.Target = triple = "wasm32-unknown-wasip1"; // clang's spelling (the runtime's bitcode)
+        if (wasm) options.Target = triple = NormalizeWasmTriple(triple); // clang's spelling (the runtime's bitcode)
         if (wasm && options.Sanitize is not null)
-            return Fail("--sanitize is not supported on WebAssembly (there is no sanitizer runtime for wasm32-wasip1)");
+            return Fail($"--sanitize is not supported on WebAssembly (there is no sanitizer runtime for {triple})");
         if (wasm && options.Hardening == HardeningLevel.Max)
             return Fail("--hardening max is not supported on WebAssembly: the engine already enforces control-flow integrity (structured control flow, typed indirect calls, return addresses outside linear memory); use the default level");
         if (windows && !triple.StartsWith("x86_64", StringComparison.Ordinal))
@@ -141,10 +141,16 @@ public sealed class Compiler(CompilerOptions options)
                     $"or link an executable/library directly instead of emitting a .o/.obj file");
             }
         }
+        var wasmExnRef = wasm && Csharpc.Wasm.ExnRefLowering.IsEnabled;
         if (runtimeLto)
         {
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple),
                 [.. nativeExports.Select(e => e.Name).Concat(hostEntrySymbols).Concat(options.NativeLib != NativeLibKind.Static ? options.ExportDynamicSymbols : []).Distinct(StringComparer.Ordinal)]);
+            if (wasmExnRef)
+            {
+                Csharpc.Wasm.ExnRefLowering.PrepareForOpt(module, llvm);
+                if (VerifyOrDump(module, "after exnref preparation") is { } prepCode) return prepCode;
+            }
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
             // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-wasm builds.
@@ -166,7 +172,7 @@ public sealed class Compiler(CompilerOptions options)
                     Native.LLVMSetVisibility(global, Native.DefaultVisibility);
             }
         }
-        if (wasm)
+        if (wasm && !wasmExnRef)
         {
             if (options.OptLevel > 0) Csharpc.Wasm.ExceptionLowering.PruneDeadThrows(module, target);
             Csharpc.Wasm.ExceptionLowering.Run(module, llvm);
@@ -249,6 +255,12 @@ public sealed class Compiler(CompilerOptions options)
 
             if (wasm)
             {
+                if (wasmExnRef)
+                {
+                    Csharpc.Wasm.ExnRefLowering.Run(module, llvm);
+                    if (VerifyOrDump(module, "after exnref exception lowering") is { } ehCode) return ehCode;
+                    Phase("lower exceptions to Wasm exnref try_table (wasm)");
+                }
                 Csharpc.Wasm.RootSpilling.Run(module, llvm);
                 if (VerifyOrDump(module, "after GC root spilling") is { } code) return code;
                 // wasi-libc's start code calls main(argc, argv) under this name (clang renames it the same way).
@@ -1035,17 +1047,24 @@ public sealed class Compiler(CompilerOptions options)
         && bool.TryParse(value, out var on) && on;
 
     /// <summary>
-    /// csharpc's WebAssembly target is WASI preview 1 (wasi-libc; run with wasmtime or another WASI
-    /// runtime): wasm32-wasip1, or its older spelling wasm32-wasi.
+    /// csharpc's WebAssembly targets are WASI preview 1 (wasm32-wasip1 / wasm32-wasi) and native
+    /// WASI preview 2 components (wasm32-wasip2).
     /// </summary>
+    private static string NormalizeWasmTriple(string triple) => triple switch
+    {
+        "wasm32-wasip2" or "wasm32-unknown-wasip2" => "wasm32-unknown-wasip2",
+        _ => "wasm32-unknown-wasip1",
+    };
+
     private static string? WasmTargetError(string triple) => triple switch
     {
-        "wasm32-wasip1" or "wasm32-wasi" or "wasm32-unknown-wasi" or "wasm32-unknown-wasip1" => null,
+        "wasm32-wasip1" or "wasm32-wasi" or "wasm32-unknown-wasi" or "wasm32-unknown-wasip1"
+            or "wasm32-wasip2" or "wasm32-unknown-wasip2" => null,
         _ when triple.StartsWith("wasm64", StringComparison.Ordinal) =>
-            $"target '{triple}': wasm64 (memory64) is not supported by csharpc yet; use wasm32-wasip1",
+            $"target '{triple}': wasm64 (memory64) is not supported by csharpc yet; use wasm32-wasip1 or wasm32-wasip2",
         _ when triple.Contains("threads", StringComparison.Ordinal) =>
-            $"target '{triple}': wasi-threads is not supported by csharpc yet; use wasm32-wasip1 (single-threaded)",
-        _ => $"target '{triple}': csharpc supports WebAssembly through WASI preview 1 only (wasm32-wasip1)",
+            $"target '{triple}': wasi-threads is not supported by csharpc yet; use wasm32-wasip1 or wasm32-wasip2 (single-threaded)",
+        _ => $"target '{triple}': csharpc supports WebAssembly through WASI preview 1 and preview 2 (wasm32-wasip1, wasm32-wasip2)",
     };
 
     private int? VerifyOrDump(LlvmModule module, string stage)

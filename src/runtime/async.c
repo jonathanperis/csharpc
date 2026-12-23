@@ -123,7 +123,7 @@ enum { T_PENDING = 0, T_DONE = 1, T_FAULTED = 2, T_CANCELED = 3 };
 // Calls fn(arg) and returns the managed exception it threw (or null). Defined by csharpc in LLVM IR
 // (invoke + catch-all landing pad — C can't catch); these weak fallbacks don't catch, except on
 // wasm32, where a thrown exception is just pending when fn returns (eh.c).
-#ifdef __wasm__
+#if defined(__wasm__) && !defined(CSRT_WASM_EXNREF)
 // The barrier record tells the first pass (eh.c, "Exception filters") that this catches everything.
 void csrt_eh_push_barrier(csrt_EhFrame* frame);
 typedef struct { void* prev; const void* owner; } EhBarrier;

@@ -161,7 +161,7 @@ public static class ExceptionLowering
     /// program without filters (no `csharpc.ehfilter.*` clause survived) nothing reads them: drop the
     /// linking, and the optimizer drops the records.
     /// </summary>
-    private static void StripUnneededEhRecords(LLVMModuleRef m)
+    internal static void StripUnneededEhRecords(LLVMModuleRef m)
     {
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
             if (Ir.Name(g).StartsWith("csharpc.ehfilter.", StringComparison.Ordinal)) return;

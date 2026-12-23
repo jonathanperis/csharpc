@@ -1155,7 +1155,7 @@ __attribute__((noinline)) static void* const* interface_lookup(void* obj, const 
     if (mt->flags & CSRT_MT_DYNAMIC_CASTABLE) {
         slots = csrt_dynamic_interface_slots(obj, interface_type);
         if (slots) return slots;
-#ifdef __wasm__
+#if defined(__wasm__) && !defined(CSRT_WASM_EXNREF)
         return NULL;
 #endif
     }
@@ -1612,7 +1612,7 @@ CSRT_THROWS static void invalid_cast(const csrt_MethodTable* from, const csrt_Me
 
 void* csrt_castclass(void* obj, const csrt_MethodTable* type) {
     if (obj && !isinst_core(obj, type, true)) {
-#ifdef __wasm__
+#if defined(__wasm__) && !defined(CSRT_WASM_EXNREF)
         extern void* csrt_pending_exception;
         if (csrt_pending_exception) return NULL;
 #endif

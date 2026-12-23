@@ -79,8 +79,10 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// </summary>
     private static readonly string[] WindowsRuntimeCFlags = ["-D__USE_MINGW_ANSI_STDIO=0"];
 
-    /// <summary>wasm32: nothing unwinds (ExceptionLowering), executables are static (no -fPIC).</summary>
-    private static readonly string[] WasmRuntimeCFlags = ["-O2", "-std=c11", "-ffp-contract=off"];
+    /// <summary>wasm32: static executables (no -fPIC); LLVM 20+ uses finalized exnref EH (CSRT_WASM_EXNREF).</summary>
+    private static string[] WasmRuntimeCFlags => Csharpc.Wasm.ExnRefLowering.IsEnabled
+        ? ["-O2", "-std=c11", "-ffp-contract=off", "-DCSRT_WASM_EXNREF"]
+        : ["-O2", "-std=c11", "-ffp-contract=off"];
 
     /// <summary>
     /// The WASI SDK (clang, wasm-ld, wasi-libc, compiler-rt): $WASI_SDK_PATH, else /opt/wasi-sdk. Its

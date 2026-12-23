@@ -2796,7 +2796,7 @@ bool csrt_dynamic_is_implemented(void* obj, const csrt_MethodTable* interface_ty
 void* const* csrt_dynamic_interface_slots(void* obj, const csrt_MethodTable* interface_type) {
     const csrt_MethodTable* objmt = ((csrt_Object*)obj)->mt;
     const csrt_MethodTable* impl_mt = csrt_dic_get_impl(obj, interface_type);
-#ifdef __wasm__
+#if defined(__wasm__) && !defined(CSRT_WASM_EXNREF)
     extern void* csrt_pending_exception;
     if (csrt_pending_exception) return NULL;
 #endif

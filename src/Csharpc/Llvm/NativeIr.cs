@@ -26,6 +26,14 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial uint LLVMGetNumArgOperands(LLVMValueRef call);
     [LibraryImport(Lib)] public static partial LLVMBasicBlockRef LLVMGetNormalDest(LLVMValueRef invoke);
     [LibraryImport(Lib)] public static partial LLVMBasicBlockRef LLVMGetUnwindDest(LLVMValueRef invoke);
+    [LibraryImport(Lib)] public static partial void LLVMSetNormalDest(LLVMValueRef invoke, LLVMBasicBlockRef block);
+    [LibraryImport(Lib)] public static partial void LLVMSetUnwindDest(LLVMValueRef invoke, LLVMBasicBlockRef block);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial LLVMValueRef LLVMBuildCatchSwitch(LLVMBuilderRef b, LLVMValueRef parentPad, LLVMBasicBlockRef unwindBB, uint numHandlers, string name);
+    [LibraryImport(Lib)] public static partial void LLVMAddHandler(LLVMValueRef catchSwitch, LLVMBasicBlockRef dest);
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial LLVMValueRef LLVMBuildCatchPad(LLVMBuilderRef b, LLVMValueRef parentPad, LLVMValueRef* args, uint numArgs, string name);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMBuildCatchRet(LLVMBuilderRef b, LLVMValueRef catchPad, LLVMBasicBlockRef bb);
     [LibraryImport(Lib)] public static partial uint LLVMGetInstructionCallConv(LLVMValueRef call);
     [LibraryImport(Lib)] public static partial void LLVMSetInstructionCallConv(LLVMValueRef call, uint cc);
     [LibraryImport(Lib)] public static partial uint LLVMGetCallSiteAttributeCount(LLVMValueRef call, uint index);

@@ -75,7 +75,7 @@ public static class RootSpilling
                 var before = values.Count;
                 Consider(inst);
                 if (values.Count > before) definition.Add((i, position));
-                if (Ir.Opcode(inst) == LLVMOpcode.Call && mayCollect(inst)) (safepoints[i] ??= []).Add(position);
+                if (Ir.IsCall(inst) && mayCollect(inst)) (safepoints[i] ??= []).Add(position);
             }
         }
         var n = values.Count;
@@ -153,13 +153,88 @@ public static class RootSpilling
             b.PositionBefore(firstInEntry);
             var slot = b.Alloca(type, "gcroot");
             if (!LLVMIsAArgument(value).IsNull)
+            {
                 b.PositionBefore(firstInEntry);
+                var store = b.Store(value, slot);
+                LLVMSetVolatile(store, 1);
+            }
             else if (Ir.Opcode(value) == LLVMOpcode.PHI)
+            {
                 b.PositionBefore(FirstNonPhi(LLVMGetInstructionParent(value)));
+                var store = b.Store(value, slot);
+                LLVMSetVolatile(store, 1);
+            }
+            else if (Ir.Opcode(value) == LLVMOpcode.Invoke)
+            {
+                SpillInvokeResult(llvm, b, value, slot);
+            }
             else
+            {
                 b.PositionBefore(LLVMGetNextInstruction(value));
-            var store = b.Store(value, slot);
+                var store = b.Store(value, slot);
+                LLVMSetVolatile(store, 1);
+            }
+        }
+    }
+
+    private static unsafe void SpillInvokeResult(LlvmContext llvm, IrBuilder b, LLVMValueRef invoke, LLVMValueRef slot)
+    {
+        var invokeBB = LLVMGetInstructionParent(invoke);
+        var normalDest = LLVMGetNormalDest(invoke);
+        var edgeCount = 0;
+        HashSet<nint> seenUsers = [];
+        for (var use = LLVMGetFirstUse(LLVMBasicBlockAsValue(normalDest)); use != 0; use = LLVMGetNextUse(use))
+        {
+            var user = LLVMGetUser(use);
+            if (LLVMIsAInstruction(user).IsNull || !seenUsers.Add(user.Handle)) continue;
+            var succCount = LLVMGetNumSuccessors(user);
+            for (var s = 0u; s < succCount; s++)
+                if (LLVMGetSuccessor(user, s) == normalDest) edgeCount++;
+        }
+
+        if (edgeCount == 1)
+        {
+            b.PositionBefore(FirstNonPhi(normalDest));
+            var store = b.Store(invoke, slot);
             LLVMSetVolatile(store, 1);
+            return;
+        }
+
+        var splitBB = LLVMInsertBasicBlockInContext(llvm.Ref, normalDest, "gcroot.split");
+        LLVMSetNormalDest(invoke, splitBB);
+        b.PositionAtEnd(splitBB);
+        var splitStore = b.Store(invoke, slot);
+        LLVMSetVolatile(splitStore, 1);
+        b.Br(normalDest);
+
+        List<LLVMValueRef> phis = [];
+        for (var inst = LLVMGetFirstInstruction(normalDest); !inst.IsNull && Ir.Opcode(inst) == LLVMOpcode.PHI; inst = LLVMGetNextInstruction(inst))
+            phis.Add(inst);
+        foreach (var oldPhi in phis)
+        {
+            var count = LLVMCountIncoming(oldPhi);
+            var values = new LLVMValueRef[count];
+            var blocks = new LLVMBasicBlockRef[count];
+            var changed = false;
+            for (var i = 0u; i < count; i++)
+            {
+                values[i] = LLVMGetIncomingValue(oldPhi, i);
+                var inBB = LLVMGetIncomingBlock(oldPhi, i);
+                if (inBB == invokeBB) { blocks[i] = splitBB; changed = true; }
+                else blocks[i] = inBB;
+            }
+            if (!changed) continue;
+            var name = Ir.Name(oldPhi);
+            var phiLoc = LLVMInstructionGetDebugLoc(oldPhi);
+            b.PositionBefore(oldPhi);
+            var newPhi = LLVMBuildPhi(b.Ref, LLVMTypeOf(oldPhi), "");
+            fixed (LLVMValueRef* pv = values)
+            fixed (LLVMBasicBlockRef* pb = blocks)
+                LLVMAddIncomingPtr(newPhi, pv, pb, count);
+            if (!phiLoc.IsNull) LLVMInstructionSetDebugLoc(newPhi, phiLoc);
+            LLVMReplaceAllUsesWith(oldPhi, newPhi);
+            LLVMInstructionEraseFromParent(oldPhi);
+            if (name.Length > 0) newPhi.SetName(name);
         }
     }
 

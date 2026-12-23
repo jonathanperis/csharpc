@@ -413,8 +413,8 @@ public sealed class TargetMachine : IDisposable
     /// <summary>Windows (PE/COFF). csharpc targets the MinGW-w64 environment (x86_64-w64-windows-gnu):
     /// Itanium-style exceptions on SEH unwind tables, linked by lld against the UCRT.</summary>
     public bool IsWindows => IsWindowsTriple(Triple);
-    /// <summary>WebAssembly with WASI preview 1 (wasm32-wasip1 / wasm32-wasi): wasi-libc, wasm-ld, a
-    /// WASI runtime such as wasmtime. No unwinding, no threads (docs/adr/0011-wasm32.md).</summary>
+    /// <summary>WebAssembly with WASI preview 1 or preview 2 (wasm32-wasip1 / wasm32-wasi / wasm32-wasip2):
+    /// wasi-libc, wasm-ld / wasm-component-ld, a WASI runtime such as wasmtime. Single-threaded (docs/adr/0011-wasm32.md).</summary>
     public bool IsWasm => IsWasmTriple(Triple);
     public static bool IsWasmTriple(string triple) => triple.StartsWith("wasm", StringComparison.Ordinal);
     /// <summary>Android (Linux kernel + bionic libc, NDK clang/lld, API 28+ default).</summary>
@@ -584,6 +584,26 @@ public sealed class TargetMachine : IDisposable
     }
 
     private static bool s_initialized;
+    private static readonly Lock s_wasmEhLock = new();
+    private static bool s_wasmExnRefConfigured;
+    private const string WasmExnRefFeatures =
+        "+exception-handling,+reference-types,+multivalue,+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext";
+
+    private static unsafe void EnsureWasmExnRefOptions()
+    {
+        if (s_wasmExnRefConfigured) return;
+        lock (s_wasmEhLock)
+        {
+            if (s_wasmExnRefConfigured) return;
+            fixed (byte* a0 = "csharpc\0"u8, a1 = "-exception-model=wasm\0"u8, a2 = "-wasm-enable-eh\0"u8, a3 = "-wasm-use-legacy-eh=false\0"u8)
+            {
+                byte** argv = stackalloc byte*[4];
+                argv[0] = a0; argv[1] = a1; argv[2] = a2; argv[3] = a3;
+                LLVMParseCommandLineOptions(4, argv, null);
+            }
+            s_wasmExnRefConfigured = true;
+        }
+    }
 
     private static void InitializeTargets()
     {
@@ -649,6 +669,11 @@ public sealed class TargetMachine : IDisposable
             : IsDarwinArm64Triple(triple) ? "apple-m1"
             : "generic";
         features ??= host && cpu == hostCpu ? TakeMessage(LLVMGetHostCPUFeatures())! : "";
+        if (IsWasmTriple(triple) && Csharpc.Wasm.ExnRefLowering.IsEnabled)
+        {
+            EnsureWasmExnRefOptions();
+            features = string.IsNullOrEmpty(features) ? WasmExnRefFeatures : WasmExnRefFeatures + "," + features;
+        }
         // AArch64 selects -O0 code with GlobalISel, falling back to SelectionDAG per function for what it
         // can't select (e.g. a saturating double -> long conversion). With LLVM 18 on Darwin the two lay
         // out the stack part of a split aggregate argument differently (GlobalISel packs small fields as

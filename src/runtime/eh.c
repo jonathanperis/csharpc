@@ -1629,7 +1629,22 @@ static void trace_throw(void* exception) {
     tl_tracing_throw = 0;
 }
 
-#ifdef __wasm__
+#if defined(__wasm__) && defined(CSRT_WASM_EXNREF)
+// Finalized Wasm exception handling (exnref / try_table + throw): defined in LLVM IR by ExnRefLowering.
+_Noreturn void csrt_wasm_throw(void* exception);
+void* csrt_call_catching_void(void (*fn)(void*), void* arg);
+
+static CSRT_THROWS void raise_exception(void* exception) {
+    trace_throw(exception);
+    eh_search(exception);
+    if (s_trap_on_throw < 0) s_trap_on_throw = getenv("CSRT_TRAP_ON_THROW") != NULL;
+    if (s_trap_on_throw) __builtin_trap();
+    csrt_wasm_throw(exception);
+}
+
+void* csrt_begin_catch(void* unwind_exception) { return unwind_exception; }
+void* csrt_trap_call(void (*fn)(void*), void* arg) { return csrt_call_catching_void(fn, arg); }
+#elif defined(__wasm__)
 /// The exception being propagated (null: none). Every call that may throw is followed by a test of
 /// this variable (ExceptionLowering), so it is read far more often than written. A static root.
 void* csrt_pending_exception;
@@ -1745,8 +1760,12 @@ void csrt_exception_throw_captured(void* exception, void* captured) {
 #ifdef __wasm__
 // wasm32: a site's landing-pad code ran, the exception is passing through (or caught in) this frame.
 void csrt_trace_frame(void* unwind_exception, const void* site) {
+#ifdef CSRT_WASM_EXNREF
+    if (site && s_trace && unwind_exception) trace_append(unwind_exception, site);
+#else
     (void)unwind_exception;
     if (site && s_trace && csrt_pending_exception) trace_append(csrt_pending_exception, site);
+#endif
 }
 #endif
 
@@ -1755,8 +1774,12 @@ void csrt_trace_frame(void* unwind_exception, const void* site) {
 void csrt_trace_finally(void* unwind_exception, const void* site, const void* parent) {
     if (!s_trace) return;
 #ifdef __wasm__
+#ifdef CSRT_WASM_EXNREF
+    csrt_Exception* e = unwind_exception;
+#else
     (void)unwind_exception;
     csrt_Exception* e = csrt_pending_exception;
+#endif
     if (!e) return;
     trace_append(e, site);
     if (parent) trace_append(e, parent);
