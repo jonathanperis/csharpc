@@ -10,9 +10,9 @@
 /// new string(ReadOnlySpan<char>) and Span<char>.ToString(): string.Empty for no characters, as .NET's (#492).
 csrt_String* csrt_string_from_chars(const uint16_t* chars, int32_t length) {
     if (length == 0) return csrt_string_empty_object();
-    csrt_String* s = csrt_string_alloc_zeroed((int64_t)length);
-    s->length = length;
-    if (length) memcpy(s->chars, chars, 2 * (size_t)length);
+    csrt_String* s = csrt_string_alloc_checked((int64_t)length);
+    if (!s) return NULL;
+    memcpy(s->chars, chars, 2 * (size_t)length);
     return s;
 }
 

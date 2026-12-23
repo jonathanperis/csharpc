@@ -709,8 +709,69 @@ void csrt_threads_wait_foreground(void) {
 typedef struct MonitorWaiter {
     struct MonitorWaiter* next;
     bool released;
-    pthread_cond_t cond;
+    pthread_cond_t* cond;
 } MonitorWaiter;
+
+typedef struct {
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    bool in_use;
+} ThreadWaiterSync;
+
+#if defined(__wasi__)
+static inline ThreadWaiterSync* thread_waiter_sync_acquire(void) { return NULL; }
+static inline void thread_waiter_sync_release(ThreadWaiterSync* s) { (void)s; }
+#elif defined(_WIN32)
+static _Thread_local ThreadWaiterSync tl_waiter_sync;
+static inline ThreadWaiterSync* thread_waiter_sync_acquire(void) {
+    if (tl_waiter_sync.in_use) return NULL;
+    tl_waiter_sync.in_use = true;
+    return &tl_waiter_sync;
+}
+static inline void thread_waiter_sync_release(ThreadWaiterSync* s) {
+    if (s) s->in_use = false;
+}
+#else
+static _Thread_local ThreadWaiterSync* tl_waiter_sync;
+static pthread_key_t s_waiter_sync_key;
+static pthread_once_t s_waiter_sync_once = PTHREAD_ONCE_INIT;
+static void waiter_sync_destroy(void* p) {
+    ThreadWaiterSync* s = p;
+    pthread_cond_destroy(&s->cond);
+    pthread_mutex_destroy(&s->mutex);
+    free(s);
+}
+static void waiter_sync_key_init(void) {
+    pthread_key_create(&s_waiter_sync_key, waiter_sync_destroy);
+}
+static ThreadWaiterSync* thread_waiter_sync_acquire(void) {
+    ThreadWaiterSync* s = tl_waiter_sync;
+    if (!s) {
+        pthread_once(&s_waiter_sync_once, waiter_sync_key_init);
+        s = calloc(1, sizeof *s);
+        if (!s) return NULL;
+        if (pthread_mutex_init(&s->mutex, NULL) != 0) { free(s); return NULL; }
+        if (pthread_cond_init(&s->cond, NULL) != 0) {
+            pthread_mutex_destroy(&s->mutex);
+            free(s);
+            return NULL;
+        }
+        if (pthread_setspecific(s_waiter_sync_key, s) != 0) {
+            pthread_cond_destroy(&s->cond);
+            pthread_mutex_destroy(&s->mutex);
+            free(s);
+            return NULL;
+        }
+        tl_waiter_sync = s;
+    }
+    if (s->in_use) return NULL;
+    s->in_use = true;
+    return s;
+}
+static inline void thread_waiter_sync_release(ThreadWaiterSync* s) {
+    if (s) s->in_use = false;
+}
+#endif
 
 typedef struct Monitor {
     void* obj;                // atomic: the object, or NULL for a tombstone (published with release, read with acquire)
@@ -721,7 +782,9 @@ typedef struct Monitor {
     pthread_cond_t released;  // the owner left
     pthread_cond_t lock_released;  // a System.Threading.Lock with waiters parked here was released
     MonitorWaiter* waiters;   // waiting threads, oldest first (bucket lock)
+    MonitorWaiter* waiters_tail;
     MonitorWaiter* lock_waiters;  // threads in Lock.Wait on a System.Threading.Lock (its own condition, not Monitor.Wait's)
+    MonitorWaiter* lock_waiters_tail;
     struct Monitor* next;     // immutable once published at bucket head (append-only chain, wait-free reads)
 #if CSRT_HAS_RUNTIME_EVENTS
     bool announced;           // ContentionLockCreated was written for the entry's object (bucket lock)
@@ -808,7 +871,7 @@ static Monitor* monitor_find(MonitorBucket b, void* obj, bool create) {
     m->recursion = m->interest = 0;
     __atomic_store_n(&m->owner, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&m->entering, 0, __ATOMIC_RELAXED);
-    m->waiters = m->lock_waiters = NULL;
+    m->waiters = m->waiters_tail = m->lock_waiters = m->lock_waiters_tail = NULL;
 #if CSRT_HAS_RUNTIME_EVENTS
     m->announced = false;
 #endif
@@ -922,6 +985,7 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket b,
     }
     struct timespec deadline;
     if (ms > 0) deadline_after(&deadline, ms);
+    csrt_pool_enter_blocking_wait();
     pthread_mutex_lock(b.lock);
 #if CSRT_HAS_RUNTIME_EVENTS
     int64_t contended = 0;
@@ -956,6 +1020,7 @@ __attribute__((noinline)) static bool monitor_acquire_contended(MonitorBucket b,
     }
     __atomic_sub_fetch(&m->entering, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(b.lock);
+    csrt_pool_leave_blocking_wait();
 #if CSRT_HAS_RUNTIME_EVENTS
     contention_stop(contended);
 #endif
@@ -1037,9 +1102,31 @@ static Monitor* owned_monitor_locked(void* obj, MonitorBucket* bucket) {
     return m;
 }
 
-static void remove_waiter(Monitor* m, MonitorWaiter* w) {
-    for (MonitorWaiter** p = &m->waiters; *p; p = &(*p)->next)
-        if (*p == w) { *p = w->next; return; }
+static inline void waiter_push(MonitorWaiter** head, MonitorWaiter** tail, MonitorWaiter* w) {
+    w->next = NULL;
+    if (*tail) (*tail)->next = w;
+    else *head = w;
+    *tail = w;
+}
+
+static inline MonitorWaiter* waiter_pop(MonitorWaiter** head, MonitorWaiter** tail) {
+    MonitorWaiter* w = *head;
+    if (!w) return NULL;
+    *head = w->next;
+    if (!*head) *tail = NULL;
+    return w;
+}
+
+static void waiter_remove(MonitorWaiter** head, MonitorWaiter** tail, MonitorWaiter* w) {
+    MonitorWaiter* prev = NULL;
+    for (MonitorWaiter* cur = *head; cur; prev = cur, cur = cur->next) {
+        if (cur == w) {
+            if (prev) prev->next = cur->next;
+            else *head = cur->next;
+            if (*tail == cur) *tail = prev;
+            return;
+        }
+    }
 }
 
 /// Monitor.Wait(obj[, timeout]): releases the lock (even when held recursively) and reacquires it.
@@ -1050,6 +1137,10 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     Monitor* m = monitor_owned(b, obj);
     if (!m) throw_msg(&mt_sync_lock, k_unsynchronized);
     csrt_pool_enter_blocking_wait();
+    ThreadWaiterSync* sync = thread_waiter_sync_acquire();
+    pthread_cond_t fallback_cond;
+    pthread_cond_t* cond = sync ? &sync->cond : &fallback_cond;
+    if (!sync) pthread_cond_init(&fallback_cond, NULL);
     pthread_mutex_lock(b.lock);
     int32_t self = lock_id();
     int32_t recursion = m->recursion;
@@ -1058,11 +1149,8 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     // lock again).
     struct timespec d;
     if (ms >= 0) deadline_after(&d, ms);
-    MonitorWaiter self_waiter = { NULL, false };
-    pthread_cond_init(&self_waiter.cond, NULL);
-    MonitorWaiter** tail = &m->waiters;
-    while (*tail) tail = &(*tail)->next;
-    *tail = &self_waiter;
+    MonitorWaiter self_waiter = { NULL, false, cond };
+    waiter_push(&m->waiters, &m->waiters_tail, &self_waiter);
     m->recursion = 0;
     __atomic_store_n(&m->owner, 0, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&m->entering, __ATOMIC_SEQ_CST) > 0) pthread_cond_signal(&m->released);
@@ -1071,9 +1159,9 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     while (!self_waiter.released) {
         // Each return of the condition wait (pulse, interrupt kick, poll slice, spurious) re-checks the
         // flag. The bucket lock is the mutex the condition waits with.
-        rc = interruptible_wait_core(&self_waiter.cond, b.lock, ms < 0 ? NULL : &d, true, true);
+        rc = interruptible_wait_core(self_waiter.cond, b.lock, ms < 0 ? NULL : &d, true, true);
         if (self_waiter.released) { keep_interrupt_if(rc); rc = 0; break; }
-        if (rc == EINTR || rc == ETIMEDOUT) { remove_waiter(m, &self_waiter); break; }
+        if (rc == EINTR || rc == ETIMEDOUT) { waiter_remove(&m->waiters, &m->waiters_tail, &self_waiter); break; }
     }
     wait_state_leave(wait_self);
     // Reacquire before returning or throwing, as .NET's Wait does. Enter itself is not interruptible.
@@ -1086,7 +1174,8 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
     pthread_mutex_unlock(b.lock);
     // No one signals it any more: Pulse dequeued this waiter (or the wait removed itself) under the bucket lock, and the
     // interrupt registration ended inside the wait.
-    pthread_cond_destroy(&self_waiter.cond);
+    if (sync) thread_waiter_sync_release(sync);
+    else pthread_cond_destroy(&fallback_cond);
     csrt_pool_leave_blocking_wait();
     if (rc == EINTR) throw_interrupted();
     return rc != ETIMEDOUT;
@@ -1095,11 +1184,10 @@ bool csrt_monitor_wait(void* obj, int32_t ms) {
 void csrt_monitor_pulse(void* obj) {
     MonitorBucket b;
     Monitor* m = owned_monitor_locked(obj, &b);
-    if (m->waiters) {
-        MonitorWaiter* w = m->waiters;
-        m->waiters = w->next;
+    MonitorWaiter* w = waiter_pop(&m->waiters, &m->waiters_tail);
+    if (w) {
         w->released = true;
-        pthread_cond_signal(&w->cond);
+        pthread_cond_signal(w->cond);
     }
     pthread_mutex_unlock(b.lock);
 }
@@ -1109,9 +1197,9 @@ void csrt_monitor_pulse_all(void* obj) {
     Monitor* m = owned_monitor_locked(obj, &b);
     for (MonitorWaiter* w = m->waiters; w; w = w->next) {
         w->released = true;
-        pthread_cond_signal(&w->cond);
+        pthread_cond_signal(w->cond);
     }
-    m->waiters = NULL;
+    m->waiters = m->waiters_tail = NULL;
     pthread_mutex_unlock(b.lock);
 }
 
@@ -1162,6 +1250,7 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
             contended = contention_start((uintptr_t)l, (uintptr_t)l, &announced);
         }
 #endif
+        csrt_pool_enter_blocking_wait();
         pthread_mutex_lock(b.lock);
         Monitor* m = monitor_find(b, l, true);
         m->interest++;
@@ -1182,6 +1271,7 @@ __attribute__((noinline)) static bool lock_enter_contended(LockObject* l, int32_
         __atomic_sub_fetch(&l->waiters, 1, __ATOMIC_SEQ_CST);
         monitor_release_interest(b, m);
         pthread_mutex_unlock(b.lock);
+        csrt_pool_leave_blocking_wait();
 #if CSRT_HAS_RUNTIME_EVENTS
         contention_stop(contended);
 #endif
@@ -1229,15 +1319,16 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     int32_t self_id = lock_id();
     if (__atomic_load_n(&l->owner, __ATOMIC_RELAXED) != self_id) throw_msg(&mt_sync_lock, "The calling thread does not hold the lock.");
     csrt_pool_enter_blocking_wait();
+    ThreadWaiterSync* sync = thread_waiter_sync_acquire();
+    pthread_cond_t fallback_cond;
+    pthread_cond_t* cond = sync ? &sync->cond : &fallback_cond;
+    if (!sync) pthread_cond_init(&fallback_cond, NULL);
     MonitorBucket b = bucket_of(l);
     pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, l, true);
     m->interest++;
-    MonitorWaiter self = { NULL, false };
-    pthread_cond_init(&self.cond, NULL);
-    MonitorWaiter** tail = &m->lock_waiters;
-    while (*tail) tail = &(*tail)->next;
-    *tail = &self;
+    MonitorWaiter self = { NULL, false, cond };
+    waiter_push(&m->lock_waiters, &m->lock_waiters_tail, &self);
     // Release the Lock while the bucket is held: a Pulse needs the Lock and then the bucket, so it can't run before this
     // waiter sleeps. A thread parked in Enter is woken directly (lock_wake would take the bucket lock again).
     int32_t recursion = l->recursion;
@@ -1249,18 +1340,18 @@ bool csrt_lock_wait(void* lock, int32_t ms) {
     int rc = 0;
     csrt_Thread* lock_waiter = wait_state_enter();
     while (!self.released) {
-        rc = interruptible_wait_core(&self.cond, b.lock, ms < 0 ? NULL : &d, true, true);
+        rc = interruptible_wait_core(self.cond, b.lock, ms < 0 ? NULL : &d, true, true);
         if (self.released) { keep_interrupt_if(rc); rc = 0; break; }
         if (rc == EINTR || rc == ETIMEDOUT) {
-            for (MonitorWaiter** p = &m->lock_waiters; *p; p = &(*p)->next)
-                if (*p == &self) { *p = self.next; break; }
+            waiter_remove(&m->lock_waiters, &m->lock_waiters_tail, &self);
             break;
         }
     }
     wait_state_leave(lock_waiter);
     monitor_release_interest(b, m);
     pthread_mutex_unlock(b.lock);
-    pthread_cond_destroy(&self.cond);
+    if (sync) thread_waiter_sync_release(sync);
+    else pthread_cond_destroy(&fallback_cond);
     // Reacquire (not interruptible, as Monitor.Wait's) with the recursion the caller had.
     lock_enter(l, -1);
     l->recursion = recursion;
@@ -1276,11 +1367,11 @@ static void lock_pulse(void* lock, bool all) {
     MonitorBucket b = bucket_of(l);
     pthread_mutex_lock(b.lock);
     Monitor* m = monitor_find(b, l, false);
-    while (m && m->lock_waiters) {
-        MonitorWaiter* w = m->lock_waiters;
-        m->lock_waiters = w->next;
+    while (m) {
+        MonitorWaiter* w = waiter_pop(&m->lock_waiters, &m->lock_waiters_tail);
+        if (!w) break;
         w->released = true;
-        pthread_cond_signal(&w->cond);
+        pthread_cond_signal(w->cond);
         if (!all) break;
     }
     pthread_mutex_unlock(b.lock);
@@ -1310,8 +1401,8 @@ enum { EVENT_THIN = 1 /* a handle onto a named mutex's shared state */, EVENT_DI
        EVENT_ALIAS = 4, EVENT_ALIAS_INVALID = 8 };
 
 typedef struct EventMultiWaiter {
-    pthread_mutex_t mutex;
-    pthread_cond_t cond;
+    pthread_mutex_t* mutex;
+    pthread_cond_t* cond;
     bool woken;
 } EventMultiWaiter;
 
@@ -1379,10 +1470,10 @@ static inline void event_sync_signal(EventSync* sync) {
     if (__builtin_expect(sync->multi_waiters != NULL, 0)) {
         for (EventMultiNode* n = sync->multi_waiters; n; n = n->next) {
             EventMultiWaiter* w = n->waiter;
-            pthread_mutex_lock(&w->mutex);
+            pthread_mutex_lock(w->mutex);
             w->woken = true;
-            pthread_cond_signal(&w->cond);
-            pthread_mutex_unlock(&w->mutex);
+            pthread_cond_signal(w->cond);
+            pthread_mutex_unlock(w->mutex);
         }
     }
 }
@@ -2101,11 +2192,22 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
         if (!seen_sync) unique_syncs[sync_count++] = sync;
     }
 
+    ThreadWaiterSync* waiter_sync = NULL;
+    pthread_mutex_t fallback_mutex;
+    pthread_cond_t fallback_cond;
     EventMultiWaiter waiter;
     EventMultiNode nodes[64];
     if (ms != 0) {
-        pthread_mutex_init(&waiter.mutex, NULL);
-        pthread_cond_init(&waiter.cond, NULL);
+        waiter_sync = thread_waiter_sync_acquire();
+        if (waiter_sync) {
+            waiter.mutex = &waiter_sync->mutex;
+            waiter.cond = &waiter_sync->cond;
+        } else {
+            pthread_mutex_init(&fallback_mutex, NULL);
+            pthread_cond_init(&fallback_cond, NULL);
+            waiter.mutex = &fallback_mutex;
+            waiter.cond = &fallback_cond;
+        }
         waiter.woken = false;
     }
 
@@ -2145,15 +2247,15 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
     if (!fallback && !ready && ms != 0) {
         csrt_pool_enter_blocking_wait();
         csrt_Thread* multi_waiter = wait_state_enter();
-        pthread_mutex_lock(&waiter.mutex);
+        pthread_mutex_lock(waiter.mutex);
         result = 1;
         while (!waiter.woken) {
-            int rc = interruptible_wait_core(&waiter.cond, &waiter.mutex, ms > 0 ? &deadline : NULL, true, true);
+            int rc = interruptible_wait_core(waiter.cond, waiter.mutex, ms > 0 ? &deadline : NULL, true, true);
             if (waiter.woken) { keep_interrupt_if(rc); break; }
             if (rc == EINTR) { result = -1; break; }
             if (rc == ETIMEDOUT) { result = 0; break; }
         }
-        pthread_mutex_unlock(&waiter.mutex);
+        pthread_mutex_unlock(waiter.mutex);
         wait_state_leave(multi_waiter);
         csrt_pool_leave_blocking_wait();
     }
@@ -2167,8 +2269,11 @@ int32_t csrt_event_wait_multi(csrt_Array* handles, int32_t count, int32_t ms) {
         pthread_mutex_unlock(&sync->mutex);
     }
     if (ms != 0) {
-        pthread_cond_destroy(&waiter.cond);
-        pthread_mutex_destroy(&waiter.mutex);
+        if (waiter_sync) thread_waiter_sync_release(waiter_sync);
+        else {
+            pthread_cond_destroy(&fallback_cond);
+            pthread_mutex_destroy(&fallback_mutex);
+        }
     }
 #ifdef _WIN32
     if (result == 0) {

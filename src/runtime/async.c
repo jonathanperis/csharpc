@@ -246,6 +246,7 @@ _Alignas(CSRT_CACHE_LINE) static int64_t s_local_total;
 
 static _Thread_local bool tl_worker;       // this thread is a pool worker
 static _Thread_local int tl_worker_id = -1;
+static _Thread_local int tl_blocking_depth;
 enum { MAX_WORKERS = 512, LOCAL_CAP = 256, LOCAL_MASK = LOCAL_CAP - 1, LOCAL_FAIRNESS_CAP = 64 };
 
 // Per-worker work-stealing deque for ThreadPool preferLocal:true (e.g. .NET 11's SocketIOEvent
@@ -971,7 +972,15 @@ static uint8_t s_zero_payload[64];
 
 static inline int32_t task_state(const csrt_Task* t) { return __atomic_load_n(&t->state, __ATOMIC_ACQUIRE); }
 static inline void task_lock(csrt_Task* t) {
+#ifdef __wasi__
     while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE)) sched_yield();
+#else
+    int spins = 0;
+    while (__atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE)) {
+        if (spins < 32) { spins++; pool_cpu_relax(); }
+        else sched_yield();
+    }
+#endif
 }
 static inline void task_unlock(csrt_Task* t) { __atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE); }
 
@@ -1964,8 +1973,6 @@ static void timer_loop(void) {
             int64_t earliest = ((TimerKey*)s_timer_deadlines->data)[0].deadline;
             if (earliest < next) next = earliest;
         }
-        struct timespec ts;
-        clock_gettime(CLOCK_MONOTONIC, &ts);
         int64_t wait = next - now_ms();
         if (wait > 0) s_timer_wake = next;
 #if defined(__APPLE__) || defined(_WIN32)
@@ -1975,6 +1982,8 @@ static void timer_loop(void) {
         }
 #else
         if (wait > 0) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
             ts.tv_sec += wait / 1000;
             ts.tv_nsec += (wait % 1000) * 1000000;
             if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
@@ -2554,6 +2563,7 @@ bool csrt_scheduler_yield(void) {
 /// SemaphoreSlim.Wait while consumers sit queued — a hang under load (macOS CI flake on 544).
 void csrt_pool_enter_blocking_wait(void) {
     if (!tl_worker) return;
+    if (tl_blocking_depth++ > 0) return;
     bool has_local = tl_worker_id >= 0 && local_count_approx(&s_local_queues[tl_worker_id]) > 0;
     int init_workers = 0;
     bool start_timer = false;
@@ -2573,6 +2583,7 @@ void csrt_pool_enter_blocking_wait(void) {
 
 void csrt_pool_leave_blocking_wait(void) {
     if (!tl_worker) return;
+    if (--tl_blocking_depth > 0) return;
     pthread_mutex_lock(&s_qlock);
     s_blocked--;
     pthread_mutex_unlock(&s_qlock);

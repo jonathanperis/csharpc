@@ -68,7 +68,7 @@ typedef struct { const csrt_MethodTable* mt; int64_t started; int64_t elapsed; b
 
 static csrt_String* sw_to_string(void* o);
 const csrt_BuiltinMethodTable csrt_Stopwatch_MT = {
-    { &csrt_Object_MT.header, "System.Diagnostics.Stopwatch", sizeof(Stopwatch), 0 },
+    { &csrt_Object_MT.header, "System.Diagnostics.Stopwatch", sizeof(Stopwatch), CSRT_MT_NO_REFERENCES },
     { (void*)sw_to_string, (void*)csrt_object_equals_default, (void*)csrt_object_get_hash_code_default },
 };
 
