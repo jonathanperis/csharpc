@@ -342,8 +342,6 @@ static void* alloc_pinvoke_mem(size_t bytes, bool cotask) {
 }
 #endif
 
-void* csrt_pinvoke_alloc_cotask(size_t bytes) { return alloc_pinvoke_mem(bytes, true); }
-
 void csrt_pinvoke_free_cotask(void* p) {
 #ifdef _WIN32
     if (p) CoTaskMemFree(p);
@@ -549,9 +547,6 @@ char** csrt_environ(void) { return environ; }
 // Console.Error / Console.In as TextWriter/TextReader objects (corelib) go through these.
 void csrt_console_error_write_string(csrt_String* s);
 void csrt_console_flush(void);
-void csrt_console_error_write_utf8(const char* text) {
-    csrt_console_error_write_string(csrt_string_from_utf8(text));
-}
 
 #ifdef _WIN32
 extern bool csrt_runtime_hosted;

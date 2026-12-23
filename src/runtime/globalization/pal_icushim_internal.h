@@ -18,20 +18,7 @@
 
 #if !defined(STATIC_ICU)
 
-#if 0 // csharpc: headerless, as TARGET_ANDROID
-// (U_ICU_VERSION_MAJOR_NUM < 71)
-// The following API is not supported in the ICU versions less than 71. We need to define it manually.
-// We have to do runtime check before using the pointers to this API. That is why these are listed in the FOR_ALL_OPTIONAL_ICU_FUNCTIONS list.
-U_CAPI UCollator* U_EXPORT2 ucol_clone(const UCollator* coll, UErrorCode* status);
-
-// ucol_safeClone is deprecated in ICU version 71. We have to handle it manually to avoid getting a build break when referencing it in the code.
-typedef UCollator* (U_EXPORT2 *ucol_safeClone_func)(const UCollator* coll, void* stackBuffer, int32_t* pBufferSize, UErrorCode* status);
-
-#else // !defined(TARGET_ANDROID)
-
 typedef UCollator* (*ucol_safeClone_func)(const UCollator* coll, void* stackBuffer, int32_t* pBufferSize, UErrorCode* status);
-
-#endif // csharpc
 
 extern ucol_safeClone_func ucol_safeClone_ptr;
 
@@ -279,7 +266,6 @@ FOR_ALL_ICU_FUNCTIONS
 #define usearch_getMatchedLength(...) usearch_getMatchedLength_ptr(__VA_ARGS__)
 #define usearch_last(...) usearch_last_ptr(__VA_ARGS__)
 #define usearch_openFromCollator(...) usearch_openFromCollator_ptr(__VA_ARGS__)
-#define usearch_reset(...) usearch_reset_ptr(__VA_ARGS__)
 #define usearch_setPattern(...) usearch_setPattern_ptr(__VA_ARGS__)
 #define usearch_setText(...) usearch_setText_ptr(__VA_ARGS__)
 
