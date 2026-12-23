@@ -117,14 +117,7 @@ public sealed partial class ModuleCodeGen
                         {
                             var callee = LLVMIsAFunction(LLVMGetCalledValue(inst));
                             if (callee.IsNull || LLVMGetIntrinsicID(callee) == 0) break;
-                            if (!intrinsicKindCache.TryGetValue(callee.Handle, out var kind))
-                            {
-                                var name = LLVMGetValueName(callee);
-                                kind = name == "llvm.coro.end" ? (byte)2
-                                    : name.StartsWith("llvm.memcpy", StringComparison.Ordinal) || name.StartsWith("llvm.memmove", StringComparison.Ordinal) ? (byte)1
-                                    : (byte)0;
-                                intrinsicKindCache[callee.Handle] = kind;
-                            }
+                            var kind = ClassifyBarrierIntrinsic(callee, intrinsicKindCache);
                             if (kind == 0) break;
                             if (!coroFrame.IsNull && kind == 2)
                             {

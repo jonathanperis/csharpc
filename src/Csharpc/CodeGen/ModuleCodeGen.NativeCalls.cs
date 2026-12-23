@@ -190,21 +190,22 @@ public sealed partial class ModuleCodeGen
     /// Call-site attributes for a direct call of a native-compatible signature: sub-int arguments and results are
     /// extended by the caller (zeroext/signext), as clang declares them, and callers of C code rely on it.
     /// </summary>
+    internal LLVMAttributeRef ExtensionAttr(bool signed)
+    {
+        var name = signed ? "signext" : "zeroext";
+        return Native.LLVMCreateEnumAttribute(Llvm.Ref, Native.LLVMGetEnumAttributeKindForName(name, (nuint)name.Length), 0);
+    }
+
     internal List<(uint Index, LLVMAttributeRef Attribute)> NativeExtensionAttributes(IMethodSymbol signature)
     {
         List<(uint, LLVMAttributeRef)> attributes = [];
-        LLVMAttributeRef Extension(ITypeSymbol type)
-        {
-            var name = TypeMapper.IsSigned(type) ? "signext" : "zeroext";
-            return Native.LLVMCreateEnumAttribute(Llvm.Ref, Native.LLVMGetEnumAttributeKindForName(name, (nuint)name.Length), 0);
-        }
         uint index = 1;
         foreach (var p in signature.Parameters)
         {
-            if (p.RefKind == RefKind.None && Types.Value(p.Type) is { IsInteger: true, IntWidth: < 32 }) attributes.Add((index, Extension(p.Type)));
+            if (p.RefKind == RefKind.None && Types.Value(p.Type) is { IsInteger: true, IntWidth: < 32 }) attributes.Add((index, ExtensionAttr(TypeMapper.IsSigned(p.Type))));
             index++;
         }
-        if (!signature.ReturnsVoid && Types.Value(signature.ReturnType) is { IsInteger: true, IntWidth: < 32 }) attributes.Add((0, Extension(signature.ReturnType)));
+        if (!signature.ReturnsVoid && Types.Value(signature.ReturnType) is { IsInteger: true, IntWidth: < 32 }) attributes.Add((0, ExtensionAttr(TypeMapper.IsSigned(signature.ReturnType))));
         return attributes;
     }
 

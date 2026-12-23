@@ -479,8 +479,6 @@ public sealed partial class ModuleCodeGen
     /// <summary>Sub-int arguments and results are extended by the caller (zeroext/signext), as clang declares them.</summary>
     private void AddNativeAbiAttributes(LLVMValueRef fn, MarshalledShape shape)
     {
-        LLVMAttributeRef Enum(string name) =>
-            Native.LLVMCreateEnumAttribute(Llvm.Ref, Native.LLVMGetEnumAttributeKindForName(name, (nuint)name.Length), 0);
         for (var i = 0; i < shape.Params.Length; i++)
         {
             var p = shape.Params[i];
@@ -489,7 +487,7 @@ public sealed partial class ModuleCodeGen
                 var signed = p.Kind == ParamKind.Bool ? p.BoolSize == 2
                     : p.Kind == ParamKind.Char ? false
                     : TypeMapper.IsSigned(shape.Invoke.Parameters[i].Type);
-                Native.LLVMAddAttributeAtIndex(fn, (uint)i + 1, Enum(signed ? "signext" : "zeroext"));
+                Native.LLVMAddAttributeAtIndex(fn, (uint)i + 1, ExtensionAttr(signed));
             }
         }
         if (!shape.Invoke.ReturnsVoid && shape.NativeReturn is { IsInteger: true, IntWidth: < 32 })
@@ -497,7 +495,7 @@ public sealed partial class ModuleCodeGen
             var signed = shape.ReturnKind == ParamKind.Bool ? shape.BoolReturnSize == 2
                 : shape.ReturnKind == ParamKind.Char ? false
                 : TypeMapper.IsSigned(shape.Invoke.ReturnType);
-            Native.LLVMAddAttributeAtIndex(fn, 0, Enum(signed ? "signext" : "zeroext"));
+            Native.LLVMAddAttributeAtIndex(fn, 0, ExtensionAttr(signed));
         }
     }
 }
@@ -691,8 +689,7 @@ public sealed partial class FunctionCodeGen
                     break;
                 case ModuleCodeGen.ParamKind.Delegate:
                 {
-                    var thunks = _m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!
-                        .GetMembers("FromPointerOrNull").OfType<IMethodSymbol>().Single().Construct((INamedTypeSymbol)p.Type);
+                    var thunks = _m.DelegateThunksMethod("FromPointerOrNull", (INamedTypeSymbol)p.Type);
                     args.Add(DirectCall(thunks, [_b.Cast(LLVMOpcode.PtrToInt, value, T.NativeInt)]));
                     break;
                 }
@@ -797,8 +794,7 @@ public sealed partial class FunctionCodeGen
                 ModuleCodeGen.ParamKind.String => CallRuntime("csrt_pinvoke_string_to_cotask", L.Ptr, [L.Ptr, L.I32],
                     result, L.ConstInt(L.I32, shape.ReturnStringEncoding)),
                 ModuleCodeGen.ParamKind.Delegate => _b.Cast(LLVMOpcode.IntToPtr,
-                    DirectCall(_m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!
-                        .GetMembers("GetPointerOrNull").OfType<IMethodSymbol>().Single(),
+                    DirectCall(_m.DelegateThunksMethod("GetPointerOrNull"),
                         [result, _b.Cast(LLVMOpcode.PtrToInt, _m.ReverseThunkTable((INamedTypeSymbol)S(invoke.ReturnType), null!), T.NativeInt)]),
                     L.Ptr),
                 _ => result,
@@ -909,8 +905,7 @@ public sealed partial class FunctionCodeGen
                 }
                 case ModuleCodeGen.ParamKind.Delegate:
                 {
-                    var thunks = _m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!
-                        .GetMembers("GetPointerOrNull").OfType<IMethodSymbol>().Single();
+                    var thunks = _m.DelegateThunksMethod("GetPointerOrNull");
                     var table = _b.Cast(LLVMOpcode.PtrToInt, _m.ReverseThunkTable((INamedTypeSymbol)p.Type, null!), T.NativeInt);
                     args.Add(_b.Cast(LLVMOpcode.IntToPtr, DirectCall(thunks, [value, table]), L.Ptr));
                     break;
@@ -994,8 +989,7 @@ public sealed partial class FunctionCodeGen
                 ModuleCodeGen.ParamKind.Char => shape.ReturnUnicode ? call : _b.Cast(LLVMOpcode.ZExt, call, L.I16),
                 ModuleCodeGen.ParamKind.String => CallRuntime("csrt_pinvoke_string_from_native", L.Ptr, [L.Ptr, L.I32, L.I1],
                     call, L.ConstInt(L.I32, shape.ReturnStringEncoding), L.True),
-                ModuleCodeGen.ParamKind.Delegate => DirectCall(_m.Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".DelegateThunks")!
-                    .GetMembers("FromPointerOrNull").OfType<IMethodSymbol>().Single().Construct((INamedTypeSymbol)S(invoke.ReturnType)),
+                ModuleCodeGen.ParamKind.Delegate => DirectCall(_m.DelegateThunksMethod("FromPointerOrNull", (INamedTypeSymbol)S(invoke.ReturnType)),
                     [_b.Cast(LLVMOpcode.PtrToInt, call, T.NativeInt)]),
                 _ => call,
             };

@@ -106,9 +106,14 @@ public static class Mangler
             {
                 List<ITypeSymbol>? arguments = null;
                 for (var t = type; t is not null; t = t.ContainingType)
-                    if (t.TypeArguments.Length > 0) (arguments ??= []).InsertRange(0, t.TypeArguments);
+                    if (t.TypeArguments.Length > 0)
+                    {
+                        arguments ??= [];
+                        for (var k = t.TypeArguments.Length - 1; k >= 0; k--) arguments.Add(t.TypeArguments[k]);
+                    }
                 if (arguments is { Count: > 0 })
                 {
+                    arguments.Reverse();
                     var sb = new StringBuilder(name.Length + arguments.Count * 16);
                     sb.Append(name).Append('[');
                     for (var i = 0; i < arguments.Count; i++)

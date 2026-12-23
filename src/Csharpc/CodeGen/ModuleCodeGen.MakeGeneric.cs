@@ -559,9 +559,6 @@ public sealed partial class ModuleCodeGen
         _makeGenericFlowDirty = true;
     }
 
-    internal bool ShouldRunBlindMethodClosure(IMethodSymbol def) =>
-        _unknownArgGenericMethodDefs.Contains(def);
-
     internal bool HasUnknownArgMakeGenericMethod(IMethodSymbol def) =>
         _unknownArgGenericMethodDefs.Contains(def);
 

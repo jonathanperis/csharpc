@@ -333,7 +333,7 @@ public sealed partial class ModuleCodeGen
     }
 
     internal static bool IsMetaObjectProvider(ITypeSymbol type) =>
-        type.AllInterfaces.Any(i => i.Name == "IDynamicMetaObjectProvider" && i.ContainingNamespace?.ToDisplayString() == "System.Dynamic");
+        type.AllInterfaces.Any(i => i.Name == "IDynamicMetaObjectProvider" && IsInNamespace(i, "System.Dynamic"));
 
     /// <summary>
     /// The binder's "best accessible type" (Microsoft.CSharp TypeManager.GetBestAccessibleType): the run-time type

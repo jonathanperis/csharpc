@@ -261,7 +261,7 @@ public sealed partial class ModuleCodeGen
     {
         foreach (var a in attributes)
             if (a.AttributeClass is { Name: "DynamicallyAccessedMembersAttribute" } c
-                && c.ContainingNamespace?.ToDisplayString() == "System.Diagnostics.CodeAnalysis"
+                && IsInNamespace(c, "System.Diagnostics.CodeAnalysis")
                 && a.ConstructorArguments is [{ Value: int kinds }])
                 return kinds;
         return 0;
@@ -708,7 +708,7 @@ public sealed partial class ModuleCodeGen
             {
                 if (IsUnlistedAttribute(attr) || attr.AttributeClass is not { } attrClass) continue;
                 if (TypeSubstitution.IsOpen(attrClass) || !IsUserType(attrClass)) continue;
-                if (attrClass.GetAttributes().Any(x => x.AttributeClass is { Name: "EmbeddedAttribute" } e && e.ContainingNamespace?.ToDisplayString() == "Microsoft.CodeAnalysis"))
+                if (attrClass.GetAttributes().Any(x => x.AttributeClass is { Name: "EmbeddedAttribute" } e && IsInNamespace(e, "Microsoft.CodeAnalysis")))
                     continue;
                 var prev = _typeMts.Count;
                 NoteLookupVisibleClass(attrClass);
@@ -1137,7 +1137,7 @@ public sealed partial class ModuleCodeGen
                         TryAdd(def, fn.TypeArguments, speculative: false);
             }
             if (!isNewDef && !hasNewTypes) continue;
-            if (!_hasMakeGenericMethod || !ShouldRunBlindMethodClosure(def)) continue;
+            if (!_hasMakeGenericMethod || !HasUnknownArgMakeGenericMethod(def)) continue;
             if (def.ContainingType is null) continue;
             var isProgramOwner = IsProgramType(def.ContainingType);
             if (!isProgramOwner)
@@ -3290,7 +3290,7 @@ public sealed partial class ModuleCodeGen
     {
         foreach (var attr in def.GetAttributes())
             if (attr.AttributeClass is { Name: "DefaultMemberAttribute" } c
-                && c.ContainingNamespace?.ToDisplayString() == "System.Reflection")
+                && IsInNamespace(c, "System.Reflection"))
             {
                 name = attr.ConstructorArguments.Length == 1 ? attr.ConstructorArguments[0].Value as string : null;
                 return true;

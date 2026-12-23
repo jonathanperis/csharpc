@@ -47,12 +47,25 @@ public sealed partial class ModuleCodeGen
         if (preserveMost) LLVMSetInstructionCallConv(call, PreserveMostCallConv);
     }
 
+    internal static byte ClassifyBarrierIntrinsic(LLVMValueRef callee, Dictionary<nint, byte> cache)
+    {
+        if (!cache.TryGetValue(callee.Handle, out var kind))
+        {
+            var name = LLVMGetValueName(callee);
+            kind = name == "llvm.coro.end" ? (byte)2
+                : name.StartsWith("llvm.memcpy", StringComparison.Ordinal) || name.StartsWith("llvm.memmove", StringComparison.Ordinal) ? (byte)1
+                : (byte)0;
+            cache[callee.Handle] = kind;
+        }
+        return kind;
+    }
+
     public void InsertWriteBarriers()
     {
         var (write, dirty, preserveMost) = NurseryBarrierHelpers();
         var pointerSize = (long)Types.PointerSize;
         using var b = new IrBuilder(Llvm);
-        var intrinsicKindCache = new Dictionary<nint, bool>();
+        var intrinsicKindCache = new Dictionary<nint, byte>();
         for (var fn = LLVMGetFirstFunction(Module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
             if (LLVMIsDeclaration(fn) != 0 || fn.Handle == write.Fn.Handle || fn.Handle == dirty.Fn.Handle) continue;
@@ -104,13 +117,7 @@ public sealed partial class ModuleCodeGen
                         {
                             var callee = LLVMIsAFunction(LLVMGetCalledValue(inst));
                             if (callee.IsNull || LLVMGetIntrinsicID(callee) == 0) break;
-                            if (!intrinsicKindCache.TryGetValue(callee.Handle, out var isCopy))
-                            {
-                                var name = LLVMGetValueName(callee);
-                                intrinsicKindCache[callee.Handle] = isCopy =
-                                    name.StartsWith("llvm.memcpy", StringComparison.Ordinal) || name.StartsWith("llvm.memmove", StringComparison.Ordinal);
-                            }
-                            if (!isCopy) break;
+                            if (ClassifyBarrierIntrinsic(callee, intrinsicKindCache) != 1) break;
                             var destination = LLVMGetOperand(inst, 0);
                             if (IsRootAddress(destination) || LLVMGetMetadata(inst, Facts.NoReferencesKind).Handle != 0) break;
                             var source = LLVMGetOperand(inst, 1);

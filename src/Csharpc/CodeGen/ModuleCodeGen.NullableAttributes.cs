@@ -515,7 +515,8 @@ public sealed partial class ModuleCodeGen
         flags.Add(symbol.IsValueType ? (byte)0 : Reference());
         // The arguments of the type and of its containing types, outermost first; the syntax names (some of) them.
         List<INamedTypeSymbol> chain = [];
-        for (var t = symbol; t is not null; t = t.ContainingType) chain.Insert(0, t);
+        for (var t = symbol; t is not null; t = t.ContainingType) chain.Add(t);
+        chain.Reverse();
         var segments = syntax is null ? [] : NameSegments(syntax);
         if (syntax is not null && segments is null) throw new NullableUnsupported();
         segments ??= [];
