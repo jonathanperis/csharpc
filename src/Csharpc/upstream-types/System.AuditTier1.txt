@@ -4,3 +4,4 @@ System.Runtime.InteropServices.ComTypes.STATSTG
 System.MarshalByRefObject
 System.Lazy`1
 System.Buffers.Binary.BinaryPrimitives
+System.ArraySegment`1
