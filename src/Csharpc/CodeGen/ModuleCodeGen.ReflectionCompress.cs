@@ -188,9 +188,19 @@ public sealed partial class ModuleCodeGen
             if (v.IsNull || v.Handle == LlvmContext.Null(m.Llvm.Ptr).Handle) { off = 0u; return true; }
             if (!m._cStringText.TryGetValue(v.Handle, out var text)) { off = 0u; return false; }
             if (_nameOffsets.TryGetValue(text, out off)) return true;
-            var utf8 = Encoding.UTF8.GetBytes(text);
             off = checked((uint)Names.Length + 1u); // 1-based; 0 is NULL
-            Names.Write(utf8, 0, utf8.Length);
+            var byteCount = Encoding.UTF8.GetByteCount(text);
+            if (byteCount <= 256)
+            {
+                Span<byte> buf = stackalloc byte[byteCount];
+                Encoding.UTF8.GetBytes(text.AsSpan(), buf);
+                Names.Write(buf);
+            }
+            else
+            {
+                var utf8 = Encoding.UTF8.GetBytes(text);
+                Names.Write(utf8, 0, utf8.Length);
+            }
             Names.WriteByte(0);
             _nameOffsets[text] = off;
             return true;
@@ -229,8 +239,10 @@ public sealed partial class ModuleCodeGen
         public bool TryEncodeMethod(MethodRecordData r, out MethodRow row)
         {
             if (_encodedMethods.TryGetValue(r, out row)) return true;
-            foreach (var (value, what) in new[] { (r.Name, "name"), (r.Declaring, "declaring type"), (r.ReturnType, "return type"), (r.Invoke, "invoker") })
-                if (value.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has no {what}");
+            if (r.Name.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has no name");
+            if (r.Declaring.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has no declaring type");
+            if (r.ReturnType.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has no return type");
+            if (r.Invoke.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has no invoker");
             foreach (var p in r.Parameters)
                 if (p.Name.IsNull || p.Type.IsNull || p.DefaultValue.IsNull) throw new InvalidOperationException($"reflection record of '{(object?)r.Method ?? r.SyntheticKey}' has an incomplete parameter");
             if (!TryStrOff(r.Name, out var nameOff) || !TryAddParams(r.Parameters, out var paramStart))

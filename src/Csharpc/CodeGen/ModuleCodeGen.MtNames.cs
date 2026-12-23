@@ -74,10 +74,12 @@ public sealed partial class ModuleCodeGen
             chunkRaw.SetLength(0);
         }
 
+        Span<byte> stackBuf = stackalloc byte[256];
         for (var id = 0; id < _mtNames.Count; id++)
         {
-            var utf8 = Encoding.UTF8.GetBytes(_mtNames[id]);
-            var byteLen = utf8.Length + 1;
+            var text = _mtNames[id];
+            var utf8Len = Encoding.UTF8.GetByteCount(text);
+            var byteLen = utf8Len + 1;
             var dedicated = byteLen > MtNameChunkTarget;
             if (dedicated) FlushChunk();
             else if (chunkRaw.Length > 0 && (chunkRaw.Length + byteLen > MtNameChunkTarget || chunkRaw.Length > 0x7FFF))
@@ -86,7 +88,17 @@ public sealed partial class ModuleCodeGen
                 throw new InvalidOperationException("MethodTable name pool exceeded maximum chunk count.");
             var chunkIdx = (uint)chunks.Count;
             var offset = (uint)chunkRaw.Length;
-            chunkRaw.Write(utf8, 0, utf8.Length);
+            if (utf8Len <= stackBuf.Length)
+            {
+                var buf = stackBuf[..utf8Len];
+                Encoding.UTF8.GetBytes(text.AsSpan(), buf);
+                chunkRaw.Write(buf);
+            }
+            else
+            {
+                var utf8 = Encoding.UTF8.GetBytes(text);
+                chunkRaw.Write(utf8, 0, utf8.Length);
+            }
             chunkRaw.WriteByte(0);
             entries[id] = (chunkIdx << 15) | offset;
             if (dedicated) FlushChunk();

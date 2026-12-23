@@ -13,6 +13,7 @@ namespace Csharpc.CodeGen;
 public sealed partial class ModuleCodeGen
 {
     private List<(IMethodSymbol Method, string Symbol, string Trigger)>? _runtimeExports;
+    private Dictionary<string, List<(IMethodSymbol Method, string Symbol, string Trigger)>>? _runtimeExportsByTrigger;
     /// <summary>
     /// "library!entry" triggers of native contracts a P/Invoke bound to: corelib methods that implement a .NET shim's entry point in C#
     /// ([RuntimeExport("SystemNative_Open", "libSystem.Native!SystemNative_Open")], corelib/IO/SystemNative.cs).
@@ -21,12 +22,26 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<string, bool[]> _nativeContractParamSigned = new(StringComparer.Ordinal);
 
     /// <summary>Does the corelib implement this shim entry point (a [RuntimeExport] whose trigger is "library!entry")? Notes the request if so.</summary>
+    private void EnsureRuntimeExports()
+    {
+        if (_runtimeExports is not null) return;
+        _runtimeExports = CollectRuntimeExports();
+        _runtimeExportsByTrigger = new(StringComparer.Ordinal);
+        foreach (var entry in _runtimeExports)
+        {
+            if (!_runtimeExportsByTrigger.TryGetValue(entry.Trigger, out var list))
+                _runtimeExportsByTrigger[entry.Trigger] = list = [];
+            list.Add(entry);
+        }
+    }
+
     internal bool TryRequestNativeContract(string library, string entry, bool[]? paramSigned = null)
     {
-        _runtimeExports ??= CollectRuntimeExports();
+        EnsureRuntimeExports();
         var trigger = library + "!" + entry;
-        foreach (var (_, symbol, t) in _runtimeExports)
-            if (t == trigger && symbol == entry)
+        if (!_runtimeExportsByTrigger!.TryGetValue(trigger, out var matches)) return false;
+        foreach (var (_, symbol, _) in matches)
+            if (symbol == entry)
             {
                 _requestedNativeContracts.Add(trigger);
                 if (paramSigned is not null) _nativeContractParamSigned.TryAdd(symbol, paramSigned);
@@ -38,9 +53,9 @@ public sealed partial class ModuleCodeGen
 
     private bool EmitRuntimeExports()
     {
-        _runtimeExports ??= CollectRuntimeExports();
+        EnsureRuntimeExports();
         var emitted = false;
-        foreach (var (method, symbol, trigger) in _runtimeExports)
+        foreach (var (method, symbol, trigger) in _runtimeExports!)
         {
             var referenced = _requestedNativeContracts.Contains(trigger)
                 || (_globals.ContainsKey(trigger) && !_registrationOnlyGlobals.Contains(trigger)) || !Module.GetFunction(trigger).IsNull

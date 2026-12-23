@@ -95,12 +95,17 @@ public sealed partial class ModuleCodeGen
                 continue;
             var real = RealType(type) as INamedTypeSymbol ?? type;
             var found = false;
-            foreach (var name in s_operatorNames)
-                if (real.GetMembers(name).Any(m => m is IMethodSymbol { IsStatic: true }))
-                {
-                    MarkDynamicallyAccessed(type, DamMethods, name);
-                    found = true;
-                }
+            HashSet<string>? present = null;
+            foreach (var member in real.GetMembers())
+                if (member is IMethodSymbol { IsStatic: true } && s_operatorNameSet.Contains(member.Name))
+                    (present ??= new(StringComparer.Ordinal)).Add(member.Name);
+            if (present is not null)
+                foreach (var name in s_operatorNames)
+                    if (present.Contains(name))
+                    {
+                        MarkDynamicallyAccessed(type, DamMethods, name);
+                        found = true;
+                    }
             // A class without operators needs no entry: its GetMethod("op_...") answers null
             // (ReflectionRuntime.NoOperator). A struct keeps an empty one: conversions are looked up with GetMethods.
             if (!found && type.IsValueType) MarkDynamicallyAccessed(type, DamMethods, s_operatorNames[0]);
@@ -141,6 +146,9 @@ public sealed partial class ModuleCodeGen
         "op_OnesComplement", "op_Implicit", "op_Explicit", "op_True", "op_False", "op_Increment", "op_Decrement",
         "op_CheckedAddition", "op_CheckedSubtraction", "op_CheckedMultiply", "op_CheckedUnaryNegation",
     ];
+
+    private static readonly System.Collections.Frozen.FrozenSet<string> s_operatorNameSet =
+        System.Collections.Frozen.FrozenSet.ToFrozenSet(s_operatorNames, StringComparer.Ordinal);
 
     /// <summary>Thunks for the delegate types created since the last call (generating one can create more).</summary>
     private bool EmitObjectArrayThunks()

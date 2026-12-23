@@ -30,6 +30,7 @@ public sealed partial class ModuleCodeGen
         Llvm.AddFunctionAttribute(frameExit.Fn, "nounwind");
         if (preserveMost) LLVMSetFunctionCallConv(frameExit.Fn, PreserveMostCallConv);
         using var b = new IrBuilder(Llvm);
+        var intrinsicKindCache = new Dictionary<nint, byte>();
         for (var fn = LLVMGetFirstFunction(Module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
             if (LLVMIsDeclaration(fn) != 0 || fn.Handle == value.Fn.Handle || fn.Handle == valueCold.Fn.Handle || fn.Handle == range.Fn.Handle) continue;
@@ -116,8 +117,16 @@ public sealed partial class ModuleCodeGen
                         {
                             var callee = LLVMIsAFunction(LLVMGetCalledValue(inst));
                             if (callee.IsNull || LLVMGetIntrinsicID(callee) == 0) break;
-                            var name = LLVMGetValueName(callee);
-                            if (!coroFrame.IsNull && name == "llvm.coro.end")
+                            if (!intrinsicKindCache.TryGetValue(callee.Handle, out var kind))
+                            {
+                                var name = LLVMGetValueName(callee);
+                                kind = name == "llvm.coro.end" ? (byte)2
+                                    : name.StartsWith("llvm.memcpy", StringComparison.Ordinal) || name.StartsWith("llvm.memmove", StringComparison.Ordinal) ? (byte)1
+                                    : (byte)0;
+                                intrinsicKindCache[callee.Handle] = kind;
+                            }
+                            if (kind == 0) break;
+                            if (!coroFrame.IsNull && kind == 2)
                             {
                                 var unwind = LLVMIsAConstantInt(LLVMGetOperand(inst, 1));
                                 if (!unwind.IsNull && LLVMConstIntGetZExtValue(unwind) == 0)
@@ -127,13 +136,19 @@ public sealed partial class ModuleCodeGen
                                 }
                                 break;
                             }
-                            if (!name.StartsWith("llvm.memcpy", StringComparison.Ordinal) && !name.StartsWith("llvm.memmove", StringComparison.Ordinal)) break;
+                            if (kind != 1) break;
                             var destination = LLVMGetOperand(inst, 0);
                             if (IsRootAddress(destination) || LLVMGetMetadata(inst, Facts.NoReferencesKind).Handle != 0) break;
                             // A copy out of constant data (InitializeArray's RVA blob, a struct literal) stores no
                             // heap object: those exist only at run time. Its barrier, inside a lazy initialization
                             // in a loop, kept LLVM from hoisting the loop's loads (strbuild's IndexOf: +60 %).
                             var source = LLVMGetOperand(inst, 1);
+                            for (var depth = 0; depth < 8; depth++)
+                            {
+                                var peeled = PeelGepOrBitCast(source);
+                                if (peeled.IsNull) break;
+                                source = peeled;
+                            }
                             if (!LLVMIsAGlobalVariable(source).IsNull && LLVMIsGlobalConstant(source) != 0) break;
                             var length = LLVMGetOperand(inst, 2);
                             // Range barrier must run after memcpy/memmove so the marker scans the copied references.

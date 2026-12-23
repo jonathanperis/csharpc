@@ -19,11 +19,18 @@ public sealed partial class ModuleCodeGen
 
     internal int? MethodConstantValue(IMethodSymbol method, int level = 0)
     {
+        var hitDepthLimit = false;
+        return MethodConstantValue(method, level, ref hitDepthLimit);
+    }
+
+    private int? MethodConstantValue(IMethodSymbol method, int level, ref bool hitDepthLimit)
+    {
         method = method.OriginalDefinition;
         if (_methodConstants.TryGetValue(method, out var cached)) return cached;
-        var value = ComputeMethodConstantValue(method, level);
-        // (a result cut short by the depth limit is not cached: from a shallower caller it may be known)
-        if (value is not null || level == 0) _methodConstants[method] = value;
+        var localHitDepth = false;
+        var value = ComputeMethodConstantValue(method, level, ref localHitDepth);
+        if (value is not null || !localHitDepth) _methodConstants[method] = value;
+        else hitDepthLimit = true;
         return value;
     }
 
@@ -32,7 +39,7 @@ public sealed partial class ModuleCodeGen
             is SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_SByte or SpecialType.System_Byte
             or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or SpecialType.System_UInt32;
 
-    private int? ComputeMethodConstantValue(IMethodSymbol method, int level)
+    private int? ComputeMethodConstantValue(IMethodSymbol method, int level, ref bool hitDepthLimit)
     {
         const System.Reflection.MethodImplAttributes NoInline = System.Reflection.MethodImplAttributes.NoInlining | System.Reflection.MethodImplAttributes.NoOptimization;
         if (!ReturnsSmallInteger(method.ReturnType) || method.IsAbstract || method.MetadataToken == 0
@@ -83,7 +90,7 @@ public sealed partial class ModuleCodeGen
                             && (FunctionCodeGen.KnownFeatureSwitch(callee) ?? FunctionCodeGen.TargetFeatureSwitch(callee, Types)
                                 ?? SubstitutedSwitch(callee) ?? FeatureSwitchDefinitionValue(callee)) is { } flag
                             ? (flag ? 1 : 0)
-                            : level < 4 ? MethodConstantValue(callee, level + 1) : null;
+                            : level < 4 ? MethodConstantValue(callee, level + 1, ref hitDepthLimit) : SetDepthHit(ref hitDepthLimit);
                         if (result is null) return null;
                         stack.Push(result);
                         i++;
@@ -102,4 +109,6 @@ public sealed partial class ModuleCodeGen
         catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException) { }
         return null;
     }
+
+    private static int? SetDepthHit(ref bool hitDepthLimit) { hitDepthLimit = true; return null; }
 }

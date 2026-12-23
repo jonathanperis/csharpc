@@ -34,6 +34,7 @@ public sealed partial class ModuleCodeGen
     internal bool IsSpeculativeInstance(IMethodSymbol method) => method.ContainingType is { } type && _speculativeInstances.Contains(type);
     private readonly HashSet<ITypeSymbol> _reflectionKept = new(SymbolEqualityComparer.Default);
     private readonly List<ITypeSymbol> _programInstantiated = [];
+    private readonly HashSet<ITypeSymbol> _programInstantiatedDedup = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ITypeSymbol> _programInstantiatedSet = new(SymbolEqualityComparer.Default);
     private int _rootedRootsScanned, _rootedDefinitionsScanned, _programInstantiatedScanned, _constraintDefinitionsScanned;
     private bool _objectRooted;
@@ -53,6 +54,7 @@ public sealed partial class ModuleCodeGen
         // The collections and arrays of the BCL: a value of one of those is what an object-typed member holds. A library's own generic helper types
         // (what a JSON source generator's code builds) and the program's own generics are not values to serialize.
         if (type is INamedTypeSymbol named && (IsProgramOrPackageType(named) || CoreLib.TryMap(named) is null)) return;
+        if (!_programInstantiatedDedup.Add(type)) return;
         _programInstantiated.Add(type);
         _programInstantiatedSet.Add(RealType(type));
     }
@@ -179,7 +181,15 @@ public sealed partial class ModuleCodeGen
     {
         if (arguments.Any(a => a is IPointerTypeSymbol or IFunctionPointerTypeSymbol || a.IsRefLikeType || a.SpecialType == SpecialType.System_Void || TypeSubstitution.IsOpen(a)
                 || ReflectionNestingDepth(a) > 4)) return false;
-        var key = IdentityKey(definition) + "<" + string.Join(",", arguments.Select(IdentityKey)) + ">";
+        var keySb = new System.Text.StringBuilder();
+        keySb.Append(IdentityKey(definition)).Append('<');
+        for (var i = 0; i < arguments.Length; i++)
+        {
+            if (i > 0) keySb.Append(',');
+            keySb.Append(IdentityKey(arguments[i]));
+        }
+        keySb.Append('>');
+        var key = keySb.ToString();
         if (!_rootedInstantiations.Add(key)) return false;
         if (!SatisfiesConstraints(definition, arguments)) return false;
         try

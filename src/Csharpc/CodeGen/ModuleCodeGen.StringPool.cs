@@ -88,6 +88,7 @@ public sealed partial class ModuleCodeGen
             chunkRaw.SetLength(0);
         }
 
+        Span<byte> stackBuf = stackalloc byte[256];
         for (var id = 0; id < _pooledStrings.Count; id++)
         {
             var s = _pooledStrings[id];
@@ -115,17 +116,19 @@ public sealed partial class ModuleCodeGen
             var offset = (uint)chunkRaw.Length;
             if (isUtf16)
             {
-                for (var i = 0; i < s.Length; i++)
-                {
-                    var ch = s[i];
-                    chunkRaw.WriteByte((byte)(ch & 0xFF));
-                    chunkRaw.WriteByte((byte)(ch >> 8));
-                }
+                chunkRaw.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(s.AsSpan()));
+            }
+            else if (s.Length <= stackBuf.Length)
+            {
+                var buf = stackBuf[..s.Length];
+                for (var i = 0; i < s.Length; i++) buf[i] = (byte)s[i];
+                chunkRaw.Write(buf);
             }
             else
             {
-                for (var i = 0; i < s.Length; i++)
-                    chunkRaw.WriteByte((byte)s[i]);
+                var buf = new byte[s.Length];
+                for (var i = 0; i < s.Length; i++) buf[i] = (byte)s[i];
+                chunkRaw.Write(buf);
             }
             entries[id] = ((chunkIdx << 16) | (isUtf16 ? 0x8000u : 0u) | offset, (uint)s.Length);
             if (dedicated) FlushChunk();

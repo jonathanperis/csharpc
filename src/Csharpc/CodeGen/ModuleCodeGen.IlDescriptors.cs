@@ -23,6 +23,27 @@ public sealed partial class ModuleCodeGen
 
     private readonly HashSet<INamedTypeSymbol> _descriptorPartialTypes = new(SymbolEqualityComparer.Default);
     private readonly List<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)> _descriptorNestedTypes = [];
+    private readonly HashSet<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)> _descriptorNestedTypeSet = new(NestedTypePairComparer.Instance);
+
+    private sealed class NestedTypePairComparer : IEqualityComparer<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)>
+    {
+        public static readonly NestedTypePairComparer Instance = new();
+        public bool Equals((INamedTypeSymbol Owner, INamedTypeSymbol Nested) x, (INamedTypeSymbol Owner, INamedTypeSymbol Nested) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Owner, y.Owner) && SymbolEqualityComparer.Default.Equals(x.Nested, y.Nested);
+        public int GetHashCode((INamedTypeSymbol Owner, INamedTypeSymbol Nested) obj) =>
+            HashCode.Combine(SymbolEqualityComparer.Default.GetHashCode(obj.Owner), SymbolEqualityComparer.Default.GetHashCode(obj.Nested));
+    }
+    private Dictionary<IAssemblySymbol, Csharpc.Frontend.Il.IlAssembly>? _ilAssembliesBySymbol;
+
+    private Csharpc.Frontend.Il.IlAssembly? IlAssemblyForSymbol(IAssemblySymbol assembly)
+    {
+        if (_ilAssembliesBySymbol is null)
+        {
+            _ilAssembliesBySymbol = new(SymbolEqualityComparer.Default);
+            foreach (var a in Il.Assemblies) _ilAssembliesBySymbol.TryAdd(a.Symbol, a);
+        }
+        return _ilAssembliesBySymbol.GetValueOrDefault(assembly);
+    }
 
     /// <summary>Parses and applies standalone --descriptor files and embedded ILLink.Descriptors.xml resources before draining worklists.</summary>
     private void ApplyIlDescriptors()
@@ -112,7 +133,7 @@ public sealed partial class ModuleCodeGen
         foreach (var t in AllNamespaceTypes(assembly.GlobalNamespace))
             if (!t.MetadataName.StartsWith('<') && TypeBelongsToDescriptorAssembly(t, assembly, assemblySpec))
                 allTypes.Add(MapDescriptorType(t));
-        if (Il.Assemblies.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, assembly)) is { } ilAsm)
+        if (IlAssemblyForSymbol(assembly) is { } ilAsm)
             foreach (var exportedName in ForwardedTypeNames(ilAsm))
                 if (ResolveExactDescriptorType(assembly, exportedName) is { } forwarded)
                     allTypes.Add(forwarded);
@@ -197,7 +218,7 @@ public sealed partial class ModuleCodeGen
             foreach (var type in AllNamespaceTypes(assembly.GlobalNamespace))
                 if (TypeBelongsToDescriptorAssembly(type, assembly, assemblySpec) && pattern.IsMatch(FormatIllinkTypeName(type)))
                     matched.Add(MapDescriptorType(type));
-            if (Il.Assemblies.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, assembly)) is { } ilAsm)
+            if (IlAssemblyForSymbol(assembly) is { } ilAsm)
                 foreach (var exportedName in ForwardedTypeNames(ilAsm))
                     if (pattern.IsMatch(exportedName) && ResolveExactDescriptorType(assembly, exportedName) is { } forwarded)
                         matched.Add(forwarded);
@@ -246,7 +267,7 @@ public sealed partial class ModuleCodeGen
         if (assembly.GetTypeByMetadataName(metadataName) is { } direct)
             return MapDescriptorType(direct);
 
-        if (Il.Assemblies.FirstOrDefault(a => SymbolEqualityComparer.Default.Equals(a.Symbol, assembly)) is { } ilAsm
+        if (IlAssemblyForSymbol(assembly) is { } ilAsm
             && TryResolveForwardedType(ilAsm, illinkName, out var targetAsmName, out var targetName))
         {
             foreach (var targetAsm in ResolveDescriptorAssemblies(targetAsmName))
@@ -328,7 +349,7 @@ public sealed partial class ModuleCodeGen
             NoteMetadataUsed(owner);
             try { MetadataMethodTable(owner); }
             catch (CompileError) { }
-            if (!_descriptorNestedTypes.Any(p => SymbolEqualityComparer.Default.Equals(p.Owner, owner) && SymbolEqualityComparer.Default.Equals(p.Nested, type)))
+            if (_descriptorNestedTypeSet.Add((owner, type)))
                 _descriptorNestedTypes.Add((owner, type));
         }
 
@@ -579,6 +600,9 @@ public sealed partial class ModuleCodeGen
                 changed = true;
             }
         }
+
+        if (_descriptorPartialTypes.Count == 0)
+            return changed || _typeMts.Count != typeMtCount;
 
         foreach (var type in _descriptorPartialTypes)
             if (!type.IsGenericType || !TypeSubstitution.IsOpen(type))

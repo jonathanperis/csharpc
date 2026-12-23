@@ -46,7 +46,7 @@ public sealed partial class ModuleCodeGen
     {
         var full = AssemblyOf(type);
         if (full is null) return null;
-        var name = full.Split(',')[0];
+        var name = full.Split(',')[0].Trim();
         if (_frameworkAssemblies.TryGetValue(name, out var cached)) return cached;
         FrameworkAssembly? result = null;
         var directory = Frontend.SharedFramework.Directory;
@@ -67,7 +67,8 @@ public sealed partial class ModuleCodeGen
     {
         type = type.OriginalDefinition;
         var chain = new List<INamedTypeSymbol>();
-        for (var t = type; t is not null; t = t.ContainingType) chain.Insert(0, t);
+        for (var t = type; t is not null; t = t.ContainingType) chain.Add(t);
+        chain.Reverse();
         if (FrameworkAssemblyOf(type) is not { } assembly) return null;
         TypeDefinitionHandle? current = null;
         foreach (var part in chain)

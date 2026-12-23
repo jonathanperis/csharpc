@@ -24,7 +24,18 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<(string Type, string Field), List<FieldSubstitutionRule>> _fieldSubstitutions = [];
     private readonly Dictionary<string, HashSet<string>> _removedResourcesByAssembly = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _wildcardRemovedResources = new(StringComparer.Ordinal);
+    private Dictionary<string, string>? _runtimeConfigMap;
     private bool _substitutionsApplied;
+
+    private Dictionary<string, string> RuntimeConfigLookup()
+    {
+        if (_runtimeConfigMap is null)
+        {
+            _runtimeConfigMap = new(StringComparer.Ordinal);
+            foreach (var (name, value) in RuntimeConfig) _runtimeConfigMap[name] = value; // last-wins
+        }
+        return _runtimeConfigMap;
+    }
 
     internal bool HasSubstitutions => _methodSubstitutions.Count > 0 || _fieldSubstitutions.Count > 0;
 
@@ -146,10 +157,8 @@ public sealed partial class ModuleCodeGen
     {
         if ((string?)element.Attribute("feature") is not { } feature) return true;
         if (!bool.TryParse((string?)element.Attribute("featurevalue"), out var wanted)) return false;
-        string? actualValue = null;
-        foreach (var (name, value) in RuntimeConfig)
-            if (name == feature) actualValue = value;
-        if (actualValue is not null) return bool.TryParse(actualValue, out var actual) && actual == wanted;
+        if (RuntimeConfigLookup().TryGetValue(feature, out var actualValue))
+            return bool.TryParse(actualValue, out var actual) && actual == wanted;
         return string.Equals((string?)element.Attribute("featuredefault"), "true", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -166,7 +175,7 @@ public sealed partial class ModuleCodeGen
     private MethodSubstitutionRule? FindMethodStubRule(IMethodSymbol method)
     {
         if (!_substitutionsApplied) ApplyIlSubstitutions();
-        if (method.ContainingType is not { } owner) return null;
+        if (_methodSubstitutions.Count == 0 || method.ContainingType is not { } owner) return null;
         var key = (FormatIllinkTypeName(owner.OriginalDefinition), method.MetadataName);
         if (!_methodSubstitutions.TryGetValue(key, out var rules)) return null;
         for (int i = rules.Count - 1; i >= 0; i--)
@@ -184,6 +193,7 @@ public sealed partial class ModuleCodeGen
     {
         if (!field.IsStatic || field.ContainingType is not { } owner) return null;
         if (!_substitutionsApplied) ApplyIlSubstitutions();
+        if (_fieldSubstitutions.Count == 0) return null;
         var key = (FormatIllinkTypeName(owner.OriginalDefinition), field.Name);
         if (!_fieldSubstitutions.TryGetValue(key, out var rules)) return null;
         for (int i = rules.Count - 1; i >= 0; i--)
@@ -349,10 +359,7 @@ public sealed partial class ModuleCodeGen
         foreach (var attribute in property.GetAttributes())
             if (IsType(attribute.AttributeClass, "System.Diagnostics.CodeAnalysis", "FeatureSwitchDefinitionAttribute") && attribute.ConstructorArguments is [{ Value: string name }])
             {
-                string? actual = null;
-                foreach (var (key, value) in RuntimeConfig)
-                    if (key == name) actual = value;
-                if (actual is not null && bool.TryParse(actual, out var configured)) return configured;
+                if (RuntimeConfigLookup().TryGetValue(name, out var actual) && bool.TryParse(actual, out var configured)) return configured;
             }
         return null;
     }

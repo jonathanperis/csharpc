@@ -517,8 +517,8 @@ public sealed partial class ModuleCodeGen
     // silently: calling it prints the diagnostic and aborts.
 
     private IMethodSymbol? _currentCaller;
-    private IMethodSymbol? _lastRefCaller;
-    private readonly HashSet<(IMethodSymbol To, bool Virtual)> _callerRefs = new(new CallerRefComparer());
+    private readonly Dictionary<IMethodSymbol, HashSet<(IMethodSymbol To, bool Virtual)>> _callerRefsByCaller = new(SymbolEqualityComparer.Default);
+    private static readonly CallerRefComparer s_callerRefComparer = new();
     private bool _slotReference;
     private readonly List<(IMethodSymbol? From, IMethodSymbol To, bool Virtual)> _references = [];
     private readonly List<(IMethodSymbol Method, CompileError Error)> _ilFailures = [];
@@ -536,12 +536,9 @@ public sealed partial class ModuleCodeGen
     {
         if (_currentCaller is not null)
         {
-            if (!ReferenceEquals(_currentCaller, _lastRefCaller))
-            {
-                _callerRefs.Clear();
-                _lastRefCaller = _currentCaller;
-            }
-            if (!_callerRefs.Add((method, virtualCall))) return;
+            if (!_callerRefsByCaller.TryGetValue(_currentCaller, out var refs))
+                _callerRefsByCaller[_currentCaller] = refs = new(s_callerRefComparer);
+            if (!refs.Add((method, virtualCall))) return;
         }
         _references.Add((_currentCaller, method, virtualCall));
     }

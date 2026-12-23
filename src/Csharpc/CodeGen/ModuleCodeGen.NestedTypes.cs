@@ -35,13 +35,15 @@ public sealed partial class ModuleCodeGen
             catch (CompileError) { return; }
             _nestedTypes[owner] = kept = [];
         }
+        HashSet<INamedTypeSymbol>? keptSet = kept.Count > 0 ? new(kept, SymbolEqualityComparer.Default) : null;
         foreach (var nested in owner.GetTypeMembers())
         {
             var wanted = nested.DeclaredAccessibility == Accessibility.Public ? DamPublicNestedTypes : DamNonPublicNestedTypes;
-            if ((kinds & wanted) == 0 || (name is not null && nested.Name != name) || nested.IsGenericType || kept.Contains(nested, SymbolEqualityComparer.Default)) continue;
+            if ((kinds & wanted) == 0 || (name is not null && nested.Name != name) || nested.IsGenericType || (keptSet is not null && keptSet.Contains(nested))) continue;
             try { MetadataMethodTable(nested); }
             catch (CompileError) { continue; }
             kept.Add(nested);
+            (keptSet ??= new(SymbolEqualityComparer.Default)).Add(nested);
             MarkDynamicallyAccessed(nested, DamWholeType);
         }
     }
@@ -147,6 +149,7 @@ public sealed partial class ModuleCodeGen
         b.PositionAtEnd(b.AppendBlock(fn, "entry"));
         // A Type object is { Type_MT, described method table } (runtime/type.c): the second pointer.
         var target = b.Load(Llvm.Ptr, b.InBoundsGep(Llvm.Ptr, fn.Param(0), [Llvm.ConstInt(Llvm.I64, 1)]));
+        LLVMValueRef emptyList = default;
         foreach (var (owner, kept) in CollectNestedTypeEntries())
         {
             LLVMValueRef ownerTable;
@@ -160,6 +163,16 @@ public sealed partial class ModuleCodeGen
                     if (n.DeclaredAccessibility == Accessibility.Public != isPublic || IsCompilerInternalType(n)) continue;
                     try { mts.Add(MetadataMethodTable(n)); }
                     catch (CompileError) { }
+                }
+                if (mts.Count == 0)
+                {
+                    if (emptyList.IsNull)
+                    {
+                        var emptyInit = LlvmContext.ConstArray(Llvm.Ptr, [LlvmContext.Null(Llvm.Ptr)]);
+                        emptyList = Module.AddGlobal("csharpc.nestedtypes.empty", Native.LLVMTypeOf(emptyInit), emptyInit, constant: true, linkage: LLVMLinkage.Private);
+                        Native.LLVMSetUnnamedAddress(emptyList, 2);
+                    }
+                    return emptyList;
                 }
                 mts.Add(LlvmContext.Null(Llvm.Ptr));
                 var init = LlvmContext.ConstArray(Llvm.Ptr, [.. mts]);
