@@ -96,9 +96,7 @@ namespace CsharpcCoreLib
 
         private void RequireCurrent()
         {
-            if (_current) return;
-            RequireStarted();
-            throw new NotSupportedException("The CPU times and memory of a started process are not supported by csharpc yet.");
+            if (!_current) throw NotStarted();
         }
 
         public TimeSpan TotalProcessorTime { get { RequireCurrent(); return Environment.CpuUsage.TotalTime; } }
@@ -156,8 +154,8 @@ namespace CsharpcCoreLib
         private int AssociatedPid()
         {
             if (_current) return Environment.ProcessId;
-            if (!_lookedUp && !_started) throw new InvalidOperationException("No process is associated with this object.");
-            if (_lookedUp ? _exitObserved : _exited)
+            if (!_lookedUp) throw new InvalidOperationException("No process is associated with this object.");
+            if (_exitObserved)
                 throw new InvalidOperationException("Cannot process request because the process (" + _pid.ToString() + ") has exited.");
             return _pid;
         }
@@ -200,10 +198,6 @@ namespace CsharpcCoreLib
 
         // ---- started processes: none on these targets ----
         private int _pid;
-        private bool _started, _exited;
-        private int _exitCode;
-        private StreamReader _stdout, _stderr;
-        private StreamWriter _stdin;
 
         public static Process Start(ProcessStartInfo startInfo)
         {
@@ -219,11 +213,11 @@ namespace CsharpcCoreLib
         public static ProcessTextOutput RunAndCaptureText(ProcessStartInfo startInfo, TimeSpan? timeout = null) => throw NotSupported();
         public static ProcessTextOutput RunAndCaptureText(string fileName, IList<string> arguments = null, TimeSpan? timeout = null) => throw NotSupported();
 
-        public StreamReader StandardOutput => _stdout ?? throw new InvalidOperationException("StandardOut has not been redirected or the process hasn't started yet.");
-        public StreamReader StandardError => _stderr ?? throw new InvalidOperationException("StandardError has not been redirected or the process hasn't started yet.");
-        public StreamWriter StandardInput => _stdin ?? throw new InvalidOperationException("StandardIn has not been redirected.");
+        public StreamReader StandardOutput => throw new InvalidOperationException("StandardOut has not been redirected or the process hasn't started yet.");
+        public StreamReader StandardError => throw new InvalidOperationException("StandardError has not been redirected or the process hasn't started yet.");
+        public StreamWriter StandardInput => throw new InvalidOperationException("StandardIn has not been redirected.");
 
-        public int Id { get { if (_current) return Environment.ProcessId; if (_lookedUp) return _pid; RequireStarted(); return _pid; } }
+        public int Id { get { if (_current) return Environment.ProcessId; if (_lookedUp) return _pid; throw NotStarted(); } }
 
         public bool HasExited
         {
@@ -231,82 +225,35 @@ namespace CsharpcCoreLib
             {
                 if (_current) return false;
                 if (_lookedUp) return _exitObserved || (_exitObserved = !IsRunning(_pid));
-                RequireStarted();
-                return _exited || Reap(wait: false);
+                throw NotStarted();
             }
         }
 
-        public int ExitCode
-        {
-            get
-            {
-                RequireStarted();
-                if (!_exited && !Reap(wait: false)) throw new InvalidOperationException("Process must exit before requested information can be determined.");
-                return _exitCode;
-            }
-        }
+        public int ExitCode => throw NotStarted();
 
-        public void WaitForExit()
-        {
-            RequireStarted();
-            if (!_exited) Reap(wait: true);
-        }
+        public void WaitForExit() => throw NotStarted();
 
         public bool WaitForExit(int milliseconds)
         {
             if (milliseconds == -1) { WaitForExit(); return true; }
             ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, -1);
-            RequireStarted();
-            var deadline = Environment.TickCount64 + milliseconds;
-            while (!_exited && !Reap(wait: false))
-            {
-                if (Environment.TickCount64 >= deadline) return false;
-                System.Threading.Thread.Sleep(1);
-            }
-            return true;
+            throw NotStarted();
         }
 
         public bool WaitForExit(TimeSpan timeout) => WaitForExit((int)timeout.TotalMilliseconds);
 
-        /// <summary>
-        /// Completes when the process has exited (at once if it already did, even with a cancelled token, as in .NET);
-        /// a token cancelled while waiting cancels the task. No SIGCHLD handler to wake it, so it polls waitpid with a
-        /// delay that grows to 10 ms.
-        /// </summary>
-        public async System.Threading.Tasks.Task WaitForExitAsync(System.Threading.CancellationToken cancellationToken = default)
-        {
-            RequireStarted();
-            // The current process never "exits" while it waits (its _pid is 0, which waitpid would take for any child).
-            if (!_current && (_exited || Reap(wait: false))) return;
-            cancellationToken.ThrowIfCancellationRequested();
-            for (int delay = 1; ; delay = Math.Min(delay * 2, 10))
-            {
-                await System.Threading.Tasks.Task.Delay(delay, cancellationToken);
-                if (!_current && Reap(wait: false)) return;
-            }
-        }
+        public System.Threading.Tasks.Task WaitForExitAsync(System.Threading.CancellationToken cancellationToken = default) =>
+            System.Threading.Tasks.Task.FromException(NotStarted());
 
-        public void Kill()
-        {
-            RequireStarted();
-            if (_exited || Reap(wait: false)) return;
-        }
+        public void Kill() => throw NotStarted();
 
-        public void Dispose()
-        {
-            _stdin?.Dispose();
-            _stdout?.Dispose();
-            _stderr?.Dispose();
-        }
+        public void Dispose() { }
 
-        private void RequireStarted()
-        {
-            if (_lookedUp) throw new NotSupportedException("Waiting for, or reading the exit code of, a process csharpc did not start (Process.GetProcessById, GetProcesses) is not supported by csharpc yet.");
-            if (!_started) throw new InvalidOperationException("No process is associated with this object.");
-        }
+        private Exception NotStarted() => _lookedUp
+            ? new NotSupportedException("Waiting for, or reading the exit code of, a process csharpc did not start (Process.GetProcessById, GetProcesses) is not supported by csharpc yet.")
+            : new InvalidOperationException("No process is associated with this object.");
 
         private static ProcessImpl StartCore(ProcessStartInfoImpl startInfo) => throw NotSupported();
-        private bool Reap(bool wait) => throw NotSupported();
     }
 
     /// <summary>System.Diagnostics.ProcessModule: a file mapped into a process (ProcessModule.cs).</summary>

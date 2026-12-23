@@ -89,6 +89,7 @@ namespace CsharpcCoreLib.Globalization
         // 0: not read yet, 1: invariant mode requested, 2: not.
         private static volatile int s_requestedInvariant;
 
+        // Called by sliced System.Globalization.CultureData.GetNFIValues in CsharpcUpstream.dll.
         internal static bool InvariantNoLoad => Invariant;
 
         /// <summary>Loads ICU before the first call into it (fails like .NET's startup when it is missing).</summary>

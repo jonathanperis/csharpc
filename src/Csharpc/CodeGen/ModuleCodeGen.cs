@@ -106,7 +106,7 @@ public sealed partial class ModuleCodeGen
     public StackTraceInfo? StackTraces { get; init; }
     /// <summary>True when stack traces were explicitly disabled (<c>StackTraceSupport=false</c>, <c>--nostacktracedata</c>, or <c>--stacktracedata:none</c>).</summary>
     public bool StackTracesSuppressed { get; init; }
-    /// <summary>--shared-generics (ADR 0026): set, but nothing depends on it until the steps that share code land.</summary>
+    /// <summary>--shared-generics (ADR 0026): enables canonical sharing of generic instantiations.</summary>
     public bool SharedGenerics { get; init; }
 
     /// <summary>Emit write barriers and build a nursery-default runtime (--gc-nursery / ADR 0004).</summary>

@@ -359,11 +359,10 @@ public sealed partial class ModuleCodeGen
                     if (syntax is null || method.PartialDefinitionPart is not null || method.PartialImplementationPart is not null) throw new NullableUnsupported();
                     ParameterListSyntax? parameters;
                     TypeSyntax? returnType = null;
-                    TypeParameterListSyntax? typeParameters = null;
                     SyntaxList<TypeParameterConstraintClauseSyntax> constraints = default;
                     switch (syntax)
                     {
-                        case MethodDeclarationSyntax m: parameters = m.ParameterList; returnType = m.ReturnType; typeParameters = m.TypeParameterList; constraints = m.ConstraintClauses; break;
+                        case MethodDeclarationSyntax m: parameters = m.ParameterList; returnType = m.ReturnType; constraints = m.ConstraintClauses; break;
                         case OperatorDeclarationSyntax o: parameters = o.ParameterList; returnType = o.ReturnType; break;
                         case ConversionOperatorDeclarationSyntax c: parameters = c.ParameterList; returnType = c.Type; break;
                         case ConstructorDeclarationSyntax k: parameters = k.ParameterList; break;

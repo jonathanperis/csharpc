@@ -479,8 +479,7 @@ public sealed partial class FunctionCodeGen
         _b.Store(body(), slot);
         _b.Br(done);
         _b.PositionAtEnd(bad);
-        ThrowAndContinue("System.NotSupportedException", message);
-        _b.Br(done);
+        ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, message);
         _b.PositionAtEnd(done);
         return _b.Load(resultType, slot);
     }
@@ -504,8 +503,7 @@ public sealed partial class FunctionCodeGen
             _b.PositionAtEnd(length);
             _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, LoadStringLength(args[1]), L.ConstInt(L.I32, 0)), formatted, plain);
             _b.PositionAtEnd(formatted);
-            ThrowAndContinue("System.NotSupportedException", $"csharpc: formatting '{t}' with a format string is not supported yet.");
-            _b.Br(plain);
+            ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, $"csharpc: formatting '{t}' with a format string is not supported yet.");
             _b.PositionAtEnd(plain);
             return Int128Support.Format(this, args[0], TypeMapper.IsSigned(t));
         }

@@ -652,14 +652,6 @@ public sealed partial class FunctionCodeGen
                 self);
             return true;
         }
-        if (!target.IsStatic && target.Name == "Flatten" && target.Parameters.IsEmpty
-            && Mangler.MetadataName(target.ContainingType) == "System.AggregateException")
-        {
-            var self = EmitValue(inv.Instance!);
-            NullCheck(self);
-            result = CallCoreLib("AggregateExceptionSupport", "Flatten", self);
-            return true;
-        }
         return false;
     }
 

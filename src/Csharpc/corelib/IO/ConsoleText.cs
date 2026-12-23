@@ -7,25 +7,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace CsharpcCoreLib
 {
-    internal static class AsyncText
-    {
-        public static Task<T> Run<T>(Func<T> work)
-        {
-            try { return Task.FromResult(work()); }
-            catch (Exception e) { return Task.FromException<T>(e); }
-        }
-
-        public static Task Run(Action work)
-        {
-            try { work(); return Task.CompletedTask; }
-            catch (Exception e) { return Task.FromException(e); }
-        }
-    }
-
     // ---------------------------------------------------------------------------------------------
     // Console.Out / Console.Error / Console.In
     // ---------------------------------------------------------------------------------------------
