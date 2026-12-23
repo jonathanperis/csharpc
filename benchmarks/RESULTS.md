@@ -127,7 +127,7 @@ On `main` on 2026-12-18 (run [50214550289](https://github.com/jonathanperis/csha
 | tests/programs/interpreter (records, patterns, collections) | 190 KiB | — | 1,641 KiB |
 
 All 19 benchmark programs measured in that 2026-10-22 run were 8–68 KiB at `-O2` (with default security hardening enabled later, hello world is ~28 KiB;
-CI budget 32 KiB, see [17-security.md](../docs/17-security.md)); `--static` emits a static-PIE glibc binary (~740 KiB).
+CI budget 32 KiB, see [security.md](../docs/security.md)); `--static` emits a static-PIE glibc binary (~740 KiB).
 
 **Start-up and memory:**
 
@@ -142,7 +142,7 @@ CI budget 32 KiB, see [17-security.md](../docs/17-security.md)); `--static` emit
 
 - **Loop checks & aliasing (`quicksort`, `matmul`):** Distinct TBAA tags for array length vs elements and
   loop-unswitched null checks (`-O3` closes `matmul` `60 vs 64 ms`); explicit null checks stay by design for
-  predictable semantics and security ([17-security.md](../docs/17-security.md)).
+  predictable semantics and security ([security.md](../docs/security.md)).
 - **Strict FP:** Neither compiler reassociates floating-point reductions (`spectralnorm` stays scalar).
 - **Compile time:** Large framework-IL apps still compile slower than NativeAOT (`84 vs 27 s` TechEmpower;
   `8.9 vs 6.5 s` Compatibility median), even with ReadyToRun, cached CoreLib IL, canonical shared generics

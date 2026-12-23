@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Driver/Hardening.cs`, `src/Csharpc/Driver/Toolchain.cs`)
 - **Summary:** csharpc compiles hardened executables by default (`--hardening default`), reserving high-overhead control-flow protection, SLH, register zeroing, and managed stack canaries for `--hardening max`.
-- **Related:** [17-security.md](../17-security.md), [`src/Csharpc/Driver/Hardening.cs`](../../src/Csharpc/Driver/Hardening.cs)
+- **Related:** [security.md](../security.md), [`src/Csharpc/Driver/Hardening.cs`](../../src/Csharpc/Driver/Hardening.cs)
 
 ## Rationale
 

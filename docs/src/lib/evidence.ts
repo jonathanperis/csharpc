@@ -359,7 +359,7 @@ function parseBenchmarks(
 
 function parseSecurity(md: string): EvidenceData['security'] {
   const idx = md.indexOf('`tools/checksec.sh` on the same hello world:');
-  if (idx < 0) throw new Error('evidence.ts: failed to locate checksec table in docs/17-security.md');
+  if (idx < 0) throw new Error('evidence.ts: failed to locate checksec table in docs/security.md');
   const rows = extractTableRows(md.slice(idx));
   if (rows.length < 4) throw new Error(`evidence.ts: expected >= 4 checksec rows, got ${rows.length}`);
 
@@ -516,8 +516,8 @@ export function loadEvidence(): EvidenceData {
   if (cachedEvidence) return cachedEvidence;
   const benchMd = readRepoFile('benchmarks/RESULTS.md');
   const helloBudgetTxt = readRepoFile('tests/size/budgets/hello.txt');
-  const secMd = readRepoFile('docs/17-security.md');
-  const compatMd = readRepoFile('docs/18-compatibility.md');
+  const secMd = readRepoFile('docs/security.md');
+  const compatMd = readRepoFile('docs/compatibility.md');
 
   const compatibility = parseCompatibility(compatMd);
   const techempower = parseTechEmpower(benchMd);

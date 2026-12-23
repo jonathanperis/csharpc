@@ -1,0 +1,34 @@
+---
+interface Props {
+  targetPath: string;
+  title: string;
+}
+
+const { targetPath, title } = Astro.props;
+const canonicalUrl = Astro.site ? new URL(targetPath, Astro.site).href : targetPath;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex, follow" />
+    <link rel="canonical" href={canonicalUrl} />
+    <script is:inline define:vars={{ targetPath }}>
+      const dest = new URL(targetPath, location.href);
+      if (location.search && !dest.search) dest.search = location.search;
+      if (location.hash && !dest.hash) dest.hash = location.hash;
+      location.replace(dest.href);
+    </script>
+    <noscript>
+      <meta http-equiv="refresh" content={`0; url=${targetPath}`} />
+    </noscript>
+    <title>Moved to {title} | csharpc</title>
+  </head>
+  <body>
+    <p>
+      This page has moved to <a id="redirect-link" href={targetPath}>{title}</a>.
+    </p>
+  </body>
+</html>

@@ -23,11 +23,12 @@ const href = (path: string) => `${base}${path}`;
       <h3>Documentation</h3>
       <ul>
         <li><a href={href('/docs/getting-started/')}>Quick Start</a></li>
-        <li><a href={href('/docs/08-drop-in/')}>Drop-in .NET</a></li>
+        <li><a href={href('/docs/drop-in/')}>Drop-in .NET</a></li>
+        <li><a href={href('/docs/webassembly/')}>WebAssembly (WASI)</a></li>
         <li><a href={href('/docs/cli-reference/')}>CLI Reference</a></li>
         <li><a href={href('/docs/capabilities/')}>Capabilities</a></li>
-        <li><a href={href('/docs/13-debugging/')}>Debugging</a></li>
-        <li><a href={href('/docs/17-security/')}>Security</a></li>
+        <li><a href={href('/docs/debugging/')}>Debugging</a></li>
+        <li><a href={href('/docs/security/')}>Security</a></li>
         <li><a href={href('/docs/benchmarks/')}>Benchmarks</a></li>
       </ul>
     </div>
@@ -36,7 +37,7 @@ const href = (path: string) => `${base}${path}`;
       <h3>Project</h3>
       <ul>
         <li><a href={href('/docs/')}>All Docs</a></li>
-        <li><a href={href('/docs/18-compatibility/')}>Compatibility</a></li>
+        <li><a href={href('/docs/compatibility/')}>Compatibility</a></li>
         <li><a href={href('/docs/contributing/')}>Contributing</a></li>
         <li><a href={href('/codebase/')}>Codebase Map</a></li>
         <li>

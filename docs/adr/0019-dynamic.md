@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/CodeGen/ModuleCodeGen.Dynamic*.cs`, `FunctionCodeGen.Dynamic.cs`, `FunctionCodeGen.IlDynamic.cs`, `Frontend/DynamicBinding.Il.cs`)
 - **Summary:** Replaces `Microsoft.CSharp` and DLR run-time interpretation with compile-time Roslyn speculative binding per dynamic site and operand method table.
-- **Related:** [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0018](0018-reflection-metadata.md), [10-async.md](../10-async.md)
+- **Related:** [ADR 0006](0006-closed-world-compilation.md), [ADR 0010](0010-il-frontend.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [ADR 0018](0018-reflection-metadata.md), [async.md](../async.md)
 
 ## Rationale
 
@@ -21,7 +21,7 @@ dynamic site (source IOperation or IL CallSite<T>)
 - **Per-site dispatch (`DynamicSite.cs`, `ModuleCodeGen.Dynamic.cs`, `FunctionCodeGen.Dynamic.cs`):** Each `dynamic` operation lowers to a dispatch function switching on operand method tables, re-emitted across codegen's fixed point as new types appear. `DynamicErasure.cs` erases `dynamic` to `object` so generic types like `List<dynamic>` and `List<object>` share layout, statics, and method tables.
 - **Case planning & binding (`ModuleCodeGen.DynamicBinding.cs`):** Groups operand types into dispatch cases per role (receiver, argument, operator, conversion) and binds each tuple via `SemanticModel.TryGetSpeculativeSemanticModel` at the site. Binder failures throw `RuntimeBinderException` with `Microsoft.CSharp` messages (`Strings.resx`); unbindable cases throw `NotSupportedException` only if executed.
 - **Dynamic objects (`ModuleCodeGen.DynamicObjects.cs`, `src/Csharpc/corelib/Dynamic/DynamicObjects.cs`):** Implements `ExpandoObject` and `DynamicObject` `Try*` fallback chains directly; custom `IDynamicMetaObjectProvider` types throw `NotSupportedException`.
-- **`Task<T>` identity:** Per-`T` task method tables (`ModuleCodeGen.TaskTypes.cs`) let dynamic sites distinguish `Task<T>` instantiations ([10-async.md](../10-async.md)).
+- **`Task<T>` identity:** Per-`T` task method tables (`ModuleCodeGen.TaskTypes.cs`) let dynamic sites distinguish `Task<T>` instantiations ([async.md](../async.md)).
 
 ### From IL
 

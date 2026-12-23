@@ -2,7 +2,7 @@
 
 - **State:** Active (pay-for-play; `src/Csharpc/CodeGen/ModuleCodeGen.Reflection*.cs`, `src/Csharpc/corelib/Reflection/`)
 - **Summary:** Emits packed constant metadata tables, invoke stubs, and assembly type lists only for types and members rooted by trimming dataflow, directives, or known reflection queries.
-- **Related:** [12-corelib.md](../12-corelib.md#type-metadata-systemtype-reflection), [ADR 0006](0006-closed-world-compilation.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [18-compatibility.md](../18-compatibility.md#expression-trees)
+- **Related:** [corelib.md](../corelib.md#type-metadata-systemtype-reflection), [ADR 0006](0006-closed-world-compilation.md), [ADR 0016](0016-nativeaot-parity-and-end-state.md), [compatibility.md](../compatibility.md#expression-trees)
 
 ## Rationale
 

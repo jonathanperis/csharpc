@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Csharpc.csproj`, `src/Csharpc/Driver/ParallelOptimize.cs`, `src/Csharpc/Driver/ParallelCodegen.cs`, `src/Csharpc/Driver/MemoryBudget.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Cfgs.cs`)
 - **Summary:** Release builds ship ReadyToRun-compiled, parallelize front-end work across `-j N`, free Roslyn and LLVM contexts immediately after bitcode serialization, and split large modules into memory-bounded parallel optimization and codegen partitions.
-- **Related:** [02-architecture.md](../02-architecture.md), [ADR 0015](0015-corelib-il.md), [capabilities.md](../capabilities.md#quality-bar)
+- **Related:** [architecture.md](../architecture.md), [ADR 0015](0015-corelib-il.md), [capabilities.md](../capabilities.md#quality-bar)
 
 ## Rationale
 

@@ -37,7 +37,7 @@ Every test program must match `dotnet run` byte for byte on stdout and exit code
 | **Upstream `.NET 11` parity suites** *(zero-ILCompiler SDK)* | **34/34** `dotnet/sdk` · **32/32** `nativeaot` · **59/59** `TrimmingTests` | Baseline | Oracle |
 | **Default ELF hardening** *(`checksec`)* | **Full RELRO · NX · Canary · FORTIFY** | Full RELRO · NX · Canary · No FORTIFY | Full RELRO · NX · Canary · No FORTIFY |
 
-Numbers from [docs/benchmarks.md](docs/benchmarks.md), [benchmarks/RESULTS.md](benchmarks/RESULTS.md), [docs/17-security.md](docs/17-security.md), and [docs/18-compatibility.md](docs/18-compatibility.md).
+Numbers from [docs/benchmarks.md](docs/benchmarks.md), [benchmarks/RESULTS.md](benchmarks/RESULTS.md), [docs/security.md](docs/security.md), and [docs/compatibility.md](docs/compatibility.md).
 
 ## See what it compiles to (`-O2`)
 
@@ -128,7 +128,7 @@ irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | i
 
 If you use the **`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` with `UseCsharpcPublishAot=true`), note that it is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)**, a host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm20 clang-20 lld-20`, `brew: llvm@20`, or LLVM-MinGW on Windows), or overrides via `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
 
-Start with the [Quick Start](docs/getting-started.md), browse every flag in the [CLI Reference](docs/cli-reference.md), or read [Drop-in .NET & PublishAot](docs/08-drop-in.md) for MSBuild setup.
+Start with the [Quick Start](docs/getting-started.md), browse every flag in the [CLI Reference](docs/cli-reference.md), target [WebAssembly (WASI)](docs/webassembly.md), or read [Drop-in .NET & PublishAot](docs/drop-in.md) for MSBuild setup.
 
 ## How it works
 
@@ -144,8 +144,8 @@ flowchart LR
 
 - **Official C# semantics:** Roslyn handles parsing, binding, and diagnostics against `.NET 11`. Precompiled `.dll` and NuGet inputs lower directly from IL ([ADR 0010](docs/adr/0010-il-frontend.md)).
 - **Direct LLVM lowering:** Control-flow graphs and IL lower to LLVM IR with canonical shared generics for reference types ([ADR 0026](docs/adr/0026-shared-generics.md)), monomorphized structs, escape-analysis stack allocation, and LLVM coroutine `async`.
-- **Real .NET libraries on a compact runtime:** BCL libraries (collections, LINQ, JSON, Regex, I/O, sockets, HTTP, and TLS) compile directly from `.NET`'s own framework IL over C# contracts ([ADR 0023](docs/adr/0023-framework-il-first.md)) and a compact C runtime for GC, exceptions, threads, and OS boundaries ([docs/04-runtime.md](docs/04-runtime.md)).
-- **Hardened whole-program link:** Everything internalizes except `main` or explicit native exports. The runtime links in as LLVM bitcode, optimizes whole-program, and strips unused code ([docs/17-security.md](docs/17-security.md)).
+- **Real .NET libraries on a compact runtime:** BCL libraries (collections, LINQ, JSON, Regex, I/O, sockets, HTTP, and TLS) compile directly from `.NET`'s own framework IL over C# contracts ([ADR 0023](docs/adr/0023-framework-il-first.md)) and a compact C runtime for GC, exceptions, threads, and OS boundaries ([docs/runtime.md](docs/runtime.md)).
+- **Hardened whole-program link:** Everything internalizes except `main` or explicit native exports. The runtime links in as LLVM bitcode, optimizes whole-program, and strips unused code ([docs/security.md](docs/security.md)).
 
 ## Platforms, Workflows & Boundaries
 
@@ -156,9 +156,9 @@ flowchart LR
 | **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` then `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks). Passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.5 %** (188/234/34) on TechEmpower. |
 
 - **Supported targets:** Five CI-tested platforms covering six target triples (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, and native WASI Preview 2 components via `wasm32-wasip2`, plus `--nativelib` WASI reactors) and Android NDK cross-compilation (`aarch64-linux-android` and `x86_64-linux-android`).
-- **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/13-debugging.md](docs/13-debugging.md)).
-- **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
-- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,115 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/12-corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
+- **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/debugging.md](docs/debugging.md)).
+- **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/testing.md#reproducible-builds](docs/testing.md#reproducible-builds)).
+- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,115 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
 - **Closed-world boundaries:** Matches NativeAOT — no run-time code generation or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation & contributing
@@ -167,9 +167,9 @@ Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)** or op
 
 | Section | Docs |
 |---|---|
-| **Guide** | [Quick Start](docs/getting-started.md) · [CLI Reference](docs/cli-reference.md) · [Drop-in .NET & PublishAot](docs/08-drop-in.md) · [Capabilities & Platforms](docs/capabilities.md) · [Debugging](docs/13-debugging.md) · [Security](docs/17-security.md) · [Benchmarks](docs/benchmarks.md) |
-| **Compatibility & Testing** | [Compatibility](docs/18-compatibility.md) · [Testing & CI](docs/05-testing.md) · [Contributing](docs/CONTRIBUTING.md) · [Raw Results](benchmarks/RESULTS.md) |
-| **Internals** | [Architecture](docs/02-architecture.md) · [Lowering](docs/03-lowering.md) · [Runtime (`csrt`)](docs/04-runtime.md) · [Async](docs/10-async.md) · [Threading](docs/14-threading.md) · [Corelib & Framework IL](docs/12-corelib.md) · [Interop & I/O](docs/16-interop-io.md) · [Globalization](docs/19-globalization.md) |
+| **Guide** | [Quick Start](docs/getting-started.md) · [CLI Reference](docs/cli-reference.md) · [Drop-in .NET & PublishAot](docs/drop-in.md) · [WebAssembly (WASI)](docs/webassembly.md) · [Capabilities & Platforms](docs/capabilities.md) · [Debugging](docs/debugging.md) · [Security](docs/security.md) · [Benchmarks](docs/benchmarks.md) |
+| **Compatibility & Testing** | [Compatibility](docs/compatibility.md) · [Testing & CI](docs/testing.md) · [Contributing](docs/CONTRIBUTING.md) · [Raw Results](benchmarks/RESULTS.md) |
+| **Internals** | [Architecture](docs/architecture.md) · [Lowering](docs/lowering.md) · [Runtime (`csrt`)](docs/runtime.md) · [Async](docs/async.md) · [Threading](docs/threading.md) · [Corelib & Framework IL](docs/corelib.md) · [Interop & I/O](docs/interop-io.md) · [Globalization](docs/globalization.md) |
 | **Architecture Decisions** | [ADRs (`docs/adr/`)](docs/adr/) |
 
 The most helpful bug reports include a minimal C# program and what `dotnet run` prints. Before sending a compiler patch, run `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).

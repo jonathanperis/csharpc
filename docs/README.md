@@ -7,19 +7,20 @@ Guides, references, internals, and architecture decisions for **csharpc** (C# 14
 | Document | What it covers |
 |---|---|
 | [Quick Start](getting-started.md) | Installing `csharpc`, compiling your first program, and choosing a workflow |
-| [CLI Reference](cli-reference.md) | Every command-line flag, optimization option, GC flag, and environment variable |
-| [Drop-in .NET & PublishAot](08-drop-in.md) | Building `.csproj` projects, `Csharpc.Sdk`, NativeAOT MSBuild properties, and the fork SDK |
+| [CLI Reference](cli-reference.md) | Every command-line flag, recipes, optimization option, GC flag, and environment variable |
+| [Drop-in .NET & PublishAot](drop-in.md) | Building `.csproj` projects, `Csharpc.Sdk`, NativeAOT MSBuild properties, and the fork SDK |
+| [WebAssembly (WASI)](webassembly.md) | Preview 1 command modules, `--nativelib` reactors with WIT exports, and `wasm32-wasip2` components |
 | [Capabilities & Platform Support](capabilities.md) | Quality bar, supported targets, feature support, and explicit diagnostic boundaries |
-| [Debugging with GDB, LLDB & Editors](13-debugging.md) | DWARF 4 with `-g`, portable PDBs, pretty-printers, DAP setup, and `--allow-unsupported` |
-| [Security & Hardening](17-security.md) | Exploit mitigations (`--hardening`), memory-safety checks, sanitizers, and fuzzing |
+| [Debugging with GDB, LLDB & Editors](debugging.md) | DWARF 4 with `-g`, portable PDBs, pretty-printers, DAP setup, and `--allow-unsupported` |
+| [Security & Hardening](security.md) | Exploit mitigations (`--hardening`), memory-safety checks, sanitizers, and fuzzing |
 | [Benchmarks & Tuning](benchmarks.md) | Footprint, microbenchmarks, TechEmpower results, parity summary, and tuning advice |
 
 ## Compatibility & Testing
 
 | Document | What it covers |
 |---|---|
-| [Real-World Compatibility & Parity](18-compatibility.md) | Microsoft corpus (`247/249`), upstream `.NET 11` suites, IL survey, and ASP.NET Core |
-| [Testing & CI](05-testing.md) | Differential oracle, conformance corpora, CI merge gates, and reproducible builds |
+| [Real-World Compatibility & Parity](compatibility.md) | Microsoft corpus (`247/249`), upstream `.NET 11` suites, IL survey, and ASP.NET Core |
+| [Testing & CI](testing.md) | Differential oracle, conformance corpora, CI merge gates, and reproducible builds |
 | [Contributing](CONTRIBUTING.md) | Issue workflow, running suites, adding regression samples, and coding style |
 | [Raw Benchmark Results](../benchmarks/RESULTS.md) | Timestamped CI tables and TechEmpower runs |
 
@@ -27,14 +28,14 @@ Guides, references, internals, and architecture decisions for **csharpc** (C# 14
 
 | Document | What it covers |
 |---|---|
-| [Architecture](02-architecture.md) | Compiler pipeline, Roslyn CFG as MIR, flow captures, linking, and diagnostics |
-| [Lowering](03-lowering.md) | C#-to-LLVM IR lowering strategies and emitters |
-| [Runtime (`csrt`)](04-runtime.md) | Object ABI, exceptions, stack traces, C/C# boundary, GC, platforms, and hosting |
-| [Async](10-async.md) | `async`/`await` and iterators as LLVM coroutines, plus the thread-pool scheduler |
-| [Threading](14-threading.md) | Threads, stop-the-world GC handshakes, monitors, `Interlocked`, `Parallel`, and waits |
-| [Corelib & Framework IL](12-corelib.md) | Intrinsics, corelib contracts, framework IL, BCL value types, and ownership |
-| [Interop & I/O](16-interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, and sockets |
-| [Globalization](19-globalization.md) | ICU cultures, culture selection, invariant mode, and binary size impact |
+| [Architecture](architecture.md) | Compiler pipeline, Roslyn CFG as MIR, flow captures, linking, and diagnostics |
+| [Lowering](lowering.md) | C#-to-LLVM IR lowering strategies and emitters |
+| [Runtime (`csrt`)](runtime.md) | Object ABI, exceptions, stack traces, C/C# boundary, GC, platforms, and hosting |
+| [Async](async.md) | `async`/`await` and iterators as LLVM coroutines, plus the thread-pool scheduler |
+| [Threading](threading.md) | Threads, stop-the-world GC handshakes, monitors, `Interlocked`, `Parallel`, and waits |
+| [Corelib & Framework IL](corelib.md) | Intrinsics, corelib contracts, framework IL, BCL value types, and ownership |
+| [Interop & I/O](interop-io.md) | P/Invoke, `LibraryImport`, source generators, `System.IO`, and sockets |
+| [Globalization](globalization.md) | ICU cultures, culture selection, invariant mode, and binary size impact |
 
 ## Architecture Decisions
 

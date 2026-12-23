@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/runtime/gc.c`, `src/Csharpc/CodeGen/ModuleCodeGen.WriteBarriers.cs`, `src/Csharpc/CodeGen/NurseryBarrierElision.cs`; conservative mark-sweep default, opt-in `--gc-nursery` / `CSHARPC_GC_NURSERY=1` and `--gc-concurrent` / `CSHARPC_GC_CONCURRENT=1`)
 - **Summary:** csharpc uses a conservative, non-moving mark-sweep GC by default, with an opt-in card-marking sticky nursery (`--gc-nursery`) and opt-in concurrent marking (`--gc-concurrent`).
-- **Related:** [04-runtime.md](../04-runtime.md#gc), [14-threading.md](../14-threading.md), [ADR 0011](0011-wasm32.md), [ADR 0020](0020-concurrent-marking.md)
+- **Related:** [runtime.md](../runtime.md#gc), [threading.md](../threading.md), [ADR 0011](0011-wasm32.md), [ADR 0020](0020-concurrent-marking.md)
 
 ## Rationale
 
@@ -15,7 +15,7 @@ LLVM tracks SSA values in registers without GC stack maps by default. A conserva
   - 4 GiB contiguous virtual arena (`CSRT_HAS_ARENA`) on 64-bit native targets without ASan, committing `256 KiB` chunks on demand for two-instruction chunk membership checks (hash-set fallback on overflow, 32-bit, wasm32, or ASan).
   - Large objects (`> 65,552 B`) use dedicated allocations sorted for binary-search lookup; non-glibc native targets recycle freed blocks (`128 KiB`–`8 MiB`, `512 KiB`–`8 MiB` on Windows) via a 64-slot bit-inverted pointer cache (`LARGE_CACHE_SLOTS = 64`).
   - Lock-free thread-local allocation caches (`16 B` per-class `AllocCache` claiming one 64-slot bitmap word) allocate via `ctz` + clear-lowest-bit; sweeping is `allocated &= marked`.
-  - Conservative root scanning covers thread stacks, spilled registers (signal + `setjmp` on POSIX, `SuspendThread` + `GetThreadContext` on Windows), and static/TLS data, while skipping `CSRT_MT_NO_REFERENCES` payloads; `wasm32-wasip1` spills live references to a linear-memory shadow stack (`src/Csharpc/Wasm/RootSpilling.cs`, [ADR 0011](0011-wasm32.md)).
+  - Conservative root scanning covers thread stacks, spilled registers (signal + `setjmp` on POSIX, `SuspendThread` + `GetThreadContext` on Windows), and static/TLS data, while skipping `CSRT_MT_NO_REFERENCES` payloads; `wasm32` (`wasm32-wasip1`/`wasm32-wasip2`) spills live references to a linear-memory shadow stack (`src/Csharpc/Wasm/RootSpilling.cs`, [ADR 0011](0011-wasm32.md)).
 - **Opt-in nursery (`--gc-nursery` / `CSHARPC_GC_NURSERY=1`, `-DCSRT_GC_NURSERY_DEFAULT`; runtime override `CSRT_GC_NURSERY=0`):**
   - `512 B` per-chunk cards (`CARD_SHIFT = 9`, `MAX_SLOTS = 248 * 64`) and a lock-free 4,096-entry `4 KiB` large-object card filter (`LARGE_CARD_SHIFT = 12`).
   - `src/Csharpc/CodeGen/ModuleCodeGen.WriteBarriers.cs` emits pre-opt `csrt_gc_write` / `csrt_gc_cards_dirty` for heap pointer, aggregate, atomic, and `memcpy`/`memmove` stores; runtime stores use `CSRT_STORE_REF` / `CSRT_DIRTY` (`src/runtime/csrt.h`) and coroutine frames use `csrt_gc_remember`.

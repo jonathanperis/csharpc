@@ -10,6 +10,7 @@ import {
   rehypeHeadingAnchors,
   rehypeTableWrap,
 } from './src/lib/rehype-docs.mjs';
+import { isLegacyRedirectUrl } from './src/lib/redirects.mjs';
 
 const isProd = process.env.NODE_ENV === 'production';
 const base = isProd ? '/csharpc' : '';
@@ -18,14 +19,14 @@ const repoDir = path.dirname(docsDir);
 const repoBlob = 'https://github.com/jonathanperis/csharpc/blob/main/';
 const repoTree = 'https://github.com/jonathanperis/csharpc/tree/main/';
 
-/** The site route of a markdown file under docs/ ("05-testing.md" → /docs/05-testing/, "README.md" → /docs/). */
+/** The site route of a markdown file under docs/ ("testing.md" → /docs/testing/, "README.md" → /docs/). */
 export function routeOf(relative) {
   const slug = relative.replace(/\.md$/, '').replace(/(^|\/)README$/, '');
   return `${base}/docs/${slug ? slug.toLowerCase() + '/' : ''}`;
 }
 
 /**
- * The docs are written to be read on GitHub, with relative links between them (`05-testing.md#ci`) and into the
+ * The docs are written to be read on GitHub, with relative links between them (`testing.md#ci`) and into the
  * repository (`../src/runtime/eh.c`). On the site a link to another document goes to its page, and a link to
  * anything else in the repository goes to GitHub, so both readings keep working from the same files.
  */
@@ -56,22 +57,7 @@ function rehypeRepoLinks() {
 export default defineConfig({
   integrations: [
     sitemap({
-      filter: (page) =>
-        !page.endsWith('/404/') &&
-        !page.endsWith('/docs/06-roadmap/') &&
-        !page.endsWith('/docs/20-status/') &&
-        !page.endsWith('/docs/adr/0007-runtime-in-c-first/') &&
-        !page.endsWith('/docs/adr/0008-runtime-in-csharp/') &&
-        !page.endsWith('/docs/adr/0013-framework-il/') &&
-        !page.endsWith('/docs/adr/0025-optimizer-before-flips/') &&
-        !page.includes('/docs/il-first/') &&
-        !page.endsWith('/docs/00-vision/') &&
-        !page.endsWith('/docs/01-prior-art/') &&
-        !page.endsWith('/docs/07-spike-log/') &&
-        !page.endsWith('/docs/09-conformance/') &&
-        !page.endsWith('/docs/11-bcl-value-types/') &&
-        !page.endsWith('/docs/15-conformance2/') &&
-        !page.endsWith('/docs/21-ownership/'),
+      filter: (page) => !page.endsWith('/404/') && !isLegacyRedirectUrl(page),
       serialize(item) {
         const url = item.url;
         let priority = 0.7;
@@ -81,6 +67,8 @@ export default defineConfig({
           url.endsWith('/docs/') ||
           url.endsWith('/docs/getting-started/') ||
           url.endsWith('/docs/cli-reference/') ||
+          url.endsWith('/docs/drop-in/') ||
+          url.endsWith('/docs/webassembly/') ||
           url.endsWith('/docs/capabilities/') ||
           url.endsWith('/docs/benchmarks/') ||
           url.endsWith('/codebase/')

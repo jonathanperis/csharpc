@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/CodeGen/SharedGenerics.cs`, default-on; `--no-shared-generics` or `CSHARPC_SHARED_GENERICS=0` opt-out)
 - **Summary:** Generic types and methods over reference-type arguments (and canonicalizable generic structs containing them) compile once per positional `__Canon0`..`__Canon7` shape with constant closed-world dictionaries.
-- **Related:** [ADR 0004](0004-memory-management.md), [ADR 0012](0012-stack-traces.md), [ADR 0018](0018-reflection-metadata.md), [03-lowering.md](../03-lowering.md#generics)
+- **Related:** [ADR 0004](0004-memory-management.md), [ADR 0012](0012-stack-traces.md), [ADR 0018](0018-reflection-metadata.md), [lowering.md](../lowering.md#generics)
 
 ## Rationale
 

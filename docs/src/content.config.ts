@@ -6,7 +6,7 @@ const docs = defineCollection({
   loader: glob({
     base: '.',
     pattern: ['*.md', 'adr/*.md'],
-    // "05-testing.md" → "05-testing", "adr/0014-compile-time.md" → "adr/0014-compile-time", the README is the docs index.
+    // "testing.md" → "testing", "adr/0014-compile-time.md" → "adr/0014-compile-time", the README is the docs index.
     generateId: ({ entry }) => {
       const id = entry.replace(/\.md$/, '').toLowerCase();
       return id === 'readme' ? 'index' : id;

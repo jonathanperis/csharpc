@@ -49,7 +49,7 @@ Project builds forward `/analyzer`, `/additionalfile`, `/analyzerconfig`, and `/
 
 ## System.Net (sockets)
 
-`System.Net.Sockets`, `NameResolution`, `NetworkInformation`, and `Primitives` run from framework IL and back `HttpClient` and `SslStream` ([12-corelib.md](12-corelib.md)):
+`System.Net.Sockets`, `NameResolution`, `NetworkInformation`, and `Primitives` run from framework IL and back `HttpClient` and `SslStream` ([corelib.md](corelib.md)):
 
 - **Linux and macOS:** Built on `epoll` or `kqueue` over `corelib/Net/SystemNative.Net.cs`. Connecting to `localhost` tries `::1` before `127.0.0.1`, swapping descriptors via `SafeSocketHandle.LastConnectFailed` if the first attempt is refused.
 - **Windows:** Built on Winsock and `src/runtime/iocp.c` (`WindowsCompletionRoutines.cs`).

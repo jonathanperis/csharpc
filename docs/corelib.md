@@ -18,7 +18,7 @@ User call (bound to Microsoft.NETCore.App.Ref metadata)
   - `UpstreamSupport.cs` supplies `SR` message strings, string comparers, and throw helpers.
   - `NumberUpstream.cs` bridges into `System.Number` via `[UnsafeAccessor]`.
   - `UpstreamTracing.cs` connects EventPipe to `src/runtime/events.c`.
-  - `Globalization/` supports ICU and culture helpers ([19-globalization.md](19-globalization.md)).
+  - `Globalization/` supports ICU and culture helpers ([globalization.md](globalization.md)).
   - `Dynamic/` supports `ExpandoObject` and `DynamicObject` ([ADR 0019](adr/0019-dynamic.md)).
 - **Shadows and caching (`CoreLibAssembly.cs`, `CoreLib.cs`):** The C# corelib compiles to `~/.cache/csharpc/corelib-<key>.dll` and is lowered from IL ([ADR 0015](adr/0015-corelib-il.md); pass `--corelib source` to bind it as source). Types marked ``[Shadows("Ns.Type`1")]``, `+Nested`, or `[ShadowMembers]` match metadata signatures. `S()` and `TypeOf()` redirect references during lowering, while `Mangler.RealNameOf` preserves the original `System.*` names.
 - **Corelib compilation traits:** Corelib builds with `#nullable disable` and switches on `CSHARPC_TARGET_*`. `OrdinalComparisons.cs` handles ordinal folding, `[OptimizeForSize]` emits LLVM `minsize`, and `SZArrayHelper<T>` plus `StringInterfaces` back covariant interfaces (`ModuleCodeGen.CoreLib.cs`).
@@ -26,7 +26,7 @@ User call (bound to Microsoft.NETCore.App.Ref metadata)
 | `CoreIntrinsics` (`FunctionCodeGen.CoreLib.cs`) | Lowering |
 |---|---|
 | `AreEqual<T>(a, b)` / `HashOf<T>(v)` | Inline primitives (`NaN == NaN`), ordinal strings, `IEquatable<T>`, `Equals(object)`, tuples |
-| `Compare<T>(a, b)` | Inline primitives (`NaN` first), ICU collation ([19-globalization.md](19-globalization.md)), `IComparable[<T>]` |
+| `Compare<T>(a, b)` | Inline primitives (`NaN` first), ICU collation ([globalization.md](globalization.md)), `IComparable[<T>]` |
 | `IsValueType<T>()`, `Box<T>`, `Unbox<T>` | Generic type checks and boxing (unboxable types throw `NotSupportedException`) |
 | `IsInstanceOfType` | Base-chain and interface-map walk in `src/runtime/type.c` |
 
@@ -54,9 +54,9 @@ Run `tools/il-first/ownership.sh [--summary|--contract]` to inspect live file co
 | Area | Origin & Notes |
 |---|---|
 | **Collections & LINQ** | `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, `Collection<T>`, `ReadOnly*`, `ConcurrentDictionary`, and `ConcurrentQueue` come from CoreLib IL. `Stack<T>`, `LinkedList<T>`, sorted/priority/blocking collections, `ConcurrentBag`, `ConcurrentStack`, and `System.Linq` (with `Vector<T>`, `Vector128<T>`, and `Vector256<T>` SIMD in `Simd.cs`) come from framework IL. |
-| **Threading & `Parallel`** | `WaitHandle.WaitAny` and `WaitAll` use `EventMultiWaiter` ([14-threading.md](14-threading.md)). `Parallel.*` lives in `corelib/Tasks/Parallel*.cs`. |
-| **Math & Buffers** | `Guid`, `Convert`, `StringBuilder`, `System.Number`, and most of `string`, `Math`, and `MathF` come from CoreLib IL. `ArraySegment<T>`, `DateOnly`, `TimeOnly`, `HashCode`, `ArrayPool<T>`, and `MemoryExtensions` live in corelib. `System.Memory` comes from framework IL. |
-| **Reflection, Resources, OS & Net** | `RuntimeTypeHandle`, `Type.GetMember(s)`, and `GetNestedType(s)` live in `corelib/Reflection/`. `ResourceManager` and `ResourceSet` live in `corelib/Resources*.cs`. `EventSource` pairs with `UpstreamTracing.cs`. `ObjectiveCMarshal` handles macOS tracking ([04-runtime.md](04-runtime.md#objective-c-reference-tracking)). `Uri`, `IO`, `Encoding`, `Sockets`, and `TypeConverter` come from IL ([16-interop-io.md](16-interop-io.md)). |
+| **Threading & `Parallel`** | `WaitHandle.WaitAny` and `WaitAll` use `EventMultiWaiter` ([threading.md](threading.md)). `Parallel.*` lives in `corelib/Tasks/Parallel*.cs`. |
+| **Math & Buffers** | `Guid`, `Convert`, `StringBuilder`, `System.Number`, and most of `string`, `Math`, and `MathF` come from CoreLib IL. `ArraySegment<T>`, `DateOnly`, `TimeOnly`, `HashCode`, `ArrayPool<T>`, `MemoryExtensions`, and `MemoryMarshal.TryGetString` on constant strings (`UnsafeClass.cs`) live in corelib. `System.Memory` comes from framework IL. |
+| **Reflection, Resources, OS & Net** | `RuntimeTypeHandle`, `Type.GetMember(s)`, and `GetNestedType(s)` live in `corelib/Reflection/`. `ResourceManager` and `ResourceSet` live in `corelib/Resources*.cs`. `EventSource` pairs with `UpstreamTracing.cs`. `ObjectiveCMarshal` handles macOS tracking ([runtime.md](runtime.md#objective-c-reference-tracking)). `Uri`, `IO`, `Encoding`, `Sockets`, and `TypeConverter` come from IL ([interop-io.md](interop-io.md)). |
 
 ### Regular expressions
 

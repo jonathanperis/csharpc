@@ -5,6 +5,14 @@ You can build real `.csproj` solutions with `csharpc` in three ways: pass the pr
 > [!NOTE]
 > **`Csharpc.Sdk` prerequisite:** The `Csharpc.Sdk` NuGet package is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)** (override with `-p:CsharpcSkipSdkVersionCheck=true`), a host **`libLLVM` 18–20**, and **`clang`**. On Debian/Ubuntu, install `libllvm20 clang-20 lld-20`; on macOS, `brew install llvm@20`; on Windows, install LLVM-MinGW. You can also point directly to them with `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
 
+## Choosing an integration path
+
+| Path | Best when | Requires editing `.csproj`? | Downloads NativeAOT pack? |
+|---|---|---|---|
+| **Direct `csharpc App.csproj`** | Quick evaluation or CI scripts compiling outside MSBuild | No | No |
+| **`Csharpc.Sdk` NuGet package** | Using stock `.NET 11` SDK with `dotnet build`/`publish` | Yes (`PackageReference`) | Only if `PublishAot=true` |
+| **Zero-ILCompiler fork SDK** | Plain `dotnet publish -p:PublishAot=true` with zero `ILCompiler` | No | No |
+
 ## Three ways to integrate
 
 ### 1. Run `csharpc` directly on a `.csproj`
@@ -87,7 +95,7 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 | `CsharpcConfiguration` | Overrides `-c`. `Debug` passes `-O0 -g`; other configurations pass `-O2`, or `-Os` when `OptimizationPreference=Size`. |
 | `CsharpcKeepManagedPublishOutput` | Keeps managed `*.dll`, `*.pdb`, and `*.json` files inside `$(PublishDir)`. |
 | `CsharpcDotnetHost` | Overrides the `dotnet` host executable invoked by MSBuild targets. |
-| `CsharpcAllowUnsupported` | When `true`, passes `--allow-unsupported` as a porting aid ([13-debugging.md](13-debugging.md#porting-a-large-app---allow-unsupported)). Never enabled by default. |
+| `CsharpcAllowUnsupported` | When `true`, passes `--allow-unsupported` as a porting aid ([debugging.md](debugging.md#porting-a-large-app---allow-unsupported)). Never enabled by default. |
 | `UseNativeLibPrefix` | Controls whether native shared/static library outputs get a `lib` prefix. |
 | `RuntimeIdentifier` | Selects the target triple and corresponding RID-specific NuGet assets. |
 
@@ -97,7 +105,7 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 
 | Property or Item | Behaviour |
 |---|---|
-| `NativeLib` | `Shared` (`.so`, `.dylib`, `.dll`) or `Static` (`.a`, `.lib`). Libraries default to `Shared` under `PublishCsharpc=true` ([04-runtime.md](04-runtime.md#native-hosting)). |
+| `NativeLib` | `Shared` (`.so`, `.dylib`, `.dll`) or `Static` (`.a`, `.lib`). Libraries default to `Shared` under `PublishCsharpc=true` ([runtime.md](runtime.md#native-hosting)). |
 | `PublishAot` | Setting `false` disables AOT defaults (leaving reflection-based JSON enabled). When omitted or `true`, AOT defaults apply. |
 | `InvariantGlobalization` | Turns globalization-invariant mode on or off. |
 | `PredefinedCulturesOnly` | Restricts available cultures to predefined system cultures. |
@@ -129,6 +137,12 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 
 All three integration paths are tested continuously by `tests/projects.sh`, `tests/publish-aot.sh`, and `tests/dotnet-fork.sh`.
 
+## Troubleshooting
+
+- **`libLLVM` or `clang` not found:** Set `CSHARPC_LIBLLVM=/path/to/libLLVM-20.so` (or `.dylib`/`.dll`) and `CSHARPC_CC=/path/to/clang-20`.
+- **SDK version check mismatch:** Pass `-p:CsharpcSkipSdkVersionCheck=true` if testing on a custom `.NET 11` SDK layout.
+- **Inspecting forwarded flags & timings:** Pass `-p:CsharpcArgs="-v"` to print every compiler phase, partition count, and peak RSS.
+
 ## Feature switches, exit codes, and known limits
 
 Single `.cs` files and `PublishAot=true` builds apply NativeAOT's default feature switches: `UseSizeOptimizedLinq` is on and reflection-based JSON is off. For context, on the LINQ benchmark size-optimized mode runs in `1.80 s` at `969 KiB`, compared with `0.79 s` at `1,369 KiB` in speed mode.
@@ -144,6 +158,6 @@ Compiler exit codes are consistent across all workflows:
 
 Current limits to keep in mind:
 
-- **BCL and NuGet packages:** Libraries compile from framework IL over the corelib contracts ([12-corelib.md](12-corelib.md)). Missing members report `CSLLVM0002`. In the IL front-end, `TypedReference` opcodes (`mkrefany`, `refanytype`, `refanyval`) are supported; `arglist`, `jmp`, `ckfinite`, and undocumented C# source keywords (`__makeref`, `__reftype`, `__refvalue`) stay explicit diagnostics ([capabilities.md](capabilities.md)).
+- **BCL and NuGet packages:** Libraries compile from framework IL over the corelib contracts ([corelib.md](corelib.md)). Missing members report `CSLLVM0002`. In the IL front-end, `TypedReference` opcodes (`mkrefany`, `refanytype`, `refanyval`) are supported; `arglist`, `jmp`, `ckfinite`, and undocumented C# source keywords (`__makeref`, `__reftype`, `__refvalue`) stay explicit diagnostics ([capabilities.md](capabilities.md)).
 - **Dynamic code and reflection:** Like NativeAOT, `Assembly.Load` and `Reflection.Emit` are outside the closed-world model ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
-- **Source generators and targets:** Project generators run via Roslyn's `GeneratorDriver`, with JSON, `LibraryImport`, and Regex generators built in ([16-interop-io.md](16-interop-io.md#libraryimport-and-other-source-generators)). Linux x64/ARM64, macOS ARM64, Windows x64, and WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`) are tested on every CI run, with Linux supporting bit-identical [reproducible builds](05-testing.md#reproducible-builds).
+- **Source generators and targets:** Project generators run via Roslyn's `GeneratorDriver`, with JSON, `LibraryImport`, and Regex generators built in ([interop-io.md](interop-io.md#libraryimport-and-other-source-generators)). Linux x64/ARM64, macOS ARM64, Windows x64, and WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`) are tested on every CI run, with Linux supporting bit-identical [reproducible builds](testing.md#reproducible-builds).

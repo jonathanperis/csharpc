@@ -30,7 +30,7 @@
 
 ## Locals, parameters and mem2reg
 
-Parameters spill into entry-block `<name>.addr` `alloca` slots, except `ref`/`out` parameters, which use the passed pointer directly. Locals allocate on first use (`LocalSlot`). Flow captures allocate `CaptureSlot` entries, storing addresses for lvalue captures ([02-architecture.md](02-architecture.md#flow-captures-and-lvalue-captures)). At `-O1+`, LLVM's `mem2reg` and `SROA` passes promote these slots into SSA registers:
+Parameters spill into entry-block `<name>.addr` `alloca` slots, except `ref`/`out` parameters, which use the passed pointer directly. Locals allocate on first use (`LocalSlot`). Flow captures allocate `CaptureSlot` entries, storing addresses for lvalue captures ([architecture.md](architecture.md#flow-captures-and-lvalue-captures)). At `-O1+`, LLVM's `mem2reg` and `SROA` passes promote these slots into SSA registers:
 
 ```llvm
 entry:
@@ -150,13 +150,13 @@ Lazy types guard a `csrt_ClassInit` record (`{ state, owner, exception }`) with 
 
 ## Library calls (intrinsics)
 
-BCL calls resolve through `Intrinsics.cs`/`BclValueTypes.cs`, then `src/Csharpc/corelib` ([12-corelib.md](12-corelib.md)), then Framework IL ([ADR 0023](adr/0023-framework-il-first.md)), failing with `CSLLVM0002` otherwise. Pass `--intrinsics` to list recognized intrinsic keys. Intrinsics cover:
+BCL calls resolve through `Intrinsics.cs`/`BclValueTypes.cs`, then `src/Csharpc/corelib` ([corelib.md](corelib.md)), then Framework IL ([ADR 0023](adr/0023-framework-il-first.md)), failing with `CSLLVM0002` otherwise. Pass `--intrinsics` to list recognized intrinsic keys. Intrinsics cover:
 
 - `Console` (`csrt_console_*`)
 - `Math` (`llvm.sqrt`, `floor`, `ceil`, `trunc`, `roundeven`, `fabs`, `maximum`, `minimum`, `libm` fallbacks, and integer `Abs` overflow checks)
 - `BitOperations` and comparisons
 - `Array` header loads
-- `Task`, `ValueTask`, and `CancellationToken` ([10-async.md](10-async.md))
+- `Task`, `ValueTask`, and `CancellationToken` ([async.md](async.md))
 
 ## Specialized constructs
 

@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/CodeGen/StackTraces.cs`, `src/Csharpc/CodeGen/FunctionCodeGen.StackTraces.cs`, `src/Csharpc/CodeGen/ReadyToRunInlines.cs`, `src/runtime/eh.c`)
 - **Summary:** Programs that observe stack traces emit per-call-site landing-pad descriptors recorded during exception search using Roslyn PDB names and lines, IL metadata, and RFC 1951-compressed name tables, at zero cost to programs that never inspect traces.
-- **Related:** [04-runtime.md](../04-runtime.md#exceptions-and-stack-traces), [ADR 0005](0005-exceptions.md), [ADR 0010](0010-il-frontend.md), [ADR 0011](0011-wasm32.md)
+- **Related:** [runtime.md](../runtime.md#exceptions-and-stack-traces), [ADR 0005](0005-exceptions.md), [ADR 0010](0010-il-frontend.md), [ADR 0011](0011-wasm32.md)
 
 ## Rationale
 
@@ -13,7 +13,7 @@ Matching `.NET` `Exception.StackTrace` and `Exception.ToString()` at `-O2` requi
 ```text
 throw e / invoke @csharpc.trace.site.N
   |
-  v  csrt_personality search phase (eh.c) [or ExceptionLowering on wasm32]
+  v  csrt_personality search phase (eh.c) [or ExnRefLowering / ExceptionLowering on wasm32]
 [ record site descriptor; reset across async / ExceptionDispatchInfo ]
   |
   v  StackTrace / ToString() (lazy)
@@ -22,7 +22,7 @@ throw e / invoke @csharpc.trace.site.N
 
 - **Pay-for-play (`StackTraceInfo.FindObservation`):** Call-site descriptors and metadata tables emit only when a program reads `Exception.StackTrace`, converts an exception to text, or passes `--stack-traces` / `--stacktracedata`. All other binaries carry no trace metadata.
 - **Per-call-site landing pads (`src/Csharpc/CodeGen/FunctionCodeGen.StackTraces.cs`):** Throwing user calls emit as `invoke` instructions whose landing pads prepend a tagged `@csharpc.trace.site.*` clause — 8 bytes (`i64` tag/flags/method) without location, or 16 bytes (plus `i32 file`, `i32 line`) with location. On native targets, an empty inline-asm anchor (`TracePadAnchor`) keeps record-only pads alive at `-O2`.
-- **Search-phase recording (`src/runtime/eh.c`):** During the unwind search phase, `csrt_personality` records descriptors from throw site to catcher while skipping frames without descriptors. It supports `csrt_trace_new_stack` across `await`/iterator/`ExceptionDispatchInfo` boundaries, `csrt_trace_finally` for normal-path `finally` funclets, and `TRACE_TAILCALL` elision. On `wasm32`, `ExceptionLowering` records frames directly via `csrt_trace_frame`.
+- **Search-phase recording (`src/runtime/eh.c`):** During the unwind search phase, `csrt_personality` records descriptors from throw site to catcher while skipping frames without descriptors. It supports `csrt_trace_new_stack` across `await`/iterator/`ExceptionDispatchInfo` boundaries, `csrt_trace_finally` for normal-path `finally` funclets, and `TRACE_TAILCALL` elision. On `wasm32`, `ExnRefLowering` (LLVM 20+) and `ExceptionLowering` (LLVM 18–19 / polling fallback) record frames via `csrt_trace_frame`.
 - **Metadata and compression (`src/Csharpc/CodeGen/StackTraces.cs`, `src/Csharpc/CodeGen/ReadyToRunInlines.cs`):** User source names and sequence points come from emitting sources once with Roslyn and reading the portable PDB. IL assemblies format metadata names, read assembly PDBs, and consult ReadyToRun inlining tables (sections `114` and `119`) to omit frames `.NET` pre-inlined. Frame-name and inlined-pair tables compress with `DeflateStream` (RFC 1951) and inflate lazily on first format.
 - **Corelib and fallback boundary (`CSLLVM0006`):** Common corelib throws attach `.NET` frames via `CoreIntrinsics.LibraryFrames` and `csrt_trace_preset`. `CSLLVM0006` warns when unmodeled BCL frames are omitted (`src/Csharpc/CodeGen/ModuleCodeGen.cs`), when Roslyn PDB emit fails, or when an assembly PDB cannot be read.
 

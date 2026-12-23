@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/CodeGen/FunctionCodeGen.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Cfgs.cs`, `src/Csharpc/CodeGen/ClosureAnalysis.cs`)
 - **Summary:** csharpc lowers C# methods from Roslyn's `ControlFlowGraph` and flow captures rather than from structured `IOperation` trees.
-- **Related:** [02-architecture.md](../02-architecture.md#flow-captures-and-lvalue-captures), [03-lowering.md](../03-lowering.md), [ADR 0001](0001-roslyn-as-frontend.md)
+- **Related:** [architecture.md](../architecture.md#flow-captures-and-lvalue-captures), [lowering.md](../lowering.md), [ADR 0001](0001-roslyn-as-frontend.md)
 
 ## Rationale
 
@@ -17,5 +17,5 @@ Lowering structured syntax or `IOperation` trees directly forces the code genera
 ## Trade-offs
 
 - **Small control-flow layer:** Roslyn handles loops, `&&`/`||`, `?:`, `??`, `?.`, `switch`, and pattern matching; `--dump-cfg` exposes the MIR directly for debugging.
-- **Address-typed captures & structured exits:** Codegen must preserve lvalue capture indirection ([02-architecture.md](../02-architecture.md#flow-captures-and-lvalue-captures)), route `try`/`finally` region exits explicitly, and rely on SROA for enumerator structs produced by CFG lowering.
+- **Address-typed captures & structured exits:** Codegen must preserve lvalue capture indirection ([architecture.md](../architecture.md#flow-captures-and-lvalue-captures)), route `try`/`finally` region exits explicitly, and rely on SROA for enumerator structs produced by CFG lowering.
 - **Alternatives rejected:** Lowering `IOperation` trees directly (duplicates CFG lowering and risks evaluation-order bugs); introducing a custom post-CFG MIR (unnecessary complexity while LLVM handles SROA and optimization).
