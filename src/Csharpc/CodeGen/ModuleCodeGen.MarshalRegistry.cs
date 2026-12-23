@@ -60,7 +60,10 @@ public sealed partial class ModuleCodeGen
     private readonly List<(LLVMValueRef Mt, int Size, int Flags, int StringSlots, LLVMValueRef ToNative, LLVMValueRef FromNative, LLVMValueRef Destroy, LLVMValueRef Alloc)> _runtimeMarshalNodes = [];
     private readonly HashSet<nint> _runtimeMarshalSeenMts = [];
     private readonly List<ITypeSymbol> _runtimeMarshalRequested = [];
+    private readonly List<ITypeSymbol> _rtMarshalRetry = [];
+    private readonly HashSet<ITypeSymbol> _rtMarshalRetrySet = new(SymbolEqualityComparer.Default);
     private int _rtMarshalReqScanned, _rtMarshalTypeMtScanned, _rtMarshalStructCount, _rtMarshalLayoutCount;
+    private (int Layouts, int Structs, int Removals) _rtMarshalRescanned = (-1, -1, -1);
     private LLVMValueRef _runtimeMarshalHead;
     private bool _usesRuntimeMarshalRegistry;
     private bool _addedBuiltinRuntimeMarshalTypes;
@@ -439,14 +442,14 @@ public sealed partial class ModuleCodeGen
     {
         if (layout.Type is INamedTypeSymbol named && _structMarshalFns.TryGetValue(named, out var existing)) return existing;
         var baseName = "csharpc.marshal." + (layout.Type is INamedTypeSymbol nt ? Mangler.MetadataName(nt) : ClrName(layout.Type));
-        var (toNative, fromNative, destroy, alloc) = BuildMarshalHelperFunctions(layout, baseName, needAlloc: false);
-        var fns = new StructMarshalFns(layout, toNative, fromNative, destroy, alloc);
+        var (toNative, fromNative, destroy) = BuildMarshalHelperFunctions(layout, baseName);
+        var fns = new StructMarshalFns(layout, toNative, fromNative, destroy, LlvmContext.Null(Llvm.Ptr));
         if (layout.Type is INamedTypeSymbol key) _structMarshalFns[key] = fns;
         return fns;
     }
 
-    private (LLVMValueRef ToNative, LLVMValueRef FromNative, LLVMValueRef Destroy, LLVMValueRef Alloc) BuildMarshalHelperFunctions(
-        NativeLayout layout, string baseName, bool needAlloc)
+    private (LLVMValueRef ToNative, LLVMValueRef FromNative, LLVMValueRef Destroy) BuildMarshalHelperFunctions(
+        NativeLayout layout, string baseName)
     {
         var toNativeType = Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I8);
         var fromNativeType = Llvm.FunctionType(Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.I8);
@@ -467,16 +470,7 @@ public sealed partial class ModuleCodeGen
             })
             : LlvmContext.Null(Llvm.Ptr);
 
-        LLVMValueRef alloc = LlvmContext.Null(Llvm.Ptr);
-        if (needAlloc)
-        {
-            var allocType = Llvm.FunctionType(Llvm.Ptr);
-            alloc = SyntheticFunction(baseName + ".alloc", allocType, (g, _) =>
-            {
-                g.EmitStructAllocHelper(layout.Type);
-            });
-        }
-        return (toNative, fromNative, destroy, alloc);
+        return (toNative, fromNative, destroy);
     }
 
     internal bool EmitRuntimeMarshalRegistryRound()
@@ -490,7 +484,11 @@ public sealed partial class ModuleCodeGen
             if (type is INamedTypeSymbol n && (IsOpenMarshalGeneric(n) || IsCanonDependent(n))) return;
             LLVMValueRef mt;
             try { mt = FunctionCodeGen.MethodTableFor(this, type, null!); }
-            catch { return; }
+            catch
+            {
+                if (_rtMarshalRetrySet.Add(type)) _rtMarshalRetry.Add(type);
+                return;
+            }
             if (mt.IsNull || !_runtimeMarshalSeenMts.Add(mt.Handle)) return;
 
             const int FlagValueType = 1, FlagBlittable = 2, FlagFixedBuffer = 4, FlagGeneric = 8;
@@ -527,10 +525,12 @@ public sealed partial class ModuleCodeGen
             {
                 // Types whose Marshal layout isn't supported yet remain absent (NotSupportedException on runtime lookup).
                 _runtimeMarshalSeenMts.Remove(mt.Handle);
+                if (_rtMarshalRetrySet.Add(type)) _rtMarshalRetry.Add(type);
             }
             catch (CompileError)
             {
                 _runtimeMarshalSeenMts.Remove(mt.Handle);
+                if (_rtMarshalRetrySet.Add(type)) _rtMarshalRetry.Add(type);
             }
         }
 
@@ -548,19 +548,42 @@ public sealed partial class ModuleCodeGen
             if (Compilation.GetTypeByMetadataName("System.Guid") is { } guid) TryAddType(guid);
         }
 
+        if (_rtMarshalRetry.Count > 0)
+        {
+            var retryBatch = _rtMarshalRetry.ToArray();
+            _rtMarshalRetry.Clear();
+            _rtMarshalRetrySet.Clear();
+            foreach (var t in retryBatch) TryAddType(t);
+        }
         while (_rtMarshalReqScanned < _runtimeMarshalRequested.Count)
             TryAddType(_runtimeMarshalRequested[_rtMarshalReqScanned++]);
-        if (_structs.Count != _rtMarshalStructCount)
+        // BuildOrForget removes failed entries from _structs/_layouts and increments _layoutRemovals;
+        // once a removal occurred, Dictionary slot reuse breaks insertion-order Skip(prev), so rescan all keys.
+        bool rescan = _layoutRemovals != 0;
+        if (rescan)
         {
-            var prev = _rtMarshalStructCount;
-            _rtMarshalStructCount = _structs.Count;
-            foreach (var t in _structs.Keys.Skip(prev).ToArray()) TryAddType(t);
+            var state = (_layouts.Count, _structs.Count, _layoutRemovals);
+            if (_rtMarshalRescanned != state)
+            {
+                _rtMarshalRescanned = state;
+                foreach (var t in _structs.Keys.ToArray()) TryAddType(t);
+                foreach (var t in _layouts.Keys.ToArray()) TryAddType(t);
+            }
         }
-        if (_layouts.Count != _rtMarshalLayoutCount)
+        else
         {
-            var prev = _rtMarshalLayoutCount;
-            _rtMarshalLayoutCount = _layouts.Count;
-            foreach (var t in _layouts.Keys.Skip(prev).ToArray()) TryAddType(t);
+            if (_structs.Count != _rtMarshalStructCount)
+            {
+                var prev = _rtMarshalStructCount;
+                _rtMarshalStructCount = _structs.Count;
+                foreach (var t in _structs.Keys.Skip(prev).ToArray()) TryAddType(t);
+            }
+            if (_layouts.Count != _rtMarshalLayoutCount)
+            {
+                var prev = _rtMarshalLayoutCount;
+                _rtMarshalLayoutCount = _layouts.Count;
+                foreach (var t in _layouts.Keys.Skip(prev).ToArray()) TryAddType(t);
+            }
         }
         while (_rtMarshalTypeMtScanned < _typeMts.Count)
             if (_typeMts[_rtMarshalTypeMtScanned++].Type is ITypeSymbol ts)
