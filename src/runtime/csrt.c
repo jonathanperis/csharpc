@@ -326,11 +326,13 @@ void* csrt_object_memberwise_clone(void* obj) {
     }
     csrt_Object* copy = csrt_alloc(mt, mt->instance_size);
     if (!copy) return NULL;
-    bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
-    if (has_refs) CSRT_DIRTY_BEFORE(copy, mt->instance_size);
-    if (mt->instance_size > sizeof(csrt_Object))
-        memcpy((char*)copy + sizeof(csrt_Object), (const char*)obj + sizeof(csrt_Object), mt->instance_size - sizeof(csrt_Object));
-    if (has_refs) CSRT_DIRTY_AFTER(copy, mt->instance_size);
+    if (mt->instance_size > sizeof(csrt_Object)) {
+        size_t payload = mt->instance_size - sizeof(csrt_Object);
+        bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
+        if (has_refs) CSRT_DIRTY_BEFORE((char*)copy + sizeof(csrt_Object), payload);
+        memcpy((char*)copy + sizeof(csrt_Object), (const char*)obj + sizeof(csrt_Object), payload);
+        if (has_refs) CSRT_DIRTY_AFTER((char*)copy + sizeof(csrt_Object), payload);
+    }
     void (*hook)(const void*, void*) = __atomic_load_n(&csrt_on_memberwise_clone, __ATOMIC_ACQUIRE);
     if (hook) hook(obj, copy);
     csrt_gc_reregister_finalizer(copy);  // a clone of an object with a finalizer has one too (gc.c)
@@ -890,8 +892,15 @@ static void* const* builtin_interface_slots(const csrt_MethodTable* objmt, const
     if (objmt == &csrt_String_MT.header) return (void* const*)itf->base;
     // Runtime-implemented disposables (`using var e = new CountdownEvent(n)`): IDisposable.Dispose
     // (its only slot) is a no-op — their native resources live as long as the object.
-    if ((objmt->flags & CSRT_MT_DISPOSABLE) && strcmp(csrt_mt_name(itf), "System.IDisposable") == 0)
-        return (objmt->flags & CSRT_MT_DISPOSE_SLOT) ? (void* const*)(objmt + 1) + 3 : s_noop_dispose_slots;
+    if (objmt->flags & CSRT_MT_DISPOSABLE) {
+        static const csrt_MethodTable* s_idisposable_mt;
+        const csrt_MethodTable* disp = __atomic_load_n(&s_idisposable_mt, __ATOMIC_RELAXED);
+        bool is_disp = disp ? (itf == disp) : (strcmp(csrt_mt_name(itf), "System.IDisposable") == 0);
+        if (is_disp) {
+            if (!disp) __atomic_store_n(&s_idisposable_mt, itf, __ATOMIC_RELAXED);
+            return (objmt->flags & CSRT_MT_DISPOSE_SLOT) ? (void* const*)(objmt + 1) + 3 : s_noop_dispose_slots;
+        }
+    }
     return NULL;
 }
 
@@ -1337,22 +1346,36 @@ bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt
 
 static uint32_t array_primitive_kind(const csrt_MethodTable* mt) {
     const char* n = csrt_mt_name(mt);
-    if (!n) return 0;
-    if (strcmp(n, "System.Boolean[]") == 0) return CSRT_KIND_Boolean;
-    if (strcmp(n, "System.Char[]") == 0) return CSRT_KIND_Char;
-    if (strcmp(n, "System.SByte[]") == 0) return CSRT_KIND_SByte;
-    if (strcmp(n, "System.Byte[]") == 0) return CSRT_KIND_Byte;
-    if (strcmp(n, "System.Int16[]") == 0) return CSRT_KIND_Int16;
-    if (strcmp(n, "System.UInt16[]") == 0) return CSRT_KIND_UInt16;
-    if (strcmp(n, "System.Int32[]") == 0) return CSRT_KIND_Int32;
-    if (strcmp(n, "System.UInt32[]") == 0) return CSRT_KIND_UInt32;
-    if (strcmp(n, "System.Int64[]") == 0) return CSRT_KIND_Int64;
-    if (strcmp(n, "System.UInt64[]") == 0) return CSRT_KIND_UInt64;
-    if (strcmp(n, "System.Single[]") == 0) return CSRT_KIND_Single;
-    if (strcmp(n, "System.Double[]") == 0) return CSRT_KIND_Double;
-    if (strcmp(n, "System.IntPtr[]") == 0) return CSRT_KIND_IntPtr;
-    if (strcmp(n, "System.UIntPtr[]") == 0) return CSRT_KIND_UIntPtr;
-    return 0;
+    if (!n || strncmp(n, "System.", 7) != 0) return 0;
+    const char* s = n + 7;
+    switch (s[0]) {
+        case 'B':
+            if (strcmp(s, "Boolean[]") == 0) return CSRT_KIND_Boolean;
+            if (strcmp(s, "Byte[]") == 0) return CSRT_KIND_Byte;
+            return 0;
+        case 'C':
+            return strcmp(s, "Char[]") == 0 ? CSRT_KIND_Char : 0;
+        case 'D':
+            return strcmp(s, "Double[]") == 0 ? CSRT_KIND_Double : 0;
+        case 'I':
+            if (strcmp(s, "Int32[]") == 0) return CSRT_KIND_Int32;
+            if (strcmp(s, "Int64[]") == 0) return CSRT_KIND_Int64;
+            if (strcmp(s, "Int16[]") == 0) return CSRT_KIND_Int16;
+            if (strcmp(s, "IntPtr[]") == 0) return CSRT_KIND_IntPtr;
+            return 0;
+        case 'S':
+            if (strcmp(s, "SByte[]") == 0) return CSRT_KIND_SByte;
+            if (strcmp(s, "Single[]") == 0) return CSRT_KIND_Single;
+            return 0;
+        case 'U':
+            if (strcmp(s, "UInt32[]") == 0) return CSRT_KIND_UInt32;
+            if (strcmp(s, "UInt64[]") == 0) return CSRT_KIND_UInt64;
+            if (strcmp(s, "UInt16[]") == 0) return CSRT_KIND_UInt16;
+            if (strcmp(s, "UIntPtr[]") == 0) return CSRT_KIND_UIntPtr;
+            return 0;
+        default:
+            return 0;
+    }
 }
 
 static bool is_primitive_reinterpret(uint32_t s, uint32_t d) {
@@ -1566,7 +1589,7 @@ void* csrt_castclass(void* obj, const csrt_MethodTable* type) {
 typedef csrt_String* (*csrt_ToStringFn)(void*);
 
 csrt_String* csrt_object_to_string(void* obj) {
-    if (!obj) return string_alloc(0);
+    if (!obj) return csrt_string_empty_object();
     const void* const* vtable = (const void* const*)(((csrt_Object*)obj)->mt + 1);
     return ((csrt_ToStringFn)vtable[CSRT_SLOT_TO_STRING])(obj);
 }

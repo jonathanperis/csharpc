@@ -33,10 +33,12 @@ int32_t csrt_string_compare_ordinal(csrt_String* a, csrt_String* b) {
 void csrt_os_random(void* buffer, size_t count) {
     uint8_t* bytes = buffer;
 #ifdef _WIN32
-    for (size_t i = 0; i < count; i++) {
-        unsigned int value;
+    for (size_t i = 0; i < count; ) {
+        unsigned int value = 0;
         if (rand_s(&value) != 0) abort();
-        bytes[i] = (uint8_t)value;
+        size_t chunk = count - i < sizeof(value) ? count - i : sizeof(value);
+        memcpy(bytes + i, &value, chunk);
+        i += chunk;
     }
 #elif defined(__wasi__)
     // WASI preview 1 random_get (wasi-libc's headers declare no getentropy)

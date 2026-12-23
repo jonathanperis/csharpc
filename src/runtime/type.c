@@ -913,16 +913,69 @@ csrt_Array* csrt_type_interfaces(TypeObject* t, const csrt_TypeInfoTable* table)
 
 static uint16_t fold_ascii(uint16_t c) { return c >= 'A' && c <= 'Z' ? (uint16_t)(c + 32) : c; }
 
-/// Does the UTF-8 type name `n` equal the UTF-16 `s` (ASCII case folded when `ignore_case`)?
-static bool name_equals(const char* n, const uint16_t* s, int32_t length, bool ignore_case) {
-    int32_t i = 0;
+static inline uint32_t fnv_step(uint32_t h, uint16_t cu) {
+    return (h ^ fold_ascii(cu)) * 16777619u;
+}
+
+static uint32_t hash_utf16_folded(const uint16_t* s, int32_t length) {
+    uint32_t h = 2166136261u;
+    for (int32_t i = 0; i < length; i++) h = fnv_step(h, s[i]);
+    return h;
+}
+
+static uint32_t hash_utf8_folded_step(uint32_t h, const char* n, size_t n_len, bool* ok) {
     const unsigned char* p = (const unsigned char*)n;
-    while (*p) {
+    const unsigned char* end = p + n_len;
+    while (p < end) {
         uint32_t cp;
         if (*p < 0x80) cp = *p++;
-        else if ((*p & 0xE0) == 0xC0 && p[1]) { cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
-        else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) { cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
-        else if (p[1] && p[2] && p[3]) { cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
+        else if ((*p & 0xE0) == 0xC0 && p + 1 < end && p[1]) { cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
+        else if ((*p & 0xF0) == 0xE0 && p + 2 < end && p[1] && p[2]) { cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
+        else if (p + 3 < end && p[1] && p[2] && p[3]) { cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
+        else { *ok = false; return h; }
+        if (cp >= 0x10000) {
+            h = fnv_step(h, (uint16_t)(0xD800 + ((cp - 0x10000) >> 10)));
+            h = fnv_step(h, (uint16_t)(0xDC00 + ((cp - 0x10000) & 0x3FF)));
+        } else {
+            h = fnv_step(h, (uint16_t)cp);
+        }
+    }
+    return h;
+}
+
+static uint32_t hash_lazy_name_folded(const csrt_TypeInfoTable* table, const csrt_TypeRecord* record, const uint32_t* refs, uint32_t lazy_idx, bool* ok) {
+    const char* def = table->lazy_names[lazy_idx];
+    if (!def) { *ok = false; return 0; }
+    uint32_t h = hash_utf8_folded_step(2166136261u, def, strlen(def), ok);
+    if (!*ok) return h;
+    const uint32_t* args = refs + record->generic_args;
+    uint32_t argc = *args++;
+    if (argc) {
+        h = fnv_step(h, '[');
+        for (uint32_t k = 0; k < argc; k++) {
+            if (k) h = fnv_step(h, ',');
+            const csrt_MethodTable* arg_mt = type_ref(table, args[k]);
+            const char* arg_name = arg_mt ? csrt_mt_name(arg_mt) : NULL;
+            if (!arg_name) { *ok = false; return h; }
+            h = hash_utf8_folded_step(h, arg_name, strlen(arg_name), ok);
+            if (!*ok) return h;
+        }
+        h = fnv_step(h, ']');
+    }
+    return h;
+}
+
+/// Does the UTF-8 type name `n[0..n_len)` equal the UTF-16 `s` (ASCII case folded when `ignore_case`)?
+static bool name_equals_n(const char* n, size_t n_len, const uint16_t* s, int32_t length, bool ignore_case) {
+    int32_t i = 0;
+    const unsigned char* p = (const unsigned char*)n;
+    const unsigned char* end = p + n_len;
+    while (p < end) {
+        uint32_t cp;
+        if (*p < 0x80) cp = *p++;
+        else if ((*p & 0xE0) == 0xC0 && p + 1 < end && p[1]) { cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
+        else if ((*p & 0xF0) == 0xE0 && p + 2 < end && p[1] && p[2]) { cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
+        else if (p + 3 < end && p[1] && p[2] && p[3]) { cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
         else return false;
         if (cp >= 0x10000) {
             if (i + 1 >= length) return false;
@@ -938,18 +991,99 @@ static bool name_equals(const char* n, const uint16_t* s, int32_t length, bool i
     return i == length;
 }
 
+static bool name_equals(const char* n, const uint16_t* s, int32_t length, bool ignore_case) {
+    return name_equals_n(n, strlen(n), s, length, ignore_case);
+}
+
 /// Open generic definitions carry "[T,U]" in their CLR metadata name, whereas Type.GetType("Ns.Gen`1") omits it.
 static bool generic_def_name_equals(const char* mt_name, const uint16_t* s, int32_t length, bool ignore_case) {
     for (int32_t i = 0; i < length; i++)
         if (s[i] == '[') return false;
     const char* bracket = strchr(mt_name, '[');
     if (!bracket) return false;
-    size_t prefix_len = (size_t)(bracket - mt_name);
-    char prefix[512];
-    if (prefix_len >= sizeof prefix) return false;
-    memcpy(prefix, mt_name, prefix_len);
-    prefix[prefix_len] = '\0';
-    return name_equals(prefix, s, length, ignore_case);
+    return name_equals_n(mt_name, (size_t)(bracket - mt_name), s, length, ignore_case);
+}
+
+#define INDEX_NO_NODE UINT32_MAX
+
+typedef struct {
+    uint32_t hash;
+    uint32_t idx;    // < table->count: regular type; >= table->count: lazy interface (idx - table->count)
+    uint32_t next;
+    uint8_t is_stem;
+} TypeNameNode;
+
+typedef struct {
+    size_t mask;
+    TypeNameNode* nodes;
+    uint32_t* buckets;
+} TypeNameIndex;
+
+static TypeNameIndex* s_type_name_index;
+
+CSRT_ONCE_PER_TYPE static TypeNameIndex* build_type_name_index(const csrt_TypeInfoTable* table) {
+    const csrt_TypeRecord* records = (table->count || table->lazy_count) ? typeinfo_records(table) : NULL;
+    const uint32_t* refs = table->lazy_count ? typeinfo_refs(table) : NULL;
+    size_t node_count = (size_t)table->lazy_count;
+    for (uint32_t i = 0; i < table->count; i++) {
+        const char* mt_name = csrt_mt_name(table->types[i]);
+        if (!mt_name || (records[i].flags_low & CSRT_TI_GENERIC_PARAMETER)
+            || (records[i].flags_high & (uint32_t)(CSRT_TI_NOT_BY_NAME >> 32))) continue;
+        node_count++;
+        if ((records[i].flags_low & CSRT_TI_GENERIC_DEFINITION) && strchr(mt_name, '[')) node_count++;
+    }
+    size_t bucket_count = 16;
+    while (bucket_count < node_count * 2) bucket_count <<= 1;
+    TypeNameIndex* index = calloc(1, sizeof *index + node_count * sizeof(TypeNameNode) + bucket_count * sizeof(uint32_t));
+    if (!index) return NULL;
+    TypeNameNode* nodes = (TypeNameNode*)(index + 1);
+    uint32_t* buckets = (uint32_t*)(nodes + node_count);
+    size_t mask = bucket_count - 1;
+    memset(buckets, 0xFF, bucket_count * sizeof(uint32_t));
+    index->mask = mask;
+    index->nodes = nodes;
+    index->buckets = buckets;
+    uint32_t next_node = 0;
+    // Insert in reverse precedence order so bucket chains stay ordered: regular types ascending (full before stem), then lazy interfaces ascending.
+    for (uint32_t i = table->lazy_count; i > 0; i--) {
+        uint32_t li = i - 1;
+        bool ok = true;
+        uint32_t h = hash_lazy_name_folded(table, &records[table->count + li], refs, li, &ok);
+        if (!ok) { free(index); return NULL; }
+        size_t b = h & mask;
+        nodes[next_node] = (TypeNameNode){ h, table->count + li, buckets[b], 0 };
+        buckets[b] = next_node++;
+    }
+    for (uint32_t i = table->count; i > 0; i--) {
+        uint32_t ti = i - 1;
+        const char* mt_name = csrt_mt_name(table->types[ti]);
+        if (!mt_name || (records[ti].flags_low & CSRT_TI_GENERIC_PARAMETER)
+            || (records[ti].flags_high & (uint32_t)(CSRT_TI_NOT_BY_NAME >> 32))) continue;
+        size_t len = strlen(mt_name);
+        if (records[ti].flags_low & CSRT_TI_GENERIC_DEFINITION) {
+            const char* bracket = strchr(mt_name, '[');
+            if (bracket) {
+                bool ok = true;
+                uint32_t sh = hash_utf8_folded_step(2166136261u, mt_name, (size_t)(bracket - mt_name), &ok);
+                if (!ok) { free(index); return NULL; }
+                size_t sb = sh & mask;
+                nodes[next_node] = (TypeNameNode){ sh, ti, buckets[sb], 1 };
+                buckets[sb] = next_node++;
+            }
+        }
+        bool ok = true;
+        uint32_t h = hash_utf8_folded_step(2166136261u, mt_name, len, &ok);
+        if (!ok) { free(index); return NULL; }
+        size_t b = h & mask;
+        nodes[next_node] = (TypeNameNode){ h, ti, buckets[b], 0 };
+        buckets[b] = next_node++;
+    }
+    TypeNameIndex* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_type_name_index, &expected, index, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(index);
+        return expected;
+    }
+    return index;
 }
 
 /// Type.GetType(name) once the corelib normalized the name (no assembly qualification, generic arguments
@@ -958,6 +1092,30 @@ static bool generic_def_name_equals(const char* mt_name, const uint16_t* s, int3
 TypeObject* csrt_type_find(csrt_String* name, bool ignore_case, const csrt_TypeInfoTable* table) {
     if (!name) { csrt_throw_null_reference(); return NULL; }
     if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) __atomic_store_n(&s_table, table, __ATOMIC_RELEASE);
+    if (!table->count && !table->lazy_count) return NULL;
+    TypeNameIndex* index = __atomic_load_n(&s_type_name_index, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!index, 0)) index = build_type_name_index(table);
+    if (index) {
+        uint32_t h = hash_utf16_folded(name->chars, name->length);
+        for (uint32_t cur = index->buckets[h & index->mask]; cur != INDEX_NO_NODE; cur = index->nodes[cur].next) {
+            const TypeNameNode* node = &index->nodes[cur];
+            if (node->hash != h) continue;
+            if (node->idx < table->count) {
+                const csrt_MethodTable* mt = table->types[node->idx];
+                const char* mt_name = csrt_mt_name(mt);
+                if (node->is_stem
+                    ? generic_def_name_equals(mt_name, name->chars, name->length, ignore_case)
+                    : name_equals(mt_name, name->chars, name->length, ignore_case))
+                    return csrt_type_from_mt(mt);
+            } else {
+                const csrt_MethodTable* mt = lazy_interface_mt(node->idx - table->count);
+                if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
+                if (name_equals(csrt_mt_name(mt), name->chars, name->length, ignore_case))
+                    return csrt_type_from_mt(mt);
+            }
+        }
+        return NULL;
+    }
     const csrt_TypeRecord* records = table->count ? typeinfo_records(table) : NULL;
     for (uint32_t i = 0; i < table->count; i++) {
         const csrt_MethodTable* mt = table->types[i];
@@ -1419,6 +1577,57 @@ typedef struct {
 } InvalidGeneric;
 typedef struct { int64_t count; const InvalidGeneric* entries; } InvalidGenericTable;
 
+typedef struct {
+    uint32_t def_ref;
+    uint32_t idx;
+    uint32_t next;
+} GenericNode;
+
+typedef struct {
+    size_t mask;
+    GenericNode* nodes;
+    uint32_t* buckets;
+} GenericIndex;
+
+static GenericIndex* s_generic_index;
+
+CSRT_ONCE_PER_TYPE static GenericIndex* build_generic_index(const csrt_TypeInfoTable* table) {
+    size_t total = (size_t)table->count + (size_t)table->lazy_count;
+    const csrt_TypeRecord* records = total ? typeinfo_records(table) : NULL;
+    size_t node_count = 0;
+    for (size_t e = 0; e < total; e++) {
+        if (records[e].definition && (e >= table->count || (records[e].flags_low & CSRT_TI_CONSTRUCTED_GENERIC)))
+            node_count++;
+    }
+    size_t bucket_count = 16;
+    while (bucket_count < node_count * 2) bucket_count <<= 1;
+    GenericIndex* index = calloc(1, sizeof *index + node_count * sizeof(GenericNode) + bucket_count * sizeof(uint32_t));
+    if (!index) return NULL;
+    GenericNode* nodes = (GenericNode*)(index + 1);
+    uint32_t* buckets = (uint32_t*)(nodes + node_count);
+    size_t mask = bucket_count - 1;
+    memset(buckets, 0xFF, bucket_count * sizeof(uint32_t));
+    index->mask = mask;
+    index->nodes = nodes;
+    index->buckets = buckets;
+    uint32_t next_node = 0;
+    // Reverse order keeps each definition bucket sorted by ascending record index.
+    for (size_t e = total; e > 0; e--) {
+        size_t idx = e - 1;
+        uint32_t def_ref = records[idx].definition;
+        if (!def_ref || (idx < table->count && !(records[idx].flags_low & CSRT_TI_CONSTRUCTED_GENERIC))) continue;
+        size_t b = ((uint32_t)(def_ref * 2654435761u)) & mask;
+        nodes[next_node] = (GenericNode){ def_ref, (uint32_t)idx, buckets[b] };
+        buckets[b] = next_node++;
+    }
+    GenericIndex* expected = NULL;
+    if (!__atomic_compare_exchange_n(&s_generic_index, &expected, index, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        free(index);
+        return expected;
+    }
+    return index;
+}
+
 /// Type.MakeGenericType(typeArguments): the closed instantiation among the program's types. csharpc
 /// compiles generic code per instantiation, so one the program never creates has no code (NativeAOT's
 /// limit for value types; csharpc's for every type): NotSupportedException rather than a wrong answer.
@@ -1449,19 +1658,41 @@ TypeObject* csrt_type_make_generic(TypeObject* t, csrt_Array* arguments, const c
     size_t total = (size_t)table->count + (size_t)table->lazy_count;
     const csrt_TypeRecord* records = (definition_ref && total) ? typeinfo_records(table) : NULL;
     const uint32_t* refs = records ? typeinfo_refs(table) : NULL;
-    for (size_t e = 0; definition_ref && e < total; e++) {
-        const csrt_TypeRecord* candidate = &records[e];
-        // A type's own definition and arguments, or a lazy interface's (always constructed).
-        if (candidate->definition != definition_ref || refs[candidate->generic_args] != definition->generic_count
-            || (e < table->count && !(candidate->flags_low & CSRT_TI_CONSTRUCTED_GENERIC)))
-            continue;
-        bool same = true;
-        for (uint32_t k = 0; k < definition->generic_count && same; k++)
-            same = type_ref(table, refs[candidate->generic_args + 1 + k]) == args[k]->target;
-        if (!same) continue;
-        const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt((uint32_t)(e - table->count));
-        if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
-        return csrt_type_from_mt(mt);
+    if (definition_ref && total) {
+        GenericIndex* gidx = __atomic_load_n(&s_generic_index, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(!gidx, 0)) gidx = build_generic_index(table);
+        if (gidx) {
+            size_t b = ((uint32_t)(definition_ref * 2654435761u)) & gidx->mask;
+            for (uint32_t cur = gidx->buckets[b]; cur != INDEX_NO_NODE; cur = gidx->nodes[cur].next) {
+                const GenericNode* node = &gidx->nodes[cur];
+                if (node->def_ref != definition_ref) continue;
+                size_t e = node->idx;
+                const csrt_TypeRecord* candidate = &records[e];
+                if (refs[candidate->generic_args] != definition->generic_count) continue;
+                bool same = true;
+                for (uint32_t k = 0; k < definition->generic_count && same; k++)
+                    same = type_ref(table, refs[candidate->generic_args + 1 + k]) == args[k]->target;
+                if (!same) continue;
+                const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt((uint32_t)(e - table->count));
+                if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
+                return csrt_type_from_mt(mt);
+            }
+        } else {
+            for (size_t e = 0; e < total; e++) {
+                const csrt_TypeRecord* candidate = &records[e];
+                // A type's own definition and arguments, or a lazy interface's (always constructed).
+                if (candidate->definition != definition_ref || refs[candidate->generic_args] != definition->generic_count
+                    || (e < table->count && !(candidate->flags_low & CSRT_TI_CONSTRUCTED_GENERIC)))
+                    continue;
+                bool same = true;
+                for (uint32_t k = 0; k < definition->generic_count && same; k++)
+                    same = type_ref(table, refs[candidate->generic_args + 1 + k]) == args[k]->target;
+                if (!same) continue;
+                const csrt_MethodTable* mt = e < table->count ? table->types[e] : lazy_interface_mt((uint32_t)(e - table->count));
+                if (!mt) { csrt_throw_out_of_memory(NULL); return NULL; }
+                return csrt_type_from_mt(mt);
+            }
+        }
     }
     for (int64_t e = 0; invalid && e < invalid->count; e++) {
         const InvalidGeneric* entry = &invalid->entries[e];

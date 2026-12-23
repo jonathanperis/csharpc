@@ -141,9 +141,12 @@ csrt_Array* csrt_array_resize(csrt_Array* a, int64_t length, int64_t elem) {
     if (!r) return NULL;
     if (a) {
         size_t bytes = (size_t)((a->length < length ? a->length : length) * elem);
-        CSRT_DIRTY_BEFORE(r->data, bytes);
-        memcpy(r->data, a->data, bytes);
-        CSRT_DIRTY_AFTER(r->data, bytes);
+        if (bytes > 0) {
+            bool has_refs = !(a->mt->flags & CSRT_MT_NO_REFERENCES);
+            if (has_refs) CSRT_DIRTY_BEFORE(r->data, bytes);
+            memcpy(r->data, a->data, bytes);
+            if (has_refs) CSRT_DIRTY_AFTER(r->data, bytes);
+        }
     }
     return r;
 }

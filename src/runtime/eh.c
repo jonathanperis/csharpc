@@ -1585,6 +1585,9 @@ void* csrt_object_disposed_exception_new(const char* message) {
 // that a linker map or `nm` of the unstripped binary names them. Useful where the interesting exception is caught and dropped
 // (a callback's IAsyncResult nobody ends, an error reporter that fails itself). Off unless set; nothing else changes.
 static int s_trace_throws = -1;  // -1: not read yet
+#ifdef __wasm__
+static int s_trap_on_throw = -1;  // -1: not read yet
+#endif
 static _Thread_local __attribute__((tls_model(CSRT_TLS_MODEL))) int tl_tracing_throw;  // ToString() may throw itself
 
 #ifndef __wasm__
@@ -1637,7 +1640,8 @@ static CSRT_THROWS void raise_exception(void* exception) {
     csrt_pending_exception = exception;
     // Debugging aid: wasm has no unwinder to show where an exception came from, but a trap prints
     // the engine's backtrace (wasmtime: with function names unless the module was stripped).
-    if (getenv("CSRT_TRAP_ON_THROW")) __builtin_trap();
+    if (s_trap_on_throw < 0) s_trap_on_throw = getenv("CSRT_TRAP_ON_THROW") != NULL;
+    if (s_trap_on_throw) __builtin_trap();
 }
 
 /// The landing-pad code (wasm: reached by a branch after the call that threw): take the exception.
