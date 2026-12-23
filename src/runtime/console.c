@@ -22,35 +22,18 @@ void csrt_posix_write_raw(FILE* f, const char* buf, size_t n);
 #endif
 
 #ifdef _WIN32
-/// getline(3) for the UCRT, which has none.
-static int64_t getline(char** line, size_t* cap, FILE* f) {
-    size_t n = 0;
-    int c;
-    _lock_file(f);
-    while ((c = _getc_nolock(f)) != EOF) {
-        if (n >= SIZE_MAX - 2 || n >= (size_t)INT64_MAX) break;
-        if (n + 2 > *cap) {
-            if (*cap > SIZE_MAX / 2) break;
-            size_t grown = *cap ? *cap * 2 : 128;
-            char* p = realloc(*line, grown);
-            if (!p) break;
-            *line = p;
-            *cap = grown;
-        }
-        (*line)[n++] = (char)c;
-        if (c == '\n') break;
-    }
-    _unlock_file(f);
-    if (n == 0) return -1;
-    (*line)[n] = 0;
-    return (int64_t)n;
-}
-
-static int64_t read_line_raw(char** line, size_t* cap) {
+static int64_t win32_read_line(char** line, size_t* cap, FILE* f, bool raw) {
     size_t n = 0;
     char ch;
-    _lock_file(stdin);
-    while (csrt_win32_read_raw(&ch, 1) == 1) {
+    _lock_file(f);
+    for (;;) {
+        if (raw) {
+            if (csrt_win32_read_raw(&ch, 1) != 1) break;
+        } else {
+            int c = _getc_nolock(f);
+            if (c == EOF) break;
+            ch = (char)c;
+        }
         if (n >= SIZE_MAX - 2 || n >= (size_t)INT64_MAX) break;
         if (n + 2 > *cap) {
             if (*cap > SIZE_MAX / 2) break;
@@ -63,11 +46,15 @@ static int64_t read_line_raw(char** line, size_t* cap) {
         (*line)[n++] = ch;
         if (ch == '\n') break;
     }
-    _unlock_file(stdin);
+    _unlock_file(f);
     if (n == 0) return -1;
     (*line)[n] = 0;
     return (int64_t)n;
 }
+
+/// getline(3) for the UCRT, which has none.
+static int64_t getline(char** line, size_t* cap, FILE* f) { return win32_read_line(line, cap, f, false); }
+static int64_t read_line_raw(char** line, size_t* cap) { return win32_read_line(line, cap, stdin, true); }
 #endif
 
 static csrt_String* (*s_in_read_line_redirect)(void);
@@ -123,25 +110,25 @@ int32_t csrt_console_read(void) {
     return csrt_console_read_raw();
 }
 
-/// Console.In.ReadToEnd()
-csrt_String* csrt_console_read_to_end(void) {
+/// Reads all remaining bytes from stdin into a NUL-terminated malloc'd buffer (caller frees).
+char* csrt_console_read_stdin_bytes(size_t* out_len) {
     csrt_console_flush();
     size_t cap = 4096, n = 0;
     char* buf = malloc(cap);
     if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
-    size_t got;
 #ifdef _WIN32
     if (csrt_runtime_hosted) _lock_file(stdin);
 #endif
     for (;;) {
+        size_t avail = cap - 1 - n;
 #ifdef _WIN32
-        got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, cap - n) : fread(buf + n, 1, cap - n, stdin);
+        size_t got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, avail) : fread(buf + n, 1, avail, stdin);
 #else
-        got = fread(buf + n, 1, cap - n, stdin);
+        size_t got = fread(buf + n, 1, avail, stdin);
 #endif
         if (got == 0) break;
         n += got;
-        if (n == cap) {
+        if (n == cap - 1) {
             if (cap > SIZE_MAX / 2) {
 #ifdef _WIN32
                 if (csrt_runtime_hosted) _unlock_file(stdin);
@@ -167,6 +154,16 @@ csrt_String* csrt_console_read_to_end(void) {
 #ifdef _WIN32
     if (csrt_runtime_hosted) _unlock_file(stdin);
 #endif
+    buf[n] = 0;
+    if (out_len) *out_len = n;
+    return buf;
+}
+
+/// Console.In.ReadToEnd()
+csrt_String* csrt_console_read_to_end(void) {
+    size_t n = 0;
+    char* buf = csrt_console_read_stdin_bytes(&n);
+    if (!buf) return NULL;
     csrt_String* s = utf8_to_string(buf, n);
     free(buf);
     return s;

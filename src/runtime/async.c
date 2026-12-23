@@ -1194,7 +1194,11 @@ static bool try_finish(csrt_Task* t, int32_t state, void* exception) { return tr
 /// TaskCompletionSource.TrySetException(IEnumerable<Exception>): faulted with all of them (Task.Exception's
 /// InnerExceptions); `await` rethrows the first, as in .NET.
 bool csrt_task_try_fault_many(csrt_Task* t, csrt_Array* exceptions) {
-    if (!t || !exceptions) csrt_throw_null_reference();
+    if (!t || !exceptions) { csrt_throw_null_reference(); return false; }
+    if (exceptions->length <= 0) {
+        csrt_throw(&mt_argument, csrt_string_from_utf8("The exceptions collection was empty. (Parameter 'exceptions')"));
+        return false;
+    }
     void** items = (void**)exceptions->data;
     return try_finish_aggregate(t, T_FAULTED, items[0], csrt_aggregate_exception_new(items, (int32_t)exceptions->length));
 }
@@ -2521,7 +2525,9 @@ static bool scheduler_step(int64_t limit) {
     int64_t next = ((TimerKey*)s_timer_deadlines->data)[0].deadline;
     if (limit >= 0 && next > limit) next = limit;
     sleep_ms_until(next);
+    pthread_mutex_lock(&s_tlock);
     fire_due_timers_locked(now_ms());
+    pthread_mutex_unlock(&s_tlock);
     return true;
 }
 
