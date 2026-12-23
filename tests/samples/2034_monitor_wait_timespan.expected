@@ -1,0 +1,33 @@
+lock(null): ArgumentNullException: Value cannot be null. (Parameter 'obj')
+Wait(0ms): False, entered=True
+Wait(5ms): False, entered=True
+eval ts
+Wait(5ms,true): False, entered=True
+eval int
+Wait(5,false): False, entered=True
+Wait(5s) pulsed: woken=True, signaled=True, entered=True
+TryEnter(0ms): True
+TryEnter(5ms, ref): taken=True, entered=True
+contended Monitor.TryEnter: direct=False, ref=False
+Lock.TryEnter(0ms): True
+contended Lock.TryEnter(5ms): False
+Wait(null,-2): ArgumentNullException: Value cannot be null. (Parameter 'obj')
+Wait(null,ts-2): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+Wait(null,tsMax+1): ArgumentOutOfRangeException: timeout ('2147483648') must be less than or equal to '2147483647'. (Parameter 'timeout')\nActual value was 2147483648.
+Wait(o,-2): ArgumentOutOfRangeException: millisecondsTimeout ('-2') must be greater than or equal to '-1'. (Parameter 'millisecondsTimeout')\nActual value was -2.
+Wait(o,ts-2): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+Wait(o,ts-2,true): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+Wait(o,-2,true): ArgumentOutOfRangeException: millisecondsTimeout ('-2') must be greater than or equal to '-1'. (Parameter 'millisecondsTimeout')\nActual value was -2.
+TryEnter(null,-2): ArgumentOutOfRangeException: millisecondsTimeout ('-2') must be greater than or equal to '-1'. (Parameter 'millisecondsTimeout')\nActual value was -2.
+TryEnter(null,ts-2): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+TryEnter(o,-2): ArgumentOutOfRangeException: millisecondsTimeout ('-2') must be greater than or equal to '-1'. (Parameter 'millisecondsTimeout')\nActual value was -2.
+TryEnter(o,ts-2): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+TryEnter(o,tsMax+1): ArgumentOutOfRangeException: timeout ('2147483648') must be less than or equal to '2147483647'. (Parameter 'timeout')\nActual value was 2147483648.
+TryEnter(o,-2,ref true): ArgumentException: Argument must be initialized to false (Parameter 'lockTaken')
+TryEnter(o,ts-2,ref true): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+Enter(null,ref true): ArgumentException: Argument must be initialized to false (Parameter 'lockTaken')
+Lock.TryEnter(-2): ArgumentOutOfRangeException: millisecondsTimeout ('-2') must be greater than or equal to '-1'. (Parameter 'millisecondsTimeout')\nActual value was -2.
+Lock.TryEnter(ts-2): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')\nActual value was -2.
+Lock.TryEnter(tsMax+1): ArgumentOutOfRangeException: timeout ('2147483648') must be less than or equal to '2147483647'. (Parameter 'timeout')\nActual value was 2147483648.
+nullLock.TryEnter(-2): NullReferenceException: Object reference not set to an instance of an object.
+nullLock.TryEnter(ts-2): NullReferenceException: Object reference not set to an instance of an object.
