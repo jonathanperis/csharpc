@@ -90,12 +90,12 @@ namespace CsharpcCoreLib
         [System.Runtime.InteropServices.DllImport("libc")]
         private static extern unsafe int sysctlbyname(byte* name, byte* value, nuint* length, byte* newValue, nuint newLength);
 
-        private static (int, int, int) s_macProductVersion;
-        private static bool s_hasMacProductVersion;
+        private static volatile int[] s_macProductVersion;
 
         private static unsafe (int, int, int) MacProductVersion()
         {
-            if (s_hasMacProductVersion) return s_macProductVersion;
+            int[] cached = s_macProductVersion;
+            if (cached != null) return (cached[0], cached[1], cached[2]);
             byte* value = stackalloc byte[64];
             nuint length = 64;
             fixed (byte* name = "kern.osproductversion\0"u8)
@@ -123,9 +123,9 @@ namespace CsharpcCoreLib
                     if (part == 3) break;
                 }
             }
-            s_macProductVersion = (p0, p1, p2);
-            s_hasMacProductVersion = true;
-            return s_macProductVersion;
+            // Publish all three components behind one volatile reference write so readers never observe a partial tuple.
+            s_macProductVersion = new[] { p0, p1, p2 };
+            return (p0, p1, p2);
         }
 #endif
 

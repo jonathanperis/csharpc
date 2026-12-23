@@ -98,20 +98,17 @@ namespace CsharpcCoreLib
         {
             string full = aggregate.Message;
             Exception[] inners = Inners(aggregate);
-            if (inners.Length == 0) return full;
-            int suffixLen = 0;
-            for (int i = 0; i < inners.Length; i++) suffixLen += inners[i].Message.Length + 3;
-            if (suffixLen > full.Length) return full;
-            int pos = full.Length - suffixLen;
-            int start = pos;
-            for (int i = 0; i < inners.Length; i++)
+            if (inners.Length == 0 || full == null) return full;
+            int pos = full.Length;
+            for (int i = inners.Length - 1; i >= 0; i--)
             {
-                string msg = inners[i].Message;
+                string msg = inners[i].Message ?? "";
+                if (pos < 3 || msg.Length > pos - 3) return full;
+                pos -= msg.Length + 3;
                 if (full[pos] != ' ' || full[pos + 1] != '(' || !full.AsSpan(pos + 2, msg.Length).SequenceEqual(msg.AsSpan()) || full[pos + 2 + msg.Length] != ')')
                     return full;
-                pos += msg.Length + 3;
             }
-            return full.Substring(0, start);
+            return full.Substring(0, pos);
         }
 
         /// <summary>
