@@ -91,12 +91,12 @@
     <PropertyGroup>
       <_CsharpcLibLLVM>$(CsharpcLibLLVM)</_CsharpcLibLLVM>
       <_CsharpcLibLLVM Condition="'$(_CsharpcLibLLVM)' == ''">$(CSHARPC_LIBLLVM)</_CsharpcLibLLVM>
-      <_CsharpcLibLLVMDest Condition="$(RuntimeIdentifier.StartsWith('win'))">lib/libLLVM-18.dll</_CsharpcLibLLVMDest>
+      <_CsharpcLibLLVMDest Condition="$(RuntimeIdentifier.StartsWith('win'))">lib/libLLVM-20.dll</_CsharpcLibLLVMDest>
       <_CsharpcLibLLVMDest Condition="$(RuntimeIdentifier.StartsWith('osx'))">lib/libLLVM.dylib</_CsharpcLibLLVMDest>
-      <_CsharpcLibLLVMDest Condition="'$(_CsharpcLibLLVMDest)' == ''">lib/libLLVM.so.18.1</_CsharpcLibLLVMDest>
+      <_CsharpcLibLLVMDest Condition="'$(_CsharpcLibLLVMDest)' == ''">lib/libLLVM.so.20.1</_CsharpcLibLLVMDest>
     </PropertyGroup>
     <Error Condition="'$(_CsharpcLibLLVM)' == '' or !Exists('$(_CsharpcLibLLVM)')"
-           Text="csharpc: set CSHARPC_LIBLLVM (or -p:CsharpcLibLLVM=) to libLLVM 18 when packing RID tools; missing '$(_CsharpcLibLLVM)'." />
+           Text="csharpc: set CSHARPC_LIBLLVM (or -p:CsharpcLibLLVM=) to libLLVM 20 when packing RID tools; missing '$(_CsharpcLibLLVM)'." />
     <ItemGroup>
       <ResolvedFileToPublish Include="$(_CsharpcLibLLVM)" RelativePath="$(_CsharpcLibLLVMDest)" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
@@ -105,10 +105,10 @@
   <Target Name="CsharpcFinishLibLLVM" AfterTargets="Publish"
           Condition="'$(CsharpcBundleLibLLVM)' == 'true' and '$(RuntimeIdentifier)' != ''">
     <MakeDir Directories="$(PublishDir)lib" />
-    <Exec Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.18.1') and '$(OS)' != 'Windows_NT'"
-          Command="ln -sfn libLLVM.so.18.1 &quot;$(PublishDir)lib/libLLVM-18.so&quot;" />
-    <Copy Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.18.1') and '$(OS)' == 'Windows_NT'"
-          SourceFiles="$(PublishDir)lib/libLLVM.so.18.1" DestinationFiles="$(PublishDir)lib/libLLVM-18.so"
+    <Exec Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.20.1') and '$(OS)' != 'Windows_NT'"
+          Command="ln -sfn libLLVM.so.20.1 &quot;$(PublishDir)lib/libLLVM-20.so&quot;" />
+    <Copy Condition="$(RuntimeIdentifier.StartsWith('linux')) and Exists('$(PublishDir)lib/libLLVM.so.20.1') and '$(OS)' == 'Windows_NT'"
+          SourceFiles="$(PublishDir)lib/libLLVM.so.20.1" DestinationFiles="$(PublishDir)lib/libLLVM-20.so"
           SkipUnchangedFiles="true" />
     <!-- Redistribution needs the license texts, not links: libLLVM (Apache-2.0 with LLVM exceptions), the
          bundled .NET reference assemblies and Roslyn (MIT), csharpc's own licenses and notices. -->

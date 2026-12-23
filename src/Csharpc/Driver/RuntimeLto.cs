@@ -57,7 +57,7 @@ public static class RuntimeLto
                     throw new InvalidOperationException($"invalid runtime bitcode '{path}' ({s_diagnostic ?? "unreadable"}): libLLVM {Native.LlvmVersion.Major} could not read it. "
                         + "The C compiler that wrote it is probably newer than libLLVM (Apple clang, or a clang from another LLVM): "
                         + "set CSHARPC_CC (or --cc) to a clang from the same LLVM as libLLVM"
-                        + (Native.LoadedLibraryPath is { } library ? $" ({library})" : "") + ", e.g. $(brew --prefix llvm@18)/bin/clang.");
+                        + (Native.LoadedLibraryPath is { } library ? $" ({library})" : "") + $", e.g. $(brew --prefix llvm@{Native.LlvmVersion.Major})/bin/clang.");
                 if (LLVMLinkModules2(module.Ref, runtime) != 0) // consumes `runtime`
                     throw new InvalidOperationException($"failed to link runtime bitcode '{path}'");
             }

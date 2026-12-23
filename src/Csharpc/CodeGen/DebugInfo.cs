@@ -148,7 +148,7 @@ public sealed partial class DebugInfo : IDisposable
             _localVars[key] = entry = (varScope, variable);
         }
         var expr = LLVMDIBuilderCreateExpression(_di, null, 0);
-        LLVMDIBuilderInsertDeclareAtEnd(_di, storage, entry.Var, expr, Location(line, column, entry.Scope), block);
+        InsertDeclareAtEnd(_di, storage, entry.Var, expr, Location(line, column, entry.Scope), block);
     }
 
     /// <summary>`this`: an SSA parameter (not an alloca), described with dbg.value.</summary>
@@ -165,7 +165,7 @@ public sealed partial class DebugInfo : IDisposable
                 FlagArtificial | FlagObjectPointer);
             _localVars[key] = entry = (f.Scope, variable);
         }
-        LLVMDIBuilderInsertDbgValueAtEnd(_di, self, entry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, entry.Scope), block);
+        InsertDbgValueAtEnd(_di, self, entry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, entry.Scope), block);
     }
 
     /// <summary>Describes a closure environment pointer and its captured variables via DWARF offset expressions (zero extra IR instructions).</summary>
@@ -180,7 +180,7 @@ public sealed partial class DebugInfo : IDisposable
             var variable = LLVMDIBuilderCreateAutoVariable(_di, f.Scope, "__env", 5, f.File, lineKey, envPtrType, 1, FlagArtificial, 0);
             _localVars[envKey] = envEntry = (f.Scope, variable);
         }
-        LLVMDIBuilderInsertDeclareAtEnd(_di, envSlot, envEntry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, envEntry.Scope), block);
+        InsertDeclareAtEnd(_di, envSlot, envEntry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, envEntry.Scope), block);
         DeclareCapturedMembers(f, envSlot, scope, subst, block, isAlloca: true);
     }
 
@@ -196,7 +196,7 @@ public sealed partial class DebugInfo : IDisposable
             var variable = LLVMDIBuilderCreateParameterVariable(_di, f.Scope, "__env", 5, 1, f.File, lineKey, envPtrType, 1, FlagArtificial);
             _localVars[envKey] = envEntry = (f.Scope, variable);
         }
-        LLVMDIBuilderInsertDbgValueAtEnd(_di, envValue, envEntry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, envEntry.Scope), block);
+        InsertDbgValueAtEnd(_di, envValue, envEntry.Var, LLVMDIBuilderCreateExpression(_di, null, 0), Location(f.Line, 0, envEntry.Scope), block);
         DeclareCapturedMembers(f, envValue, scope, subst, block, isAlloca: false);
     }
 
@@ -225,7 +225,7 @@ public sealed partial class DebugInfo : IDisposable
                 }
                 ulong[] ops = offset == 0 ? [DwOpDeref] : [DwOpDeref, DwOpPlusUconst, offset];
                 var expr = LLVMDIBuilderCreateExpression(_di, ops, (nuint)ops.Length);
-                LLVMDIBuilderInsertDeclareAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
+                InsertDeclareAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
             }
             return;
         }
@@ -267,7 +267,7 @@ public sealed partial class DebugInfo : IDisposable
                 ops.Add(byteSize);
                 ops.Add(DwOpStackValue);
                 var expr = LLVMDIBuilderCreateExpression(_di, [.. ops], (nuint)ops.Count);
-                LLVMDIBuilderInsertDbgValueAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
+                InsertDbgValueAtEnd(_di, envRef, entry.Var, expr, Location(f.Line, 0, entry.Scope), block);
             }
             if (cur.Parent is not null)
             {

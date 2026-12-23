@@ -71,7 +71,7 @@ ln -sfn "$PREFIX/csharpc" "$BIN_DIR/csharpc"
 echo "install.sh: installed $tag ($RID) to $PREFIX"
 echo "install.sh: symlink $BIN_DIR/csharpc"
 if ! command -v clang >/dev/null 2>&1; then
-  echo "install.sh: note: install clang (and lld) to compile programs — e.g. apt install clang-18 lld-18, or brew install llvm@18" >&2
+  echo "install.sh: note: install clang (and lld) to compile programs — e.g. apt install clang-20 lld-20, or brew install llvm@20" >&2
 fi
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;

@@ -291,7 +291,7 @@ jobs:
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
-      - name: Install LLVM 18, clang and lld (Linux)
+      - name: Install LLVM 20, clang and lld (Linux)
         if: matrix.os == 'linux'
         run: |
           for attempt in 1 2 3; do
@@ -306,19 +306,19 @@ jobs:
             if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
               sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
             fi
-            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-18 clang-18 libllvm18 lld-18; then
+            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-20 clang-20 libllvm20 lld-20; then
               break
             fi
             [ "$attempt" -lt 3 ] || exit 1
             sleep 5
           done
-          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+          sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-20 /usr/local/bin/ld.lld
 
-      - name: Install LLVM 18 (macOS)
+      - name: Install LLVM 20 (macOS)
         if: matrix.os == 'macos'
         run: |
-          brew install llvm@18
-          llvm="$(brew --prefix llvm@18)"
+          brew install llvm@20
+          llvm="$(brew --prefix llvm@20)"
           echo "$llvm/bin" >> "$GITHUB_PATH"
           echo "CSHARPC_LIBLLVM=$llvm/lib/libLLVM.dylib" >> "$GITHUB_ENV"
           echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
@@ -326,8 +326,8 @@ jobs:
       - name: Install LLVM-MinGW (Windows)
         if: matrix.os == 'windows'
         run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
-          echo "810703594a7e3eea03385b5329c7ea3bd65f5e496b44cf1b68c17ff436d265e7  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
+          echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
           if command -v unzip >/dev/null 2>&1; then
             unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$RUNNER_TEMP"
           elif command -v 7z >/dev/null 2>&1; then
@@ -335,9 +335,9 @@ jobs:
           else
             pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP")' -Force"
           fi
-          bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20240619-ucrt-x86_64/bin")"
+          bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20250709-ucrt-x86_64/bin")"
           echo "$bin" >> "$GITHUB_PATH"
-          echo "CSHARPC_LIBLLVM=$bin\\libLLVM-18.dll" >> "$GITHUB_ENV"
+          echo "CSHARPC_LIBLLVM=$bin\\libLLVM-20.dll" >> "$GITHUB_ENV"
 
       - name: Install .NET 11 SDK
         if: matrix.os != 'windows'
@@ -416,27 +416,27 @@ jobs:
             if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
               sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
             fi
-            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y clang-18 lld-18; then
+            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y clang-20 lld-20; then
               break
             fi
             [ "$attempt" -lt 3 ] || exit 1
             sleep 5
           done
-          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+          sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-20 /usr/local/bin/ld.lld
 
-      - name: Install clang (macOS Homebrew llvm@18)
+      - name: Install clang (macOS Homebrew llvm@20)
         if: matrix.os == 'macos'
         run: |
-          brew install llvm@18
-          llvm="$(brew --prefix llvm@18)"
+          brew install llvm@20
+          llvm="$(brew --prefix llvm@20)"
           echo "$llvm/bin" >> "$GITHUB_PATH"
           echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
 
       - name: Install LLVM-MinGW clang only (Windows)
         if: matrix.os == 'windows'
         run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
-          echo "810703594a7e3eea03385b5329c7ea3bd65f5e496b44cf1b68c17ff436d265e7  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
+          echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
           if command -v unzip >/dev/null 2>&1; then
             unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$RUNNER_TEMP"
           elif command -v 7z >/dev/null 2>&1; then
@@ -444,7 +444,7 @@ jobs:
           else
             pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP")' -Force"
           fi
-          bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20240619-ucrt-x86_64/bin")"
+          bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20250709-ucrt-x86_64/bin")"
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Smoke-test bundle
@@ -514,7 +514,7 @@ jobs:
           name: sdk-package
           path: sdk
 
-      - name: Install LLVM 18, clang and lld (Linux)
+      - name: Install LLVM 20, clang and lld (Linux)
         run: |
           for attempt in 1 2 3; do
             sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources \
@@ -528,13 +528,13 @@ jobs:
             if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
               sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
             fi
-            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-18 clang-18 libllvm18 lld-18; then
+            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-20 clang-20 libllvm20 lld-20; then
               break
             fi
             [ "$attempt" -lt 3 ] || exit 1
             sleep 5
           done
-          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+          sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-20 /usr/local/bin/ld.lld
 
       - name: Install .NET 11 SDK
         run: |
