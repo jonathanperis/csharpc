@@ -57,9 +57,21 @@ public sealed partial class ModuleCodeGen
 
     private sealed class NullableUnsupported : Exception { }
 
+    private INamedTypeSymbol? _nullableAttributeType;
+    private INamedTypeSymbol? _nullableContextAttributeType;
+    private bool _nullableAttrTypesLoaded;
+
     // Public in the .NET 11 reference assemblies (csc uses them from System.Private.CoreLib, it embeds nothing); the corelib shadows them.
-    private INamedTypeSymbol? NullableAttributeType => Compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.NullableAttribute");
-    private INamedTypeSymbol? NullableContextAttributeType => Compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.NullableContextAttribute");
+    private void EnsureNullableAttributeTypes()
+    {
+        if (_nullableAttrTypesLoaded) return;
+        _nullableAttributeType = Compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.NullableAttribute");
+        _nullableContextAttributeType = Compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.NullableContextAttribute");
+        _nullableAttrTypesLoaded = true;
+    }
+
+    private INamedTypeSymbol? NullableAttributeType { get { EnsureNullableAttributeTypes(); return _nullableAttributeType; } }
+    private INamedTypeSymbol? NullableContextAttributeType { get { EnsureNullableAttributeTypes(); return _nullableContextAttributeType; } }
 
     /// <summary>The analysis of a source type; <c>Exact</c> is false when csharpc can't reproduce csc's attributes for it.</summary>
     private NullableType NullableOf(INamedTypeSymbol type)
@@ -143,7 +155,8 @@ public sealed partial class ModuleCodeGen
 
         // One annotations state for the whole type: a type that mixes `#nullable` regions would need the oblivious byte (0) per member.
         var enabled = AnnotationsEnabled(type);
-        foreach (var member in type.GetMembers())
+        var members = type.GetMembers();
+        foreach (var member in members)
             if (member is not INamedTypeSymbol && !member.IsImplicitlyDeclared && member.DeclaringSyntaxReferences.Length > 0 && AnnotationsEnabled(member) != enabled)
                 throw new NullableUnsupported();
         if (!enabled)
@@ -199,7 +212,7 @@ public sealed partial class ModuleCodeGen
             votes[value]++;
         }
 
-        foreach (var member in type.GetMembers())
+        foreach (var member in members)
         {
             switch (member)
             {
@@ -240,17 +253,19 @@ public sealed partial class ModuleCodeGen
             }
         }
         // The backing field of an auto-property votes with the property's type (an event's is counted with the event).
-        foreach (var field in type.GetMembers().OfType<IFieldSymbol>().Where(f => f.IsImplicitlyDeclared))
+        foreach (var member in members)
         {
+            if (member is not IFieldSymbol { IsImplicitlyDeclared: true } field) continue;
             if (field.AssociatedSymbol is IPropertySymbol owner && info.Slots.TryGetValue(owner.OriginalDefinition, out var ownerFlags)) Vote(votes, ownerFlags);
             else if (field.AssociatedSymbol is not IEventSymbol) throw new NullableUnsupported();
         }
         // Methods last: accessors need their property's or event's slot.
-        foreach (var member in type.GetMembers().OfType<IMethodSymbol>())
+        foreach (var member in members)
         {
-            var method = AnalyzeMethod(member, info, enabled);
+            if (member is not IMethodSymbol methodSymbol) continue;
+            var method = AnalyzeMethod(methodSymbol, info, enabled);
             if (method is null) continue;
-            info.Methods[member.OriginalDefinition] = method;
+            info.Methods[methodSymbol.OriginalDefinition] = method;
             if (method.Common is { } c) votes[c]++;
         }
 
@@ -272,7 +287,8 @@ public sealed partial class ModuleCodeGen
         var declarations = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).OfType<TypeDeclarationSyntax>().ToList();
         if (declarations.Count != 1) throw new NullableUnsupported();
         var enabled = AnnotationsEnabled(type);
-        foreach (var member in type.GetMembers())
+        var members = type.GetMembers();
+        foreach (var member in members)
             if (member is not INamedTypeSymbol && !member.IsImplicitlyDeclared && member.DeclaringSyntaxReferences.Length > 0 && AnnotationsEnabled(member) != enabled)
                 throw new NullableUnsupported();
         if (!enabled) { info.Oblivious = true; return; } // nothing is synthesized in an oblivious type: every member's bytes are absent
@@ -292,16 +308,16 @@ public sealed partial class ModuleCodeGen
             }
             info.Methods[primary.OriginalDefinition] = method;
         }
-        foreach (var member in type.GetMembers())
+        foreach (var member in members)
         {
             try
             {
                 switch (member)
                 {
-                    case IFieldSymbol { IsImplicitlyDeclared: false } field when !field.IsFixedSizeBuffer && FieldTypeSyntax(field) is not null:
+                    case IFieldSymbol { IsImplicitlyDeclared: false } field when !field.IsFixedSizeBuffer && FieldTypeSyntax(field) is { } fieldSyntax:
                         {
                             var flags = new List<byte>();
-                            TypeFlags(field.Type, FieldTypeSyntax(field), enabled, flags);
+                            TypeFlags(field.Type, fieldSyntax, enabled, flags);
                             info.Slots[field.OriginalDefinition] = flags;
                         }
                         break;

@@ -69,6 +69,7 @@ internal sealed class DynamicSite
     /// the members a binding uses are checked against <see cref="Context"/> instead (ModuleCodeGen.DynamicIl.cs).
     /// </summary>
     public bool FromIl { get; init; }
+    internal int Index { get; set; }
     public LoweredFunction Function { get; set; }
     public string? Fingerprint { get; set; }
     /// <summary>The functions of its cases, by combination of operand classes.</summary>

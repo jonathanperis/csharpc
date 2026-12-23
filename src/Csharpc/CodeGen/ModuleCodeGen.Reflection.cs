@@ -1045,12 +1045,7 @@ public sealed partial class ModuleCodeGen
     private bool CloseGenericMethods()
     {
         if (_genericMethodDefinitions.Count == 0) return false;
-        if (!_hasMakeGenericMethod)
-        {
-            foreach (var fn in _functions.Keys)
-                if (fn.Name == "MakeGenericMethod" && fn.ContainingType is { Name: "RuntimeMethodInfoImpl" or "MethodInfoImpl" } && CoreLib.IsCoreLib(fn))
-                { _hasMakeGenericMethod = true; GenericMethodTable(); break; }
-        }
+        if (_hasMakeGenericMethod && _genericMethodTable.IsNull) GenericMethodTable();
         if (_genericMethodTable.IsNull) return false;
         var tablePtr = GenericMethodTable();
         var any = false;
@@ -1069,7 +1064,23 @@ public sealed partial class ModuleCodeGen
             catch (CompileError) { }
         }
 
-        var compiledSnapshot = _functions.Count > _genericMethodFunctionsScanned ? _functions.Keys.ToList() : null;
+        var hasNewFns = _functions.Count > _genericMethodFunctionsScanned;
+        var hasNewDef = false;
+        for (var d = 0; d < _genericMethodDefinitions.Count; d++)
+            if (!_genericMethodDefsClosed.Contains(_genericMethodDefinitions[d])) { hasNewDef = true; break; }
+        Dictionary<IMethodSymbol, List<IMethodSymbol>>? closedByOrigDef = null;
+        if (hasNewFns || hasNewDef)
+        {
+            closedByOrigDef = new Dictionary<IMethodSymbol, List<IMethodSymbol>>(SymbolEqualityComparer.Default);
+            foreach (var fn in _functions.Keys)
+            {
+                if (!fn.IsGenericMethod || TypeSubstitution.IsOpen(fn)) continue;
+                var origDef = fn.OriginalDefinition;
+                if (!closedByOrigDef.TryGetValue(origDef, out var bucket))
+                    closedByOrigDef[origDef] = bucket = [];
+                bucket.Add(fn);
+            }
+        }
         _genericMethodFunctionsScanned = _functions.Count;
 
         var prevTypeCount = _genericMethodTypesScanned;
@@ -1118,13 +1129,10 @@ public sealed partial class ModuleCodeGen
             if (arity == 0) continue;
 
             var isNewDef = _genericMethodDefsClosed.Add(def);
-            var fnsToCheck = isNewDef ? _functions.Keys.ToList() : compiledSnapshot;
-            if (fnsToCheck is not null)
+            if (closedByOrigDef is not null && closedByOrigDef.TryGetValue(def.OriginalDefinition, out var matches))
             {
-                foreach (var fn in fnsToCheck)
-                    if (fn.IsGenericMethod && !TypeSubstitution.IsOpen(fn)
-                        && SymbolEqualityComparer.Default.Equals(fn.OriginalDefinition, def.OriginalDefinition)
-                        && SymbolEqualityComparer.Default.Equals(fn.ContainingType, def.ContainingType)
+                foreach (var fn in matches)
+                    if (SymbolEqualityComparer.Default.Equals(fn.ContainingType, def.ContainingType)
                         && fn.TypeArguments.Length == arity)
                         TryAdd(def, fn.TypeArguments, speculative: false);
             }
@@ -1221,7 +1229,7 @@ public sealed partial class ModuleCodeGen
                             TryAdd(def, [a0, a1], speculative: true);
             }
         }
-        return any;
+        return any || _functions.Count > _genericMethodFunctionsScanned || _typeMts.Count > _genericMethodTypesScanned;
     }
 
     private bool EmitReflectionMetadata()

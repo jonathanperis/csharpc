@@ -255,6 +255,7 @@ public sealed partial class ModuleCodeGen
     private int _typeMemberQueriesApplied;
     private readonly List<MakeGenericMethodSite> _makeGenericMethodSites = [];
     private readonly HashSet<IMethodSymbol> _unknownArgGenericMethodDefs = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, HashSet<ITypeSymbol>> _scopeTypeOfSets = new(SymbolEqualityComparer.Default);
     private bool _makeGenericFlowDirty;
 
     private sealed class MethodIndexComparer : IEqualityComparer<(IMethodSymbol Method, int Index)>
@@ -290,8 +291,12 @@ public sealed partial class ModuleCodeGen
     private void NoteTypeOfByScope(ITypeSymbol real, IMethodSymbol? caller)
     {
         if (EnclosingTestScope(caller) is not { } scope) return;
-        if (!_scopeTypeOfs.TryGetValue(scope, out var list)) _scopeTypeOfs[scope] = list = [];
-        if (!list.Contains(real, SymbolEqualityComparer.Default))
+        if (!_scopeTypeOfs.TryGetValue(scope, out var list))
+        {
+            _scopeTypeOfs[scope] = list = [];
+            _scopeTypeOfSets[scope] = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        }
+        if (_scopeTypeOfSets[scope].Add(real))
         {
             list.Add(real);
             _makeGenericFlowDirty = true;
@@ -351,14 +356,14 @@ public sealed partial class ModuleCodeGen
         _makeGenericFlowDirty = true;
     }
 
-    private bool IsAllowedMakeGenericValueTypeArgs(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> args)
+    private bool IsAllowedMakeGenericValueTypeArgs(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> args, ref INamedTypeSymbol? closed, ref bool closedComputed)
     {
         var anyValue = false;
         foreach (var a in args) if (RealType(a).IsValueType) { anyValue = true; break; }
         if (!anyValue) return true;
         try
         {
-            var closed = ConstructNestedGeneric(definition, args);
+            if (!closedComputed) { closed = ConstructNestedGeneric(definition, args); closedComputed = true; }
             if (closed is null) return false;
             if (_nonSpeculativeTypeInstances.Contains(closed) || HasRdXmlTemplate(closed)) return true;
             if (SharedGenerics && SharedGenericsInfo.Active
@@ -673,7 +678,7 @@ public sealed partial class ModuleCodeGen
                 site.Results.Add(closed);
                 _makeGenericFlowDirty = true;
             }
-            return InstantiateMakeGenericTarget(def, args, closed, constructible: true);
+            return InstantiateMakeGenericTarget(closed, constructible: true);
         }
         catch (CompileError) { return false; }
     }
@@ -1243,33 +1248,35 @@ public sealed partial class ModuleCodeGen
             var args = ImmutableArray.Create(current);
             if (args.Any(a => !IsEligibleMakeGenericArg(RealType(a)) || IsCanonDependent(a))) return false;
             if (!SatisfiesConstraints(typeParams, args)) { NoteInvalidGenericType(def, args); return false; }
-            if (!IsAllowedMakeGenericValueTypeArgs(def, args)) return false;
+            INamedTypeSymbol? closedCache = null;
+            var closedComputed = false;
+            if (!IsAllowedMakeGenericValueTypeArgs(def, args, ref closedCache, ref closedComputed)) return false;
             // A value-type argument NativeAOT's dataflow can't see makes an instantiation it can't build at run time unless the
             // program already has that exact instantiation or a shared canonical template for it (e.g. C<Foo<__Canon>>).
             if (posNonLocal is not null)
                 for (var i = 0; i < args.Length; i++)
                     if (args[i].IsValueType && posNonLocal[i].Contains(args[i]))
                     {
-                        var closedCheck = ConstructNestedGeneric(def, args);
-                        if (closedCheck is null) return false;
-                        if (!_nonSpeculativeTypeInstances.Contains(closedCheck)
-                            && !HasRdXmlTemplate(closedCheck)
+                        if (!closedComputed) { closedCache = ConstructNestedGeneric(def, args); closedComputed = true; }
+                        if (closedCache is null) return false;
+                        if (!_nonSpeculativeTypeInstances.Contains(closedCache)
+                            && !HasRdXmlTemplate(closedCache)
                             && !(SharedGenerics && SharedGenericsInfo.Active
-                                && SharedGenericsInfo.CanonicalizeArguments(closedCheck) is { } canonical
+                                && SharedGenericsInfo.CanonicalizeArguments(closedCache) is { } canonical
                                 && _nonSpeculativeCanonicalTemplates.Contains(canonical)))
                             return false;
                     }
             var changed = false;
             try
             {
-                var closed = ConstructNestedGeneric(def, args);
-                if (closed is null) return false;
+                if (!closedComputed) { closedCache = ConstructNestedGeneric(def, args); closedComputed = true; }
+                if (closedCache is not { } closed) return false;
                 if (site.ResultSet.Add(closed))
                 {
                     site.Results.Add(closed);
                     _makeGenericFlowDirty = true;
                 }
-                changed |= InstantiateMakeGenericTarget(def, args, closed, constructible);
+                changed |= InstantiateMakeGenericTarget(closed, constructible);
             }
             catch (CompileError) { }
             return changed;
@@ -1288,17 +1295,21 @@ public sealed partial class ModuleCodeGen
 
     private bool _lastResolveViaReturn;
 
-    private bool InstantiateMakeGenericTarget(INamedTypeSymbol definition, ImmutableArray<ITypeSymbol> arguments, INamedTypeSymbol closed, bool constructible = true)
+    private bool InstantiateMakeGenericTarget(INamedTypeSymbol closed, bool constructible = true)
     {
-        var key = IdentityKey(definition) + "<" + string.Join(",", arguments.Select(IdentityKey)) + ">";
         // An instantiation of a runtime directive template's shape (ModuleCodeGen.RdXml.cs) is what NativeAOT builds from the template.
         var templateKinds = RdXmlTemplateKinds(closed);
         if (templateKinds != 0) constructible = true;
         if (!constructible)
         {
-            if (_rootedInstantiations.Contains(key) || !_rootedInstantiations.Add(key + "|necessary")) return false;
+            if (_rootedInstantiations.ContainsKey(closed)) return false;
+            _rootedInstantiations[closed] = false;
         }
-        else if (!_rootedInstantiations.Add(key)) return false;
+        else
+        {
+            if (_rootedInstantiations.TryGetValue(closed, out var prev) && prev) return false;
+            _rootedInstantiations[closed] = true;
+        }
         if (s_traceDam) Console.Error.WriteLine($"[csharpc] makegeneric instantiate {closed}{(constructible ? "" : " (necessary)")}");
         _speculativeInstances.Add(closed);
         var outer = _inSpeculativeInstantiation;
@@ -1319,11 +1330,7 @@ public sealed partial class ModuleCodeGen
         if (_makeGenericMethodSites.Count == 0) return false;
         if (!_makeGenericMethodFlowDirty && _genericMethodDefinitions.Count == _makeGenericMethodDefsCountSeen)
             return false;
-        var hasMethodTable = false;
-        foreach (var fn in _functions.Keys)
-            if (fn.Name == "MakeGenericMethod" && fn.ContainingType is { Name: "RuntimeMethodInfoImpl" or "MethodInfoImpl" } && CoreLib.IsCoreLib(fn))
-            { hasMethodTable = true; break; }
-        if (!hasMethodTable) return false;
+        if (!_hasMakeGenericMethod) return false;
         _makeGenericMethodFlowDirty = false;
         _makeGenericMethodDefsCountSeen = _genericMethodDefinitions.Count;
 

@@ -81,7 +81,9 @@ public sealed partial class ModuleCodeGen
                 changed |= cases.Count > 0;
                 using var b = new IrBuilder(Llvm);
                 b.PositionAtEnd(b.AppendBlock(d.Tail, "entry"));
-                var parameters = Enumerable.Range(0, (int)Native.LLVMCountParams(d.Tail)).Select(i => d.Tail.Param((uint)i)).ToArray();
+                var paramCount = (int)Native.LLVMCountParams(d.Tail);
+                var parameters = new LLVMValueRef[paramCount];
+                for (var i = 0; i < paramCount; i++) parameters[i] = d.Tail.Param((uint)i);
                 var self = parameters[0];
                 var mt = b.Load(Llvm.Ptr, self, "mt");
                 var returnsVoid = d.Target.ReturnsVoid;
@@ -96,7 +98,13 @@ public sealed partial class ModuleCodeGen
                     // can call: a generic virtual method whose overrides wrap its type argument (PLINQ's
                     // WrapPartitionedStream<Pair<TKey, ...>>) would expand without end. Past a depth no real
                     // program reaches, a case ends the program with a diagnostic instead of being compiled.
-                    var f = callee.TypeArguments.Select(GenericDepth).DefaultIfEmpty(0).Max() > MaxDispatcherDepth
+                    var maxDepth = 0;
+                    foreach (var ta in callee.TypeArguments)
+                    {
+                        var depth = GenericDepth(ta);
+                        if (depth > maxDepth) maxDepth = depth;
+                    }
+                    var f = maxDepth > MaxDispatcherDepth
                         ? UnsupportedStub(Mangler.Method(callee) + "$toodeep", FunctionTypeOf(callee),
                             IlcMode
                                 ? $"Could not load type '{callee}' (generic method instantiation nested more than {MaxDispatcherDepth} levels deep)."
@@ -171,7 +179,7 @@ public sealed partial class ModuleCodeGen
             var root = ClassLayout.RootOf(impl.OriginalDefinition);
             impl = null;
             for (INamedTypeSymbol? t = type; t is not null && impl is null; t = t.BaseType)
-                impl = t.GetMembers().OfType<IMethodSymbol>().FirstOrDefault(m => m.IsGenericMethod && !m.IsAbstract
+                impl = t.GetMembers(root.Name).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsGenericMethod && !m.IsAbstract
                     && SymbolEqualityComparer.Default.Equals(ClassLayout.RootOf(m.OriginalDefinition), root));
             if (impl is null) return null;
         }
@@ -251,7 +259,13 @@ public sealed partial class ModuleCodeGen
 
         (INamedTypeSymbol Type, LLVMValueRef MethodTable, IMethodSymbol Callee)? Find(List<INamedTypeSymbol> list, int cursor, List<int> pending, bool isStruct)
         {
-            foreach (var i in pending.Concat(Enumerable.Range(cursor, Math.Max(0, list.Count - cursor))).ToArray())
+            foreach (var i in pending)
+            {
+                var type = list[i];
+                if (!d.Covered.Contains(type) && IsDispatchable(type, isStruct, out var methodTable) && DispatchCallee(d.Target, type) is { } callee)
+                    return (type, methodTable, callee);
+            }
+            for (var i = cursor; i < list.Count; i++)
             {
                 var type = list[i];
                 if (!d.Covered.Contains(type) && IsDispatchable(type, isStruct, out var methodTable) && DispatchCallee(d.Target, type) is { } callee)

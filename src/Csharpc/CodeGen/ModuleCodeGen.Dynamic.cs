@@ -46,6 +46,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
         site.Function = new LoweredFunction(fn, fnType);
+        site.Index = _dynamicSiteList.Count;
         _dynamicSites[key] = site;
         _dynamicSiteList.Add(site);
         return site;
@@ -165,7 +166,7 @@ public sealed partial class ModuleCodeGen
     {
         // A fresh function each time: the earlier body (fewer types) is replaced at every call site.
         var old = site.Function;
-        var fn = Module.AddFunction("csharpc.dynamic." + _dynamicSiteList.IndexOf(site), old.Type);
+        var fn = Module.AddFunction("csharpc.dynamic." + site.Index, old.Type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "uwtable", 2);
         var lowered = new LoweredFunction(fn, old.Type);
@@ -240,7 +241,7 @@ public sealed partial class ModuleCodeGen
         var key = DynamicCaseKey(chosen);
         if (site.Cases.TryGetValue(key, out var existing)) return existing;
         var type = site.Function.Type;
-        var name = $"csharpc.dynamic.{_dynamicSiteList.IndexOf(site)}.case{site.Cases.Count}";
+        var name = $"csharpc.dynamic.{site.Index}.case{site.Cases.Count}";
         LoweredFunction Create()
         {
             var fn = Module.AddFunction(name, type);

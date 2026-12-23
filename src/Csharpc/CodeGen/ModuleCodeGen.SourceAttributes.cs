@@ -399,23 +399,35 @@ public sealed partial class ModuleCodeGen
     /// Local functions (always methods of the declaring type, named `&lt;M&gt;g__F|0_0`) and lambdas that use `this` (methods
     /// `&lt;M&gt;b__0_0`) are private methods csc adds to a type; Roslyn lists neither among the type's members.
     /// </summary>
+    private readonly Dictionary<INamedTypeSymbol, bool> _hasCompilerGeneratedMethods = new(SymbolEqualityComparer.Default);
+    private bool? _topLevelHasCompilerGeneratedMethods;
+
     private bool HasCompilerGeneratedMethods(INamedTypeSymbol type)
     {
+        if (_hasCompilerGeneratedMethods.TryGetValue(type, out var cached)) return cached;
         IEnumerable<SyntaxNode> roots = type.DeclaringSyntaxReferences.Select(r => r.GetSyntax());
-        if (type.IsImplicitlyDeclared && !roots.Any()) // top-level statements: the synthesized Program
+        var isTopLevel = type.IsImplicitlyDeclared && !roots.Any();
+        if (isTopLevel)
+        {
+            if (_topLevelHasCompilerGeneratedMethods is { } topCached)
+                return _hasCompilerGeneratedMethods[type] = topCached;
             roots = Compilation.SyntaxTrees.Select(t => t.GetRoot()).OfType<CompilationUnitSyntax>().SelectMany(c => c.Members.OfType<GlobalStatementSyntax>());
+        }
+        var found = false;
         foreach (var root in roots)
         {
             SemanticModel? model = null;
             foreach (var node in root.DescendantNodesAndSelf())
             {
-                if (node is LocalFunctionStatementSyntax) return true;
+                if (node is LocalFunctionStatementSyntax) { found = true; break; }
                 if (node is not AnonymousFunctionExpressionSyntax lambda || lambda.Modifiers.Any(SyntaxKind.StaticKeyword)) continue;
                 model ??= Compilation.GetSemanticModel(root.SyntaxTree);
-                if (UsesThis(model, lambda)) return true;
+                if (UsesThis(model, lambda)) { found = true; break; }
             }
+            if (found) break;
         }
-        return false;
+        if (isTopLevel) _topLevelHasCompilerGeneratedMethods = found;
+        return _hasCompilerGeneratedMethods[type] = found;
     }
 
     private static bool UsesThis(SemanticModel model, AnonymousFunctionExpressionSyntax lambda)
