@@ -119,10 +119,20 @@ public sealed partial class FunctionCodeGen
         var type = (INamedTypeSymbol)TypeOf(segment)!;
         var element = type.TypeArguments[0];
         var address = AddressOrSpill(segment);
-        IFieldSymbol Field(string name) => type.GetMembers(name).OfType<IFieldSymbol>().Single();
-        var array = LoadValue(FieldAddressOn(address, Field("_array")), Field("_array").Type);
-        var offset = LoadValue(FieldAddressOn(address, Field("_offset")), Field("_offset").Type);
-        var count = LoadValue(FieldAddressOn(address, Field("_count")), Field("_count").Type);
+        IFieldSymbol? arrayField = null, offsetField = null, countField = null;
+        foreach (var member in type.GetMembers())
+        {
+            if (member is not IFieldSymbol f) continue;
+            switch (f.Name)
+            {
+                case "_array": arrayField = f; break;
+                case "_offset": offsetField = f; break;
+                case "_count": countField = f; break;
+            }
+        }
+        var array = LoadValue(FieldAddressOn(address, arrayField!), arrayField!.Type);
+        var offset = LoadValue(FieldAddressOn(address, offsetField!), offsetField!.Type);
+        var count = LoadValue(FieldAddressOn(address, countField!), countField!.Type);
         var header = T.ArrayHeader(T.Storage(element));
         var result = NewTemp(SpanType, "segment.span");
         _b.Store(LlvmContext.Null(SpanType), result);
@@ -160,14 +170,26 @@ public sealed partial class FunctionCodeGen
     {
         text = "";
         if (op.OperatorKind != BinaryOperatorKind.Add) return false;
-        static string? Part(IOperation o) => o switch
+        var sb = new System.Text.StringBuilder();
+        var stack = new Stack<IOperation>();
+        stack.Push(op.RightOperand);
+        stack.Push(op.LeftOperand);
+        while (stack.Count > 0)
         {
-            IUtf8StringOperation u => u.Value,
-            IBinaryOperation b when TryUtf8Concatenation(b, out var t) => t,
-            _ => null,
-        };
-        if (Part(op.LeftOperand) is not { } left || Part(op.RightOperand) is not { } right) return false;
-        text = left + right;
+            switch (stack.Pop())
+            {
+                case IUtf8StringOperation u:
+                    sb.Append(u.Value);
+                    break;
+                case IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } b:
+                    stack.Push(b.RightOperand);
+                    stack.Push(b.LeftOperand);
+                    break;
+                default:
+                    return false;
+            }
+        }
+        text = sb.ToString();
         return true;
     }
 

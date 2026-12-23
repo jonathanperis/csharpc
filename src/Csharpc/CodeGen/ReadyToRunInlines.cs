@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Reflection.PortableExecutable;
 
@@ -27,23 +28,50 @@ internal static class ReadyToRunInlines
         var result = new Dictionary<int, int[]>();
         try
         {
-            var bytes = File.ReadAllBytes(path);
-            using var pe = new PEReader(new MemoryStream(bytes));
+            using var stream = File.OpenRead(path);
+            using var pe = new PEReader(stream);
             var native = pe.PEHeaders.CorHeader?.ManagedNativeHeaderDirectory ?? default;
             if (native.Size == 0 || !pe.PEHeaders.TryGetDirectoryOffset(native, out int header)) return result;
-            if (BitConverter.ToUInt32(bytes, header) != Signature) return result;
-            var flags = BitConverter.ToUInt32(bytes, header + 8);
-            var count = BitConverter.ToInt32(bytes, header + 12);
-            for (var i = 0; i < count; i++)
+            if (header < 0 || header + 16L > stream.Length) return result;
+            Span<byte> rtrHeader = stackalloc byte[16];
+            stream.Position = header;
+            stream.ReadExactly(rtrHeader);
+            if (BitConverter.ToUInt32(rtrHeader) != Signature) return result;
+            var flags = BitConverter.ToUInt32(rtrHeader.Slice(8, 4));
+            var count = BitConverter.ToInt32(rtrHeader.Slice(12, 4));
+            if (count <= 0 || header + 16L + count * 12L > stream.Length) return result;
+            var tableSize = count * 12;
+            byte[]? rentedTable = tableSize > 768 ? ArrayPool<byte>.Shared.Rent(tableSize) : null;
+            try
             {
-                var entry = header + 16 + i * 12;
-                var type = BitConverter.ToInt32(bytes, entry);
-                if (type is not (SectionInliningInfo2 or SectionCrossModuleInlineInfo)) continue;
-                var directory = new DirectoryEntry(BitConverter.ToInt32(bytes, entry + 4), BitConverter.ToInt32(bytes, entry + 8));
-                if (!pe.PEHeaders.TryGetDirectoryOffset(directory, out int start)) continue;
-                var section = new ReadOnlySpan<byte>(bytes, start, directory.Size).ToArray();
-                if (type == SectionCrossModuleInlineInfo) ReadCrossModule(section, (flags & FlagMultiModuleVersionBubble) != 0, result);
-                else ReadInliningInfo2(section, result);
+                Span<byte> table = rentedTable is not null ? rentedTable.AsSpan(0, tableSize) : stackalloc byte[tableSize];
+                stream.ReadExactly(table);
+                for (var i = 0; i < count; i++)
+                {
+                    var entry = table.Slice(i * 12, 12);
+                    var type = BitConverter.ToInt32(entry);
+                    if (type is not (SectionInliningInfo2 or SectionCrossModuleInlineInfo)) continue;
+                    var directory = new DirectoryEntry(BitConverter.ToInt32(entry.Slice(4, 4)), BitConverter.ToInt32(entry.Slice(8, 4)));
+                    if (directory.Size <= 0 || !pe.PEHeaders.TryGetDirectoryOffset(directory, out int start)) continue;
+                    if (start < 0 || (long)start + directory.Size > stream.Length) continue;
+                    var rentedSection = ArrayPool<byte>.Shared.Rent(directory.Size);
+                    try
+                    {
+                        var section = rentedSection.AsSpan(0, directory.Size);
+                        stream.Position = start;
+                        stream.ReadExactly(section);
+                        if (type == SectionCrossModuleInlineInfo) ReadCrossModule(section, (flags & FlagMultiModuleVersionBubble) != 0, result);
+                        else ReadInliningInfo2(section, result);
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(rentedSection);
+                    }
+                }
+            }
+            finally
+            {
+                if (rentedTable is not null) ArrayPool<byte>.Shared.Return(rentedTable);
             }
         }
         catch (Exception e) when (e is IOException or BadImageFormatException or ArgumentOutOfRangeException or IndexOutOfRangeException or ArgumentException)
@@ -54,38 +82,65 @@ internal static class ReadyToRunInlines
     }
 
     // Native format (src/coreclr/vm/nativeformatreader.h): unsigned integers in 1 to 5 bytes, the low bits of the first saying how many.
-    private static uint Unsigned(byte[] s, ref int p)
+    private static uint Unsigned(ReadOnlySpan<byte> s, ref int p)
     {
         uint b = s[p];
         if ((b & 1) == 0) { p += 1; return b >> 1; }
         if ((b & 2) == 0) { var v = (b >> 2) | ((uint)s[p + 1] << 6); p += 2; return v; }
         if ((b & 4) == 0) { var v = (b >> 3) | ((uint)s[p + 1] << 5) | ((uint)s[p + 2] << 13); p += 3; return v; }
         if ((b & 8) == 0) { var v = (b >> 4) | ((uint)s[p + 1] << 4) | ((uint)s[p + 2] << 12) | ((uint)s[p + 3] << 20); p += 4; return v; }
-        if ((b & 16) == 0) { var v = BitConverter.ToUInt32(s, p + 1); p += 5; return v; }
+        if ((b & 16) == 0) { var v = BitConverter.ToUInt32(s.Slice(p + 1, 4)); p += 5; return v; }
         throw new BadImageFormatException("ReadyToRun inlining table: bad integer");
     }
 
     /// <summary>Every entry of a NativeHashtable at the start of the section (AllEntriesEnumerator): the offset of each entry's data.</summary>
-    private static IEnumerable<int> Entries(byte[] s)
+    private ref struct EntryEnumerator
     {
-        int header = s[0], baseOffset = 1, buckets = 1 << (header >> 2), indexSize = header & 3;
-        if (indexSize > 2) throw new BadImageFormatException("ReadyToRun inlining table: bad hashtable");
-        int Bucket(int b) => indexSize switch
+        private readonly ReadOnlySpan<byte> _s;
+        private readonly int _buckets;
+        private readonly int _indexSize;
+        private int _bucket;
+        private int _p;
+        private int _end;
+
+        public int Current { get; private set; }
+
+        public EntryEnumerator(ReadOnlySpan<byte> s)
         {
-            0 => s[baseOffset + b],
-            1 => BitConverter.ToUInt16(s, baseOffset + 2 * b),
-            _ => (int)BitConverter.ToUInt32(s, baseOffset + 4 * b),
+            _s = s;
+            int header = s[0];
+            _buckets = 1 << (header >> 2);
+            _indexSize = header & 3;
+            if (_indexSize > 2) throw new BadImageFormatException("ReadyToRun inlining table: bad hashtable");
+            _bucket = -1;
+            _p = 0;
+            _end = 0;
+            Current = 0;
+        }
+
+        public EntryEnumerator GetEnumerator() => this;
+
+        private readonly int Bucket(int b) => _indexSize switch
+        {
+            0 => _s[1 + b],
+            1 => BitConverter.ToUInt16(_s.Slice(1 + 2 * b, 2)),
+            _ => (int)BitConverter.ToUInt32(_s.Slice(1 + 4 * b, 4)),
         };
-        for (var b = 0; b < buckets; b++)
+
+        public bool MoveNext()
         {
-            int p = baseOffset + Bucket(b), end = baseOffset + Bucket(b + 1);
-            while (p < end)
+            while (_p >= _end)
             {
-                p++; // the hash code's low byte
-                var at = p;
-                var delta = (int)Unsigned(s, ref p); // GetRelativeOffset: relative to where the offset is stored
-                yield return at + delta;
+                _bucket++;
+                if (_bucket >= _buckets) return false;
+                _p = 1 + Bucket(_bucket);
+                _end = 1 + Bucket(_bucket + 1);
             }
+            _p++; // the hash code's low byte
+            var at = _p;
+            var delta = (int)Unsigned(_s, ref _p); // GetRelativeOffset: relative to where the offset is stored
+            Current = at + delta;
+            return true;
         }
     }
 
@@ -96,9 +151,10 @@ internal static class ReadyToRunInlines
     }
 
     /// <summary>CrossModulePersistentInlineTrackingMapR2R: { count, inlinee index &lt;&lt; 2 | flags, [module], [cross-module inliners], inliner RIDs as deltas }.</summary>
-    private static void ReadCrossModule(byte[] s, bool multiModule, Dictionary<int, int[]> result)
+    private static void ReadCrossModule(ReadOnlySpan<byte> s, bool multiModule, Dictionary<int, int[]> result)
     {
-        foreach (var entry in Entries(s))
+        var inliners = new List<int>();
+        foreach (var entry in new EntryEnumerator(s))
         {
             var p = entry;
             var size = (int)Unsigned(s, ref p);
@@ -112,7 +168,7 @@ internal static class ReadyToRunInlines
                 var n = (int)Unsigned(s, ref p); size--;
                 for (var i = 0; i < n; i++) { Unsigned(s, ref p); size--; }
             }
-            var inliners = new List<int>();
+            inliners.Clear();
             uint rid = 0;
             while (size > 0)
             {
@@ -131,16 +187,17 @@ internal static class ReadyToRunInlines
     }
 
     /// <summary>PersistentInlineTrackingMapR2R2: { count, inlinee RID &lt;&lt; 1 | foreign, [module], inliner RID deltas &lt;&lt; 1 | foreign, [module] }.</summary>
-    private static void ReadInliningInfo2(byte[] s, Dictionary<int, int[]> result)
+    private static void ReadInliningInfo2(ReadOnlySpan<byte> s, Dictionary<int, int[]> result)
     {
-        foreach (var entry in Entries(s))
+        var inliners = new List<int>();
+        foreach (var entry in new EntryEnumerator(s))
         {
             var p = entry;
             var size = (int)Unsigned(s, ref p);
             var inlinee = Unsigned(s, ref p); size--;
             var foreign = (inlinee & 1) != 0;
             if (foreign) { Unsigned(s, ref p); size--; }
-            var inliners = new List<int>();
+            inliners.Clear();
             uint rid = 0;
             while (size > 0)
             {

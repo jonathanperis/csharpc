@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -7,6 +9,77 @@ namespace Csharpc.CodeGen;
 /// <summary>Generic System.Enum statics over a concrete enum: Parse/TryParse/GetValues/GetNames/IsDefined/GetName.</summary>
 public sealed partial class FunctionCodeGen
 {
+    private static readonly ConditionalWeakTable<ModuleCodeGen, ConcurrentDictionary<INamedTypeSymbol, List<(ulong Raw, string Name)>>> s_enumDistinctCache = new();
+
+    private List<(ulong Raw, string Name)> DistinctEnumMembers(INamedTypeSymbol enumType)
+    {
+        var cache = s_enumDistinctCache.GetValue(_m, static _ => new ConcurrentDictionary<INamedTypeSymbol, List<(ulong Raw, string Name)>>(SymbolEqualityComparer.Default));
+        return cache.GetOrAdd(enumType.OriginalDefinition, type =>
+        {
+            var sorted = _m.EnumMembers(type);
+            var distinct = new List<(ulong Raw, string Name)>();
+            for (var i = 0; i < sorted.Count; i++)
+            {
+                var raw = sorted[i].Raw;
+                if (i > 0 && raw == sorted[i - 1].Raw) continue;
+                distinct.Add((raw, ModuleCodeGen.EnumNameOf(sorted, raw, flags: false)));
+            }
+            return distinct;
+        });
+    }
+
+    private LLVMValueRef EmitEnumIsDefined(LLVMValueRef v, LLVMTypeRef valueType, List<(ulong Raw, string Name)> members)
+    {
+        if (members.Count <= 8)
+        {
+            LLVMValueRef any = L.False;
+            foreach (var (raw, _) in members) any = _b.BinOp(LLVMOpcode.Or, any, _b.ICmp(LLVMIntPredicate.EQ, v, L.ConstUInt(valueType, raw)));
+            return any;
+        }
+        var origin = _b.InsertBlock;
+        var hit = NewBlock("enum.defined");
+        var done = NewBlock("enum.done");
+        var sw = Native.LLVMBuildSwitch(_b.Ref, v, done, (uint)members.Count);
+        foreach (var (raw, _) in members)
+            Native.LLVMAddCase(sw, L.ConstUInt(valueType, raw), hit);
+        _b.PositionAtEnd(hit);
+        _b.Br(done);
+        _b.PositionAtEnd(done);
+        var phi = _b.Phi(L.I1, "enum.isdefined");
+        IrBuilder.AddIncoming(phi, L.False, origin);
+        IrBuilder.AddIncoming(phi, L.True, hit);
+        return phi;
+    }
+
+    private LLVMValueRef EmitEnumGetName(LLVMValueRef v, LLVMTypeRef valueType, List<(ulong Raw, string Name)> members)
+    {
+        if (members.Count <= 8)
+        {
+            LLVMValueRef name = LlvmContext.Null(L.Ptr);
+            for (var i = members.Count - 1; i >= 0; i--)
+                name = _b.Select(_b.ICmp(LLVMIntPredicate.EQ, v, L.ConstUInt(valueType, members[i].Raw)), _m.StringLiteral(members[i].Name), name);
+            return name;
+        }
+        var origin = _b.InsertBlock;
+        var done = NewBlock("enum.name.done");
+        var sw = Native.LLVMBuildSwitch(_b.Ref, v, done, (uint)members.Count);
+        var phiValues = new (LLVMValueRef Value, LLVMBasicBlockRef Block)[members.Count];
+        for (var i = 0; i < members.Count; i++)
+        {
+            var hit = NewBlock("enum.name");
+            _b.PositionAtEnd(hit);
+            _b.Br(done);
+            Native.LLVMAddCase(sw, L.ConstUInt(valueType, members[i].Raw), hit);
+            phiValues[i] = (_m.StringLiteral(members[i].Name), hit);
+        }
+        _b.PositionAtEnd(done);
+        var phi = _b.Phi(L.Ptr, "enum.name");
+        IrBuilder.AddIncoming(phi, LlvmContext.Null(L.Ptr), origin);
+        foreach (var (value, block) in phiValues)
+            IrBuilder.AddIncoming(phi, value, block);
+        return phi;
+    }
+
     private LLVMValueRef? TryEnumStatic(IInvocationOperation inv, IMethodSymbol target)
     {
         var args = inv.Arguments.OrderBy(a => a.Parameter!.Ordinal).ToList();
@@ -106,18 +179,10 @@ public sealed partial class FunctionCodeGen
             case ("IsDefined", 1) or ("GetName", 1):
             {
                 var v = Arg(0);
-                var sorted = _m.EnumMembers(enumType);
-                var members = sorted.GroupBy(m => m.Raw).Select(g => (Raw: g.Key, Name: ModuleCodeGen.EnumNameOf(sorted, g.Key, flags: false))).ToList();
-                if (target.Name == "IsDefined")
-                {
-                    LLVMValueRef any = L.False;
-                    foreach (var (raw, _) in members) any = _b.BinOp(LLVMOpcode.Or, any, _b.ICmp(LLVMIntPredicate.EQ, v, L.ConstUInt(valueType, raw)));
-                    return any;
-                }
-                LLVMValueRef name = LlvmContext.Null(L.Ptr);
-                foreach (var (raw, n) in Enumerable.Reverse(members))
-                    name = _b.Select(_b.ICmp(LLVMIntPredicate.EQ, v, L.ConstUInt(valueType, raw)), _m.StringLiteral(n), name);
-                return name;
+                var members = DistinctEnumMembers(enumType);
+                return target.Name == "IsDefined"
+                    ? EmitEnumIsDefined(v, valueType, members)
+                    : EmitEnumGetName(v, valueType, members);
             }
         }
         return null;
@@ -157,10 +222,7 @@ public sealed partial class FunctionCodeGen
                     throw CompileError.Unsupported($"Enum.IsDefined with a value of type '{type}' (only '{enumType}', '{underlying}' or string)", inv);
                 var v = EmitValue(raw);
                 var valueType = T.Value(underlying);
-                LLVMValueRef found = L.False;
-                foreach (var (r, _) in _m.EnumMembers(enumType))
-                    found = _b.BinOp(LLVMOpcode.Or, found, _b.ICmp(LLVMIntPredicate.EQ, v, L.ConstUInt(valueType, r)));
-                return found;
+                return EmitEnumIsDefined(v, valueType, DistinctEnumMembers(enumType));
             }
         }
         return null;

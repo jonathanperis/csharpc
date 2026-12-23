@@ -219,7 +219,9 @@ public sealed partial class FunctionCodeGen
             _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, mt, underlyingMt), matches, done);
             _b.PositionAtEnd(matches);
         }
-        var payload = CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, underlyingMt);
+        var payload = isTryCast
+            ? _b.InBoundsGep(L.I8, obj, [L.ConstInt(L.I64, 8)]) // BOX_PAYLOAD (src/runtime/csrt.c): mt already matched above
+            : CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, underlyingMt);
         _b.Store(MakeNullable(nullableType, L.True, LoadValue(payload, underlying)), result);
         _b.Br(done);
         _b.PositionAtEnd(done);
@@ -237,7 +239,7 @@ public sealed partial class FunctionCodeGen
         if (from.IsReferenceType)
         {
             var underlying = TypeMapper.NullableUnderlying(to);
-            var mt = SharedHandleOf(SharedHandle.Cast, underlying) ?? (c.IsTryCast ? MethodTableFor(underlying, c) : (TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, c)));
+            var mt = SharedHandleOf(SharedHandle.Cast, underlying) ?? TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, c);
             return UnboxNullable(to, EmitValue(c.Operand), mt, c.IsTryCast);
         }
         return Coerce(EmitValue(c.Operand), from, to);
