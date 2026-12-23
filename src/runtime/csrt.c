@@ -203,6 +203,13 @@ void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** 
         body(argc, argv);
     }
 }
+#else
+void csrt_init_once(int32_t* state, void (*body)(int, char**), int argc, char** argv) {
+    if (*state != 0) return;
+    *state = 1;
+    body(argc, argv);
+    *state = 2;
+}
 #endif
 
 void csrt_threads_wait_foreground(void);

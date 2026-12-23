@@ -149,3 +149,9 @@ runs:
       if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
       shell: bash
       run: CSRT_GC_STRESS=1 tests/run.sh --all-opts 310_gc_roots
+
+    # WASI reactor (-mexec-model=reactor) exports and Preview 2 Component Model packaging (#1063).
+    - name: WASI reactor and component exports
+      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
+      shell: bash
+      run: tests/wasm-reactor.sh

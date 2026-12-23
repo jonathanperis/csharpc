@@ -86,6 +86,13 @@ runs:
         echo "c6070b3043023f3b8e8dc3473a4c360c0d6784aa4294f5a6fc803580fcb2c875  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c -
         tar xf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$RUNNER_TEMP"
         echo "$RUNNER_TEMP/wasmtime-v36.0.19-x86_64-linux" >> "$GITHUB_PATH"
+        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" https://github.com/bytecodealliance/wasmtime/releases/download/v36.0.19/wasi_snapshot_preview1.reactor.wasm
+        echo "cada46a141833f05842057bc101149b5c1530fad0b8a50e3bc74de11cf4920da  $RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" | sha256sum -c -
+        echo "WASI_REACTOR_ADAPTER=$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" >> "$GITHUB_ENV"
+        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasm-tools.tar.gz" https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz
+        echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  $RUNNER_TEMP/wasm-tools.tar.gz" | sha256sum -c -
+        tar xf "$RUNNER_TEMP/wasm-tools.tar.gz" -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/wasm-tools-1.264.0-x86_64-linux" >> "$GITHUB_PATH"
 
     - name: Install .NET 11 SDK
       if: inputs.os != 'windows'

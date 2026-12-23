@@ -6,7 +6,7 @@ using System.Text;
 namespace Csharpc.Driver;
 
 /// <summary>How a hosted output links (docs/04-runtime.md, "Native hosting"): a shared library or not, the export symbols, the exports file.</summary>
-public sealed record NativeLinkOptions(bool Shared, IReadOnlyList<string> Exports, string? ExportsFile);
+public sealed record NativeLinkOptions(bool Shared, IReadOnlyList<string> Exports, string? ExportsFile, IReadOnlyList<string>? WasmExports = null);
 
 /// <summary>
 /// Linking. Like rustc and gollvm, csharpc delegates the final link to the system C toolchain
@@ -496,6 +496,19 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
     }
 
+    internal static void ValidateWasmExportSymbol(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            throw new InvalidOperationException("export symbol name cannot be empty");
+        if (name[0] == '-')
+            throw new InvalidOperationException($"export symbol '{name}' cannot start with '-'");
+        foreach (var ch in name)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '=' or ';' or ',')
+                throw new InvalidOperationException($"export symbol '{name}' contains disallowed character U+{(int)ch:X4}");
+        }
+    }
+
     /// <summary>
     /// The exports file as ILC writes it (--exportsfile): an ELF version script, an Apple exported-symbols list or a Windows
     /// .def, listing <paramref name="symbols"/> (docs/04-runtime.md, "Native hosting").
@@ -571,6 +584,16 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     {
         string[] runtime = [.. runtimeLinkedIn ? [] : RuntimeObjects(triple), .. archives ?? [], .. nativeInputs ?? []];
         string[] sanitize = options.Sanitize is { } list ? [$"-fsanitize={list}"] : [];
+        if (target.IsWasm)
+        {
+            if (Path.GetExtension(output).Length == 0) output += ".wasm";
+            string[] reactorFlags = hosting?.Shared == true ? ["-mexec-model=reactor"] : [];
+            var wasmExports = hosting?.WasmExports ?? [];
+            foreach (var name in wasmExports) ValidateWasmExportSymbol(name);
+            string[] exportFlags = [.. wasmExports.SelectMany(name => new[] { "-Xlinker", "--export=" + name })];
+            Run(CC, [$"--target={triple}", .. SysrootFlags, .. reactorFlags, .. programObjects, .. runtime, .. WasmLinkFlags(), .. exportFlags, "-o", output]);
+            return;
+        }
         // MinGW's linker writes exactly the name it is given; gcc and .NET name executables *.exe.
         // Exports stay through --gc-sections / -dead_strip, also in an executable and with hidden visibility (as roots: -u);
         // a shared library, and an executable with an exports file, export what that file lists (NativeAOT's link).
@@ -612,12 +635,6 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             // DWARF stays in the object files on macOS (the executable only records where): collect it
             // into output.dSYM before the temporary program object is deleted.
             if (options.Debug) Run(Environment.GetEnvironmentVariable("CSHARPC_DSYMUTIL") ?? "dsymutil", [output]);
-            return;
-        }
-        if (target.IsWasm)
-        {
-            if (Path.GetExtension(output).Length == 0) output += ".wasm";
-            Run(CC, [$"--target={triple}", .. SysrootFlags, .. programObjects, .. runtime, .. WasmLinkFlags(), "-o", output]);
             return;
         }
         if (target.IsWindows)
