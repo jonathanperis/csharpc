@@ -1,0 +1,7 @@
+# Batch 17 Tier 1 ADR 0023 upstream .NET 11 IL migrations (Wave D4-b1).
+System.Runtime.InteropServices.ComTypes.FILETIME
+System.Runtime.InteropServices.ComTypes.STATSTG
+System.MarshalByRefObject
+System.Lazy`1
+System.Buffers.Binary.BinaryPrimitives
+System.ArraySegment`1
