@@ -77,9 +77,26 @@ static void deadline_after(struct timespec* ts, int64_t ms) {
 }
 
 // Pool workers blocked in waits must inject replacements (async.c); otherwise bounded queues or
-// contended locks/joins can stall every worker while unblocking work sits queued.
-void csrt_pool_enter_blocking_wait(void);
-void csrt_pool_leave_blocking_wait(void);
+// contended locks/joins can stall every worker while unblocking work sits queued. Hooks stay NULL
+// until pool_start_locked() registers them before spawning workers, so non-async binaries using
+// lock/Monitor never pull the thread pool or timer thread under Runtime LTO (#1128).
+#ifdef __wasi__
+static inline void csrt_pool_enter_blocking_wait(void) {}
+static inline void csrt_pool_leave_blocking_wait(void) {}
+#else
+void (*csrt_pool_blocking_enter_hook)(void) = NULL;
+void (*csrt_pool_blocking_leave_hook)(void) = NULL;
+
+static inline void csrt_pool_enter_blocking_wait(void) {
+    void (*fn)(void) = __atomic_load_n(&csrt_pool_blocking_enter_hook, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(fn != NULL, 0)) fn();
+}
+
+static inline void csrt_pool_leave_blocking_wait(void) {
+    void (*fn)(void) = __atomic_load_n(&csrt_pool_blocking_leave_hook, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(fn != NULL, 0)) fn();
+}
+#endif
 
 /// Thread.Sleep on a thread nothing can interrupt (csrt_thread_sleep): resumes with the remaining
 /// time when a GC signal interrupts it.
