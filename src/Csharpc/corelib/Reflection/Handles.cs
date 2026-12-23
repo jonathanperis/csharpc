@@ -1,7 +1,7 @@
-// ParameterModifier and RuntimeTypeHandle, and the DefaultValueAttribute that System.ComponentModel's descriptors
-// look for. ParameterModifier is .NET's own struct; RuntimeTypeHandle holds the Type object (csharpc's runtime Type
-// objects are unique per type, so the handle compares and hashes as .NET's does and `Value` is a stable non-zero
-// address), with Type.TypeHandle / Type.GetTypeFromHandle / ldtoken mapped in BclValueTypes.Reflection.cs.
+// RuntimeTypeHandle and the DefaultValueAttribute that System.ComponentModel's descriptors look for
+// (ParameterModifier comes from upstream .NET 11 IL). RuntimeTypeHandle holds the Type object (csharpc's
+// runtime Type objects are unique per type, so the handle compares and hashes as .NET's does and `Value`
+// is a stable non-zero address), with Type.TypeHandle / Type.GetTypeFromHandle / ldtoken mapped in BclValueTypes.Reflection.cs.
 #nullable disable
 using System;
 using System.ComponentModel;
@@ -10,24 +10,6 @@ using System.Reflection;
 
 namespace CsharpcCoreLib
 {
-    [Shadows("System.Reflection.ParameterModifier")]
-    public readonly struct ParameterModifierImpl
-    {
-        private readonly bool[] _byRef;
-
-        public ParameterModifierImpl(int parameterCount)
-        {
-            if (parameterCount <= 0) throw new ArgumentException("Must specify one or more parameters.");
-            _byRef = new bool[parameterCount];
-        }
-
-        public bool this[int index]
-        {
-            get => _byRef[index];
-            set => _byRef[index] = value;
-        }
-    }
-
     [Shadows("System.RuntimeTypeHandle")]
     public readonly struct RuntimeTypeHandleImpl : IEquatable<RuntimeTypeHandle>
     {
