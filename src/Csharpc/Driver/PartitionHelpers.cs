@@ -81,7 +81,7 @@ internal static class PartitionHelpers
         if (LLVMIsDeclaration(value) != 0 || LLVMGetLinkage(value) is not (LLVMLinkage.Internal or LLVMLinkage.Private)) return;
         var name = TakeName(value);
         if (name.Length == 0) SetName(value, $"{anonPrefix}{anonymous++}");
-        else if (!keepName.Contains(value) && name[0] != '\x01' && !name.StartsWith(Prefix, StringComparison.Ordinal)) SetName(value, Prefix + name);
+        else if (!keepName.Contains(value) && name[0] != '\x01') SetName(value, Prefix + name);
         LLVMSetLinkage(value, LLVMLinkage.External);
         LLVMSetVisibility(value, HiddenVisibility);
     }
