@@ -52,7 +52,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef? ComparableComparer(ITypeSymbol element)
     {
         var comparable = element.AllInterfaces.FirstOrDefault(i =>
-            i.OriginalDefinition.Name == "IComparable" && i.TypeArguments.Length == 1 && IsInNamespace(i, "System") && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], element));
+            i.OriginalDefinition.Name == "IComparable" && i.TypeArguments.Length == 1 && i.ContainingType is null && IsInNamespace(i, "System") && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], element));
         if (comparable is null || !IsUserType(element)) return null;
         var member = comparable.GetMembers("CompareTo").OfType<IMethodSymbol>().First();
         if (element.FindImplementationForInterfaceMember(member) is not IMethodSymbol impl) return null;

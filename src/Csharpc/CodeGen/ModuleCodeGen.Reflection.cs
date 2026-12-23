@@ -1229,7 +1229,7 @@ public sealed partial class ModuleCodeGen
                             TryAdd(def, [a0, a1], speculative: true);
             }
         }
-        return any;
+        return any || _functions.Count > _genericMethodFunctionsScanned || _typeMts.Count > _genericMethodTypesScanned;
     }
 
     private bool EmitReflectionMetadata()
