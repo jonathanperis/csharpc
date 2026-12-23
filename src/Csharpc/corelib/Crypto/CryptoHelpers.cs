@@ -9,7 +9,6 @@
 namespace CsharpcCoreLib
 {
     using System;
-    using System.Buffers;
     using System.Security.Cryptography;
 
     internal static class CryptoHelpers
@@ -57,18 +56,51 @@ namespace CsharpcCoreLib
         }
     }
 
-    /// <summary>CryptoPool: pooled buffers for transient sensitive data, cleared on return.</summary>
+    /// <summary>CryptoPool: single-threaded WASI bucket cache for transient sensitive data, cleared on return.</summary>
     internal static class CryptoPool
     {
         internal const int ClearAll = -1;
+        private const int MinBucketSize = 16;
+        private const int MaxBucketSize = 32768;
+        private const int BucketCount = 12; // 16 B .. 32 KiB
+        private static readonly byte[][] s_buckets = new byte[BucketCount][];
 
-        internal static byte[] Rent(int minimumLength) => ArrayPool<byte>.Shared.Rent(minimumLength);
+        internal static byte[] Rent(int minimumLength)
+        {
+            if (minimumLength < 0) throw new ArgumentOutOfRangeException(nameof(minimumLength));
+            if (minimumLength == 0) return Array.Empty<byte>();
+            if (minimumLength > MaxBucketSize) return new byte[minimumLength];
+            int size = MinBucketSize;
+            int idx = 0;
+            while (size < minimumLength && idx < BucketCount - 1)
+            {
+                size <<= 1;
+                idx++;
+            }
+            byte[] cached = s_buckets[idx];
+            if (cached is not null)
+            {
+                s_buckets[idx] = null;
+                return cached;
+            }
+            return new byte[size];
+        }
 
         internal static void Return(byte[] array, int clearSize = ClearAll)
         {
+            if (array is null) return;
             if (clearSize != 0)
                 CryptographicOperations.ZeroMemory(new Span<byte>(array, 0, clearSize < 0 ? array.Length : clearSize));
-            ArrayPool<byte>.Shared.Return(array);
+            int len = array.Length;
+            if (len < MinBucketSize || len > MaxBucketSize || (len & (len - 1)) != 0) return;
+            int size = MinBucketSize;
+            int idx = 0;
+            while (size < len)
+            {
+                size <<= 1;
+                idx++;
+            }
+            s_buckets[idx] = array;
         }
     }
 }
