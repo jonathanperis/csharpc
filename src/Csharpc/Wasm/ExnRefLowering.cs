@@ -237,29 +237,26 @@ public static class ExnRefLowering
 
                 var firstInst = LLVMGetFirstInstruction(landingBlock);
                 var hasPhis = !firstInst.IsNull && Ir.Opcode(firstInst) == LLVMOpcode.PHI;
-                LLVMValueRef exVal;
-                if (!hasPhis)
+                // Emit one (catchswitch, catchpad) stub per invoke even when landingBlock has no PHIs.
+                // Sharing a stub across invokes inside and outside an irreducible coroutine loop gives
+                // the catchpad in-degree >= 2, triggering an LLVM 20 WebAssemblyFixIrreducibleControlFlow
+                // bug that routes a br_table to both the result-i32 catchpad and void blocks.
+                Dictionary<nint, LLVMBasicBlockRef> predToPad = new(invokes.Count);
+                var exValues = new LLVMValueRef[invokes.Count];
+                var padBlocks = new LLVMBasicBlockRef[invokes.Count];
+                for (var i = 0; i < invokes.Count; i++)
                 {
-                    var (csBB, _, ex) = EmitCatchStub();
-                    foreach (var invoke in invokes) LLVMSetUnwindDest(invoke, csBB);
-                    exVal = ex;
+                    var invoke = invokes[i];
+                    var predBB = LLVMGetInstructionParent(invoke);
+                    var (csBB, padBB, ex) = EmitCatchStub();
+                    LLVMSetUnwindDest(invoke, csBB);
+                    predToPad[predBB.Handle] = padBB;
+                    exValues[i] = ex;
+                    padBlocks[i] = padBB;
                 }
-                else
-                {
-                    Dictionary<nint, LLVMBasicBlockRef> predToPad = new(invokes.Count);
-                    var exValues = new LLVMValueRef[invokes.Count];
-                    var padBlocks = new LLVMBasicBlockRef[invokes.Count];
-                    for (var i = 0; i < invokes.Count; i++)
-                    {
-                        var invoke = invokes[i];
-                        var predBB = LLVMGetInstructionParent(invoke);
-                        var (csBB, padBB, ex) = EmitCatchStub();
-                        LLVMSetUnwindDest(invoke, csBB);
-                        predToPad[predBB.Handle] = padBB;
-                        exValues[i] = ex;
-                        padBlocks[i] = padBB;
-                    }
 
+                if (hasPhis)
+                {
                     List<LLVMValueRef> phis = [];
                     for (var inst = LLVMGetFirstInstruction(landingBlock); !inst.IsNull && Ir.Opcode(inst) == LLVMOpcode.PHI; inst = LLVMGetNextInstruction(inst))
                         phis.Add(inst);
@@ -286,21 +283,22 @@ public static class ExnRefLowering
                         LLVMInstructionEraseFromParent(oldPhi);
                         if (name.Length > 0) newPhi.SetName(name);
                     }
+                }
 
-                    if (invokes.Count == 1)
-                    {
-                        exVal = exValues[0];
-                    }
-                    else
-                    {
-                        b.PositionBefore(LLVMGetFirstInstruction(landingBlock));
-                        var exPhi = LLVMBuildPhi(b.Ref, llvm.Ptr, "wasm.ex");
-                        fixed (LLVMValueRef* pv = exValues)
-                        fixed (LLVMBasicBlockRef* pb = padBlocks)
-                            LLVMAddIncomingPtr(exPhi, pv, pb, (uint)invokes.Count);
-                        if (!loc.IsNull) LLVMInstructionSetDebugLoc(exPhi, loc);
-                        exVal = exPhi;
-                    }
+                LLVMValueRef exVal;
+                if (invokes.Count == 1)
+                {
+                    exVal = exValues[0];
+                }
+                else
+                {
+                    b.PositionBefore(LLVMGetFirstInstruction(landingBlock));
+                    var exPhi = LLVMBuildPhi(b.Ref, llvm.Ptr, "wasm.ex");
+                    fixed (LLVMValueRef* pv = exValues)
+                    fixed (LLVMBasicBlockRef* pb = padBlocks)
+                        LLVMAddIncomingPtr(exPhi, pv, pb, (uint)invokes.Count);
+                    if (!loc.IsNull) LLVMInstructionSetDebugLoc(exPhi, loc);
+                    exVal = exPhi;
                 }
 
                 b.PositionBefore(lp);
