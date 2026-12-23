@@ -36,7 +36,7 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
   `37/37` load levels, byte-identical verification across all 7 test types, `1.2×–5.7×` lower run peak RSS,
   smaller executable (`16,968,232 vs 16,969,400 B`) and container image (`32.46 vs 32.47 MiB`), start-up
   `641 vs 573 ms` (tie), idle RSS `39.0 vs 37.6 MiB`, build time `119 vs 33 s`.
-- **Differential & real-world parity:** `1,097` differential samples (`tests/samples/*.cs`), `453`
+- **Differential & real-world parity:** `1,115` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
   corpus parity, and `-O0`/`-O2` self-hosting.
 
@@ -47,12 +47,12 @@ possible bug; an explicit "not supported by csharpc yet" diagnostic is always pr
 ## Setup
 
 - Linux x86-64/ARM64, macOS ARM64 or Windows x64, .NET 11 SDK (`global.json`: .NET 11 GA,
-  SDK 11.0.100 rolling forward to the latest 11.0.1xx patch; CI installs that patch, prereleases never), LLVM 18 (`libLLVM-18.so`, Homebrew `llvm@18` on macOS, LLVM-MinGW's
-  `libLLVM-18.dll` on Windows, or set `CSHARPC_LIBLLVM`) and `clang` (linker driver, runtime
-  compiler; on macOS Homebrew's clang 18, plus the Xcode Command Line Tools for the SDK and linker;
+  SDK 11.0.100 rolling forward to the latest 11.0.1xx patch; CI installs that patch, prereleases never), LLVM 20 primary (`libLLVM-20.so`, Homebrew `llvm@20` on macOS, LLVM-MinGW's
+  `libLLVM-20.dll` on Windows; `libLLVM` 18–20 supported, or set `CSHARPC_LIBLLVM`) and `clang` (linker driver, runtime
+  compiler; on macOS Homebrew's clang 20, plus the Xcode Command Line Tools for the SDK and linker;
   on Windows LLVM-MinGW's clang, with the test scripts run from Git Bash).
-- WebAssembly (`--target wasm32-wasip1`) also needs the WASI SDK 24 (`WASI_SDK_PATH`; its clang must be
-  LLVM 18) and wasmtime on `PATH`.
+- WebAssembly (`--target wasm32-wasip1` / `wasm32-wasip2`) also needs WASI SDK 27 (`WASI_SDK_PATH`; LLVM 20
+  `clang`), `wasmtime` (`v48+`) on `PATH`, and `wasm-tools` for Preview 2 component packaging of reactors.
 - If the SDK is installed side by side: `export PATH=$HOME/.dotnet11:$PATH`.
 - Recommended env: `DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1`.
 
@@ -76,6 +76,8 @@ tools/m8-libs-aot-suite/run.sh # dotnet/runtime v11.0.0 src/libraries/**/Trimmin
 tests/il.sh                    # libraries consumed only as DLLs / NuGet packages (IL front-end)
 tests/hosting.sh               # NativeLib, CustomNativeMain, and unmanaged entry points
 tests/framework-native.sh      # --framework-native-path native-shim linking
+tests/wasm-reactor.sh          # WASI reactor (--nativelib), WIT exports, and component packaging
+tests/wasm-wasip2.sh           # native wasm32-wasip2 components and exnref Wasm EH
 tests/slicer.sh                # local/manual CoreLib slicer checks
 tests/debuginfo.sh             # gdb-driven debug-info checks
 tests/size.sh                  # binary-size budgets (a size regression is a failure)
@@ -111,7 +113,7 @@ before every commit that touches `src/`.
 | `src/Csharpc/CodeGen/Intrinsics.cs` | BCL members mapped directly to LLVM intrinsics / runtime calls |
 | `src/Csharpc/corelib` | C# runtime contracts, OS interop shims, and remaining BCL shadows (`[Shadows("System.X")]`, see docs/12-corelib.md) |
 | `src/Csharpc/upstream-types` | Type lists sliced from .NET's `System.Private.CoreLib` into `CsharpcUpstream.dll` (ADR 0023) |
-| `src/Csharpc/Wasm` | WebAssembly-only whole-module IR passes (exception propagation and GC root spilling, ADR 0011) |
+| `src/Csharpc/Wasm` | WebAssembly-only whole-module IR passes (`exnref` Wasm EH, polling fallback, and GC root spilling, ADR 0011) |
 | `src/Csharpc/Llvm` | Hand-written LLVM C API bindings (`[LibraryImport]`) |
 | `src/Csharpc/Driver` | CLI, pipeline, toolchain/linking, runtime LTO |
 | `src/Csharpc.Sdk` | MSBuild integration (`UseCsharpc` / `PublishCsharpc`) |
@@ -123,9 +125,8 @@ before every commit that touches `src/`.
 
 ## Where to make a change
 
-- WebAssembly-only lowering: `src/Csharpc/Wasm` (exception propagation and GC root spilling, whole-module
-  IR passes; ADR 0011). C runtime differences are behind `__wasi__`/`__wasm__`, corelib ones behind
-  `CSHARPC_TARGET_WASI`. Throwing helpers are `CSRT_THROWS` (they return on wasm), and offsets into runtime
+- WebAssembly-only lowering: `src/Csharpc/Wasm` (`ExnRefLowering` for finalized `exnref` Wasm EH on LLVM 20+, `ExceptionLowering` polling fallback on LLVM 18–19 or `CSHARPC_WASM_EH=polling`, and `RootSpilling` across both `call` and `invoke` safepoints; ADR 0011). C runtime differences are behind `__wasi__`/`__wasm__`, corelib ones behind
+  `CSHARPC_TARGET_WASI`. Throwing helpers are `CSRT_THROWS` (they return on polling wasm), and offsets into runtime
   objects must follow the pointer size (wasm32 has 4-byte pointers).
 
 - A CoreLib type served from the framework's IL (`src/Csharpc/upstream-types/<library>.txt`, ADR 0023): no shadow, no `corelib` code for it; the build cuts it out of the

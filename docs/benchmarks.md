@@ -50,7 +50,7 @@ TechEmpower `interim` achieves **54 better, 55 ties, and 18 worse** out of 127 m
 | `dotnet/runtime` `TrimmingTests` (`tools/m8-libs-aot-suite/`) | **59 / 59 (100 %)** across 25 libs | **58 / 59** smaller; median **1,485 vs 2,455 KiB**; publish time `43.3 vs 9.7 s` |
 | Zero-ILCompiler fork SDK (`tests/dotnet-fork.sh`) | **58 / 58 (100 %)** | Zero `ILCompiler` or NativeAOT pack downloads |
 | Self-hosting & Roslyn closure (`Bootstrap` CI) | Green at `-O0` and `-O2` | Self-compile at `-O2` runs `3.09×` faster than `-O0`; `IlRoslynHostApp` matches `dotnet run` |
-| Differential & conformance ([05-testing.md](05-testing.md)) | 100 % green on 5 CI platforms | **1,097** samples, **453** conformance (`195` + `258`), and **15** real programs |
+| Differential & conformance ([05-testing.md](05-testing.md)) | 100 % green on 5 CI platforms | **1,115** samples, **453** conformance (`195` + `258`), and **15** real programs |
 
 ## Running Benchmarks and Tuning
 
@@ -66,7 +66,7 @@ When tuning your own builds, these flags have the biggest impact:
 - **Optimization level (`-O2`, `-O3`, `-Os`, `-Oz`):** `-O2` is the default and turns on both runtime LTO and escape-analysis stack allocation. Try `-O3` for tight compute kernels such as `matmul`, or `-Os` / `-Oz` (MSBuild `OptimizationPreference=Size`) when you want smaller BCL-heavy binaries.
 - **Target CPU (`--cpu`):** Pass `--cpu <name>` (or MSBuild `IlcInstructionSet`, for example `x86-64-v3`) to unlock wider vector instructions. For [reproducible builds](05-testing.md#reproducible-builds), pin `--cpu x86-64-v2` on x86-64 or `--cpu generic` on ARM64.
 - **Shared generics (`--shared-generics`):** On by default for reference types to keep binary size down. Pass `--no-shared-generics` if you want to measure full monomorphization for every instantiation.
-- **GC mode (`--gc-nursery`, `--gc-concurrent`):** The default conservative stop-the-world mark-sweep collector keeps RSS low. Opt into `--gc-nursery` (a 512-byte card-marking generational nursery) for allocation-heavy services that need shorter pauses, or `--gc-concurrent` for concurrent marking. Note that concurrent marking cannot be combined with the nursery or `wasm32-wasip1`.
+- **GC mode (`--gc-nursery`, `--gc-concurrent`):** The default conservative stop-the-world mark-sweep collector keeps RSS low. Opt into `--gc-nursery` (a 512-byte card-marking generational nursery) for allocation-heavy services that need shorter pauses, or `--gc-concurrent` for concurrent marking. Note that concurrent marking cannot be combined with the nursery or WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`).
 - **Hardening overhead:** Default hardening has negligible cost. Enabling `--hardening max` adds CET / BTI+PAC and Spectre v1 SLH at roughly `+8–16 %` on call-heavy workloads; see [Security cost](17-security.md#cost).
 
 For the honest list of where `csharpc` still trails NativeAOT (notably compile time and a handful of wake-up-sensitive paths), see [Current Trade-Offs](capabilities.md#current-trade-offs).

@@ -1,6 +1,6 @@
 # Lowering C# to LLVM IR
 
-`src/Csharpc/CodeGen/` translates Roslyn's `ControlFlowGraph` and decoded IL method bodies into LLVM 18 IR. Pass `--emit llvm-ir` to inspect the generated IR. All examples below show `-O0` output unless noted otherwise.
+`src/Csharpc/CodeGen/` translates Roslyn's `ControlFlowGraph` and decoded IL method bodies into LLVM 20 IR. Pass `--emit llvm-ir` to inspect the generated IR. All examples below show `-O0` output unless noted otherwise.
 
 | Construct | Strategy | Key File(s) |
 |---|---|---|
@@ -14,7 +14,7 @@
 | [Generics](#generics) | Monomorphized value types; `__Canon` ref types + dicts | `Generics.cs`, `SharedGenerics.cs` |
 | [Interfaces](#interfaces) | Flattened maps, 1-word `.bss` site cache, guarded stubs | `Interfaces.cs`, `InterfaceStubs.cs` |
 | [Checks, patterns, closures](#null-checks-patterns-and-closures) | Cold throw blocks, `IIsPattern` -> `i1`, env closures, `HeapToStack` | `Patterns.cs`, `Closures.cs`, `HeapToStack.cs` |
-| [Exceptions](#exceptions) | Itanium `invoke`/`landingpad` (`csrt_personality`); wasm checks | `Exceptions.cs`, `Wasm/ExceptionLowering.cs` |
+| [Exceptions](#exceptions) | Itanium `invoke`/`landingpad` (`csrt_personality`); Wasm `exnref` / polling | `Exceptions.cs`, `Wasm/ExnRefLowering.cs`, `Wasm/ExceptionLowering.cs` |
 | [Static init](#static-initialization) | Eager constant/corelib init; lazy `csrt_ClassInit` acquire guard | `ModuleCodeGen.StaticInit.cs` |
 | [Entry & mangling](#entry-point-and-symbol-mangling) | `main` -> `csrt_init`, init, args; `_CN<len><seg>...E<params>` | `ModuleCodeGen.cs`, `Mangler.cs` |
 | [BCL calls](#library-calls-intrinsics) | `Intrinsics` -> corelib -> Framework IL (`CSLLVM0002` if missing) | `Intrinsics.cs`, `CoreLib.cs`, `BclValueTypes.cs` |
@@ -116,7 +116,7 @@ When the receiver's concrete type is known statically, the call devirtualizes. O
 
 On native targets, exceptions use Itanium unwinding (`Exceptions.cs`, `src/runtime/eh.c`, [ADR 0005](adr/0005-exceptions.md)). `throw e` calls `csrt_throw_object(e)` followed by `unreachable`; `throw;` calls `csrt_rethrow`. Calls inside `try` emit `invoke` instructions targeting landing pads with catch, filter, and cleanup clauses. Uncaught exceptions run `finally` blocks, print `Unhandled exception.`, and abort with code `134`.
 
-On WebAssembly ([ADR 0011](adr/0011-wasm32.md)), `Wasm/ExceptionLowering.cs` replaces `invoke` with checks against `@csrt_pending_exception`:
+On WebAssembly ([ADR 0011](adr/0011-wasm32.md)), LLVM 20+ defaults to finalized `exnref` Wasm EH (`Wasm/ExnRefLowering.cs`): codegen keeps Itanium `invoke`/`landingpad`/`resume` IR through full optimization (`default<O2>`, `CoroSplit`, `SimplifyCFG`, `IPSCCP`), then lowers each landing pad into a per-`invoke` funclet stub (`catchswitch -> catchpad [ptr null] -> llvm.wasm.get.exception -> catchret -> L`) right before `RootSpilling` so handler code stays outside funclet scope. On LLVM 18–19 or when `CSHARPC_WASM_EH=polling` is set, `Wasm/ExceptionLowering.cs` falls back to explicit `@csrt_pending_exception` checks:
 
 ```llvm
 call void @Fail(i32 1)
@@ -163,7 +163,7 @@ BCL calls resolve through `Intrinsics.cs`/`BclValueTypes.cs`, then `src/Csharpc/
 | Construct | Lowering & Files |
 |---|---|
 | **Ranges & Spans** | `Index` is `i32` and `Range` is `{ Index, Index }`. Array slices copy via `GetSubArray`, string slices share storage, and `Span<T>`/`ReadOnlySpan<T>` are `{ ptr, i32 }` (`Ranges.cs`, `Spans.cs`). |
-| **LINQ** | Lowers through `ITranslatedQueryOperation`. `System.Linq` comes from framework IL with 16-byte SIMD `Vector<T>` support (`Simd.cs`). |
+| **LINQ** | Lowers through `ITranslatedQueryOperation`. `System.Linq` comes from framework IL with 128-bit and 256-bit SIMD (`Vector<T>`, `Vector128<T>`, `Vector256<T>` in `Simd.cs`). |
 | **Unsafe** | Raw pointers, dynamic zeroed `stackalloc`, and `fixed` reading element 0 (safe under the non-moving GC). `Unsafe.*` and `MemoryMarshal.Get*Reference` strip TBAA metadata on casts (`Unsafe.cs`, `UnsafeClass.cs`, `IlUnsafe.cs`). |
 | **String interpolation** | Chains `csrt_string_concat` via `ToStringValue`. Constant invariant holes fold at compile time; formatted or culture-sensitive holes call `FormatWith`. |
 | **`dynamic`** | Emits a per-site method-table switch calling speculatively Roslyn-bound targets (`RuntimeBinderException` on failure). `ExpandoObject` and `DynamicObject` live in corelib (`ModuleCodeGen.Dynamic*.cs`, `DynamicSite.cs`, [ADR 0019](adr/0019-dynamic.md)). |

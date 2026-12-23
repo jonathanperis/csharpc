@@ -14,10 +14,10 @@ The compiler requires fast in-memory IR construction, verification, pass-manager
 - **Blittable handles:** Wraps opaque pointers as `readonly record struct` values (`LLVMValueRef(nint)`, `LLVMTypeRef(nint)`, etc.) so handle arrays marshal by pinning without copies; `TakeMessage` frees returned LLVM strings with `LLVMDisposeMessage`.
 - **Probe order (`Native.Resolve`):**
   1. `$CSHARPC_LIBLLVM`
-  2. Bundled `lib/` next to the executable (`libLLVM-18.so`, `libLLVM.so.18.1`, `libLLVM.dylib`, `libLLVM-18.dll`), then the executable directory itself
-  3. System sonames/paths (`libLLVM-18.so`, `libLLVM.so.18.1`, `/usr/lib/llvm-18/lib/libLLVM.so`, `libLLVM-19.so`, `libLLVM.so.19.1`, `libLLVM-20.so`, `libLLVM.so.20.1`, `libLLVM.so`)
-  4. macOS Homebrew `llvm@18` (`/opt/homebrew/opt/llvm@18/lib/libLLVM.dylib`, `/usr/local/opt/llvm@18/lib/libLLVM.dylib`), then `libLLVM.dylib`
-  5. Windows LLVM-MinGW / official LLVM (`libLLVM-18.dll`, `LLVM-C.dll`)
+  2. Bundled `lib/` next to the executable (`libLLVM-20.so`, `libLLVM.so.20.1`, `libLLVM-18.so`, `libLLVM.so.18.1`, `libLLVM.dylib`, `libLLVM-20.dll`, `libLLVM-18.dll`), then the executable directory itself
+  3. System sonames/paths (`libLLVM-20.so`, `libLLVM.so.20.1`, `/usr/lib/llvm-20/lib/libLLVM.so`, `libLLVM-19.so`, `libLLVM.so.19.1`, `libLLVM-18.so`, `libLLVM.so.18.1`, `/usr/lib/llvm-18/lib/libLLVM.so`, `libLLVM.so`)
+  4. macOS Homebrew `llvm@20`, then `llvm@18` (`/opt/homebrew/opt/llvm@20/lib/libLLVM.dylib`, `/usr/local/opt/llvm@20/lib/libLLVM.dylib`, then `llvm@18`), then `libLLVM.dylib`
+  5. Windows LLVM-MinGW / official LLVM (`libLLVM-20.dll`, `libLLVM-18.dll`, `LLVM-C.dll`)
 - **Version check & sibling tools:** `EnsureSupportedVersion` accepts LLVM 18–20; `TryResolveLoadedPath` resolves the loaded file path for sibling `clang` discovery.
 - **Ergonomic API & passes:** Wraps handles with C# helpers (`Llvm.cs`, `IrBuilder.cs`) and executes LLVM's new pass manager via `LLVMRunPasses` (`default<On>`, `default<Os>`, `default<Oz>`).
 

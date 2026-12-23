@@ -6,7 +6,7 @@
 
 ## Rationale
 
-With [ADR 0023](0023-framework-il-first.md) delegating higher libraries to framework IL, the native runtime stays small: `~22.9k` lines of C/headers in `src/runtime/` plus `~6.3k` lines of ICU shim in `src/runtime/globalization/`. Owning `csrt` enables whole-program LLVM bitcode LTO, headerless objects, uniform compiler hardening, and full reach across all seven targets — including Android and `wasm32-wasip1`.
+With [ADR 0023](0023-framework-il-first.md) delegating higher libraries to framework IL, the native runtime stays small: `~23.8k` lines of C/headers in `src/runtime/` plus `~6.3k` lines of ICU shim in `src/runtime/globalization/`. Owning `csrt` enables whole-program LLVM bitcode LTO, headerless objects, uniform compiler hardening, and full reach across all eight targets — including Android, `wasm32-wasip1`, and `wasm32-wasip2`.
 
 ## Current Design
 
@@ -21,11 +21,11 @@ Roslyn / IL  -->  csharpc CodeGen  -->  csrt (bitcode LTO)
 | **EH & async lowering** | LLVM `invoke`/`landingpad` (`src/runtime/eh.c`) + LLVM coroutines (`src/runtime/async.c`) | Outlined funclets, P/Invoke transition frames, `AsyncHelpers` continuations |
 | **Binary floor & LTO** | Bitcode LTO dead-strips unused subsystems into minimal executables | Prebuilt static runtime archive imposes a large binary floor |
 | **Security & hardening** | Small C surface; PIE/RELRO/CET/BTI compiled uniformly across runtime and program | Prebuilt archives lack matching compiler hardening unless rebuilt |
-| **Platform reach** | 7 targets: Linux x64/ARM64, macOS ARM64, Windows x64 (MinGW-w64), Android ARM64/x64, `wasm32-wasip1` | No NativeAOT `wasm32` pack |
+| **Platform reach** | 8 targets: Linux x64/ARM64, macOS ARM64, Windows x64 (MinGW-w64), Android ARM64/x64, `wasm32-wasip1`, `wasm32-wasip2` | No NativeAOT `wasm32` pack |
 
 ### Runtime events
 
-- Compiled only when `EventSourceSupport=true` (`-DCSRT_RUNTIME_EVENTS` in `src/runtime/events.h` and `src/runtime/events.c`); excluded on `wasm32-wasip1`. Default builds fold `CSRT_EVENTS_ON` to `0` with zero runtime code or branch cost.
+- Compiled only when `EventSourceSupport=true` (`-DCSRT_RUNTIME_EVENTS` in `src/runtime/events.h` and `src/runtime/events.c`); excluded on `wasm32-wasip1`/`wasm32-wasip2`. Default builds fold `CSRT_EVENTS_ON` to `0` with zero runtime code or branch cost.
 - `src/runtime/events.c` exports `csrt_ev_session_enable`, `csrt_ev_session_disable`, `csrt_ev_session_info`, `csrt_ev_next`, `csrt_ev_wait`, and `csrt_ev_signal` backing `src/Csharpc/corelib/UpstreamTracing.cs` (`Microsoft-Windows-DotNETRuntime` provider: GC, finalizer, contention, and ThreadPool Informational events).
 - Events never allocate managed memory or write while the world is stopped (GC buffers pause events and flushes after resume). Payloads copy into bounded session memory (`MAX_SESSIONS = 8`); out-of-process file/IPC diagnostics sessions and GC-internal/JIT/loader events are omitted.
 
@@ -36,6 +36,6 @@ Roslyn / IL  -->  csharpc CodeGen  -->  csrt (bitcode LTO)
 
 ## Trade-offs
 
-- **Rejected — `ILCompiler` (`B-ILC`) / `--jitpath` (`B-JIT`):** Single-method JIT compilation forfeits whole-program LLVM optimization; embedding inside `ILCompiler` requires maintaining a deep fork plus funclet EH outlining and `.llvm_stackmaps` conversion while giving up small binaries, `wasm32-wasip1`, and LTO-inlined runtime calls.
+- **Rejected — `ILCompiler` (`B-ILC`) / `--jitpath` (`B-JIT`):** Single-method JIT compilation forfeits whole-program LLVM optimization; embedding inside `ILCompiler` requires maintaining a deep fork plus funclet EH outlining and `.llvm_stackmaps` conversion while giving up small binaries, `wasm32-wasip1`/`wasm32-wasip2`, and LTO-inlined runtime calls.
 - **Maintenance & scaling costs:** `csharpc` tracks CoreCLR's FCall/QCall contract surface across .NET updates and tunes conservative GC modes for large heaps instead of inheriting NativeAOT's generational compacting collector.
 - **Bounded diagnostics surface:** Omitting out-of-process EventPipe IPC reduces attack surface and runtime complexity at the cost of no external diagnostics attach.

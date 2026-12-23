@@ -15,7 +15,7 @@ const tabs: InstallTab[] = [
     label: 'Linux',
     prompt: '$',
     commands: [
-      'sudo apt install clang-18 lld-18',
+      'sudo apt install clang-20 lld-20',
       'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash',
       'csharpc hello.cs -o hello && ./hello',
     ],
@@ -25,7 +25,7 @@ const tabs: InstallTab[] = [
     label: 'macOS',
     prompt: '$',
     commands: [
-      'brew install llvm@18 && export PATH="$(brew --prefix llvm@18)/bin:$PATH"',
+      'brew install llvm@20 && export PATH="$(brew --prefix llvm@20)/bin:$PATH"',
       'curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash',
       'csharpc hello.cs -o hello && ./hello',
     ],
@@ -65,7 +65,7 @@ const docsStrip = [
     <p class="section-eyebrow">Quick start</p>
     <h2 class="section-title" id="install-title">Install and compile your first binary</h2>
     <p class="section-sub">
-      Prebuilt releases bundle <code>libLLVM 18</code>; install <code>clang</code> on your host to link native executables.
+      Prebuilt releases bundle <code>libLLVM 20</code>; install <code>clang</code> on your host to link native executables.
     </p>
   </div>
 

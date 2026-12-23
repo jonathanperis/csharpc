@@ -3,7 +3,7 @@
 # csharpc
 
 **Compile C# straight to native.**
-Turn C# source files, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 18 — standalone like `rustc`, or behind `PublishAot`.
+Turn C# source files, `.csproj` projects, and .NET IL assemblies into small, fast, hardened executables with Roslyn and LLVM 20 — standalone like `rustc`, or behind `PublishAot`.
 
 [![CI](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-jonathanperis.dev%2Fcsharpc-0f766e)](https://jonathanperis.dev/csharpc/)
@@ -16,7 +16,7 @@ Turn C# source files, `.csproj` projects, and .NET IL assemblies into small, fas
 
 ```console
 $ csharpc Hello.cs -O2 -o hello && ./hello
-Hello from native C# (LLVM 18 + csrt)!
+Hello from native C# (LLVM 20 + csrt)!
 $ ls -lh hello
 -rwxr-xr-x 1 dev dev 28K hello
 ```
@@ -103,21 +103,22 @@ Explore full LLVM IR, x86-64 disassembly, `checksec` outputs, and interactive be
 
 ## Quick install
 
-Prebuilt releases bundle `csharpc`, runtime bitcode, `.NET 11` framework IL, and `libLLVM` 18 — no .NET SDK is required to compile single `.cs` files, only a host `clang` toolchain to link:
+Prebuilt releases bundle `csharpc`, runtime bitcode, `.NET 11` framework IL, and `libLLVM` 20 — no .NET SDK is required to compile single `.cs` files, only a host `clang` toolchain to link:
 
 ```bash
-# Linux (sudo apt install clang-18 lld-18) / macOS (brew install llvm@18)
+# Linux (sudo apt install clang-20 lld-20) / macOS (brew install llvm@20)
 curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 
 # Container (includes clang + libLLVM) or global dotnet tool (uses host clang)
 docker run --rm -v "$PWD":/work -w /work ghcr.io/jonathanperis/csharpc:latest-main app.cs -o app
 dotnet tool install -g csharpc --prerelease
 
-# Compile a file, a .csproj, Android NDK, or WebAssembly (WASI SDK 24 + wasmtime)
+# Compile a file, a .csproj, Android NDK, or WebAssembly (WASI SDK 27 + wasmtime v48+)
 csharpc hello.cs -o hello
 csharpc App.csproj -c Release -o app
 csharpc --target aarch64-linux-android hello.cs -o hello-android
 csharpc --target wasm32-wasip1 hello.cs -o hello.wasm && wasmtime run --dir=. hello.wasm
+csharpc --target wasm32-wasip2 hello.cs -o hello.wasm && wasmtime run --dir=. hello.wasm
 ```
 
 ```powershell
@@ -125,7 +126,7 @@ csharpc --target wasm32-wasip1 hello.cs -o hello.wasm && wasmtime run --dir=. he
 irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
 ```
 
-If you use the **`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` with `UseCsharpcPublishAot=true`), note that it is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)**, a host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm18 clang-18 lld-18`, `brew: llvm@18`, or LLVM-MinGW on Windows), or overrides via `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
+If you use the **`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` with `UseCsharpcPublishAot=true`), note that it is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)**, a host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm20 clang-20 lld-20`, `brew: llvm@20`, or LLVM-MinGW on Windows), or overrides via `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
 
 Start with the [Quick Start](docs/getting-started.md), browse every flag in the [CLI Reference](docs/cli-reference.md), or read [Drop-in .NET & PublishAot](docs/08-drop-in.md) for MSBuild setup.
 
@@ -136,7 +137,7 @@ flowchart LR
     src["C# / .csproj / .dll"] --> fe["Roslyn + IL Front-End"]
     fe --> mid["LLVM IR Lowering"]
     il[".NET Framework IL + Corelib"] --> mid
-    mid --> opt["LLVM 18 Whole-Program LTO"]
+    mid --> opt["LLVM 20 Whole-Program LTO"]
     rt["csrt (GC · threads · unwind)"] --> opt
     opt --> exe(["Native / WASI binary"])
 ```
@@ -154,10 +155,10 @@ flowchart LR
 | **`Csharpc.Sdk` MSBuild** | `UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true` | Standard `.NET 11` SDK integration using NativeAOT MSBuild property names (`OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `StripSymbols`, and trimming switches). |
 | **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` then `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks). Passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.5 %** (188/234/34) on TechEmpower. |
 
-- **Supported targets:** Five CI-tested targets (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, and `wasm32-wasip1`) plus Android NDK cross-compilation (`aarch64-linux-android` and `x86_64-linux-android`).
+- **Supported targets:** Five CI-tested platforms covering six target triples (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, and native WASI Preview 2 components via `wasm32-wasip2`, plus `--nativelib` WASI reactors) and Android NDK cross-compilation (`aarch64-linux-android` and `x86_64-linux-android`).
 - **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/13-debugging.md](docs/13-debugging.md)).
 - **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/05-testing.md#reproducible-builds](docs/05-testing.md#reproducible-builds)).
-- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,097 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/12-corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
+- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,115 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/12-corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
 - **Closed-world boundaries:** Matches NativeAOT — no run-time code generation or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation & contributing

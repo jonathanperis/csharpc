@@ -11,7 +11,7 @@
   v  CodeGen (ModuleCodeGen -> FunctionCodeGen)
 [ layouts, vtables, statics -> CFG/IL blocks -> LLVM IR (C API) ]
   |
-  v  LLVM 18 (libLLVM via LibraryImport)
+  v  LLVM 20 (libLLVM via LibraryImport)
 [ link csrt.bc (LTO) -> verify -> parallel opt/codegen -> prog.*.o ]
   |
   v  Toolchain (Driver/Toolchain.cs)
@@ -63,7 +63,7 @@ Lowering splits cleanly between module-level layout and per-method IR generation
 
 - **Verification and optimization:** `LlvmModule.Verify` validates the generated IR. On failure, it writes `<output>.invalid.ll` and exits with code `70`. Valid modules run `RunPasses("default<O{n}>")`; `-O0` skips optimization and runs only mandatory `CoroSplit`. `TargetMachine` (`Llvm.cs`) emits PIC object files, assembly, `--emit llvm-ir`, or `--emit llvm-bc`.
 - **Parallel optimization and codegen:** Large `-O1+` builds that are neither `-g` nor WebAssembly run devirtualization, `globaldce`, and escape analysis first. `Driver/ParallelOptimize.cs` then partitions the module into up to 12 units (`ImportInstructions = 40`, `ImportDepth = 2`) and runs tiered Hot/Cold optimization (disable with `CSHARPC_OPT_TIERED=0`). Smaller modules, `-O0` builds, and coroutine modules use `ParallelCodegen.cs` across up to 8 units.
-- **WebAssembly (`src/Csharpc/Wasm`):** `ExceptionLowering` rewrites `invoke`/`landingpad` into `csrt_pending_exception` checks before optimization. `RootSpilling` spills live managed references after optimization ([ADR 0011](adr/0011-wasm32.md)).
+- **WebAssembly (`src/Csharpc/Wasm`):** `ExnRefLowering` lowers `invoke`/`landingpad` onto finalized `exnref` Wasm EH (default on LLVM 20+); `ExceptionLowering` falls back to `csrt_pending_exception` polling on LLVM 18–19 or when `CSHARPC_WASM_EH=polling` is set. `RootSpilling` spills live managed references across `call` and `invoke` safepoints after optimization ([ADR 0011](adr/0011-wasm32.md)).
 
 ### 5. Link (`src/Csharpc/Driver/Toolchain.cs`)
 
@@ -77,7 +77,7 @@ The C runtime is cached as LLVM bitcode at `${XDG_CACHE_HOME:-~/.cache}/csharpc/
 | **Android** | `aarch64-linux-android<api>`, `x86_64-linux-android<api>` | Auto-detects the NDK via `$ANDROID_NDK_HOME`, `$ANDROID_HOME/ndk`, or `$CSHARPC_CC` (default API 28). Uses Bionic `arc4random_buf`, the `TARGET_ANDROID` ICU shim, and 16 KiB `max-page-size` on AArch64. Falls back to `.o` runtime linking when NDK clang is newer than `libLLVM`. |
 | **macOS** | `arm64-apple-macosx<ver>` | Sets `-isysroot` from `$SDKROOT` or `xcrun`. Links with Apple `ld` (`CSHARPC_LD=lld` overrides) using `-dead_strip -S -x` and `-U _name` for weak P/Invokes. Runs `dsymutil` under `-g`. Rejects `--static` and x64. |
 | **Windows** | `x86_64-w64-windows-gnu` | Uses LLVM-MinGW (`lld`, `compiler-rt`, `libunwind`, SEH `.pdata`/`.xdata`) with `kernel32` and UCRT (`win32.c`, `__USE_MINGW_ANSI_STDIO=0`). Rejects `-msvc` triples. |
-| **WASI** | `wasm32-wasip1` | Uses `$WASI_SDK_PATH` and `wasm-ld` with `--gc-sections --stack-first` (8 MiB stack) and `--strip-all`. Exports `__main_argc_argv` and always links `csrt.bc`. `--framework-native-path` adds static native shims. |
+| **WASI** | `wasm32-wasip1`, `wasm32-wasip2` | Uses `$WASI_SDK_PATH` (WASI SDK 27) and `wasm-ld` with `--gc-sections --stack-first` (8 MiB stack) and `--strip-all`. Exports `__main_argc_argv` (or `-mexec-model=reactor` with WIT exports / `--exportsfile` under `--nativelib`), always links `csrt.bc`, and adds static native shims via `--framework-native-path`. |
 
 ## Roslyn CFG, flow captures, and LLVM conventions
 
@@ -95,7 +95,7 @@ Values that live across CFG blocks spill to `IFlowCaptureOperation` slots alloca
 
 Closed-world symbols use `internal` linkage ([ADR 0006](adr/0006-closed-world-compilation.md)). Non-throwing runtime declarations carry `nounwind`, while `csrt_throw*` helpers are marked `noreturn cold`. Runtime declarations are emitted lazily through `ModuleCodeGen.Runtime`.
 
-`src/Csharpc/Llvm/Native.cs` binds directly to the LLVM C API via `[LibraryImport]` ([ADR 0002](adr/0002-llvm-c-api-via-libraryimport.md)), honoring `$CSHARPC_LIBLLVM` for LLVM 18 or 19. Higher-level wrappers live in `Llvm.cs` and `IrBuilder.cs`. Because system `libLLVM` builds ship without assertions, debug crashes inside LLVM with `gdb` and `CSHARPC_TRACE=1`.
+`src/Csharpc/Llvm/Native.cs` binds directly to the LLVM C API via `[LibraryImport]` ([ADR 0002](adr/0002-llvm-c-api-via-libraryimport.md)), honoring `$CSHARPC_LIBLLVM` for LLVM 18–20 (LLVM 20 primary). Higher-level wrappers live in `Llvm.cs` and `IrBuilder.cs`. Because system `libLLVM` builds ship without assertions, debug crashes inside LLVM with `gdb` and `CSHARPC_TRACE=1`.
 
 ## Diagnostics
 

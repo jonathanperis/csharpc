@@ -3,7 +3,7 @@
 You can build real `.csproj` solutions with `csharpc` in three ways: pass the project directly on the command line, opt into the `Csharpc.Sdk` MSBuild package, or use the zero-ILCompiler `.NET 11` fork SDK where plain `dotnet publish -p:PublishAot=true` runs `csharpc` automatically. All three honour NativeAOT's MSBuild property names so existing projects migrate cleanly ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)).
 
 > [!NOTE]
-> **`Csharpc.Sdk` prerequisite:** The `Csharpc.Sdk` NuGet package is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)** (override with `-p:CsharpcSkipSdkVersionCheck=true`), a host **`libLLVM` 18–20**, and **`clang`**. On Debian/Ubuntu, install `libllvm18 clang-18 lld-18`; on macOS, `brew install llvm@18`; on Windows, install LLVM-MinGW. You can also point directly to them with `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
+> **`Csharpc.Sdk` prerequisite:** The `Csharpc.Sdk` NuGet package is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)** (override with `-p:CsharpcSkipSdkVersionCheck=true`), a host **`libLLVM` 18–20**, and **`clang`**. On Debian/Ubuntu, install `libllvm20 clang-20 lld-20`; on macOS, `brew install llvm@20`; on Windows, install LLVM-MinGW. You can also point directly to them with `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
 
 ## Three ways to integrate
 
@@ -146,4 +146,4 @@ Current limits to keep in mind:
 
 - **BCL and NuGet packages:** Libraries compile from framework IL over the corelib contracts ([12-corelib.md](12-corelib.md)). Missing members report `CSLLVM0002`. In the IL front-end, `TypedReference` opcodes (`mkrefany`, `refanytype`, `refanyval`) are supported; `arglist`, `jmp`, `ckfinite`, and undocumented C# source keywords (`__makeref`, `__reftype`, `__refvalue`) stay explicit diagnostics ([capabilities.md](capabilities.md)).
 - **Dynamic code and reflection:** Like NativeAOT, `Assembly.Load` and `Reflection.Emit` are outside the closed-world model ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
-- **Source generators and targets:** Project generators run via Roslyn's `GeneratorDriver`, with JSON, `LibraryImport`, and Regex generators built in ([16-interop-io.md](16-interop-io.md#libraryimport-and-other-source-generators)). Linux x64/ARM64, macOS ARM64, Windows x64, and `wasm32-wasip1` are tested on every CI run, with Linux supporting bit-identical [reproducible builds](05-testing.md#reproducible-builds).
+- **Source generators and targets:** Project generators run via Roslyn's `GeneratorDriver`, with JSON, `LibraryImport`, and Regex generators built in ([16-interop-io.md](16-interop-io.md#libraryimport-and-other-source-generators)). Linux x64/ARM64, macOS ARM64, Windows x64, and WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`) are tested on every CI run, with Linux supporting bit-identical [reproducible builds](05-testing.md#reproducible-builds).

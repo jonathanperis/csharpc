@@ -37,7 +37,7 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 
 | Flag | Default | Description |
 |---|---|---|
-| `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, or `wasm32-wasip1`. |
+| `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, or `wasm32-wasip2`. |
 | `--sysroot <dir>` | `$CSHARPC_SYSROOT` | Forwards a target sysroot directory to `clang` for runtime compilation and linking. |
 | `--cpu <name>` | Best host CPU | Selects the target CPU (for example `native`, `x86-64-v3`, or `znver4`). Pin it for [reproducible builds](05-testing.md#reproducible-builds). |
 | `--features <list>` | — | Passes extra LLVM target feature flags, such as `+avx512f`. |
@@ -53,9 +53,9 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 | `--native-system-library <name>` | — | Links a system library by name (`-l<name>`). |
 | `--linker-arg <arg>` | — | Forwards an extra argument verbatim to the linker driver. |
 | `--framework-native-path <dir>` | NativeAOT pack | Points to a directory of .NET native shim archives such as `libSystem.IO.Compression.Native.a`. |
-| `--nativelib` | Executable | Builds a native shared library, or a static archive when the output ends in `.a` or `.lib`. |
+| `--nativelib` | Executable | Builds a native shared library, a static archive when the output ends in `.a` or `.lib`, or a WASI reactor (`-mexec-model=reactor`) on `wasm32-wasip1`/`wasm32-wasip2`. |
 | `--splitinit` | off | Expects the host to supply `main()`; exposes the managed entry point as `__managed__Main`. |
-| `--exportsfile <file>` | — | Writes or links a linker exports list (also accepted as `--exportsfile:<file>`). |
+| `--exportsfile <file>` | — | Writes or links a linker exports list (also accepted as `--exportsfile:<file>`). On WebAssembly, writes a newline-separated symbol list supporting WIT export names. |
 | `--export-unmanaged-entrypoints` | On for shared `--nativelib` | Includes `[UnmanagedCallersOnly]` exports in the generated exports file. |
 | `--generateunmanagedentrypoints <asm>[,HIDDEN]` | — | Exports `[UnmanagedCallersOnly(EntryPoint)]` methods from `<asm>` (also accepted with `:`). |
 
@@ -71,7 +71,7 @@ Most flags in this section also have an environment-variable override, which is 
 | `--no-stack-allocation` | Enabled at `-O1`+ | `CSHARPC_NO_STACK_ALLOCATION=1` | Disables escape-analysis stack promotion for short-lived allocations. |
 | `--no-runtime-lto` | Enabled at `-O1`+ | `CSHARPC_NO_RUNTIME_LTO=1` | Links compiled `csrt` object files instead of folding `csrt` in as LLVM bitcode for whole-program LTO. |
 | `--gc-nursery` | off | `CSHARPC_GC_NURSERY=1` | Enables the 512-byte card-marking generational nursery to shorten GC pauses. |
-| `--gc-concurrent` | off | `CSHARPC_GC_CONCURRENT=1` | Enables experimental concurrent GC marking. Cannot be combined with `--gc-nursery` or `wasm32-wasip1`. |
+| `--gc-concurrent` | off | `CSHARPC_GC_CONCURRENT=1` | Enables experimental concurrent GC marking. Cannot be combined with `--gc-nursery` or `wasm32` (`wasm32-wasip1`/`wasm32-wasip2`). |
 | `--shared-generics` | on | — | Shares canonical code across reference-type generic instantiations (`__Canon`). |
 | `--no-shared-generics` | off | `CSHARPC_SHARED_GENERICS=0` | Monomorphizes every generic instantiation instead of sharing reference-type generics. |
 | `--hardening <level>` | `default` | — | Sets exploit mitigations: `none` (or `off`), `default` (or `on`), or `max` (adds CET on x86-64, BTI+PAC on AArch64, and Spectre v1 SLH). Also accepted as `--hardening=<level>`. |
@@ -126,6 +126,7 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_GC_CONCURRENT=1` | Same as `--gc-concurrent`. |
 | `CSHARPC_SHARED_GENERICS=0` | Same as `--no-shared-generics`. |
 | `CSHARPC_SANITIZE` | Same as `--sanitize=<list>`. |
+| `CSHARPC_WASM_EH=polling` | Forces explicit pending-exception polling on WebAssembly instead of finalized `exnref` Wasm EH on LLVM 20+. |
 
 ### Runtime
 
@@ -142,6 +143,6 @@ These variables configure garbage collection and exception diagnostics inside ex
 | `CSRT_GC_CONCURRENT=0` | Disables concurrent marking at run time for binaries compiled with `--gc-concurrent`. |
 | `CSRT_GC_CONCURRENT_MIN_MB=<MB>` | Sets the minimum heap size before concurrent marking activates (defaults to `8` MiB). |
 | `CSRT_TRACE_THROWS=1` | Logs every thrown exception along with return addresses. |
-| `CSRT_TRAP_ON_THROW=1` | Traps immediately on throw when running under `wasm32-wasip1`. |
+| `CSRT_TRAP_ON_THROW=1` | Traps immediately on throw when running under WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`). |
 
 For deterministic builds across machines and working directories, also check [Reproducible builds](05-testing.md#reproducible-builds) (which covers `SOURCE_DATE_EPOCH`, `XDG_CACHE_HOME`, and `--cpu`).
