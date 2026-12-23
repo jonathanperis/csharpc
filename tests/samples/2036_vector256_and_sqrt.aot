@@ -1,0 +1,1 @@
+Vector256.IsHardwareAccelerated is true under the JIT on a CPU with AVX2; false under NativeAOT's default x64/arm64 targets, which csharpc matches

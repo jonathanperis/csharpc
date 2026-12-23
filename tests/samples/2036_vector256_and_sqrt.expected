@@ -1,0 +1,40 @@
+v256 accel=False
+counts f=8 d=4 i=8 b=32
+supported f=True d=True
+zero=<0, 0, 0, 0, 0, 0, 0, 0> one=<1, 1, 1, 1, 1, 1, 1, 1> idx=<0, 1, 2, 3, 4, 5, 6, 7>
+allbits=<-1, -1, -1, -1, -1, -1, -1, -1>
+lo=<10, 20, 30, 40> hi=<50, 60, 70, 80>
+withLo=<1, 2, 3, 4, 50, 60, 70, 80>
+withHi=<10, 20, 30, 40, 5, 6, 7, 8>
+to256=<3, 4, 5, 6, 0, 0, 0, 0> getLo=<10, 20, 30, 40>
+span=<1, 4, 9, 16, 25, 36, 49, 64> arr=<9, 16, 25, 36, 49, 64, 81, 100> load1==span=True load2==arr=True
+stored=3,6,1,2,3,4,5,6,7,8
+tryCopyShort=False tryCopyOk=True
+copied=1,2,3,4,5,6,7,8
+add=<3, 4, 5, 6, 7, 8, 9, 10> sub=<-1, 0, 1, 2, 3, 4, 5, 6> mul=<2, 4, 6, 8, 10, 12, 14, 16> muls=<2, 4, 6, 8, 10, 12, 14, 16> div=<1, 2, 3, 4, 5, 6, 7, 8>
+neg=<2, 2, 2, 2, 2, 2, 2, 2> abs=<3, 3, 3, 3, 3, 3, 3, 3>
+sqrt=<1, 2, 3, 4, 5, 6, 7, 8>
+min=<1, 2, 3, 4, 4, 4, 4, 4> max=<4, 4, 4, 4, 5, 6, 7, 8>
+clamp=<2, 2, 3, 4, 5, 6, 6, 6>
+fma=<3, 5, 7, 9, 11, 13, 15, 17>
+mae=<3, 5, 7, 9, 11, 13, 15, 17>
+lerp=<5, 5, 5, 5, 5, 5, 5, 5>
+sum=36 dot=72
+minNum0Bits=-2147483648 minNum1Bits=-2147483648 minNum2=1 minNum3=1
+maxNum0Bits=0 maxNum1Bits=0 maxNum2=1 maxNum3=1
+msb32=FC3355AA count=FC3355AA
+addSat=255
+subSat=0
+cond=<1, 2, 3, 4, 0, 0, 0, 0>
+eqAll=True eqAny=True ne=True
+shifts=20,-4,15
+bits=10,11,0,5
+cvtI=<1, 2, 3, 4, 5, 6, 7, 8> cvtF=<1, 2, 3, 4, 5, 6, 7, 8> cvtU=8
+widenTuple=<1, 2, 3, 4, 5, 6, 7, 8> | <-1, -2, -3, -4, -5, -6, -7, -8>
+widenFloat=<1, 2, 3, 4> | <5, 6, 7, 8>
+narrow=<1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3, -4, -5, -6, -7, -8>
+asByte0=10 asInt32=10
+shuffle=<8, 7, 6, 5, 4, 3, 2, 1>
+Vector.SquareRoot f=4 d=5
+srcOver=0.625,0.75,0.875,1,0.5,0.75,0.625,1
+dist=5,5,5,10,17,13,13,15
