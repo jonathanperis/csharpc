@@ -2373,24 +2373,41 @@ CSRT_COLD static void refl_decode_attrs_params_methods(
     }
 }
 
-CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_ReflectionTable* table) {
-    const csrt_ReflectionInfo* cached = __atomic_load_n(&s_inflated_refl, __ATOMIC_ACQUIRE);
-    if (cached) return cached;
-    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)table->entries;
-    if (!comp || !comp->blob || comp->raw_size < 32u || table->count >= 0) {
+CSRT_COLD static uint8_t* inflate_compressed_refl_blob(
+    const void* entries, int32_t count, uint32_t min_header, const char* table_name,
+    const csrt_CompressedReflection** comp_out, uint64_t* expected_out) {
+    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)entries;
+    if (!comp || !comp->blob || comp->raw_size < min_header || count >= 0) {
         fflush(stdout);
-        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
+        fprintf(stderr, "csharpc: the %s is corrupt" CSRT_NEWLINE, table_name);
         abort();
     }
-    uint64_t expected_entries = (uint64_t)(-(table->count + 1)) + 1u;
     uint8_t* raw = malloc(comp->raw_size);
     if (!raw) abort();
     if (!csrt_inflate(comp->blob, comp->comp_size, raw, comp->raw_size)) {
         free(raw);
         fflush(stdout);
-        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
+        fprintf(stderr, "csharpc: the %s is corrupt" CSRT_NEWLINE, table_name);
         abort();
     }
+    *comp_out = comp;
+    *expected_out = (uint64_t)(-(count + 1)) + 1u;
+    return raw;
+}
+
+CSRT_COLD static void refl_table_corrupt(uint8_t* raw, const char* table_name) {
+    free(raw);
+    fflush(stdout);
+    fprintf(stderr, "csharpc: the %s is corrupt" CSRT_NEWLINE, table_name);
+    abort();
+}
+
+CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_ReflectionTable* table) {
+    const csrt_ReflectionInfo* cached = __atomic_load_n(&s_inflated_refl, __ATOMIC_ACQUIRE);
+    if (cached) return cached;
+    const csrt_CompressedReflection* comp;
+    uint64_t expected_entries;
+    uint8_t* raw = inflate_compressed_refl_blob(table->entries, table->count, 32u, "reflection table", &comp, &expected_entries);
     uint32_t entry_count  = ti_read_le32(raw + 0u);
     uint32_t method_count = ti_read_le32(raw + 4u);
     uint32_t param_count  = ti_read_le32(raw + 8u);
@@ -2409,10 +2426,7 @@ CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_
     if ((uint64_t)entry_count != expected_entries
         || words > (SIZE_MAX - 32u) / 4u
         || 32u + words * 4u + (uint64_t)names_bytes != (uint64_t)comp->raw_size) {
-        free(raw);
-        fflush(stdout);
-        fputs("csharpc: the reflection table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
+        refl_table_corrupt(raw, "reflection table");
     }
     const uint8_t* p = raw + 32u;
     const uint8_t* raw_entries = p; p += (size_t)entry_count * 17u * 4u;
@@ -2531,21 +2545,9 @@ CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_
 CSRT_COLD static const csrt_DelegateMethodEntry* inflate_delegate_method_table(const csrt_DelegateMethodTable* table) {
     const csrt_DelegateMethodEntry* cached = __atomic_load_n(&s_inflated_del, __ATOMIC_ACQUIRE);
     if (cached) return cached;
-    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)table->entries;
-    if (!comp || !comp->blob || comp->raw_size < 20u || table->count >= 0) {
-        fflush(stdout);
-        fputs("csharpc: the delegate method table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
-    }
-    uint64_t expected_entries = (uint64_t)(-(table->count + 1)) + 1u;
-    uint8_t* raw = malloc(comp->raw_size);
-    if (!raw) abort();
-    if (!csrt_inflate(comp->blob, comp->comp_size, raw, comp->raw_size)) {
-        free(raw);
-        fflush(stdout);
-        fputs("csharpc: the delegate method table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
-    }
+    const csrt_CompressedReflection* comp;
+    uint64_t expected_entries;
+    uint8_t* raw = inflate_compressed_refl_blob(table->entries, table->count, 20u, "delegate method table", &comp, &expected_entries);
     uint32_t entry_count  = ti_read_le32(raw + 0u);
     uint32_t method_count = ti_read_le32(raw + 4u);
     uint32_t param_count  = ti_read_le32(raw + 8u);
@@ -2558,10 +2560,7 @@ CSRT_COLD static const csrt_DelegateMethodEntry* inflate_delegate_method_table(c
     if ((uint64_t)entry_count != expected_entries
         || words > (SIZE_MAX - 20u) / 4u
         || 20u + words * 4u + (uint64_t)names_bytes != (uint64_t)comp->raw_size) {
-        free(raw);
-        fflush(stdout);
-        fputs("csharpc: the delegate method table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
+        refl_table_corrupt(raw, "delegate method table");
     }
     const uint8_t* p = raw + 20u;
     const uint8_t* raw_entries = p; p += (size_t)entry_count * 2u * 4u;
@@ -2608,21 +2607,9 @@ CSRT_COLD static const csrt_DelegateMethodEntry* inflate_delegate_method_table(c
 CSRT_COLD static const csrt_VirtualDelegateMethodEntry* inflate_virtual_delegate_method_table(const csrt_VirtualDelegateMethodTable* table) {
     const csrt_VirtualDelegateMethodEntry* cached = __atomic_load_n(&s_inflated_vdel, __ATOMIC_ACQUIRE);
     if (cached) return cached;
-    const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)table->entries;
-    if (!comp || !comp->blob || comp->raw_size < 20u || table->count >= 0) {
-        fflush(stdout);
-        fputs("csharpc: the virtual delegate method table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
-    }
-    uint64_t expected_entries = (uint64_t)(-(table->count + 1)) + 1u;
-    uint8_t* raw = malloc(comp->raw_size);
-    if (!raw) abort();
-    if (!csrt_inflate(comp->blob, comp->comp_size, raw, comp->raw_size)) {
-        free(raw);
-        fflush(stdout);
-        fputs("csharpc: the virtual delegate method table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
-    }
+    const csrt_CompressedReflection* comp;
+    uint64_t expected_entries;
+    uint8_t* raw = inflate_compressed_refl_blob(table->entries, table->count, 20u, "virtual delegate method table", &comp, &expected_entries);
     uint32_t entry_count  = ti_read_le32(raw + 0u);
     uint32_t method_count = ti_read_le32(raw + 4u);
     uint32_t param_count  = ti_read_le32(raw + 8u);
@@ -2635,10 +2622,7 @@ CSRT_COLD static const csrt_VirtualDelegateMethodEntry* inflate_virtual_delegate
     if ((uint64_t)entry_count != expected_entries
         || words > (SIZE_MAX - 20u) / 4u
         || 20u + words * 4u + (uint64_t)names_bytes != (uint64_t)comp->raw_size) {
-        free(raw);
-        fflush(stdout);
-        fputs("csharpc: the virtual delegate method table is corrupt" CSRT_NEWLINE, stderr);
-        abort();
+        refl_table_corrupt(raw, "virtual delegate method table");
     }
     const uint8_t* p = raw + 20u;
     const uint8_t* raw_entries = p; p += (size_t)entry_count * 3u * 4u;

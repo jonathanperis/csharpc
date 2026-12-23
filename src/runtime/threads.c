@@ -2924,6 +2924,7 @@ static void ensure_pool(int workers) {
 // Background managed threads for the task scheduler (runtime/async.c): thread-pool workers and the
 // timer thread. They're `background` (never keep the process alive) and registered with the GC.
 // ---------------------------------------------------------------------------------------------
+#ifndef __wasi__
 typedef struct { csrt_GcThread* gt; void (*loop)(void); } LoopStart;
 
 static void* loop_thread_main(void* arg) {
@@ -2934,12 +2935,13 @@ static void* loop_thread_main(void* arg) {
     start.loop();  // never returns
     return NULL;
 }
+#endif
 
 bool csrt_start_background_thread(void (*loop)(void)) {
 #ifdef __wasi__
     (void)loop;
     return false;
-#endif
+#else
     csrt_Thread* t = thread_alloc();
     t->background = true;
     atomic_store(&t->state, THREAD_RUNNING);
@@ -2957,6 +2959,7 @@ bool csrt_start_background_thread(void (*loop)(void)) {
     pthread_attr_destroy(&attr);
     if (rc != 0) { csrt_gc_thread_abandon(gt); free(start); return false; }
     return true;
+#endif
 }
 
 static pthread_mutex_t s_parallel_lock = PTHREAD_MUTEX_INITIALIZER;  // one parallel job at a time

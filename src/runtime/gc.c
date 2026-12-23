@@ -510,11 +510,12 @@ static inline bool chunk_set_contains(uintptr_t base) {
     }
 }
 
-#if CSRT_HAS_CONCURRENT
-/// The concurrent marker's chunk lookup: mutators may grow the set meanwhile (see the nursery's
-/// chunk_set_contains_unlocked below; the same table layout). A chunk mapped after the table was read
-/// holds only objects allocated during the cycle, which are black.
-static inline bool chunk_set_contains_marker(uintptr_t base) {
+#if CSRT_HAS_NURSERY || CSRT_HAS_CONCURRENT
+/// chunk_set_contains for mutators and the concurrent marker, which read the table without the lock
+/// while another thread may be growing the set: a table is published together with its capacity (the
+/// word before it) and old tables are never freed (chunk_set_insert), so a racing lookup reads a
+/// complete, consistent table.
+static inline bool chunk_set_contains_unlocked(uintptr_t base) {
     const uintptr_t* table = __atomic_load_n(&g.chunk_set, __ATOMIC_ACQUIRE);
     if (!table) return false;
     size_t mask = (size_t)table[-1] - 1;
@@ -537,21 +538,6 @@ static void note_range(uintptr_t lo, uintptr_t hi) {
 }
 
 #if CSRT_HAS_NURSERY
-/// chunk_set_contains for mutators, which run the barrier without the lock while another thread may be
-/// growing the set: a table is published together with its capacity (the word before it) and old
-/// tables are never freed (chunk_set_insert), so a racing lookup reads a complete, consistent table.
-/// A chunk added after the table was read belongs to the thread that mapped it, not to this store.
-static inline bool chunk_set_contains_unlocked(uintptr_t base) {
-    const uintptr_t* table = __atomic_load_n(&g.chunk_set, __ATOMIC_ACQUIRE);
-    if (!table) return false;
-    size_t mask = (size_t)table[-1] - 1;
-    for (size_t i = hash_ptr(base) & mask;; i = (i + 1) & mask) {
-        uintptr_t v = __atomic_load_n(&table[i], __ATOMIC_ACQUIRE);
-        if (v == base) return true;
-        if (!v) return false;
-    }
-}
-
 #if CSRT_HAS_ARENA
 static inline void arena_set_bit_atomic(uint64_t* bitmap, Chunk* c) {
     uintptr_t aoff = (uintptr_t)c - g.arena_base;
@@ -2151,7 +2137,7 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static Chunk* find_overflow_chunk(u
     if (word < cmin || word >= cmax) return NULL;
     uintptr_t base = word & ~(CHUNK_SIZE - 1);
 #if CSRT_HAS_CONCURRENT
-    return chunk_set_contains_marker(base) ? (Chunk*)base : NULL;
+    return chunk_set_contains_unlocked(base) ? (Chunk*)base : NULL;
 #else
     return chunk_set_contains(base) ? (Chunk*)base : NULL;
 #endif
@@ -2206,7 +2192,7 @@ static inline __attribute__((always_inline)) void mark_candidate(uintptr_t word)
     if (word >= cmin && word < cmax) {
         uintptr_t base = word & ~(CHUNK_SIZE - 1);
 #if CSRT_HAS_CONCURRENT
-        if (chunk_set_contains_marker(base)) {
+        if (chunk_set_contains_unlocked(base)) {
 #else
         if (chunk_set_contains(base)) {
 #endif
@@ -3145,22 +3131,8 @@ CSRT_MINSIZE void csrt_gc_thread_detach(void) {
     free(t);
 }
 
-#if defined(_WIN32)
-// A host thread entering an [UnmanagedCallersOnly] export on Windows (NativeLib): attach on first
-// entry and detach automatically when the thread exits via an FLS callback.
-static DWORD s_foreign_fls = FLS_OUT_OF_INDEXES;
-static INIT_ONCE s_foreign_once = INIT_ONCE_STATIC_INIT;
-
-CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
-    csrt_GcThread* t = (csrt_GcThread*)entry;
-    if (!t) return;
-    // Process teardown (ExitProcess) terminates worker threads abruptly and may leave GC locks held;
-    // avoid taking g.lock from FLS callbacks during shutdown.
-    typedef BOOLEAN (WINAPI *RtlDllShutdownInProgressFn)(void);
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    RtlDllShutdownInProgressFn shutdown_fn = ntdll ? (RtlDllShutdownInProgressFn)(void*)GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
-    if (shutdown_fn && shutdown_fn()) return;
-    if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
+#if !defined(__wasi__)
+CSRT_MINSIZE static void detach_main_foreign_thread(csrt_GcThread* t) {
 #if CSRT_HAS_CONCURRENT
     void *detached_log = NULL, *detached_buf = NULL;
     void** detached_running = NULL;
@@ -3178,6 +3150,26 @@ CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
     free(detached_buf);
     free(detached_log);
 #endif
+}
+#endif
+
+#if defined(_WIN32)
+// A host thread entering an [UnmanagedCallersOnly] export on Windows (NativeLib): attach on first
+// entry and detach automatically when the thread exits via an FLS callback.
+static DWORD s_foreign_fls = FLS_OUT_OF_INDEXES;
+static INIT_ONCE s_foreign_once = INIT_ONCE_STATIC_INIT;
+
+CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
+    csrt_GcThread* t = (csrt_GcThread*)entry;
+    if (!t) return;
+    // Process teardown (ExitProcess) terminates worker threads abruptly and may leave GC locks held;
+    // avoid taking g.lock from FLS callbacks during shutdown.
+    typedef BOOLEAN (WINAPI *RtlDllShutdownInProgressFn)(void);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    RtlDllShutdownInProgressFn shutdown_fn = ntdll ? (RtlDllShutdownInProgressFn)(void*)GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
+    if (shutdown_fn && shutdown_fn()) return;
+    if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
+    detach_main_foreign_thread(t);
     if (t->handle) { CloseHandle(t->handle); t->handle = NULL; }
     _aligned_free(t->context);
     t->context = NULL;
@@ -3213,23 +3205,7 @@ static pthread_once_t s_foreign_once = PTHREAD_ONCE_INIT;
 CSRT_MINSIZE static void foreign_thread_exit(void* entry) {
     csrt_GcThread* t = entry;
     if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
-#if CSRT_HAS_CONCURRENT
-    void *detached_log = NULL, *detached_buf = NULL;
-    void** detached_running = NULL;
-#endif
-    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
-    release_cache(t);
-    unlink_thread(t);
-    tl_self = NULL;
-#if CSRT_HAS_CONCURRENT
-    detached_log = thread_log_detach_locked(&detached_buf, &detached_running);
-#endif
-    pthread_mutex_unlock(&g.lock);
-#if CSRT_HAS_CONCURRENT
-    free(detached_running);
-    free(detached_buf);
-    free(detached_log);
-#endif
+    detach_main_foreign_thread(t);
 }
 
 static void foreign_key_init(void) { pthread_key_create(&s_foreign_key, foreign_thread_exit); }
@@ -4792,9 +4768,9 @@ CSRT_GC_NO_SANITIZE static void scan_object_at(uintptr_t p) {
     if (p < hmin || p >= hmax) return;
     uintptr_t base = p & ~(CHUNK_SIZE - 1);
 #if CSRT_HAS_ARENA
-    if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0) && chunk_set_contains_marker(base)) {
+    if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0) && chunk_set_contains_unlocked(base)) {
 #else
-    if (chunk_set_contains_marker(base)) {
+    if (chunk_set_contains_unlocked(base)) {
 #endif
         Chunk* c = (Chunk*)base;
         size_t offset = p - base;
@@ -5404,7 +5380,7 @@ void csrt_gc_remember(void* obj) {
     }
 #endif
     uintptr_t base = (uintptr_t)obj & ~(CHUNK_SIZE - 1);
-    if (chunk_set_contains_marker(base)) ((Chunk*)base)->remembered = 1;
+    if (chunk_set_contains_unlocked(base)) ((Chunk*)base)->remembered = 1;
     else g.large_remembered = true;
 }
 #endif

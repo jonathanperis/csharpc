@@ -554,50 +554,10 @@ size_t csrt_win32_read_raw(char* buf, size_t n);
 #endif
 
 /// Console.In.ReadToEnd() through a stored TextReader: all of stdin as a malloc'd NUL-terminated UTF-8 buffer.
+extern char* csrt_console_read_stdin_bytes(size_t* out_len);
+
 char* csrt_console_read_to_end_utf8(void) {
-    size_t cap = 4096, n = 0, got;
-    char* buf = malloc(cap);
-    if (!buf) { csrt_throw_out_of_memory(NULL); return NULL; }
-    csrt_console_flush();
-#ifdef _WIN32
-    if (csrt_runtime_hosted) _lock_file(stdin);
-#endif
-    for (;;) {
-#ifdef _WIN32
-        got = csrt_runtime_hosted ? csrt_win32_read_raw(buf + n, cap - 1 - n) : fread(buf + n, 1, cap - 1 - n, stdin);
-#else
-        got = fread(buf + n, 1, cap - 1 - n, stdin);
-#endif
-        if (got == 0) break;
-        n += got;
-        if (n == cap - 1) {
-            if (cap > SIZE_MAX / 2) {
-#ifdef _WIN32
-                if (csrt_runtime_hosted) _unlock_file(stdin);
-#endif
-                free(buf);
-                csrt_throw_out_of_memory(NULL);
-                return NULL;
-            }
-            size_t next_cap = cap * 2;
-            char* grown = realloc(buf, next_cap);
-            if (!grown) {
-#ifdef _WIN32
-                if (csrt_runtime_hosted) _unlock_file(stdin);
-#endif
-                free(buf);
-                csrt_throw_out_of_memory(NULL);
-                return NULL;
-            }
-            buf = grown;
-            cap = next_cap;
-        }
-    }
-#ifdef _WIN32
-    if (csrt_runtime_hosted) _unlock_file(stdin);
-#endif
-    buf[n] = 0;
-    return buf;
+    return csrt_console_read_stdin_bytes(NULL);
 }
 
 /// new string(char[] value, int startIndex, int length)
