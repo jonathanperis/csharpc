@@ -218,6 +218,8 @@ done
   exit 1
 }
 
+cp -p "$ROOT/src/Csharpc.Sdk/build/Csharpc.Common.targets" \
+      "$OUT_SDK/Sdks/Microsoft.NET.Sdk/targets/Csharpc.Common.targets"
 cp -p "$ROOT/src/Csharpc.Sdk/build/Csharpc.NativeAot.targets" \
       "$OUT_SDK/Sdks/Microsoft.NET.Sdk/targets/Csharpc.NativeAot.targets"
 
