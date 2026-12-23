@@ -15,6 +15,9 @@ FW_STRIP_MARKER = "<!-- csharpc:strip-ilcompiler-outputs -->"
 
 
 def patch_sdk_targets(sdk_targets_dir: pathlib.Path) -> None:
+    common_targets = sdk_targets_dir / "Csharpc.Common.targets"
+    if not common_targets.is_file():
+        raise FileNotFoundError(f"missing {common_targets}; copy Csharpc.Common.targets before patching")
     native_targets = sdk_targets_dir / "Csharpc.NativeAot.targets"
     if not native_targets.is_file():
         raise FileNotFoundError(f"missing {native_targets}; copy Csharpc.NativeAot.targets before patching")

@@ -301,10 +301,19 @@ print(json.dumps({"include": suites}, separators=(",", ":")))
 '
 }
 
+_CI_PLAN_TMPS=()
+_ci_plan_cleanup() {
+  if (( ${#_CI_PLAN_TMPS[@]} )); then
+    rm -rf "${_CI_PLAN_TMPS[@]}"
+  fi
+}
+trap _ci_plan_cleanup EXIT
+
 parent_gate_green() {
   local sha="$1" tmp rc
   [[ -n "${CI_REPO:-}" ]] || return 1
   tmp="$(mktemp)"
+  _CI_PLAN_TMPS+=("$tmp")
   if ! gh api --paginate "/repos/${CI_REPO}/commits/${sha}/check-runs?per_page=100" \
       --jq '.check_runs[] | [.name, (.conclusion // ""), (.completed_at // "")] | @tsv' >"$tmp" 2>/dev/null; then
     rm -f "$tmp"
@@ -664,6 +673,7 @@ cmd_coverage() {
   local fail=0 manifest result name opt
   local tmp expected got
   tmp="$(mktemp -d)"
+  _CI_PLAN_TMPS+=("$tmp")
   # Every sample at each expected opt (-O0 and -O2; -O2 alone for a reduced pull-request platform), exactly once across the
   # shard manifests.
   : >"$tmp/expected"
@@ -734,6 +744,7 @@ cmd_release_gate() {
   # Job lines are "name<whitespace>conclusion". Normalize so a space or a tab both work.
   local norm
   norm="$(mktemp)"
+  _CI_PLAN_TMPS+=("$norm")
   sed -E 's/[[:space:]]+(success|failure|cancelled|skipped|neutral|timed_out|startup_failure)$/	\1/' "$tsv" >"$norm"
   local p
   # An identical-tree skip (mode `tree`, ci.yml) has no sharded diff jobs; its `tree (` job succeeding says the
@@ -767,6 +778,7 @@ cmd_release_gate() {
 cmd_self_check() {
   local tmp fail=0
   tmp="$(mktemp -d)"
+  _CI_PLAN_TMPS+=("$tmp")
   # Docs paths.
   is_docs_path "docs/05-testing.md" || fail=1
   is_docs_path "README.md" || fail=1
@@ -1008,7 +1020,7 @@ main() {
     coverage) cmd_coverage "$@" ;;
     release-gate)
       local tsv="${1:-}"
-      if [[ -z "$tsv" ]]; then tsv="$(mktemp)"; cat >"$tsv"; fi
+      if [[ -z "$tsv" ]]; then tsv="$(mktemp)"; _CI_PLAN_TMPS+=("$tsv"); cat >"$tsv"; fi
       cmd_release_gate "$tsv"
       ;;
     self-check) cmd_self_check ;;

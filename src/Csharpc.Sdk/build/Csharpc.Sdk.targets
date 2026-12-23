@@ -1,131 +1,9 @@
 <Project>
-  <UsingTask TaskName="CsharpcWriteArgsRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <FilePath ParameterType="System.String" Required="true" />
-      <RawArgs ParameterType="System.String" />
-      <UnixQuotes ParameterType="System.Boolean" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System" />
-      <Using Namespace="System.Collections.Generic" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Text" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-var s = RawArgs ?? "";
-var tokens = new List<string>();
-int i = 0;
-while (i < s.Length)
-{
-    while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
-    if (i >= s.Length) break;
-    var sb = new StringBuilder();
-    bool inDq = false, inSq = false;
-    while (i < s.Length)
-    {
-        char c = s[i];
-        if (!inDq && !inSq && char.IsWhiteSpace(c)) break;
-        if (UnixQuotes)
-        {
-            if (inSq)
-            {
-                if (c == '\'') inSq = false;
-                else sb.Append(c);
-                i++;
-                continue;
-            }
-            if (inDq)
-            {
-                if (c == '\\' && i + 1 < s.Length && (s[i + 1] == '"' || s[i + 1] == '\\'))
-                {
-                    sb.Append(s[i + 1]);
-                    i += 2;
-                }
-                else if (c == '"')
-                {
-                    inDq = false;
-                    i++;
-                }
-                else
-                {
-                    sb.Append(c);
-                    i++;
-                }
-                continue;
-            }
-            if (c == '\\' && i + 1 < s.Length) { sb.Append(s[i + 1]); i += 2; continue; }
-            if (c == '\'') { inSq = true; i++; continue; }
-            if (c == '"') { inDq = true; i++; continue; }
-            sb.Append(c);
-            i++;
-        }
-        else
-        {
-            if (c == '\\')
-            {
-                int bs = 0;
-                while (i + bs < s.Length && s[i + bs] == '\\') bs++;
-                if (i + bs < s.Length && s[i + bs] == '"')
-                {
-                    sb.Append('\\', bs / 2);
-                    if (bs % 2 == 1) sb.Append('"');
-                    else inDq = !inDq;
-                    i += bs + 1;
-                }
-                else
-                {
-                    sb.Append('\\', bs);
-                    i += bs;
-                }
-                continue;
-            }
-            if (c == '"') { inDq = !inDq; i++; continue; }
-            sb.Append(c);
-            i++;
-        }
-    }
-    tokens.Add(sb.ToString());
-}
-var lines = new List<string>(tokens.Count);
-foreach (var tok in tokens)
-{
-    bool needsQuote = tok.Length == 0 || tok[0] == '#';
-    if (!needsQuote)
-    {
-        foreach (var ch in tok)
-            if (char.IsWhiteSpace(ch) || ch == '"') { needsQuote = true; break; }
-    }
-    if (!needsQuote) { lines.Add(tok); continue; }
-    var q = new StringBuilder(tok.Length + 4).Append('"');
-    for (int j = 0; j < tok.Length; )
-    {
-        if (tok[j] == '\\')
-        {
-            int bs = 0;
-            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
-            if (j + bs == tok.Length) q.Append('\\', bs * 2);
-            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
-            else q.Append('\\', bs);
-            j += bs;
-        }
-        else if (tok[j] == '"') { q.Append("\\\""); j++; }
-        else { q.Append(tok[j]); j++; }
-    }
-    lines.Add(q.Append('"').ToString());
-}
-var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
-if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-var content = lines.Count == 0 ? "" : string.Join(Environment.NewLine, lines) + Environment.NewLine;
-if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
-    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
-]]></Code>
-    </Task>
-  </UsingTask>
+  <Import Project="$(MSBuildThisFileDirectory)Csharpc.Common.targets" Condition="'$(_CsharpcCommonTargetsImported)' != 'true'" />
 
   <PropertyGroup>
     <!-- The compiler bundled in this package (override to use a locally built csharpc.dll). -->
     <CsharpcCompilerPath Condition="'$(CsharpcCompilerPath)' == ''">$(MSBuildThisFileDirectory)../tools/csharpc/csharpc.dll</CsharpcCompilerPath>
-    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
-    <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
     <!-- -c passes the configuration's #if symbols; Debug builds are also unoptimized with DWARF (-O0 -g),
          other configurations use csharpc's default (-O2, or -Os when OptimizationPreference=Size). Extra flags via CsharpcArgs, e.g. -O3. -->
     <CsharpcConfiguration Condition="'$(CsharpcConfiguration)' == ''">$(Configuration)</CsharpcConfiguration>
@@ -134,10 +12,6 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
     <_CsharpcExeSuffix Condition="'$(RuntimeIdentifier)' == '' and '$(OS)' == 'Windows_NT'">.exe</_CsharpcExeSuffix>
     <!-- By default the native binary takes the apphost's place, so `dotnet run` / bin/.../App run native code. -->
     <CsharpcOutputPath Condition="'$(CsharpcOutputPath)' == ''">$(OutDir)$(AssemblyName)$(_CsharpcExeSuffix)</CsharpcOutputPath>
-    <_CsharpcSq>'</_CsharpcSq>
-    <_CsharpcDq>"</_CsharpcDq>
-    <_CsharpcUnixQuotes>false</_CsharpcUnixQuotes>
-    <_CsharpcUnixQuotes Condition="!$([MSBuild]::IsOSPlatform('Windows'))">true</_CsharpcUnixQuotes>
   </PropertyGroup>
 
   <!-- A RuntimeIdentifier (-r) other than the SDK's own selects csharpc's target triple; the host RID
@@ -171,13 +45,7 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
     <_CsharpcNativeLibExt Condition="'$(_CsharpcNativeLib)' == 'Shared' and '$(_CsharpcTargetsWindows)' == 'true'">.dll</_CsharpcNativeLibExt>
   </PropertyGroup>
 
-  <Target Name="_CsharpcValidate">
-    <PropertyGroup Condition="'$(NETCoreSdkVersion)' != ''">
-      <_CsharpcSdkVersionBase>$(NETCoreSdkVersion.Split('-')[0].Split('+')[0])</_CsharpcSdkVersionBase>
-    </PropertyGroup>
-    <Error Condition="'$(CsharpcSkipSdkVersionCheck)' != 'true' and '$(NETCoreSdkVersion)' != '' and ($([MSBuild]::VersionLessThan('$(_CsharpcSdkVersionBase)', '11.0.0')) or $(NETCoreSdkVersion.StartsWith('11.0.0-')) or $(NETCoreSdkVersion.StartsWith('11.0.100-')))"
-           Text="Csharpc.Sdk requires .NET 11 GA SDK (11.0.100 or newer; found '$(NETCoreSdkVersion)'). Install .NET 11 GA, set CsharpcSkipSdkVersionCheck=true to override, or use the standalone NativeAOT csharpc release (https://github.com/jonathanperis/csharpc#quick-install)." />
-    <Error Condition="!Exists('$(CsharpcCompilerPath)')" Text="csharpc compiler not found at '$(CsharpcCompilerPath)'. Set CsharpcCompilerPath." />
+  <Target Name="_CsharpcValidate" DependsOnTargets="_CsharpcValidateNet11Sdk">
     <Error Condition="'$(_CsharpcUnsupportedRid)' == 'true'"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' is not supported by csharpc yet (supported: linux-x64, linux-arm64, osx-arm64, win-x64)." />
     <PropertyGroup>
