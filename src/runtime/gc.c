@@ -4832,13 +4832,6 @@ CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t from, siz
     }
 }
 
-/// The first run of an async method that returns nothing (async void) has ended: its frame is the top.
-CSRT_PRESERVE_MOST void csrt_gc_frame_exit_top(void) {
-    ThreadLog* t = tl_log;
-    if (!t || t->depth == 0) return;
-    csrt_gc_frame_exit(t->running[t->depth - 1]);
-}
-
 /// Grows `t->running` so arbitrarily deep coroutine nesting stays tracked exactly without dropping
 /// frames. Allocates/frees outside `cm_lock` and swaps `t->running` under `cm_lock` so STW remark
 /// (which holds `cm_lock`) always observes a consistent array.
@@ -5014,11 +5007,7 @@ static void sweep_end(void) {
     size_t grown = base / 100 * g.growth_pct;
     g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
     cm_pace();
-#if CSRT_HAS_NURSERY
-    if (!was_minor) release_surplus_chunks();
-#else
     release_surplus_chunks();
-#endif
 }
 
 /// Under g.lock: sweeps up to `chunks` chunks; false once nothing is left to sweep.
