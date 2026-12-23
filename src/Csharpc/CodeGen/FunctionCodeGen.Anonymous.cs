@@ -25,7 +25,9 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef AnonymousFieldAddress(AnonymousLayout layout, LLVMValueRef obj, IPropertySymbol property)
     {
-        var index = layout.Properties.ToList().FindIndex(p => p.Name == property.Name);
+        var index = -1;
+        for (var i = 0; i < layout.Properties.Count; i++)
+            if (layout.Properties[i].Name == property.Name) { index = i; break; }
         return _b.StructGep(layout.InstanceType, obj, (uint)(index + 1), property.Name);
     }
 

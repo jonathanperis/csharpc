@@ -312,18 +312,20 @@ public sealed partial class FunctionCodeGen
             var key = $"{Mangler.TypeSymbol((INamedTypeSymbol)S(_method.ContainingType), "dcache")}.{Mangler.Type(delegateType)}.{Mangler.Method(cachedTarget)}{constraintTag}";
             var cache = _m.DelegateCache(key);
             var existing = _b.Load(L.Ptr, cache);
+            var origin = _b.InsertBlock;
             var done = NewBlock("dcache.done");
             var create = NewBlock("dcache.create");
-            var result = NewTemp(L.Ptr, "dcache.value");
-            _b.Store(existing, result);
             _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, existing, LlvmContext.Null(L.Ptr)), done, create);
             _b.PositionAtEnd(create);
             var fresh = NewDelegate(mt, target, fn);
             _b.Store(fresh, cache);
-            _b.Store(fresh, result);
+            var createEnd = _b.InsertBlock;
             _b.Br(done);
             _b.PositionAtEnd(done);
-            return _b.Load(L.Ptr, result);
+            var phi = _b.Phi(L.Ptr, "dcache.value");
+            IrBuilder.AddIncoming(phi, existing, origin);
+            IrBuilder.AddIncoming(phi, fresh, createEnd);
+            return phi;
         }
         return NewDelegate(mt, target, fn);
     }

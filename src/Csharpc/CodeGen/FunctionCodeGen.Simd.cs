@@ -106,7 +106,7 @@ public sealed partial class FunctionCodeGen
     {
         // LLVM 18's GlobalISel (arm64 at -O0) selects an 8 x i8 splat of a loaded byte to LD1R without the load's offset: splat 16 and take half.
         if (e is { Width: 64, Bits: 8 })
-            return ShuffleConst(Splat(scalar, e with { Width = 128 }), Native.LLVMGetPoison(RawVector), Enumerable.Range(0, 8));
+            return ShuffleConst(Splat(scalar, e with { Width = 128 }), Native.LLVMGetPoison(RawVector), [0, 1, 2, 3, 4, 5, 6, 7]);
         var vector = VectorOf(e);
         var one = _b.InsertElement(Native.LLVMGetPoison(vector), scalar, L.ConstInt(L.I32, 0));
         return _b.ShuffleVector(one, Native.LLVMGetPoison(vector), LlvmContext.Null(Native.LLVMVectorType(L.I32, (uint)e.Count)));
@@ -351,7 +351,9 @@ public sealed partial class FunctionCodeGen
             {
                 // Create(T[] values[, int index]) and CopyTo(T[] destination[, int startIndex]), with .NET's checks and messages.
                 var create = name == "Create";
-                var arrayAt = target.Parameters.ToList().FindIndex(p => p.Type is IArrayTypeSymbol);
+                var arrayAt = -1;
+                for (var i = 0; i < target.Parameters.Length; i++)
+                    if (target.Parameters[i].Type is IArrayTypeSymbol) { arrayAt = i; break; }
                 var array = a[arrayAt];
                 var vector = create ? default : target.IsStatic ? a[0] : instance;
                 NullCheck(array);
@@ -423,7 +425,7 @@ public sealed partial class FunctionCodeGen
             case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128<T>, T>.Alignment: the vector's size
             case "Create" when a.Length == 2 && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]); // Create(Vector64<T> lower, Vector64<T> upper)
             case "GetLower" or "GetUpper" when a.Length == 1:
-                return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector), Enumerable.Range(name == "GetLower" ? 0 : 8, 8));
+                return ShuffleConst(a[0], Native.LLVMGetPoison(RawVector), name == "GetLower" ? [0, 1, 2, 3, 4, 5, 6, 7] : [8, 9, 10, 11, 12, 13, 14, 15]);
             case "WithLower" or "WithUpper" when a.Length == 2: // the other half kept
             {
                 var halves = VecType(L.I64, 2);
@@ -545,7 +547,9 @@ public sealed partial class FunctionCodeGen
                 if (size > 1)
                 {
                     LLVMValueRef Bytes(Func<int, int> value) => Native.LLVMConstVector([.. Enumerable.Range(0, bytes).Select(i => L.ConstInt(L.I8, value(i)))], (uint)bytes);
-                    control = ShuffleConst(control, Native.LLVMGetPoison(raw), Enumerable.Range(0, bytes).Select(i => i / size * size));
+                    Span<int> controlMask = stackalloc int[bytes];
+                    for (var i = 0; i < bytes; i++) controlMask[i] = i / size * size;
+                    control = ShuffleConst(control, Native.LLVMGetPoison(raw), controlMask);
                     control = _b.BinOp(LLVMOpcode.Shl, control, Bytes(_ => System.Numerics.BitOperations.Log2((uint)size)));
                     control = _b.BinOp(LLVMOpcode.Or, control, Bytes(i => i % size));
                 }

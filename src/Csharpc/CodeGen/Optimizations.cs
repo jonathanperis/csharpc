@@ -68,7 +68,10 @@ internal static class Optimizations
     ///    ABI makes the *caller* extend them — clang-compiled callees rely on it — so mark them zeroext;
     ///  * allocation helpers return fresh, non-null memory (noalias + nonnull), which lets LLVM keep
     ///    values in registers across them and drop null checks on new objects when the runtime
-    ///    isn't LTO-linked (with runtime LTO, the definitions are visible anyway).
+    ///    isn't LTO-linked (with runtime LTO, the definitions are visible anyway);
+    ///  * verified pure / read-only helpers carry nounwind / willreturn / memory(...) attributes so
+    ///    GVN and LICM can hoist or CSE them without runtime LTO (csrt_type_from_mt is only nounwind:
+    ///    it allocates, mutates s_types, spin-waits, and aborts past 4096 types).
     /// </summary>
     public static void AnnotateRuntimeDeclaration(LlvmContext llvm, LLVMValueRef fn, LLVMTypeRef ret, LLVMTypeRef[] parameters)
     {
@@ -76,16 +79,37 @@ internal static class Optimizations
         if (IsSmallInt(ret)) llvm.AddAttributeAt(fn, 0, "zeroext");
         for (var i = 0; i < parameters.Length; i++)
             if (IsSmallInt(parameters[i])) llvm.AddAttributeAt(fn, (uint)i + 1, "zeroext");
-        if (s_allocators.Contains(Native.TakeName(fn)))
+        var name = Native.TakeName(fn);
+        if (s_allocators.Contains(name))
         {
             llvm.AddAttributeAt(fn, 0, "noalias");
             llvm.AddAttributeAt(fn, 0, "nonnull");
+        }
+        else if (s_pureHelpers.Contains(name))
+        {
+            llvm.AddFunctionAttribute(fn, "nounwind");
+            llvm.AddFunctionAttribute(fn, "willreturn");
+            llvm.AddFunctionAttribute(fn, "memory", 0); // memory(none)
+        }
+        else if (s_readOnlyHelpers.Contains(name))
+        {
+            llvm.AddFunctionAttribute(fn, "nounwind");
+            llvm.AddFunctionAttribute(fn, "willreturn");
+            llvm.AddFunctionAttribute(fn, "memory", 0b01_01_01); // memory(read)
+        }
+        else if (name == "csrt_type_from_mt")
+        {
+            llvm.AddFunctionAttribute(fn, "nounwind");
         }
     }
 
     private static readonly HashSet<string> s_allocators =
         ["csrt_alloc", "csrt_new_array", "csrt_new_array_primitive", "csrt_alloc_noclear",
          "csrt_new_array_primitive_noclear", "csrt_span_to_array", "csrt_span_to_array_primitive"];
+
+    private static readonly HashSet<string> s_pureHelpers = ["csrt_pointer_hash"];
+
+    private static readonly HashSet<string> s_readOnlyHelpers = ["csrt_string_equals", "csrt_type_is_mt"];
 
     /// <summary>
     /// Value types whose storage contains no managed object references (primitives, enums, and unmanaged structs such as

@@ -25,7 +25,6 @@ typedef unsigned int CFStringEncoding;
 typedef CFLocaleRef (*CFLocaleCopyCurrent_fn)(void);
 typedef CFTypeRef (*CFLocaleGetValue_fn)(CFLocaleRef, CFStringRef);
 typedef CFStringRef (*CFLocaleGetIdentifier_fn)(CFLocaleRef);
-typedef CFIndex (*CFStringGetLength_fn)(CFStringRef);
 typedef unsigned char (*CFStringGetCString_fn)(CFStringRef, char*, CFIndex, CFStringEncoding);
 typedef void (*CFRelease_fn)(CFTypeRef);
 

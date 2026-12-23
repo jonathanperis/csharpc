@@ -187,7 +187,6 @@ extern volatile uint8_t csrt_gc_marking;
 void csrt_gc_remember(void* obj);  // coroutine frames: rescanned by every remark while they live
 CSRT_PRESERVE_MOST void csrt_gc_frame_enter(void* frame);  // a coroutine frame starts running (gc.c, concurrent marking)
 CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame);   // ...and suspends or finishes
-CSRT_PRESERVE_MOST void csrt_gc_frame_exit_top(void);      // ...for async void
 CSRT_PRESERVE_MOST void csrt_gc_log(void* value);
 CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes);
 CSRT_PRESERVE_MOST void csrt_gc_barrier(void* value);

@@ -244,7 +244,14 @@ public sealed partial class FunctionCodeGen
             var intEl = isDouble ? L.I64 : L.I32;
             var intType = lanes == 0 ? intEl : Native.LLVMVectorType(intEl, lanes);
             var quietScalar = L.ConstInt(intEl, isDouble ? 1L << 51 : 1L << 22);
-            var quietBit = lanes == 0 ? quietScalar : Native.LLVMConstVector([.. Enumerable.Repeat(quietScalar, (int)lanes)], lanes);
+            LLVMValueRef quietBit;
+            if (lanes == 0) quietBit = quietScalar;
+            else
+            {
+                var quietValues = new LLVMValueRef[lanes];
+                Array.Fill(quietValues, quietScalar);
+                quietBit = Native.LLVMConstVector(quietValues, lanes);
+            }
             var quietZ = _b.Cast(LLVMOpcode.BitCast, _b.BinOp(LLVMOpcode.Or, _b.Cast(LLVMOpcode.BitCast, z, intType), quietBit), type);
             return _b.Select(_b.BinOp(LLVMOpcode.And, xyOrdered, zNaN), quietZ, result);
         }
@@ -291,8 +298,12 @@ public sealed partial class FunctionCodeGen
         Mask(_b.ICmp(LLVMIntPredicate.SLT, IntView(raw, e), LlvmContext.Null(IntVectorOf(e))), e);
 
     /// <summary>A shuffle of two vectors' lanes by constant indices (0..Count-1 the first's, Count.. the second's).</summary>
-    private LLVMValueRef Permute(LLVMValueRef rawA, LLVMValueRef rawB, SimdElement e, params int[] indices) =>
-        Raw(_b.ShuffleVector(View(rawA, e), View(rawB, e), Native.LLVMConstVector([.. indices.Select(i => L.ConstInt(L.I32, i))], (uint)indices.Length)));
+    private LLVMValueRef Permute(LLVMValueRef rawA, LLVMValueRef rawB, SimdElement e, params ReadOnlySpan<int> indices)
+    {
+        var mask = new LLVMValueRef[indices.Length];
+        for (var i = 0; i < indices.Length; i++) mask[i] = L.ConstInt(L.I32, indices[i]);
+        return Raw(_b.ShuffleVector(View(rawA, e), View(rawB, e), Native.LLVMConstVector(mask, (uint)indices.Length)));
+    }
 
     /// <summary>The floating-point (and generic) Vector128 members the System.Numerics IL reaches, or null for the others.</summary>
     private LLVMValueRef? TrySimdFloat(string name, IMethodSymbol target, SimdElement e, LLVMValueRef[] a, IOperation at)

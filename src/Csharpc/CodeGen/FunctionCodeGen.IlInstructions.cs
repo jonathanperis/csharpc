@@ -516,11 +516,15 @@ public sealed partial class FunctionCodeGen
                 }
                 // `box T; unbox.any T` — `(char)(object)value` in generic code once T is char: the JIT
                 // drops both; so do we (the next instruction takes the value back out, see Unbox_any).
-                if (st.IsValueType && !TypeMapper.IsNullable(st) && (IlNextUnboxesTo(block, st) || IlBoxFeedsHasFlag(block, st, stack)))
+                if (st.IsValueType && !TypeMapper.IsNullable(st))
                 {
-                    if (IlNextUnboxesTo(block, st)) _m.NoteReflectionVisibleType(st);
-                    Push(new IlEntry(IlKind.Ref, default, Special(SpecialType.System_Object)) { NonNull = true, Unboxed = value with { Type = st } });
-                    return false;
+                    var nextUnboxesTo = IlNextUnboxesTo(block, st);
+                    if (nextUnboxesTo || IlBoxFeedsHasFlag(block, st, stack))
+                    {
+                        if (nextUnboxesTo) _m.NoteReflectionVisibleType(st);
+                        Push(new IlEntry(IlKind.Ref, default, Special(SpecialType.System_Object)) { NonNull = true, Unboxed = value with { Type = st } });
+                        return false;
+                    }
                 }
                 Push(new IlEntry(IlKind.Ref, Box(IlTyped(value, type), st, IlAt()), Special(SpecialType.System_Object)) { Unboxed = value with { Type = st } });
                 return false;
