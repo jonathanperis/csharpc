@@ -832,6 +832,7 @@ static const csrt_MethodTable s_not_supported_mt = { NULL, "System.NotSupportedE
 CSRT_THROWS static void builtin_dispatch_unsupported(void) {
     csrt_throw(&s_not_supported_mt, string_from_ascii("csharpc: interface dispatch on this builtin type is not supported yet."));
 }
+// ModuleCodeGen enforces the <= 64 builtin interface slot limit at compile time (RT-29).
 static void* const s_unsupported_slots[64] = {
 #define U8 (void*)builtin_dispatch_unsupported, (void*)builtin_dispatch_unsupported, (void*)builtin_dispatch_unsupported, (void*)builtin_dispatch_unsupported, \
            (void*)builtin_dispatch_unsupported, (void*)builtin_dispatch_unsupported, (void*)builtin_dispatch_unsupported, (void*)builtin_dispatch_unsupported
