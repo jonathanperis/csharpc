@@ -11,7 +11,9 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
@@ -548,200 +550,519 @@ namespace CsharpcCoreLib
     {
         private const int IntrosortSizeThreshold = 16;
 
+        private static Span<T> ArraySlice(T[] keys, int index, int length) =>
+            MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(keys), keys.Length).Slice(index, length);
+
         // .NET's ArraySortHelper entry points: whatever the comparison throws surfaces wrapped (LibraryThrowHelper.SortFailed).
-        public static void Sort(T[] keys, int index, int length, IComparer<T> comparer)
+        public static void Sort(T[] keys, int index, int length, IComparer<T> comparer) =>
+            Sort(ArraySlice(keys, index, length), comparer);
+
+        public static void Sort(Span<T> keys, IComparer<T> comparer)
         {
-            if (length < 2) return;
+            if (keys.Length < 2) return;
             try
             {
-                if (comparer == null || IsDefault(comparer)) IntroSortDefault(keys, index, length, 2 * (Log2(length) + 1));
-                else IntroSort(keys, index, length, 2 * (Log2(length) + 1), (a, b) => comparer.Compare(a, b));
+                if (comparer == null || IsDefault(comparer)) IntroSortDefault(keys, 2 * (Log2(keys.Length) + 1));
+                else IntroSortComparer(keys, 2 * (Log2(keys.Length) + 1), comparer);
+            }
+            catch (Exception e) { throw LibraryThrowHelper.SortFailed(e, comparer); }
+        }
+
+        public static void Sort<TComparer>(Span<T> keys, TComparer comparer) where TComparer : IComparer<T>
+        {
+            if (keys.Length < 2) return;
+            try
+            {
+                if (comparer == null) IntroSortDefault(keys, 2 * (Log2(keys.Length) + 1));
+                else IntroSortComparer(keys, 2 * (Log2(keys.Length) + 1), comparer);
             }
             catch (Exception e) { throw LibraryThrowHelper.SortFailed(e, comparer); }
         }
 
         private static bool IsDefault(IComparer<T> comparer) => (object)comparer == (object)Comparer<T>.Default;
 
-        private static int Log2(int n) { int r = 0; while ((n >>= 1) != 0) r++; return r; }
+        private static int Log2(int n) => BitOperations.Log2((uint)n);
 
         // ---- default comparer ----------------------------------------------------------------
 
-        public static void SortDefault(T[] keys, int index, int length)
+        public static void SortDefault(T[] keys, int index, int length) => SortDefault(ArraySlice(keys, index, length));
+
+        public static void SortDefault(Span<T> keys)
         {
-            if (length < 2) return;
-            try { IntroSortDefault(keys, index, length, 2 * (Log2(length) + 1)); }
+            if (keys.Length < 2) return;
+            try { IntroSortDefault(keys, 2 * (Log2(keys.Length) + 1)); }
             catch (Exception e) { throw LibraryThrowHelper.SortFailed(e, null); }
         }
 
-        private static void SwapIfGreaterDefault(T[] k, int i, int j)
+        private static void SwapIfGreaterDefault(Span<T> k, int i, int j)
         {
             if (CoreIntrinsics.Compare(k[i], k[j]) > 0) { T t = k[i]; k[i] = k[j]; k[j] = t; }
         }
 
-        private static void IntroSortDefault(T[] keys, int lo, int partitionSize, int depthLimit)
+        private static void IntroSortDefault(Span<T> keys, int depthLimit)
         {
-            while (partitionSize > 1)
+            while (keys.Length > 1)
             {
+                int partitionSize = keys.Length;
                 if (partitionSize <= IntrosortSizeThreshold)
                 {
-                    if (partitionSize == 2) { SwapIfGreaterDefault(keys, lo, lo + 1); return; }
+                    if (partitionSize == 2) { SwapIfGreaterDefault(keys, 0, 1); return; }
                     if (partitionSize == 3)
                     {
-                        SwapIfGreaterDefault(keys, lo, lo + 1);
-                        SwapIfGreaterDefault(keys, lo, lo + 2);
-                        SwapIfGreaterDefault(keys, lo + 1, lo + 2);
+                        SwapIfGreaterDefault(keys, 0, 1);
+                        SwapIfGreaterDefault(keys, 0, 2);
+                        SwapIfGreaterDefault(keys, 1, 2);
                         return;
                     }
                     for (int i = 0; i < partitionSize - 1; i++)
                     {
-                        T t = keys[lo + i + 1];
+                        T t = keys[i + 1];
                         int j = i;
-                        while (j >= 0 && CoreIntrinsics.Compare(t, keys[lo + j]) < 0) { keys[lo + j + 1] = keys[lo + j]; j--; }
-                        keys[lo + j + 1] = t;
+                        while (j >= 0 && CoreIntrinsics.Compare(t, keys[j]) < 0) { keys[j + 1] = keys[j]; j--; }
+                        keys[j + 1] = t;
                     }
                     return;
                 }
-                if (depthLimit == 0) { HeapSortDefault(keys, lo, partitionSize); return; }
+                if (depthLimit == 0) { HeapSortDefault(keys); return; }
                 depthLimit--;
-                int p = PartitionDefault(keys, lo, partitionSize);
-                IntroSortDefault(keys, lo + p + 1, partitionSize - (p + 1), depthLimit);
-                partitionSize = p;
+                int p = PartitionDefault(keys);
+                IntroSortDefault(keys.Slice(p + 1), depthLimit);
+                keys = keys.Slice(0, p);
             }
         }
 
-        private static int PartitionDefault(T[] keys, int lo, int length)
+        private static int PartitionDefault(Span<T> keys)
         {
-            int hi = length - 1;
+            int hi = keys.Length - 1;
             int middle = hi >> 1;
-            SwapIfGreaterDefault(keys, lo, lo + middle);
-            SwapIfGreaterDefault(keys, lo, lo + hi);
-            SwapIfGreaterDefault(keys, lo + middle, lo + hi);
-            T pivot = keys[lo + middle];
-            T tmp = keys[lo + middle]; keys[lo + middle] = keys[lo + hi - 1]; keys[lo + hi - 1] = tmp;
+            SwapIfGreaterDefault(keys, 0, middle);
+            SwapIfGreaterDefault(keys, 0, hi);
+            SwapIfGreaterDefault(keys, middle, hi);
+            T pivot = keys[middle];
+            T tmp = keys[middle]; keys[middle] = keys[hi - 1]; keys[hi - 1] = tmp;
             int left = 0, right = hi - 1;
             while (left < right)
             {
-                while (CoreIntrinsics.Compare(keys[lo + ++left], pivot) < 0) { }
-                while (CoreIntrinsics.Compare(pivot, keys[lo + --right]) < 0) { }
+                while (CoreIntrinsics.Compare(keys[++left], pivot) < 0) { }
+                while (CoreIntrinsics.Compare(pivot, keys[--right]) < 0) { }
                 if (left >= right) break;
-                tmp = keys[lo + left]; keys[lo + left] = keys[lo + right]; keys[lo + right] = tmp;
+                tmp = keys[left]; keys[left] = keys[right]; keys[right] = tmp;
             }
-            if (left != hi - 1) { tmp = keys[lo + left]; keys[lo + left] = keys[lo + hi - 1]; keys[lo + hi - 1] = tmp; }
+            if (left != hi - 1) { tmp = keys[left]; keys[left] = keys[hi - 1]; keys[hi - 1] = tmp; }
             return left;
         }
 
-        private static void HeapSortDefault(T[] keys, int lo, int n)
+        private static void HeapSortDefault(Span<T> keys)
         {
-            for (int i = n >> 1; i >= 1; i--) DownHeapDefault(keys, lo, i, n);
+            int n = keys.Length;
+            for (int i = n >> 1; i >= 1; i--) DownHeapDefault(keys, i, n);
             for (int i = n; i > 1; i--)
             {
-                T t = keys[lo]; keys[lo] = keys[lo + i - 1]; keys[lo + i - 1] = t;
-                DownHeapDefault(keys, lo, 1, i - 1);
+                T t = keys[0]; keys[0] = keys[i - 1]; keys[i - 1] = t;
+                DownHeapDefault(keys, 1, i - 1);
             }
         }
 
-        private static void DownHeapDefault(T[] keys, int lo, int i, int n)
+        private static void DownHeapDefault(Span<T> keys, int i, int n)
         {
-            T d = keys[lo + i - 1];
+            T d = keys[i - 1];
             while (i <= n >> 1)
             {
                 int child = 2 * i;
-                if (child < n && CoreIntrinsics.Compare(keys[lo + child - 1], keys[lo + child]) < 0) child++;
-                if (!(CoreIntrinsics.Compare(d, keys[lo + child - 1]) < 0)) break;
-                keys[lo + i - 1] = keys[lo + child - 1];
+                if (child < n && CoreIntrinsics.Compare(keys[child - 1], keys[child]) < 0) child++;
+                if (!(CoreIntrinsics.Compare(d, keys[child - 1]) < 0)) break;
+                keys[i - 1] = keys[child - 1];
                 i = child;
             }
-            keys[lo + i - 1] = d;
+            keys[i - 1] = d;
         }
 
         // ---- Comparison<T> -------------------------------------------------------------------
 
-        public static void Sort(T[] keys, int index, int length, Comparison<T> comparer)
+        public static void Sort(T[] keys, int index, int length, Comparison<T> comparer) =>
+            Sort(ArraySlice(keys, index, length), comparer);
+
+        public static void Sort(Span<T> keys, Comparison<T> comparer)
         {
-            if (length < 2) return;
-            try { IntroSort(keys, index, length, 2 * (Log2(length) + 1), comparer); }
+            if (keys.Length < 2) return;
+            try { IntroSort(keys, 2 * (Log2(keys.Length) + 1), comparer); }
             catch (Exception e) { throw LibraryThrowHelper.SortFailed(e, comparer); }
         }
 
-        private static void SwapIfGreater(T[] k, int i, int j, Comparison<T> c)
+        private static void SwapIfGreater(Span<T> k, int i, int j, Comparison<T> c)
         {
             if (c(k[i], k[j]) > 0) { T t = k[i]; k[i] = k[j]; k[j] = t; }
         }
 
-        private static void IntroSort(T[] keys, int lo, int partitionSize, int depthLimit, Comparison<T> c)
+        private static void IntroSort(Span<T> keys, int depthLimit, Comparison<T> c)
         {
-            while (partitionSize > 1)
+            while (keys.Length > 1)
             {
+                int partitionSize = keys.Length;
                 if (partitionSize <= IntrosortSizeThreshold)
                 {
-                    if (partitionSize == 2) { SwapIfGreater(keys, lo, lo + 1, c); return; }
+                    if (partitionSize == 2) { SwapIfGreater(keys, 0, 1, c); return; }
                     if (partitionSize == 3)
                     {
-                        SwapIfGreater(keys, lo, lo + 1, c);
-                        SwapIfGreater(keys, lo, lo + 2, c);
-                        SwapIfGreater(keys, lo + 1, lo + 2, c);
+                        SwapIfGreater(keys, 0, 1, c);
+                        SwapIfGreater(keys, 0, 2, c);
+                        SwapIfGreater(keys, 1, 2, c);
                         return;
                     }
                     for (int i = 0; i < partitionSize - 1; i++)
                     {
-                        T t = keys[lo + i + 1];
+                        T t = keys[i + 1];
                         int j = i;
-                        while (j >= 0 && c(t, keys[lo + j]) < 0) { keys[lo + j + 1] = keys[lo + j]; j--; }
-                        keys[lo + j + 1] = t;
+                        while (j >= 0 && c(t, keys[j]) < 0) { keys[j + 1] = keys[j]; j--; }
+                        keys[j + 1] = t;
                     }
                     return;
                 }
-                if (depthLimit == 0) { HeapSort(keys, lo, partitionSize, c); return; }
+                if (depthLimit == 0) { HeapSort(keys, c); return; }
                 depthLimit--;
-                int p = Partition(keys, lo, partitionSize, c);
-                IntroSort(keys, lo + p + 1, partitionSize - (p + 1), depthLimit, c);
-                partitionSize = p;
+                int p = Partition(keys, c);
+                IntroSort(keys.Slice(p + 1), depthLimit, c);
+                keys = keys.Slice(0, p);
             }
         }
 
-        private static int Partition(T[] keys, int lo, int length, Comparison<T> c)
+        private static int Partition(Span<T> keys, Comparison<T> c)
         {
-            int hi = length - 1;
+            int hi = keys.Length - 1;
             int middle = hi >> 1;
-            SwapIfGreater(keys, lo, lo + middle, c);
-            SwapIfGreater(keys, lo, lo + hi, c);
-            SwapIfGreater(keys, lo + middle, lo + hi, c);
-            T pivot = keys[lo + middle];
-            T tmp = keys[lo + middle]; keys[lo + middle] = keys[lo + hi - 1]; keys[lo + hi - 1] = tmp;
+            SwapIfGreater(keys, 0, middle, c);
+            SwapIfGreater(keys, 0, hi, c);
+            SwapIfGreater(keys, middle, hi, c);
+            T pivot = keys[middle];
+            T tmp = keys[middle]; keys[middle] = keys[hi - 1]; keys[hi - 1] = tmp;
             int left = 0, right = hi - 1;
             while (left < right)
             {
-                while (c(keys[lo + ++left], pivot) < 0) { }
-                while (c(pivot, keys[lo + --right]) < 0) { }
+                while (c(keys[++left], pivot) < 0) { }
+                while (c(pivot, keys[--right]) < 0) { }
                 if (left >= right) break;
-                tmp = keys[lo + left]; keys[lo + left] = keys[lo + right]; keys[lo + right] = tmp;
+                tmp = keys[left]; keys[left] = keys[right]; keys[right] = tmp;
             }
-            if (left != hi - 1) { tmp = keys[lo + left]; keys[lo + left] = keys[lo + hi - 1]; keys[lo + hi - 1] = tmp; }
+            if (left != hi - 1) { tmp = keys[left]; keys[left] = keys[hi - 1]; keys[hi - 1] = tmp; }
             return left;
         }
 
-        private static void HeapSort(T[] keys, int lo, int n, Comparison<T> c)
+        private static void HeapSort(Span<T> keys, Comparison<T> c)
         {
-            for (int i = n >> 1; i >= 1; i--) DownHeap(keys, lo, i, n, c);
+            int n = keys.Length;
+            for (int i = n >> 1; i >= 1; i--) DownHeap(keys, i, n, c);
             for (int i = n; i > 1; i--)
             {
-                T t = keys[lo]; keys[lo] = keys[lo + i - 1]; keys[lo + i - 1] = t;
-                DownHeap(keys, lo, 1, i - 1, c);
+                T t = keys[0]; keys[0] = keys[i - 1]; keys[i - 1] = t;
+                DownHeap(keys, 1, i - 1, c);
             }
         }
 
-        private static void DownHeap(T[] keys, int lo, int i, int n, Comparison<T> c)
+        private static void DownHeap(Span<T> keys, int i, int n, Comparison<T> c)
         {
-            T d = keys[lo + i - 1];
+            T d = keys[i - 1];
             while (i <= n >> 1)
             {
                 int child = 2 * i;
-                if (child < n && c(keys[lo + child - 1], keys[lo + child]) < 0) child++;
-                if (!(c(d, keys[lo + child - 1]) < 0)) break;
-                keys[lo + i - 1] = keys[lo + child - 1];
+                if (child < n && c(keys[child - 1], keys[child]) < 0) child++;
+                if (!(c(d, keys[child - 1]) < 0)) break;
+                keys[i - 1] = keys[child - 1];
                 i = child;
             }
-            keys[lo + i - 1] = d;
+            keys[i - 1] = d;
+        }
+
+        // ---- generic IComparer<T> (avoids boxing struct comparers) -----------------------------
+
+        private static void SwapIfGreaterComparer<TComparer>(Span<T> k, int i, int j, TComparer c) where TComparer : IComparer<T>
+        {
+            if (c.Compare(k[i], k[j]) > 0) { T t = k[i]; k[i] = k[j]; k[j] = t; }
+        }
+
+        private static void IntroSortComparer<TComparer>(Span<T> keys, int depthLimit, TComparer c) where TComparer : IComparer<T>
+        {
+            while (keys.Length > 1)
+            {
+                int partitionSize = keys.Length;
+                if (partitionSize <= IntrosortSizeThreshold)
+                {
+                    if (partitionSize == 2) { SwapIfGreaterComparer(keys, 0, 1, c); return; }
+                    if (partitionSize == 3)
+                    {
+                        SwapIfGreaterComparer(keys, 0, 1, c);
+                        SwapIfGreaterComparer(keys, 0, 2, c);
+                        SwapIfGreaterComparer(keys, 1, 2, c);
+                        return;
+                    }
+                    for (int i = 0; i < partitionSize - 1; i++)
+                    {
+                        T t = keys[i + 1];
+                        int j = i;
+                        while (j >= 0 && c.Compare(t, keys[j]) < 0) { keys[j + 1] = keys[j]; j--; }
+                        keys[j + 1] = t;
+                    }
+                    return;
+                }
+                if (depthLimit == 0) { HeapSortComparer(keys, c); return; }
+                depthLimit--;
+                int p = PartitionComparer(keys, c);
+                IntroSortComparer(keys.Slice(p + 1), depthLimit, c);
+                keys = keys.Slice(0, p);
+            }
+        }
+
+        private static int PartitionComparer<TComparer>(Span<T> keys, TComparer c) where TComparer : IComparer<T>
+        {
+            int hi = keys.Length - 1;
+            int middle = hi >> 1;
+            SwapIfGreaterComparer(keys, 0, middle, c);
+            SwapIfGreaterComparer(keys, 0, hi, c);
+            SwapIfGreaterComparer(keys, middle, hi, c);
+            T pivot = keys[middle];
+            T tmp = keys[middle]; keys[middle] = keys[hi - 1]; keys[hi - 1] = tmp;
+            int left = 0, right = hi - 1;
+            while (left < right)
+            {
+                while (c.Compare(keys[++left], pivot) < 0) { }
+                while (c.Compare(pivot, keys[--right]) < 0) { }
+                if (left >= right) break;
+                tmp = keys[left]; keys[left] = keys[right]; keys[right] = tmp;
+            }
+            if (left != hi - 1) { tmp = keys[left]; keys[left] = keys[hi - 1]; keys[hi - 1] = tmp; }
+            return left;
+        }
+
+        private static void HeapSortComparer<TComparer>(Span<T> keys, TComparer c) where TComparer : IComparer<T>
+        {
+            int n = keys.Length;
+            for (int i = n >> 1; i >= 1; i--) DownHeapComparer(keys, i, n, c);
+            for (int i = n; i > 1; i--)
+            {
+                T t = keys[0]; keys[0] = keys[i - 1]; keys[i - 1] = t;
+                DownHeapComparer(keys, 1, i - 1, c);
+            }
+        }
+
+        private static void DownHeapComparer<TComparer>(Span<T> keys, int i, int n, TComparer c) where TComparer : IComparer<T>
+        {
+            T d = keys[i - 1];
+            while (i <= n >> 1)
+            {
+                int child = 2 * i;
+                if (child < n && c.Compare(keys[child - 1], keys[child]) < 0) child++;
+                if (!(c.Compare(d, keys[child - 1]) < 0)) break;
+                keys[i - 1] = keys[child - 1];
+                i = child;
+            }
+            keys[i - 1] = d;
+        }
+
+        // ---- in-place paired introsort (keys + items) -----------------------------------------
+
+        public static void SortPairs<TValue>(Span<T> keys, Span<TValue> items, IComparer<T> comparer)
+        {
+            if (keys.Length < 2) return;
+            try
+            {
+                int depth = 2 * (Log2(keys.Length) + 1);
+                if (comparer == null || IsDefault(comparer)) IntroSortDefaultPairs(keys, items, depth);
+                else IntroSortPairs(keys, items, depth, comparer);
+            }
+            catch (Exception e) { throw LibraryThrowHelper.SortFailed(e, comparer); }
+        }
+
+        private static void SwapPairs<TValue>(Span<T> k, Span<TValue> v, int i, int j)
+        {
+            T kt = k[i]; k[i] = k[j]; k[j] = kt;
+            TValue vt = v[i]; v[i] = v[j]; v[j] = vt;
+        }
+
+        private static void SwapIfGreaterDefaultPairs<TValue>(Span<T> k, Span<TValue> v, int i, int j)
+        {
+            if (CoreIntrinsics.Compare(k[i], k[j]) > 0) SwapPairs(k, v, i, j);
+        }
+
+        private static void IntroSortDefaultPairs<TValue>(Span<T> keys, Span<TValue> items, int depthLimit)
+        {
+            while (keys.Length > 1)
+            {
+                int partitionSize = keys.Length;
+                if (partitionSize <= IntrosortSizeThreshold)
+                {
+                    if (partitionSize == 2) { SwapIfGreaterDefaultPairs(keys, items, 0, 1); return; }
+                    if (partitionSize == 3)
+                    {
+                        SwapIfGreaterDefaultPairs(keys, items, 0, 1);
+                        SwapIfGreaterDefaultPairs(keys, items, 0, 2);
+                        SwapIfGreaterDefaultPairs(keys, items, 1, 2);
+                        return;
+                    }
+                    for (int i = 0; i < partitionSize - 1; i++)
+                    {
+                        T kt = keys[i + 1];
+                        TValue vt = items[i + 1];
+                        int j = i;
+                        while (j >= 0 && CoreIntrinsics.Compare(kt, keys[j]) < 0)
+                        {
+                            keys[j + 1] = keys[j];
+                            items[j + 1] = items[j];
+                            j--;
+                        }
+                        keys[j + 1] = kt;
+                        items[j + 1] = vt;
+                    }
+                    return;
+                }
+                if (depthLimit == 0) { HeapSortDefaultPairs(keys, items); return; }
+                depthLimit--;
+                int p = PartitionDefaultPairs(keys, items);
+                IntroSortDefaultPairs(keys.Slice(p + 1), items.Slice(p + 1), depthLimit);
+                keys = keys.Slice(0, p);
+                items = items.Slice(0, p);
+            }
+        }
+
+        private static int PartitionDefaultPairs<TValue>(Span<T> keys, Span<TValue> items)
+        {
+            int hi = keys.Length - 1;
+            int middle = hi >> 1;
+            SwapIfGreaterDefaultPairs(keys, items, 0, middle);
+            SwapIfGreaterDefaultPairs(keys, items, 0, hi);
+            SwapIfGreaterDefaultPairs(keys, items, middle, hi);
+            T pivot = keys[middle];
+            SwapPairs(keys, items, middle, hi - 1);
+            int left = 0, right = hi - 1;
+            while (left < right)
+            {
+                while (CoreIntrinsics.Compare(keys[++left], pivot) < 0) { }
+                while (CoreIntrinsics.Compare(pivot, keys[--right]) < 0) { }
+                if (left >= right) break;
+                SwapPairs(keys, items, left, right);
+            }
+            if (left != hi - 1) SwapPairs(keys, items, left, hi - 1);
+            return left;
+        }
+
+        private static void HeapSortDefaultPairs<TValue>(Span<T> keys, Span<TValue> items)
+        {
+            int n = keys.Length;
+            for (int i = n >> 1; i >= 1; i--) DownHeapDefaultPairs(keys, items, i, n);
+            for (int i = n; i > 1; i--)
+            {
+                SwapPairs(keys, items, 0, i - 1);
+                DownHeapDefaultPairs(keys, items, 1, i - 1);
+            }
+        }
+
+        private static void DownHeapDefaultPairs<TValue>(Span<T> keys, Span<TValue> items, int i, int n)
+        {
+            T kd = keys[i - 1];
+            TValue vd = items[i - 1];
+            while (i <= n >> 1)
+            {
+                int child = 2 * i;
+                if (child < n && CoreIntrinsics.Compare(keys[child - 1], keys[child]) < 0) child++;
+                if (!(CoreIntrinsics.Compare(kd, keys[child - 1]) < 0)) break;
+                keys[i - 1] = keys[child - 1];
+                items[i - 1] = items[child - 1];
+                i = child;
+            }
+            keys[i - 1] = kd;
+            items[i - 1] = vd;
+        }
+
+        private static void SwapIfGreaterPairs<TValue>(Span<T> k, Span<TValue> v, int i, int j, IComparer<T> c)
+        {
+            if (c.Compare(k[i], k[j]) > 0) SwapPairs(k, v, i, j);
+        }
+
+        private static void IntroSortPairs<TValue>(Span<T> keys, Span<TValue> items, int depthLimit, IComparer<T> c)
+        {
+            while (keys.Length > 1)
+            {
+                int partitionSize = keys.Length;
+                if (partitionSize <= IntrosortSizeThreshold)
+                {
+                    if (partitionSize == 2) { SwapIfGreaterPairs(keys, items, 0, 1, c); return; }
+                    if (partitionSize == 3)
+                    {
+                        SwapIfGreaterPairs(keys, items, 0, 1, c);
+                        SwapIfGreaterPairs(keys, items, 0, 2, c);
+                        SwapIfGreaterPairs(keys, items, 1, 2, c);
+                        return;
+                    }
+                    for (int i = 0; i < partitionSize - 1; i++)
+                    {
+                        T kt = keys[i + 1];
+                        TValue vt = items[i + 1];
+                        int j = i;
+                        while (j >= 0 && c.Compare(kt, keys[j]) < 0)
+                        {
+                            keys[j + 1] = keys[j];
+                            items[j + 1] = items[j];
+                            j--;
+                        }
+                        keys[j + 1] = kt;
+                        items[j + 1] = vt;
+                    }
+                    return;
+                }
+                if (depthLimit == 0) { HeapSortPairs(keys, items, c); return; }
+                depthLimit--;
+                int p = PartitionPairs(keys, items, c);
+                IntroSortPairs(keys.Slice(p + 1), items.Slice(p + 1), depthLimit, c);
+                keys = keys.Slice(0, p);
+                items = items.Slice(0, p);
+            }
+        }
+
+        private static int PartitionPairs<TValue>(Span<T> keys, Span<TValue> items, IComparer<T> c)
+        {
+            int hi = keys.Length - 1;
+            int middle = hi >> 1;
+            SwapIfGreaterPairs(keys, items, 0, middle, c);
+            SwapIfGreaterPairs(keys, items, 0, hi, c);
+            SwapIfGreaterPairs(keys, items, middle, hi, c);
+            T pivot = keys[middle];
+            SwapPairs(keys, items, middle, hi - 1);
+            int left = 0, right = hi - 1;
+            while (left < right)
+            {
+                while (c.Compare(keys[++left], pivot) < 0) { }
+                while (c.Compare(pivot, keys[--right]) < 0) { }
+                if (left >= right) break;
+                SwapPairs(keys, items, left, right);
+            }
+            if (left != hi - 1) SwapPairs(keys, items, left, hi - 1);
+            return left;
+        }
+
+        private static void HeapSortPairs<TValue>(Span<T> keys, Span<TValue> items, IComparer<T> c)
+        {
+            int n = keys.Length;
+            for (int i = n >> 1; i >= 1; i--) DownHeapPairs(keys, items, i, n, c);
+            for (int i = n; i > 1; i--)
+            {
+                SwapPairs(keys, items, 0, i - 1);
+                DownHeapPairs(keys, items, 1, i - 1, c);
+            }
+        }
+
+        private static void DownHeapPairs<TValue>(Span<T> keys, Span<TValue> items, int i, int n, IComparer<T> c)
+        {
+            T kd = keys[i - 1];
+            TValue vd = items[i - 1];
+            while (i <= n >> 1)
+            {
+                int child = 2 * i;
+                if (child < n && c.Compare(keys[child - 1], keys[child]) < 0) child++;
+                if (!(c.Compare(kd, keys[child - 1]) < 0)) break;
+                keys[i - 1] = keys[child - 1];
+                items[i - 1] = items[child - 1];
+                i = child;
+            }
+            keys[i - 1] = kd;
+            items[i - 1] = vd;
         }
 
         // ---- binary search (ArraySortHelper.InternalBinarySearch) ------------------------------
@@ -833,39 +1154,78 @@ namespace CsharpcCoreLib
             return (int)MixFinal(hash);
         }
 
+        private static void Initialize(out uint v1, out uint v2, out uint v3, out uint v4)
+        {
+            uint seed = Seed;
+            v1 = unchecked(seed + Prime1 + Prime2);
+            v2 = unchecked(seed + Prime2);
+            v3 = seed;
+            v4 = unchecked(seed - Prime1);
+        }
+
         public static int Combine<T1, T2, T3, T4>(T1 value1, T2 value2, T3 value3, T4 value4)
         {
-            var h = new HashCodeImpl();
-            h.Add(value1); h.Add(value2); h.Add(value3); h.Add(value4);
-            return h.ToHashCode();
+            Initialize(out uint v1, out uint v2, out uint v3, out uint v4);
+            v1 = Round(v1, Hash(value1));
+            v2 = Round(v2, Hash(value2));
+            v3 = Round(v3, Hash(value3));
+            v4 = Round(v4, Hash(value4));
+            uint hash = Rol(v1, 1) + Rol(v2, 7) + Rol(v3, 12) + Rol(v4, 18) + 16u;
+            return (int)MixFinal(hash);
         }
 
         public static int Combine<T1, T2, T3, T4, T5>(T1 value1, T2 value2, T3 value3, T4 value4, T5 value5)
         {
-            var h = new HashCodeImpl();
-            h.Add(value1); h.Add(value2); h.Add(value3); h.Add(value4); h.Add(value5);
-            return h.ToHashCode();
+            Initialize(out uint v1, out uint v2, out uint v3, out uint v4);
+            v1 = Round(v1, Hash(value1));
+            v2 = Round(v2, Hash(value2));
+            v3 = Round(v3, Hash(value3));
+            v4 = Round(v4, Hash(value4));
+            uint hash = Rol(v1, 1) + Rol(v2, 7) + Rol(v3, 12) + Rol(v4, 18) + 20u;
+            hash = QueueRound(hash, Hash(value5));
+            return (int)MixFinal(hash);
         }
 
         public static int Combine<T1, T2, T3, T4, T5, T6>(T1 value1, T2 value2, T3 value3, T4 value4, T5 value5, T6 value6)
         {
-            var h = new HashCodeImpl();
-            h.Add(value1); h.Add(value2); h.Add(value3); h.Add(value4); h.Add(value5); h.Add(value6);
-            return h.ToHashCode();
+            Initialize(out uint v1, out uint v2, out uint v3, out uint v4);
+            v1 = Round(v1, Hash(value1));
+            v2 = Round(v2, Hash(value2));
+            v3 = Round(v3, Hash(value3));
+            v4 = Round(v4, Hash(value4));
+            uint hash = Rol(v1, 1) + Rol(v2, 7) + Rol(v3, 12) + Rol(v4, 18) + 24u;
+            hash = QueueRound(hash, Hash(value5));
+            hash = QueueRound(hash, Hash(value6));
+            return (int)MixFinal(hash);
         }
 
         public static int Combine<T1, T2, T3, T4, T5, T6, T7>(T1 value1, T2 value2, T3 value3, T4 value4, T5 value5, T6 value6, T7 value7)
         {
-            var h = new HashCodeImpl();
-            h.Add(value1); h.Add(value2); h.Add(value3); h.Add(value4); h.Add(value5); h.Add(value6); h.Add(value7);
-            return h.ToHashCode();
+            Initialize(out uint v1, out uint v2, out uint v3, out uint v4);
+            v1 = Round(v1, Hash(value1));
+            v2 = Round(v2, Hash(value2));
+            v3 = Round(v3, Hash(value3));
+            v4 = Round(v4, Hash(value4));
+            uint hash = Rol(v1, 1) + Rol(v2, 7) + Rol(v3, 12) + Rol(v4, 18) + 28u;
+            hash = QueueRound(hash, Hash(value5));
+            hash = QueueRound(hash, Hash(value6));
+            hash = QueueRound(hash, Hash(value7));
+            return (int)MixFinal(hash);
         }
 
         public static int Combine<T1, T2, T3, T4, T5, T6, T7, T8>(T1 value1, T2 value2, T3 value3, T4 value4, T5 value5, T6 value6, T7 value7, T8 value8)
         {
-            var h = new HashCodeImpl();
-            h.Add(value1); h.Add(value2); h.Add(value3); h.Add(value4); h.Add(value5); h.Add(value6); h.Add(value7); h.Add(value8);
-            return h.ToHashCode();
+            Initialize(out uint v1, out uint v2, out uint v3, out uint v4);
+            v1 = Round(v1, Hash(value1));
+            v2 = Round(v2, Hash(value2));
+            v3 = Round(v3, Hash(value3));
+            v4 = Round(v4, Hash(value4));
+            v1 = Round(v1, Hash(value5));
+            v2 = Round(v2, Hash(value6));
+            v3 = Round(v3, Hash(value7));
+            v4 = Round(v4, Hash(value8));
+            uint hash = Rol(v1, 1) + Rol(v2, 7) + Rol(v3, 12) + Rol(v4, 18) + 32u;
+            return (int)MixFinal(hash);
         }
 
         public void Add<T>(T value) => AddHash(Hash(value));
@@ -874,9 +1234,10 @@ namespace CsharpcCoreLib
         public void AddBytes(ReadOnlySpan<byte> value)
         {
             int i = 0;
+            ref byte r = ref MemoryMarshal.GetReference(value);
             for (; value.Length - i >= 4; i += 4)
-                AddHash((uint)(value[i] | value[i + 1] << 8 | value[i + 2] << 16 | value[i + 3] << 24));
-            for (; i < value.Length; i++) AddHash((uint)value[i]);
+                AddHash(Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref r, i)));
+            for (; i < value.Length; i++) AddHash((uint)Unsafe.Add(ref r, i));
         }
 
         public void Add<T>(T value, IEqualityComparer<T> comparer) =>

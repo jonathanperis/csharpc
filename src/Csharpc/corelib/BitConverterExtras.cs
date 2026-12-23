@@ -5,6 +5,8 @@
 // The bit casts (DoubleToInt64Bits ...) are intrinsics (CodeGen/Intrinsics.cs); the byte conversions are plain C# here.
 #nullable disable
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
@@ -56,23 +58,37 @@ namespace CsharpcCoreLib
                 throw new ArgumentOutOfRangeException("startIndex", "Index was out of range. Must be non-negative and less than the size of the collection.");
             if (startIndex > value.Length - size)
                 throw new ArgumentException("The array starting from the specified index is not long enough to read a value of the specified type.", "value");
-            ulong v = 0;
-            for (int i = size - 1; i >= 0; i--) v = (v << 8) | value[startIndex + i];
-            return v;
+            ref byte p = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(value), startIndex);
+            return size switch
+            {
+                1 => p,
+                2 => Unsafe.ReadUnaligned<ushort>(ref p),
+                4 => Unsafe.ReadUnaligned<uint>(ref p),
+                _ => Unsafe.ReadUnaligned<ulong>(ref p),
+            };
         }
 
         private static ulong Read(ReadOnlySpan<byte> value, int size)
         {
             if (value.Length < size) throw new ArgumentOutOfRangeException("value");
-            ulong v = 0;
-            for (int i = size - 1; i >= 0; i--) v = (v << 8) | value[i];
-            return v;
+            ref byte p = ref MemoryMarshal.GetReference(value);
+            return size switch
+            {
+                1 => p,
+                2 => Unsafe.ReadUnaligned<ushort>(ref p),
+                4 => Unsafe.ReadUnaligned<uint>(ref p),
+                _ => Unsafe.ReadUnaligned<ulong>(ref p),
+            };
         }
 
         private static byte[] Bytes(ulong v, int size)
         {
             byte[] bytes = new byte[size];
-            for (int i = 0; i < size; i++) { bytes[i] = (byte)v; v >>= 8; }
+            ref byte p = ref MemoryMarshal.GetArrayDataReference(bytes);
+            if (size == 1) p = (byte)v;
+            else if (size == 2) Unsafe.WriteUnaligned(ref p, (ushort)v);
+            else if (size == 4) Unsafe.WriteUnaligned(ref p, (uint)v);
+            else Unsafe.WriteUnaligned(ref p, v);
             return bytes;
         }
 
@@ -113,7 +129,11 @@ namespace CsharpcCoreLib
         private static bool TryWrite(Span<byte> destination, ulong value, int size)
         {
             if (destination.Length < size) return false;
-            for (int i = 0; i < size; i++) destination[i] = (byte)(value >> (8 * i));
+            ref byte p = ref MemoryMarshal.GetReference(destination);
+            if (size == 1) p = (byte)value;
+            else if (size == 2) Unsafe.WriteUnaligned(ref p, (ushort)value);
+            else if (size == 4) Unsafe.WriteUnaligned(ref p, (uint)value);
+            else Unsafe.WriteUnaligned(ref p, value);
             return true;
         }
 

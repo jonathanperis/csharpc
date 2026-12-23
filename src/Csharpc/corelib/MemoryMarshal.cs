@@ -139,11 +139,6 @@ namespace CsharpcCoreLib
             return new Memory<T>(array, start, length);
         }
 
-        private static void Copy(byte* from, byte* to, int count)
-        {
-            for (int i = 0; i < count; i++) to[i] = from[i];
-        }
-
         private static void ThrowIfReferences<T>()
         {
             if (System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<T>())
@@ -192,17 +187,14 @@ namespace CsharpcCoreLib
         {
             ThrowIfReferences<T>();
             if (CoreIntrinsics.SizeOf<T>() > source.Length) throw new ArgumentOutOfRangeException("length");
-            T value = default;
-            Copy((byte*)CoreIntrinsics.SpanAddress(source), (byte*)CoreIntrinsics.RefAddress(in value), CoreIntrinsics.SizeOf<T>());
-            return value;
+            return Unsafe.ReadUnaligned<T>(ref MemoryMarshal.GetReference(source));
         }
 
         public static bool TryRead<T>(ReadOnlySpan<byte> source, out T value) where T : unmanaged
         {
             ThrowIfReferences<T>();
             if (CoreIntrinsics.SizeOf<T>() > source.Length) { value = default; return false; }
-            value = default;
-            Copy((byte*)CoreIntrinsics.SpanAddress(source), (byte*)CoreIntrinsics.RefAddress(in value), CoreIntrinsics.SizeOf<T>());
+            value = Unsafe.ReadUnaligned<T>(ref MemoryMarshal.GetReference(source));
             return true;
         }
 
@@ -210,14 +202,14 @@ namespace CsharpcCoreLib
         {
             ThrowIfReferences<T>();
             if (CoreIntrinsics.SizeOf<T>() > destination.Length) throw new ArgumentOutOfRangeException("length");
-            Copy((byte*)CoreIntrinsics.RefAddress(in value), (byte*)CoreIntrinsics.SpanAddress<byte>(destination), CoreIntrinsics.SizeOf<T>());
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(destination), value);
         }
 
         public static bool TryWrite<T>(Span<byte> destination, in T value) where T : unmanaged
         {
             ThrowIfReferences<T>();
             if (CoreIntrinsics.SizeOf<T>() > destination.Length) return false;
-            Copy((byte*)CoreIntrinsics.RefAddress(in value), (byte*)CoreIntrinsics.SpanAddress<byte>(destination), CoreIntrinsics.SizeOf<T>());
+            Unsafe.WriteUnaligned(ref MemoryMarshal.GetReference(destination), value);
             return true;
         }
     }

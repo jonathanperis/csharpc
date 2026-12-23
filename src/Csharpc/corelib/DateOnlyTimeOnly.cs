@@ -102,9 +102,9 @@ namespace CsharpcCoreLib
         public string ToString(string format, IFormatProvider provider) => Globalization.DateOnlyTimeOnlyCulture.FormatDate(_dayNumber, format, provider);
         // TryFormat: ToString's text ("d" for an empty format), copied when it fits.
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.Copy(ToString(format.Length == 0 ? "d" : new string(format), provider), destination, out charsWritten);
+            Globalization.DateOnlyTimeOnlyCulture.TryFormatDate(_dayNumber, destination, out charsWritten, format, provider);
         public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.CopyUtf8(ToString(format.Length == 0 ? "d" : new string(format), provider), utf8Destination, out bytesWritten);
+            Globalization.DateOnlyTimeOnlyCulture.TryFormatDate(_dayNumber, utf8Destination, out bytesWritten, format, provider);
 
         // Parse / TryParse / ParseExact / TryParseExact: the framework's own, from its IL (src/Csharpc/upstream-types/System.Globalization.txt).
     }
@@ -224,9 +224,9 @@ namespace CsharpcCoreLib
         public string ToString(string format, IFormatProvider provider) => Globalization.DateOnlyTimeOnlyCulture.FormatTime(_ticks, format, provider);
         // TryFormat: ToString's text ("t" for an empty format), copied when it fits.
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.Copy(ToString(format.Length == 0 ? "t" : new string(format), provider), destination, out charsWritten);
+            Globalization.DateOnlyTimeOnlyCulture.TryFormatTime(_ticks, destination, out charsWritten, format, provider);
         public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.CopyUtf8(ToString(format.Length == 0 ? "t" : new string(format), provider), utf8Destination, out bytesWritten);
+            Globalization.DateOnlyTimeOnlyCulture.TryFormatTime(_ticks, utf8Destination, out bytesWritten, format, provider);
 
         // Parse / TryParse / ParseExact / TryParseExact: the framework's own, from its IL (src/Csharpc/upstream-types/System.Globalization.txt).
     }

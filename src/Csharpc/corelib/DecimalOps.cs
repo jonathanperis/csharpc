@@ -15,6 +15,9 @@ namespace CsharpcCoreLib
     internal static class DecimalOps
     {
         private const int Limbs = 16;  // 96-bit operands scaled by 10^28 or multiplied stay far below 512 bits
+        private static readonly uint[] PowersOf10 = { 1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u, 100000000u, 1000000000u };
+
+        private static UInt128 Magnitude(decimal d) => ((UInt128)CoreIntrinsics.DecimalHi(d) << 64) | CoreIntrinsics.DecimalLo(d);
 
         private static int Scale(decimal d) => (CoreIntrinsics.DecimalFlags(d) >> 16) & 0xFF;
         private static bool IsNegative(decimal d) => CoreIntrinsics.DecimalFlags(d) < 0;
@@ -148,12 +151,37 @@ namespace CsharpcCoreLib
 
         private static decimal AddSigned(decimal a, decimal b, bool negateB)
         {
+            int sa0 = Scale(a), sb0 = Scale(b);
+            bool na = IsNegative(a), nb = IsNegative(b) ^ negateB;
+            if (sa0 == sb0)
+            {
+                UInt128 ma128 = Magnitude(a), mb128 = Magnitude(b);
+                if (na == nb)
+                {
+                    UInt128 sum = ma128 + mb128;
+                    if ((sum >> 96) == 0)
+                        return CoreIntrinsics.MakeDecimal((sa0 << 16) | (na ? int.MinValue : 0), (uint)(sum >> 64), (ulong)sum);
+                }
+                else if (ma128 == mb128)
+                {
+                    return CoreIntrinsics.MakeDecimal((sa0 << 16) | (na ? int.MinValue : 0), 0, 0);
+                }
+                else if (ma128 > mb128)
+                {
+                    UInt128 diff = ma128 - mb128;
+                    return CoreIntrinsics.MakeDecimal((sa0 << 16) | (na ? int.MinValue : 0), (uint)(diff >> 64), (ulong)diff);
+                }
+                else
+                {
+                    UInt128 diff = mb128 - ma128;
+                    return CoreIntrinsics.MakeDecimal((sa0 << 16) | (nb ? int.MinValue : 0), (uint)(diff >> 64), (ulong)diff);
+                }
+            }
             Span<uint> sa = stackalloc uint[Limbs];
             Span<uint> sb = stackalloc uint[Limbs];
             var ma = new BigNum(sa);
             var mb = new BigNum(sb);
             int scale = Align(a, b, ref ma, ref mb);
-            bool na = IsNegative(a), nb = IsNegative(b) ^ negateB;
             if (na == nb)
             {
                 AddMagnitudes(ref ma, ref mb);
@@ -184,6 +212,14 @@ namespace CsharpcCoreLib
 
         internal static decimal Multiply(decimal a, decimal b)
         {
+            int scale = Scale(a) + Scale(b);
+            bool negative = IsNegative(a) != IsNegative(b);
+            if (scale <= 28 && CoreIntrinsics.DecimalHi(a) == 0 && CoreIntrinsics.DecimalHi(b) == 0)
+            {
+                UInt128 prod = (UInt128)CoreIntrinsics.DecimalLo(a) * CoreIntrinsics.DecimalLo(b);
+                if ((prod >> 96) == 0)
+                    return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)(prod >> 64), (ulong)prod);
+            }
             Span<uint> sa = stackalloc uint[Limbs];
             Span<uint> sb = stackalloc uint[Limbs];
             Span<uint> sp = stackalloc uint[Limbs];
@@ -193,7 +229,7 @@ namespace CsharpcCoreLib
             Load(a, ref ma);
             Load(b, ref mb);
             MultiplyMagnitudes(ref ma, ref mb, ref p);
-            return Fit(ref p, Scale(a) + Scale(b), IsNegative(a) != IsNegative(b));
+            return Fit(ref p, scale, negative);
         }
 
         internal static decimal Divide(decimal a, decimal b)
@@ -275,15 +311,34 @@ namespace CsharpcCoreLib
 
         internal static int Compare(decimal a, decimal b)
         {
+            bool za = IsZero(a), zb = IsZero(b);
+            if (za) return zb ? 0 : IsNegative(b) ? 1 : -1;
+            if (zb) return IsNegative(a) ? -1 : 1;
+            bool na = IsNegative(a), nb = IsNegative(b);
+            if (na != nb) return na ? -1 : 1;
+            int sa0 = Scale(a), sb0 = Scale(b);
+            int diff = sa0 - sb0;
+            if (diff == 0)
+            {
+                uint ha = CoreIntrinsics.DecimalHi(a), hb = CoreIntrinsics.DecimalHi(b);
+                int c = ha != hb ? (ha < hb ? -1 : 1) : CoreIntrinsics.DecimalLo(a).CompareTo(CoreIntrinsics.DecimalLo(b));
+                return na ? -c : c;
+            }
+            if (diff >= -9 && diff <= 9)
+            {
+                UInt128 ma128 = Magnitude(a), mb128 = Magnitude(b);
+                if (diff < 0) ma128 *= PowersOf10[-diff];
+                else mb128 *= PowersOf10[diff];
+                int c = ma128 == mb128 ? 0 : ma128 < mb128 ? -1 : 1;
+                return na ? -c : c;
+            }
             Span<uint> sa = stackalloc uint[Limbs];
             Span<uint> sb = stackalloc uint[Limbs];
             var ma = new BigNum(sa);
             var mb = new BigNum(sb);
             Align(a, b, ref ma, ref mb);
-            bool na = IsNegative(a) && !ma.IsZero, nb = IsNegative(b) && !mb.IsZero;
-            if (na != nb) return na ? -1 : 1;
-            int c = BigNum.Compare(in ma, in mb);
-            return na ? -c : c;
+            int cmp = BigNum.Compare(in ma, in mb);
+            return na ? -cmp : cmp;
         }
 
         [RuntimeExport("csrt_decimal_compare", "csrt_Boxed_Decimal_MT")]
@@ -299,21 +354,16 @@ namespace CsharpcCoreLib
         internal static int Hash(decimal d)
         {
             // Equal values (1.0m == 1.00m) must hash alike: hash the normalized value.
-            Span<uint> sm = stackalloc uint[4];
-            Span<uint> st = stackalloc uint[4];
-            var m = new BigNum(sm);
-            var t = new BigNum(st);
-            Load(d, ref m);
+            UInt128 v = Magnitude(d);
+            if (v == 0) return 0;
             int scale = Scale(d);
-            while (scale > 0)
+            while (scale > 0 && ((uint)v & 1u) == 0u && (v % 10u) == 0u)
             {
-                t.CopyFrom(in m);
-                if (t.DivRemSmall(10) != 0) break;
-                m.CopyFrom(in t);
+                v /= 10u;
                 scale--;
             }
-            uint h = (m.Len > 0 ? m.W[0] : 0U) ^ (m.Len > 1 ? m.W[1] : 0U) ^ (m.Len > 2 ? m.W[2] : 0U) ^ (uint)scale;
-            if (IsNegative(d) && !m.IsZero) h ^= 0x80000000u;
+            uint h = (uint)v ^ (uint)(v >> 32) ^ (uint)(v >> 64) ^ (uint)scale;
+            if (IsNegative(d)) h ^= 0x80000000u;
             return (int)h;
         }
 
@@ -446,9 +496,26 @@ namespace CsharpcCoreLib
             if (m.IsZero) return 0;
             Span<byte> tmp = stackalloc byte[32];
             int n = 0;
-            while (!m.IsZero) tmp[n++] = (byte)('0' + m.DivRemSmall(10));
+            while (!m.IsZero)
+            {
+                uint chunk = m.DivRemSmall(1000000000u);
+                if (m.IsZero)
+                {
+                    while (chunk != 0) { tmp[n++] = (byte)('0' + (chunk % 10u)); chunk /= 10u; }
+                }
+                else
+                {
+                    for (int k = 0; k < 9; k++) { tmp[n++] = (byte)('0' + (chunk % 10u)); chunk /= 10u; }
+                }
+            }
             for (int i = 0; i < n; i++) digits[i] = tmp[n - 1 - i];
             return n;
+        }
+
+        private static void DivPow10(ref BigNum m, int scale)
+        {
+            while (scale >= 9) { m.DivRemSmall(1000000000u); scale -= 9; }
+            if (scale > 0) m.DivRemSmall(PowersOf10[scale]);
         }
 
         /// <summary>Truncating conversion to an integer type; kind: 1 sbyte, 2 byte, 3 short, 4 ushort,
@@ -458,7 +525,7 @@ namespace CsharpcCoreLib
             Span<uint> sm = stackalloc uint[4];
             var m = new BigNum(sm);
             Load(d, ref m);
-            for (int s = Scale(d); s > 0; s--) m.DivRemSmall(10);
+            DivPow10(ref m, Scale(d));
             bool negative = IsNegative(d) && !m.IsZero;
             long min = kind switch { 1 => -128, 3 => -32768, 5 => int.MinValue, 7 => long.MinValue, _ => 0 };
             ulong max = kind switch { 1 => 127, 2 => 255, 3 => 32767, 4 => 65535, 5 => int.MaxValue, 6 => uint.MaxValue, 7 => long.MaxValue, 8 => ulong.MaxValue, _ => 65535 };
@@ -497,7 +564,7 @@ namespace CsharpcCoreLib
             Span<uint> sm = stackalloc uint[4];
             var m = new BigNum(sm);
             Load(d, ref m);
-            for (int s = Scale(d); s > 0; s--) m.DivRemSmall(10);
+            DivPow10(ref m, Scale(d));
             negative = IsNegative(d) && !m.IsZero;
             UInt128 magnitude = 0;
             for (int i = m.Len - 1; i >= 0; i--) magnitude = (magnitude << 32) | m.W[i];

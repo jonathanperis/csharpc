@@ -3,6 +3,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
@@ -81,19 +82,11 @@ namespace CsharpcCoreLib
                 SortHelper<TKey>.Sort(keys, index, length, comparer);
                 return;
             }
-            // Sorts items along with keys: the same introsort over an index permutation makes the same
-            // decisions (they only depend on the comparisons), then the permutation is applied to both.
-            int[] perm = new int[length];
-            for (int i = 0; i < length; i++) perm[i] = i;
-            TKey[] k = new TKey[length];
-            Array.Copy(keys, index, k, 0, length);
-            TValue[] v = new TValue[length];
-            Array.Copy(items, index, v, 0, length);
-            if (comparer == null || comparer == Comparer<TKey>.Default)
-                SortHelper<int>.Sort(perm, 0, length, (a, b) => CoreIntrinsics.Compare(k[a], k[b]));
-            else
-                SortHelper<int>.Sort(perm, 0, length, (a, b) => comparer.Compare(k[a], k[b]));
-            for (int i = 0; i < length; i++) { keys[index + i] = k[perm[i]]; items[index + i] = v[perm[i]]; }
+            // Sorts items along with keys in-place using the same introsort.
+            SortHelper<TKey>.SortPairs(
+                MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(keys), keys.Length).Slice(index, length),
+                MemoryMarshal.CreateSpan(ref MemoryMarshal.GetArrayDataReference(items), items.Length).Slice(index, length),
+                comparer);
         }
 
         public static void Reverse<T>(T[] array)
@@ -142,6 +135,8 @@ namespace CsharpcCoreLib
         public static int LastIndexOf<T>(T[] array, T value)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
+            if (CoreIntrinsics.IsBitwiseEquatable<T>())
+                return RuntimeSpans.LastIndexOfBitwise(new ReadOnlySpan<T>(array), value);
             for (int i = array.Length - 1; i >= 0; i--)
                 if (CoreIntrinsics.AreEqual(array[i], value)) return i;
             return -1;
@@ -167,6 +162,13 @@ namespace CsharpcCoreLib
             }
             if ((uint)startIndex >= (uint)array.Length) ThrowHelper.ArgumentOutOfRange("startIndex", IndexMustBeLess);
             if (count < 0 || startIndex - count + 1 < 0) ThrowHelper.ArgumentOutOfRange("count", BadCount);
+            if (count == 0) return -1;
+            if (CoreIntrinsics.IsBitwiseEquatable<T>())
+            {
+                int start = startIndex - count + 1;
+                int found = RuntimeSpans.LastIndexOfBitwise(new ReadOnlySpan<T>(array, start, count), value);
+                return found < 0 ? -1 : start + found;
+            }
             for (int i = startIndex; i > startIndex - count; i--)
                 if (CoreIntrinsics.AreEqual(array[i], value)) return i;
             return -1;
@@ -181,7 +183,7 @@ namespace CsharpcCoreLib
             {
                 T[] newArray = new T[newSize];
                 int n = Math.Min(larray.Length, newSize);
-                for (int i = 0; i < n; i++) newArray[i] = larray[i];
+                Array.Copy(larray, newArray, n);
                 array = newArray;
             }
         }
@@ -189,14 +191,20 @@ namespace CsharpcCoreLib
         public static void Fill<T>(T[] array, T value)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
-            for (int i = 0; i < array.Length; i++) array[i] = value;
+            if (typeof(T).IsValueType || array.GetType() == typeof(T[]))
+                new Span<T>(array).Fill(value);
+            else
+                for (int i = 0; i < array.Length; i++) array[i] = value;
         }
 
         public static void Fill<T>(T[] array, T value, int startIndex, int count)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
             ArrayChecks.StartIndexCount(array.Length, startIndex, count);
-            for (int i = startIndex; i < startIndex + count; i++) array[i] = value;
+            if (typeof(T).IsValueType || array.GetType() == typeof(T[]))
+                new Span<T>(array, startIndex, count).Fill(value);
+            else
+                for (int i = startIndex; i < startIndex + count; i++) array[i] = value;
         }
 
         // One instance per element type, as .NET's (ReferenceEquals(Array.Empty<T>(), Array.Empty<T>()) holds).
@@ -303,7 +311,7 @@ namespace CsharpcCoreLib
             catch (NotSupportedException) { ((System.Collections.IList)array)[index] = value; }
         }
 
-        private static int MdFlatIndex(Array array, int[] indices)
+        private static int MdFlatIndex(Array array, ReadOnlySpan<int> indices)
         {
             long flat = 0;
             for (int d = 0; d < indices.Length; d++)
@@ -316,18 +324,38 @@ namespace CsharpcCoreLib
             return checked((int)flat);
         }
 
+        private static int MdFlatIndex(Array array, int index1, int index2)
+        {
+            int len0 = array.GetLength(0);
+            if ((uint)index1 >= (uint)len0) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
+            int len1 = array.GetLength(1);
+            if ((uint)index2 >= (uint)len1) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
+            return checked((int)((long)index1 * len1 + index2));
+        }
+
+        private static int MdFlatIndex(Array array, int index1, int index2, int index3)
+        {
+            int len0 = array.GetLength(0);
+            if ((uint)index1 >= (uint)len0) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
+            int len1 = array.GetLength(1);
+            if ((uint)index2 >= (uint)len1) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
+            int len2 = array.GetLength(2);
+            if ((uint)index3 >= (uint)len2) throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
+            return checked((int)(((long)index1 * len1 + index2) * len2 + index3));
+        }
+
         [ShadowInstance]
         public static object GetValue(Array array, int index1, int index2)
         {
             if (array.Rank != 2) throw new ArgumentException("Array was not a two-dimensional array.");
-            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, new int[] { index1, index2 }));
+            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, index1, index2));
         }
 
         [ShadowInstance]
         public static object GetValue(Array array, int index1, int index2, int index3)
         {
             if (array.Rank != 3) throw new ArgumentException("Array was not a three-dimensional array.");
-            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, new int[] { index1, index2, index3 }));
+            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, index1, index2, index3));
         }
 
         [ShadowInstance]
@@ -336,21 +364,21 @@ namespace CsharpcCoreLib
             if (indices == null) throw new ArgumentNullException("indices");
             if (array.Rank != indices.Length) throw new ArgumentException("Indices length does not match the array rank.");
             if (indices.Length == 1) return GetValue(array, indices[0]);
-            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, indices));
+            return ReflectionRuntime.GetValueFlat(array, MdFlatIndex(array, indices.AsSpan()));
         }
 
         [ShadowInstance]
         public static void SetValue(Array array, object value, int index1, int index2)
         {
             if (array.Rank != 2) throw new ArgumentException("Array was not a two-dimensional array.");
-            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, new int[] { index1, index2 }));
+            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, index1, index2));
         }
 
         [ShadowInstance]
         public static void SetValue(Array array, object value, int index1, int index2, int index3)
         {
             if (array.Rank != 3) throw new ArgumentException("Array was not a three-dimensional array.");
-            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, new int[] { index1, index2, index3 }));
+            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, index1, index2, index3));
         }
 
         [ShadowInstance]
@@ -359,7 +387,7 @@ namespace CsharpcCoreLib
             if (indices == null) throw new ArgumentNullException("indices");
             if (array.Rank != indices.Length) throw new ArgumentException("Indices length does not match the array rank.");
             if (indices.Length == 1) { SetValue(array, value, indices[0]); return; }
-            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, indices));
+            ReflectionRuntime.SetValueFlat(array, value, MdFlatIndex(array, indices.AsSpan()));
         }
 
         /// <summary>A new array of `arrayType` (closed world: a type csharpc emitted, e.g. through typeof(X[])).</summary>
@@ -392,16 +420,12 @@ namespace CsharpcCoreLib
             return CreateInstanceFromArrayType(arrayType, lengths[0]);
         }
 
-        /// <summary>Array.Sort(Array, IComparer) of a one-dimensional array: the elements are sorted as objects and stored back.</summary>
+        /// <summary>Array.Sort(Array, IComparer) of a one-dimensional array: delegates to the range overload so object[] sorts in-place.</summary>
         public static void Sort(Array array, System.Collections.IComparer comparer)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
             if (array.Rank != 1) throw new RankException("Only single dimension arrays are supported here.");
-            var items = new object[array.Length];
-            for (int i = 0; i < items.Length; i++) items[i] = array.GetValue(i);
-            comparer ??= System.Collections.Comparer.Default;
-            SortHelper<object>.Sort(items, 0, items.Length, new ComparerAdapter(comparer));
-            for (int i = 0; i < items.Length; i++) array.SetValue(items[i], i);
+            Sort(array, 0, array.Length, comparer);
         }
 
         /// <summary>

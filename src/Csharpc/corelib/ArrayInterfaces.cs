@@ -206,10 +206,7 @@ namespace CsharpcCoreLib
         public static bool IList_get_IsFixedSize(T[] a) => true;
         public static int IList_Add(T[] a, object value) => throw new NotSupportedException("Collection was of a fixed size.");
         public static bool IList_Contains(T[] a, object value) => IList_IndexOf(a, value) >= 0;
-        public static void IList_Clear(T[] a)
-        {
-            for (int i = 0; i < a.Length; i++) a[i] = default(T);
-        }
+        public static void IList_Clear(T[] a) => Array.Clear(a, 0, a.Length);
         public static int IList_IndexOf(T[] a, object value)
         {
             for (int i = 0; i < a.Length; i++)
@@ -289,7 +286,7 @@ namespace CsharpcCoreLib
             if (array == null) ThrowHelper.ArgumentNull("array");
             if (index < 0 || (long)index + a.Length > array.Length)
                 ThrowHelper.Argument("Destination array was not long enough. Check the destination index, length, and the array's lower bounds.");
-            for (int i = 0; i < a.Length; i++) array[index + i] = a[i];
+            Array.Copy(a, 0, array, index, a.Length);
         }
         public static bool ICollection1_Remove(T[] a, T item) => throw new NotSupportedException("Collection was of a fixed size.");
 

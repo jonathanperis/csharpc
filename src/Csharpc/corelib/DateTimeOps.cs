@@ -337,12 +337,26 @@ namespace CsharpcCoreLib
 
         private const long MaxOffset = 14 * 3600;  // TimeZoneInfo's offset range is +/-14 hours
 
+        private sealed class BaseOffsetEntry
+        {
+            public readonly string Tz;
+            public readonly long Offset;
+            public BaseOffsetEntry(string tz, long offset) { Tz = tz; Offset = offset; }
+        }
+
+        private static BaseOffsetEntry s_baseOffset;
+
         /// <summary>TimeZoneInfo.Local.BaseUtcOffset: the zone's current standard offset.</summary>
         internal static long BaseOffset()
         {
+            string tz = Environment.GetEnvironmentVariable("TZ");
+            BaseOffsetEntry cached = System.Threading.Volatile.Read(ref s_baseOffset);
+            if (cached != null && string.Equals(tz, cached.Tz, StringComparison.Ordinal))
+                return cached.Offset;
             long now = UnixNow();
             long baseOffset = LocalOffsetAt(now, out bool dst);
             for (int month = 1; dst && month < 12; month++) baseOffset = LocalOffsetAt(now + month * 30 * 86400L, out dst);
+            System.Threading.Volatile.Write(ref s_baseOffset, new BaseOffsetEntry(tz, baseOffset));
             return baseOffset;
         }
 

@@ -21,6 +21,9 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_span_index_of")]
         private static extern int IndexOfBits(void* p, int length, long elementSize, void* value);
 
+        [DllImport("__Internal", EntryPoint = "csrt_span_last_index_of")]
+        private static extern int LastIndexOfBits(void* p, int length, long elementSize, void* value);
+
         // .NET's MinFloat / MaxFloat over a span (src/runtime/span.c): NaN is the minimum (the first one after the
         // first element: .NET's span loop tests span[0] last), Max skips NaNs; of equal extremes the first (-0.0
         // and 0.0 compare equal).
@@ -49,5 +52,9 @@ namespace CsharpcCoreLib
         /// <summary>The first index of `value` in a span of a bitwise-equatable type (callers test IsBitwiseEquatable).</summary>
         internal static int IndexOfBitwise<T>(ReadOnlySpan<T> span, T value) =>
             IndexOfBits(Address(span), span.Length, CoreIntrinsics.SizeOf<T>(), Unsafe.AsPointer(ref value));
+
+        /// <summary>The last index of `value` in a span of a bitwise-equatable type (callers test IsBitwiseEquatable).</summary>
+        internal static int LastIndexOfBitwise<T>(ReadOnlySpan<T> span, T value) =>
+            LastIndexOfBits(Address(span), span.Length, CoreIntrinsics.SizeOf<T>(), Unsafe.AsPointer(ref value));
     }
 }

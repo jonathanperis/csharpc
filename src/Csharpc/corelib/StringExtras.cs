@@ -70,7 +70,7 @@ namespace CsharpcCoreLib
         public static ref char GetRawStringData(string s) => ref System.Runtime.CompilerServices.Unsafe.AsRef(in System.Runtime.InteropServices.MemoryMarshal.GetReference(CoreIntrinsics.StringChars(s)));
 
         /// <summary>string.GetHashCodeOrdinalIgnoreCase (CompareInfo.GetHashCode with OrdinalIgnoreCase, #426): StringComparer.OrdinalIgnoreCase's hash of the same text.</summary>
-        public static int GetHashCodeOrdinalIgnoreCase(ReadOnlySpan<char> value) => StringComparer.OrdinalIgnoreCase.GetHashCode(new string(value));
+        public static int GetHashCodeOrdinalIgnoreCase(ReadOnlySpan<char> value) => OrdinalCasing.GetHashCodeOrdinalIgnoreCase(value);
 
         /// <summary>string.TryGetSpan: the slice when the range is inside the string (CompareInfo's IL, #426).</summary>
         [ShadowInstance]
@@ -89,7 +89,7 @@ namespace CsharpcCoreLib
         public static string FastAllocateString(nint length) => CoreIntrinsics.FastAllocateString((int)length);
 
         /// <summary>The hash string.GetHashCode() gives the same characters.</summary>
-        public static int GetHashCode(ReadOnlySpan<char> value) => new string(value).GetHashCode();
+        public static int GetHashCode(ReadOnlySpan<char> value) => OrdinalCasing.GetHashCode(value);
 
         /// <summary>CoreLib-internal: a one- or two-char string (Rune.ToString of a BMP or supplementary scalar).</summary>
         public static string CreateFromChar(char c) => new string(c, 1);
@@ -117,25 +117,39 @@ namespace CsharpcCoreLib
             return s;
         }
 
-        public static int GetHashCode(ReadOnlySpan<char> value, StringComparison comparisonType) => StringComparer.FromComparison(comparisonType).GetHashCode(new string(value));
+        public static int GetHashCode(ReadOnlySpan<char> value, StringComparison comparisonType)
+        {
+            if (comparisonType == StringComparison.Ordinal) return OrdinalCasing.GetHashCode(value);
+            if (comparisonType == StringComparison.OrdinalIgnoreCase) return OrdinalCasing.GetHashCodeOrdinalIgnoreCase(value);
+            return CultureStrings.CompareInfoFor(comparisonType).GetHashCode(value, CultureStrings.OptionsFor(comparisonType));
+        }
 
         [ShadowInstance]
-        public static int GetHashCode(string s, StringComparison comparisonType) => StringComparer.FromComparison(comparisonType).GetHashCode(s);
+        public static int GetHashCode(string s, StringComparison comparisonType)
+        {
+            if (s == null) throw new NullReferenceException();
+            if (comparisonType == StringComparison.Ordinal) return s.GetHashCode();
+            if (comparisonType == StringComparison.OrdinalIgnoreCase) return OrdinalCasing.GetHashCodeOrdinalIgnoreCase(s.AsSpan());
+            return CultureStrings.CompareInfoFor(comparisonType).GetHashCode(s, CultureStrings.OptionsFor(comparisonType));
+        }
 
         // ReplaceLineEndings, Join, Concat over sequences and spans, Compare, Create and Format over a CompositeFormat: String's own IL
         // (src/Csharpc/upstream-types/System.String.txt).
 
         // string.Format with an IFormatProvider (the provider-less forms are codegen intrinsics).
-        public static string Format(IFormatProvider provider, string format, object arg0) => Number.FormatCompositeWith(provider, format, new[] { arg0 });
-        public static string Format(IFormatProvider provider, string format, object arg0, object arg1) => Number.FormatCompositeWith(provider, format, new[] { arg0, arg1 });
+        public static string Format(IFormatProvider provider, string format, object arg0) =>
+            Number.FormatCompositeCore(provider, format, 1, arg0, null, null, default);
+        public static string Format(IFormatProvider provider, string format, object arg0, object arg1) =>
+            Number.FormatCompositeCore(provider, format, 2, arg0, arg1, null, default);
         public static string Format(IFormatProvider provider, string format, object arg0, object arg1, object arg2) =>
-            Number.FormatCompositeWith(provider, format, new[] { arg0, arg1, arg2 });
+            Number.FormatCompositeCore(provider, format, 3, arg0, arg1, arg2, default);
         public static string Format(IFormatProvider provider, string format, params object[] args)
         {
             if (args == null) throw new ArgumentNullException(format == null ? "format" : "args");
             return Number.FormatCompositeWith(provider, format, args);
         }
-        public static string Format(IFormatProvider provider, string format, params ReadOnlySpan<object> args) => Number.FormatCompositeWith(provider, format, args.ToArray());
+        public static string Format(IFormatProvider provider, string format, params ReadOnlySpan<object> args) =>
+            Number.FormatCompositeSpanWith(provider, format, args);
     }
 }
 
@@ -555,11 +569,8 @@ namespace CsharpcCoreLib
             span.Length == other.Length && EqualsOrdinalIgnoreCaseCore(span, other);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static bool EqualsCulture(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType)
-        {
-            CultureStrings.CheckStringComparison(comparisonType);
-            return string.Equals(new string(span), new string(other), comparisonType);
-        }
+        private static bool EqualsCulture(ReadOnlySpan<char> span, ReadOnlySpan<char> other, StringComparison comparisonType) =>
+            CultureStrings.CompareInfoFor(comparisonType).Compare(span, other, CultureStrings.OptionsFor(comparisonType)) == 0;
 
         public static T Min<T>(ReadOnlySpan<T> span) => MinMax(span, null, 1);
         public static T Max<T>(ReadOnlySpan<T> span) => MinMax(span, null, -1);
@@ -720,6 +731,11 @@ namespace CsharpcCoreLib
 
         public static ReadOnlySpan<T> TrimStart<T>(ReadOnlySpan<T> span, T trimElement) where T : IEquatable<T>
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char))
+            {
+                int found = SpanSearch.IndexOfAny(span, trimElement, trimElement, trimElement, true);
+                return found < 0 ? default : span.Slice(found);
+            }
             int start = 0;
             while (start < span.Length && CoreIntrinsics.AreEqual(span[start], trimElement)) start++;
             return span.Slice(start);
@@ -763,9 +779,8 @@ namespace CsharpcCoreLib
 
         public static ReadOnlySpan<char> TrimStart(ReadOnlySpan<char> span, char trimChar)
         {
-            int start = 0;
-            while (start < span.Length && span[start] == trimChar) start++;
-            return span.Slice(start);
+            int found = SpanSearch.IndexOfAny(span, trimChar, trimChar, trimChar, true);
+            return found < 0 ? default : span.Slice(found);
         }
 
         public static ReadOnlySpan<char> TrimEnd(ReadOnlySpan<char> span, char trimChar)
@@ -789,14 +804,20 @@ namespace CsharpcCoreLib
         public static ReadOnlySpan<char> TrimStart(ReadOnlySpan<char> span, ReadOnlySpan<char> trimChars)
         {
             int start = 0;
-            while (start < span.Length && (trimChars.IsEmpty ? char.IsWhiteSpace(span[start]) : IndexIn(trimChars, span[start]))) start++;
+            if (trimChars.IsEmpty)
+                while (start < span.Length && char.IsWhiteSpace(span[start])) start++;
+            else
+                while (start < span.Length && IndexIn(trimChars, span[start])) start++;
             return span.Slice(start);
         }
 
         public static ReadOnlySpan<char> TrimEnd(ReadOnlySpan<char> span, ReadOnlySpan<char> trimChars)
         {
             int end = span.Length - 1;
-            while (end >= 0 && (trimChars.IsEmpty ? char.IsWhiteSpace(span[end]) : IndexIn(trimChars, span[end]))) end--;
+            if (trimChars.IsEmpty)
+                while (end >= 0 && char.IsWhiteSpace(span[end])) end--;
+            else
+                while (end >= 0 && IndexIn(trimChars, span[end])) end--;
             return span.Slice(0, end + 1);
         }
 
@@ -818,12 +839,8 @@ namespace CsharpcCoreLib
 
         public static bool ContainsAnyExcept<T>(Span<T> span, ReadOnlySpan<T> values) where T : IEquatable<T> => ContainsAnyExcept((ReadOnlySpan<T>)span, values);
 
-        public static bool ContainsAny<T>(ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T>
-        {
-            for (int i = 0; i < span.Length; i++)
-                if (CoreIntrinsics.AreEqual(span[i], value0) || CoreIntrinsics.AreEqual(span[i], value1) || CoreIntrinsics.AreEqual(span[i], value2)) return true;
-            return false;
-        }
+        public static bool ContainsAny<T>(ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T> =>
+            IndexOfAny(span, value0, value1, value2) >= 0;
 
         /// <summary>Replace(source, destination, old, new): a copy with every `oldValue` replaced (MemoryExtensions.Replace).</summary>
         public static void Replace<T>(ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue) where T : IEquatable<T>
@@ -855,6 +872,21 @@ namespace CsharpcCoreLib
         public static int LastIndexOf<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> value)
         {
             if (value.Length == 0) return span.Length;
+            if (value.Length > span.Length) return -1;
+            if (CoreIntrinsics.IsBitwiseEquatable<T>())
+            {
+                if (value.Length == 1) return RuntimeSpans.LastIndexOfBitwise(span, value[0]);
+                T first = value[0];
+                int searchEnd = span.Length - value.Length + 1;
+                while (searchEnd > 0)
+                {
+                    int i = RuntimeSpans.LastIndexOfBitwise(span.Slice(0, searchEnd), first);
+                    if (i < 0) return -1;
+                    if (SequenceEqualAt(span, i, value)) return i;
+                    searchEnd = i;
+                }
+                return -1;
+            }
             for (int i = span.Length - value.Length; i >= 0; i--)
                 if (SequenceEqualAt(span, i, value)) return i;
             return -1;
@@ -872,8 +904,7 @@ namespace CsharpcCoreLib
         {
             if (comparisonType == StringComparison.Ordinal) return MemoryExtensions.IndexOf(span, value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase) return IndexOfOrdinalIgnoreCase(span, value);
-            CultureStrings.CheckStringComparison(comparisonType);
-            return span.ToString().IndexOf(value.ToString(), comparisonType);
+            return CultureStrings.CompareInfoFor(comparisonType).IndexOf(span, value, CultureStrings.OptionsFor(comparisonType));
         }
 
         public static bool StartsWith(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
@@ -882,8 +913,7 @@ namespace CsharpcCoreLib
                 return value.Length <= span.Length && span.Slice(0, value.Length).SequenceEqual(value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase)
                 return value.Length <= span.Length && EqualsOrdinalIgnoreCaseCore(span.Slice(0, value.Length), value);
-            CultureStrings.CheckStringComparison(comparisonType);
-            return span.ToString().StartsWith(value.ToString(), comparisonType);
+            return CultureStrings.CompareInfoFor(comparisonType).IsPrefix(span, value, CultureStrings.OptionsFor(comparisonType));
         }
 
         public static bool EndsWith(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType)
@@ -892,8 +922,7 @@ namespace CsharpcCoreLib
                 return value.Length <= span.Length && span.Slice(span.Length - value.Length).SequenceEqual(value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase)
                 return value.Length <= span.Length && EqualsOrdinalIgnoreCaseCore(span.Slice(span.Length - value.Length), value);
-            CultureStrings.CheckStringComparison(comparisonType);
-            return span.ToString().EndsWith(value.ToString(), comparisonType);
+            return CultureStrings.CompareInfoFor(comparisonType).IsSuffix(span, value, CultureStrings.OptionsFor(comparisonType));
         }
 
         public static bool Contains(ReadOnlySpan<char> span, ReadOnlySpan<char> value, StringComparison comparisonType) =>
@@ -903,8 +932,7 @@ namespace CsharpcCoreLib
         {
             if (comparisonType == StringComparison.Ordinal) return LastIndexOfOrdinal(span, value);
             if (comparisonType == StringComparison.OrdinalIgnoreCase) return LastIndexOfOrdinalIgnoreCase(span, value);
-            CultureStrings.CheckStringComparison(comparisonType);
-            return span.ToString().LastIndexOf(value.ToString(), comparisonType);
+            return CultureStrings.CompareInfoFor(comparisonType).LastIndexOf(span, value, CultureStrings.OptionsFor(comparisonType));
         }
 
         // The ordinal comparisons answer like SpanHelpers.SequenceCompareTo (the difference of the first
@@ -915,8 +943,9 @@ namespace CsharpcCoreLib
                 return SequenceCompareToChars(
                     ref MemoryMarshal.GetReference(span), span.Length,
                     ref MemoryMarshal.GetReference(other), other.Length);
-            CultureStrings.CheckStringComparison(comparisonType);
-            return string.Compare(span.ToString(), other.ToString(), comparisonType);
+            if (comparisonType == StringComparison.OrdinalIgnoreCase)
+                return OrdinalCasing.CompareSpan(span, other);
+            return CultureStrings.CompareInfoFor(comparisonType).Compare(span, other, CultureStrings.OptionsFor(comparisonType));
         }
 
         private static int IndexOfOrdinalIgnoreCase(ReadOnlySpan<char> span, ReadOnlySpan<char> value)
@@ -1168,7 +1197,19 @@ namespace CsharpcCoreLib
     internal static class TaskExtras
     {
         // The checks .NET makes on the collection itself (a null one is ArgumentNullException 'tasks', not 'source').
-        private static T[] TasksArray<T>(IEnumerable<T> tasks) => tasks == null ? throw new ArgumentNullException("tasks") : new List<T>(tasks).ToArray();
+        private static T[] TasksArray<T>(IEnumerable<T> tasks)
+        {
+            if (tasks == null) throw new ArgumentNullException("tasks");
+            if (tasks is ICollection<T> col)
+            {
+                int count = col.Count;
+                if (count == 0) return Array.Empty<T>();
+                var array = new T[count];
+                col.CopyTo(array, 0);
+                return array;
+            }
+            return new List<T>(tasks).ToArray();
+        }
         public static Task<TResult[]> WhenAll<TResult>(IEnumerable<Task<TResult>> tasks) => Task.WhenAll(TasksArray(tasks));
         public static Task WhenAll(IEnumerable<Task> tasks) => Task.WhenAll(TasksArray(tasks));
         public static Task<Task> WhenAny(IEnumerable<Task> tasks) => Task.WhenAny(TasksArray(tasks));
@@ -1273,7 +1314,8 @@ namespace CsharpcCoreLib
         {
             public bool Equals(ReadOnlySpan<char> alternate, string other) => other != null && alternate.Equals(other.AsSpan(), comparison);
             // (through the base type: in Standard itself this overload would win over GetHashCode(string), as string converts to a span)
-            public int GetHashCode(ReadOnlySpan<char> alternate) => ((StringComparerImpl)this).GetHashCode(new string(alternate));
+            public int GetHashCode(ReadOnlySpan<char> alternate) =>
+                comparison == StringComparison.OrdinalIgnoreCase ? OrdinalCasing.GetHashCodeOrdinalIgnoreCase(alternate) : OrdinalCasing.GetHashCode(alternate);
             public string Create(ReadOnlySpan<char> alternate) => new string(alternate);
 
             private UpstreamNonRandomizedStringEqualityComparer _nonRandomizedWrapper;
@@ -1290,7 +1332,7 @@ namespace CsharpcCoreLib
             public override int GetHashCode(string obj)
             {
                 if (obj == null) throw new ArgumentNullException(nameof(obj));
-                if (comparison == StringComparison.OrdinalIgnoreCase) return OrdinalCasing.ToUpperOrdinal(obj).GetHashCode();
+                if (comparison == StringComparison.OrdinalIgnoreCase) return OrdinalCasing.GetHashCodeOrdinalIgnoreCase(obj.AsSpan());
                 return obj.GetHashCode();
             }
         }
