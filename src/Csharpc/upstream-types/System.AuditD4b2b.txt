@@ -1,6 +1,4 @@
 # Batch 17 remainder ADR 0023 upstream .NET 11 IL migrations (Wave D4-b2b).
-System.Collections.Generic.KeyValuePair`2
-System.Collections.DictionaryEntry
 System.Collections.Generic.KeyValuePair
 System.Collections.Generic.CollectionExtensions
 System.FormattableString
