@@ -11,10 +11,10 @@ namespace CsharpcCoreLib
     internal static class DateTimeTryFormat
     {
         [ShadowInstance] public static bool TryFormat(DateTime value, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.Copy(value.ToString(NumberTryFormat.Format(format), provider), destination, out charsWritten);
+            Globalization.DateTimeFormat.TryFormat(value, destination, out charsWritten, format, provider);
 
         [ShadowInstance] public static bool TryFormat(DateTime value, Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider provider = null) =>
-            NumberTryFormat.CopyUtf8(value.ToString(NumberTryFormat.Format(format), provider), utf8Destination, out bytesWritten);
+            Globalization.DateTimeFormat.TryFormat(value, utf8Destination, out bytesWritten, format, provider);
     }
 
     /// <summary>char's explicit implementations (Char.cs): the char itself, or its UTF-8 (new Rune(char) throws for a surrogate).</summary>

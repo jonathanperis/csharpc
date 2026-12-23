@@ -210,5 +210,80 @@ namespace CsharpcCoreLib.Globalization
             DateTimeFormat.IsValidCustomTimeOnlyFormat(format.AsSpan(), throwOnError: true);
             return DateTimeFormat.Format(dateTime, format, provider);
         }
+        internal static bool TryFormatDate(long dayNumber, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+        {
+            DateTime dateTime = new DateTime(dayNumber * TimeSpan.TicksPerDay);
+            if (format.Length == 0) format = "d".AsSpan();
+            if (format.Length == 1)
+            {
+                switch (format[0] | 0x20)
+                {
+                    case 'o': return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, DateOFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 'r': return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, DateRFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 'm':
+                    case 'd':
+                    case 'y': return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, format, provider);
+                    default: throw new FormatException("Input string was not in a correct format.");
+                }
+            }
+            DateTimeFormat.IsValidCustomDateOnlyFormat(format, throwOnError: true);
+            return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, format, provider);
+        }
+
+        internal static bool TryFormatDate(long dayNumber, Span<byte> destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+        {
+            DateTime dateTime = new DateTime(dayNumber * TimeSpan.TicksPerDay);
+            if (format.Length == 0) format = "d".AsSpan();
+            if (format.Length == 1)
+            {
+                switch (format[0] | 0x20)
+                {
+                    case 'o': return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, DateOFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 'r': return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, DateRFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 'm':
+                    case 'd':
+                    case 'y': return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, format, provider);
+                    default: throw new FormatException("Input string was not in a correct format.");
+                }
+            }
+            DateTimeFormat.IsValidCustomDateOnlyFormat(format, throwOnError: true);
+            return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, format, provider);
+        }
+
+        internal static bool TryFormatTime(long ticks, Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+        {
+            DateTime dateTime = new DateTime(ticks);
+            if (format.Length == 0) format = "t".AsSpan();
+            if (format.Length == 1)
+            {
+                switch (format[0] | 0x20)
+                {
+                    case 'o': return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, TimeOFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 'r': return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, TimeRFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 't': return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, format, provider);
+                    default: throw new FormatException("Input string was not in a correct format.");
+                }
+            }
+            DateTimeFormat.IsValidCustomTimeOnlyFormat(format, throwOnError: true);
+            return DateTimeFormat.TryFormat(dateTime, destination, out charsWritten, format, provider);
+        }
+
+        internal static bool TryFormatTime(long ticks, Span<byte> destination, out int bytesWritten, ReadOnlySpan<char> format, IFormatProvider? provider)
+        {
+            DateTime dateTime = new DateTime(ticks);
+            if (format.Length == 0) format = "t".AsSpan();
+            if (format.Length == 1)
+            {
+                switch (format[0] | 0x20)
+                {
+                    case 'o': return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, TimeOFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 'r': return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, TimeRFormat.AsSpan(), CultureInfo.InvariantCulture);
+                    case 't': return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, format, provider);
+                    default: throw new FormatException("Input string was not in a correct format.");
+                }
+            }
+            DateTimeFormat.IsValidCustomTimeOnlyFormat(format, throwOnError: true);
+            return DateTimeFormat.TryFormat(dateTime, destination, out bytesWritten, format, provider);
+        }
     }
 }

@@ -340,12 +340,17 @@ namespace CsharpcCoreLib
         internal static string FormatComposite(string format, object[] args) => FormatCompositeWith(null, format, args);
 
         /// <summary>string.Format(provider, format, args); an ICustomFormatter from the provider formats each argument first.</summary>
-        internal static string FormatCompositeWith(IFormatProvider provider, string format, object[] args)
+        internal static string FormatCompositeWith(IFormatProvider provider, string format, object[] args) =>
+            FormatCompositeCore(provider, format, args == null ? 0 : args.Length, null, null, null, args == null ? default : args.AsSpan());
+
+        internal static string FormatCompositeSpanWith(IFormatProvider provider, string format, ReadOnlySpan<object> args) =>
+            FormatCompositeCore(provider, format, args.Length, null, null, null, args);
+
+        internal static string FormatCompositeCore(IFormatProvider provider, string format, int count, object arg0, object arg1, object arg2, ReadOnlySpan<object> args)
         {
             if (format == null) throw new ArgumentNullException("format");
             ICustomFormatter customFormatter = provider == null ? null : provider.GetFormat(typeof(ICustomFormatter)) as ICustomFormatter;
             const int IndexLimit = 1000000, WidthLimit = 1000000;  // exclusive limits, as in .NET
-            int count = args == null ? 0 : args.Length;
             // .NET's string.Format: a 256-char stack buffer, grown at once to the format's length plus 8 per argument.
             Span<char> chars = stackalloc char[256];
             var sb = new CharBuilder(chars);
@@ -415,7 +420,10 @@ namespace CsharpcCoreLib
                 pos++;
                 if (index >= count)
                     throw new FormatException("Index (zero based) must be greater than or equal to zero and less than the size of the argument list.");
-                AppendCompositeItem(ref sb, customFormatter, provider, spec, args[index], width, leftJustify);
+                object arg = args.IsEmpty
+                    ? (index == 0 ? arg0 : index == 1 ? arg1 : arg2)
+                    : args[index];
+                AppendCompositeItem(ref sb, customFormatter, provider, spec, arg, width, leftJustify);
             }
         }
 

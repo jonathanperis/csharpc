@@ -34,23 +34,22 @@ namespace CsharpcCoreLib
             _ => TypeCode.Object,
         };
 
-        // A boxed enum's underlying value, boxed as that type (from its "D" format: csharpc's enum boxes implement IFormattable).
+        // A boxed enum's underlying value, unboxed directly via csrt_unbox (which accepts enums as their underlying primitive).
         private static object Underlying(object self)
         {
             if (self is not Enum) return self;
-            string digits = ((IFormattable)self).ToString("D", CultureInfo.InvariantCulture);
             return Type.GetTypeCode(self.GetType()) switch
             {
-                TypeCode.SByte => sbyte.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture),
-                TypeCode.Byte => byte.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture),
-                TypeCode.Int16 => short.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture),
-                TypeCode.UInt16 => ushort.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture),
-                TypeCode.Int32 => int.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture),
-                TypeCode.UInt32 => uint.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture),
-                TypeCode.Int64 => long.Parse(digits, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture),
-                TypeCode.UInt64 => ulong.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture),
-                TypeCode.Boolean => digits != "0",
-                TypeCode.Char => (char)ushort.Parse(digits, NumberStyles.None, CultureInfo.InvariantCulture),
+                TypeCode.SByte => CoreIntrinsics.Unbox<sbyte>(self),
+                TypeCode.Byte => CoreIntrinsics.Unbox<byte>(self),
+                TypeCode.Int16 => CoreIntrinsics.Unbox<short>(self),
+                TypeCode.UInt16 => CoreIntrinsics.Unbox<ushort>(self),
+                TypeCode.Int32 => CoreIntrinsics.Unbox<int>(self),
+                TypeCode.UInt32 => CoreIntrinsics.Unbox<uint>(self),
+                TypeCode.Int64 => CoreIntrinsics.Unbox<long>(self),
+                TypeCode.UInt64 => CoreIntrinsics.Unbox<ulong>(self),
+                TypeCode.Boolean => CoreIntrinsics.Unbox<bool>(self),
+                TypeCode.Char => CoreIntrinsics.Unbox<char>(self),
                 _ => throw new InvalidOperationException("Unknown enum type."),
             };
         }

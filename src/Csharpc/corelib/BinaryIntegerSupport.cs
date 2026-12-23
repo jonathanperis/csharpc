@@ -8,33 +8,33 @@ namespace CsharpcCoreLib
 {
     internal static class BinaryIntegerSupport
     {
-        public static ulong ReadBigEndian(ReadOnlySpan<byte> source, bool isUnsigned, int size, bool signedTarget)
-        {
-            byte[] bigEndian = source.ToArray();
-            return Read(bigEndian, isUnsigned, size, signedTarget);
-        }
+        public static ulong ReadBigEndian(ReadOnlySpan<byte> source, bool isUnsigned, int size, bool signedTarget) =>
+            Read(source, bigEndian: true, isUnsigned, size, signedTarget);
 
-        public static ulong ReadLittleEndian(ReadOnlySpan<byte> source, bool isUnsigned, int size, bool signedTarget)
-        {
-            byte[] bigEndian = source.ToArray();
-            Array.Reverse(bigEndian);
-            return Read(bigEndian, isUnsigned, size, signedTarget);
-        }
+        public static ulong ReadLittleEndian(ReadOnlySpan<byte> source, bool isUnsigned, int size, bool signedTarget) =>
+            Read(source, bigEndian: false, isUnsigned, size, signedTarget);
 
-        private static ulong Read(byte[] bigEndian, bool isUnsigned, int size, bool signedTarget)
+        private static ulong Read(ReadOnlySpan<byte> source, bool bigEndian, bool isUnsigned, int size, bool signedTarget)
         {
-            if (bigEndian.Length == 0) return 0;
-            bool negative = !isUnsigned && (sbyte)bigEndian[0] < 0;
+            int len = source.Length;
+            if (len == 0) return 0;
+            byte first = bigEndian ? source[0] : source[len - 1];
+            bool negative = !isUnsigned && (sbyte)first < 0;
             byte fill = negative ? (byte)0xFF : (byte)0;
             // Leading bytes beyond 8 must only extend the sign.
             int start = 0;
-            while (bigEndian.Length - start > 8)
+            while (len - start > 8)
             {
-                if (bigEndian[start] != fill) throw new OverflowException();
+                byte b = bigEndian ? source[start] : source[len - 1 - start];
+                if (b != fill) throw new OverflowException();
                 start++;
             }
             ulong bits = negative ? ulong.MaxValue : 0;
-            for (int i = start; i < bigEndian.Length; i++) bits = (bits << 8) | bigEndian[i];
+            for (int i = start; i < len; i++)
+            {
+                byte b = bigEndian ? source[i] : source[len - 1 - i];
+                bits = (bits << 8) | b;
+            }
             int width = size * 8;
             // The value must be representable: within [min, max] of the target.
             if (negative)
@@ -43,7 +43,7 @@ namespace CsharpcCoreLib
                 long v = (long)bits;
                 if (width < 64 && v < -(1L << (width - 1))) throw new OverflowException();
                 // A shortened stream of 0xFF bytes past 8 positions also had to keep the sign.
-                if (bigEndian.Length - start == 8 && (long)bits >= 0) throw new OverflowException();
+                if (len - start == 8 && (long)bits >= 0) throw new OverflowException();
             }
             else
             {

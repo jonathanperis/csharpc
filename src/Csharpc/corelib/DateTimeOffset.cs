@@ -335,19 +335,8 @@ namespace CsharpcCoreLib
         public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format = default, IFormatProvider formatProvider = null) =>
             Globalization.DateTimeFormat.TryFormat(ClockDateTime, destination, out charsWritten, format, formatProvider, Offset);
 
-        // UTF-8: formatted as UTF-16, then transcoded (.NET formats into the bytes directly; same result).
-        public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider formatProvider = null)
-        {
-            string text = Globalization.DateTimeFormat.Format(ClockDateTime, format.Length == 0 ? null : new string(format), formatProvider, Offset);
-            int count = System.Text.Encoding.UTF8.GetByteCount(text);
-            if (count > utf8Destination.Length)
-            {
-                bytesWritten = 0;
-                return false;
-            }
-            bytesWritten = System.Text.Encoding.UTF8.GetBytes(text.AsSpan(), utf8Destination);
-            return true;
-        }
+        public bool TryFormat(Span<byte> utf8Destination, out int bytesWritten, ReadOnlySpan<char> format = default, IFormatProvider formatProvider = null) =>
+            Globalization.DateTimeFormat.TryFormat(ClockDateTime, utf8Destination, out bytesWritten, format, formatProvider, Offset);
 
         public DateTimeOffset ToUniversalTime() => To(new DateTimeOffsetImpl(0, _dateTime));
 

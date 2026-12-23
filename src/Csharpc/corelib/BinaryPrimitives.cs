@@ -53,50 +53,62 @@ namespace CsharpcCoreLib
         public static void ReverseEndianness(ReadOnlySpan<short> source, Span<short> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref short src = ref MemoryMarshal.GetReference(source);
+            ref short dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<ushort> source, Span<ushort> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref ushort src = ref MemoryMarshal.GetReference(source);
+            ref ushort dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<int> source, Span<int> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref int src = ref MemoryMarshal.GetReference(source);
+            ref int dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<uint> source, Span<uint> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref uint src = ref MemoryMarshal.GetReference(source);
+            ref uint dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<long> source, Span<long> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref long src = ref MemoryMarshal.GetReference(source);
+            ref long dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<ulong> source, Span<ulong> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref ulong src = ref MemoryMarshal.GetReference(source);
+            ref ulong dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -350,18 +362,22 @@ namespace CsharpcCoreLib
         public static void ReverseEndianness(ReadOnlySpan<nint> source, Span<nint> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref nint src = ref MemoryMarshal.GetReference(source);
+            ref nint dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<nuint> source, Span<nuint> destination)
         {
             if (destination.Length < source.Length) DestinationTooShort();
+            ref nuint src = ref MemoryMarshal.GetReference(source);
+            ref nuint dst = ref MemoryMarshal.GetReference(destination);
             if (ReverseBackward(source, destination))
-                for (int i = source.Length - 1; i >= 0; i--) destination[i] = ReverseEndianness(source[i]);
+                for (int i = source.Length - 1; i >= 0; i--) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
             else
-                for (int i = 0; i < source.Length; i++) destination[i] = ReverseEndianness(source[i]);
+                for (int i = 0; i < source.Length; i++) Unsafe.Add(ref dst, i) = ReverseEndianness(Unsafe.Add(ref src, i));
         }
         public static void ReverseEndianness(ReadOnlySpan<Int128> source, Span<Int128> destination)
         {
