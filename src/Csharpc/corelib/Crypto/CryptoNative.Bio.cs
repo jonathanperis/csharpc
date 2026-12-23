@@ -33,9 +33,6 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int BIO_method_type(IntPtr b);
         [DllImport(LibCrypto)] internal static extern int BIO_up_ref(IntPtr a);
 
-        [DllImport("libc", EntryPoint = "recv")] private static extern nint libc_recv(int fd, void* buf, nuint len, int flags);
-        [DllImport("libc", EntryPoint = "send")] private static extern nint libc_send(int fd, void* buf, nuint len, int flags);
-
         private const int BIO_TYPE_SOURCE_SINK = 0x0400;
         private const int BIO_CTRL_FLUSH = 11;
         private const int BIO_FLAGS_READ = 0x01, BIO_FLAGS_WRITE = 0x02, BIO_FLAGS_RWS = 0x07, BIO_FLAGS_SHOULD_RETRY = 0x08;
@@ -69,7 +66,7 @@ namespace CsharpcCoreLib
 
         private static readonly object s_bioMethodLock = new object();
         private static IntPtr s_managedSpanBioMethod, s_socketReplayBioMethod;
-        private static volatile bool s_managedSpanBioInitDone, s_socketReplayBioInitDone;
+        private static bool s_managedSpanBioInitDone, s_socketReplayBioInitDone;
         private static int s_managedSpanBioType, s_socketReplayBioType;
 
         // Only BIOs of the managed-span type: any other context (the socket-replay one is smaller) would be read and written past its end.
@@ -195,35 +192,41 @@ namespace CsharpcCoreLib
         }
 
         // pthread_once in the shim: built once; a failure leaves the method null for good, as there.
-        private static IntPtr GetManagedSpanBioMethod()
+        private static IntPtr InitBioMethod(ref bool initDone, ref IntPtr cachedMethod, ref int cachedType, ReadOnlySpan<byte> nameUtf8,
+            delegate* unmanaged<IntPtr, byte*, int, int> write, delegate* unmanaged<IntPtr, byte*, int, int> read,
+            delegate* unmanaged<IntPtr, int, long, void*, long> ctrl, delegate* unmanaged<IntPtr, int> create, delegate* unmanaged<IntPtr, int> destroy)
         {
-            if (!s_managedSpanBioInitDone)
+            if (!System.Threading.Volatile.Read(ref initDone))
                 lock (s_bioMethodLock)
-                    if (!s_managedSpanBioInitDone)
+                    if (!initDone)
                     {
                         int index = BIO_get_new_index();
                         if (index != -1)
                         {
                             IntPtr method;
-                            fixed (byte* name = "dotnet-managed-span\0"u8)
+                            fixed (byte* name = nameUtf8)
                                 method = BIO_meth_new(index | BIO_TYPE_SOURCE_SINK, name);
                             if (method != IntPtr.Zero)
                             {
-                                if (BIO_meth_set_write(method, &ManagedSpanBioWrite) == 0 || BIO_meth_set_read(method, &ManagedSpanBioRead) == 0
-                                    || BIO_meth_set_ctrl(method, &SpanOrReplayBioCtrl) == 0 || BIO_meth_set_create(method, &ManagedSpanBioCreate) == 0
-                                    || BIO_meth_set_destroy(method, &ManagedSpanBioDestroy) == 0)
+                                if (BIO_meth_set_write(method, write) == 0 || BIO_meth_set_read(method, read) == 0
+                                    || BIO_meth_set_ctrl(method, ctrl) == 0 || BIO_meth_set_create(method, create) == 0
+                                    || BIO_meth_set_destroy(method, destroy) == 0)
                                     BIO_meth_free(method);
                                 else
                                 {
-                                    s_managedSpanBioType = index | BIO_TYPE_SOURCE_SINK;
-                                    s_managedSpanBioMethod = method;
+                                    cachedType = index | BIO_TYPE_SOURCE_SINK;
+                                    cachedMethod = method;
                                 }
                             }
                         }
-                        s_managedSpanBioInitDone = true;
+                        System.Threading.Volatile.Write(ref initDone, true);
                     }
-            return s_managedSpanBioMethod;
+            return cachedMethod;
         }
+
+        private static IntPtr GetManagedSpanBioMethod() => InitBioMethod(ref s_managedSpanBioInitDone, ref s_managedSpanBioMethod,
+            ref s_managedSpanBioType, "dotnet-managed-span\0"u8, &ManagedSpanBioWrite, &ManagedSpanBioRead,
+            &SpanOrReplayBioCtrl, &ManagedSpanBioCreate, &ManagedSpanBioDestroy);
 
         [RuntimeExport("CryptoNative_BioNewManagedSpan", Trigger + "CryptoNative_BioNewManagedSpan")]
         public static IntPtr BioNewManagedSpan()
@@ -338,7 +341,7 @@ namespace CsharpcCoreLib
                 return -1;
             }
             nint n;
-            do n = libc_recv(ctx->Fd, buf, (nuint)len, 0);
+            do n = SystemNative.recv(ctx->Fd, buf, (nuint)len, 0);
             while (n < 0 && Errno == EINTR);
             if (n > 0) return (int)n;
             // Clean close: 0 without retry flags (SSL_ERROR_ZERO_RETURN / SYSCALL).
@@ -361,7 +364,7 @@ namespace CsharpcCoreLib
                 return -1;
             }
             nint n;
-            do n = libc_send(ctx->Fd, buf, (nuint)len, MSG_NOSIGNAL);
+            do n = SystemNative.send(ctx->Fd, buf, (nuint)len, MSG_NOSIGNAL);
             while (n < 0 && Errno == EINTR);
             if (n > 0) return (int)n;
             if (n == 0)
@@ -400,35 +403,9 @@ namespace CsharpcCoreLib
             return 1;
         }
 
-        private static IntPtr GetSocketReplayBioMethod()
-        {
-            if (!s_socketReplayBioInitDone)
-                lock (s_bioMethodLock)
-                    if (!s_socketReplayBioInitDone)
-                    {
-                        int index = BIO_get_new_index();
-                        if (index != -1)
-                        {
-                            IntPtr method;
-                            fixed (byte* name = "dotnet-socket-replay\0"u8)
-                                method = BIO_meth_new(index | BIO_TYPE_SOURCE_SINK, name);
-                            if (method != IntPtr.Zero)
-                            {
-                                if (BIO_meth_set_write(method, &SocketReplayBioWrite) == 0 || BIO_meth_set_read(method, &SocketReplayBioRead) == 0
-                                    || BIO_meth_set_ctrl(method, &SpanOrReplayBioCtrl) == 0 || BIO_meth_set_create(method, &SocketReplayBioCreate) == 0
-                                    || BIO_meth_set_destroy(method, &SocketReplayBioDestroy) == 0)
-                                    BIO_meth_free(method);
-                                else
-                                {
-                                    s_socketReplayBioType = index | BIO_TYPE_SOURCE_SINK;
-                                    s_socketReplayBioMethod = method;
-                                }
-                            }
-                        }
-                        s_socketReplayBioInitDone = true;
-                    }
-            return s_socketReplayBioMethod;
-        }
+        private static IntPtr GetSocketReplayBioMethod() => InitBioMethod(ref s_socketReplayBioInitDone, ref s_socketReplayBioMethod,
+            ref s_socketReplayBioType, "dotnet-socket-replay\0"u8, &SocketReplayBioWrite, &SocketReplayBioRead,
+            &SpanOrReplayBioCtrl, &SocketReplayBioCreate, &SocketReplayBioDestroy);
 
         // The socket-replay BIO's context, only for BIOs of that type (the shim reads BIO_get_data unchecked; here a BIO of another type is
         // refused rather than read past its context).
@@ -500,7 +477,7 @@ namespace CsharpcCoreLib
                 }
                 int want = need - ctx->PrefixLen;
                 nint n;
-                do n = libc_recv(ctx->Fd, ctx->Prefix + ctx->PrefixLen, (nuint)want, 0);
+                do n = SystemNative.recv(ctx->Fd, ctx->Prefix + ctx->PrefixLen, (nuint)want, 0);
                 while (n < 0 && Errno == EINTR);
                 if (n > 0)
                 {

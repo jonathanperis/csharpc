@@ -600,13 +600,13 @@ sealed class Slice
             if (name.StartsWith("unix:", StringComparison.Ordinal))
             {
                 name = name["unix:".Length..];
-                if (Core.GetType("Interop")?.NestedTypes.Any(n => n.Name == "Sys") != true) continue;
+                if (!PointerSize.IsUnix(Core)) continue;
             }
             // "windows:System.X": a root only the Windows CoreLib's code reaches (overlapped file I/O); skipped for the Unix CoreLibs.
             else if (name.StartsWith("windows:", StringComparison.Ordinal))
             {
                 name = name["windows:".Length..];
-                if (Core.GetType("Interop")?.NestedTypes.Any(n => n.Name == "Sys") == true) continue;
+                if (PointerSize.IsUnix(Core)) continue;
             }
             // "host:System.Int32,System.Int64::Log2,PopCount": static members of built-in types the slice carries in their host classes
             // (DeclareHosted), every overload, public ones and explicit interface implementations alike ("...INumberBase<System.Int32>.IsNegative"),
@@ -897,7 +897,12 @@ sealed class Slice
         Enqueue(def);
     }
 
-    static MethodDefinition SafeResolve(MethodReference r)
+    internal static MethodDefinition SafeResolve(MethodReference r)
+    {
+        try { return r.Resolve(); } catch (AssemblyResolutionException) { return null; }
+    }
+
+    static FieldDefinition SafeResolveField(FieldReference r)
     {
         try { return r.Resolve(); } catch (AssemblyResolutionException) { return null; }
     }
@@ -909,7 +914,7 @@ sealed class Slice
     void ReachField(FieldReference fr)
     {
         UseType(fr.DeclaringType); UseType(fr.FieldType); if (fr is FieldDefinition used) UsedFields.Add(used);
-        var def = fr as FieldDefinition ?? fr.Resolve();
+        var def = fr as FieldDefinition ?? SafeResolveField(fr);
         if (def is not null && def.Module == Core && IsStop(def.DeclaringType)) NoteMember(def);
     }
 

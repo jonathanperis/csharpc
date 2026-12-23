@@ -77,20 +77,14 @@ namespace CsharpcCoreLib
             Interlocked.Increment(ref s_active);
         }
 
-        private static long Milliseconds(TimeSpan time, string paramName)
-        {
-            long ms = (long)time.TotalMilliseconds;
-            ArgumentOutOfRangeException.ThrowIfLessThan(ms, -1L, paramName); // .NET 11's checks and messages
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(ms, 0xfffffffeL, paramName);
-            return ms;
-        }
+        private static long Milliseconds(TimeSpan time, string paramName) => WaitTimeouts.TimerMilliseconds(time, paramName);
 
         private static void Check(long dueTime, long period)
         {
             ArgumentOutOfRangeException.ThrowIfLessThan(dueTime, -1L, "dueTime");
             ArgumentOutOfRangeException.ThrowIfLessThan(period, -1L, "period");
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(dueTime, 0xfffffffeL, "dueTime");
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(period, 0xfffffffeL, "period");
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(dueTime, WaitTimeouts.MaxTimerMilliseconds, "dueTime");
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(period, WaitTimeouts.MaxTimerMilliseconds, "period");
             if (dueTime > MaxDelay || period > MaxDelay)
                 throw new NotSupportedException("Timer intervals longer than Int32.MaxValue milliseconds are not supported by csharpc yet.");
         }

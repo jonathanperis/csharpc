@@ -223,7 +223,7 @@ namespace CsharpcCoreLib
         public bool Equals(ReadOnlySpan<char> alternate, string other) =>
             _alternate is not null ? _alternate.Equals(alternate, other) : other != null && alternate.SequenceEqual(other.AsSpan());
         public int GetHashCode(ReadOnlySpan<char> alternate) =>
-            _alternate is not null ? _alternate.GetHashCode(alternate) : new string(alternate).GetHashCode();
+            _alternate is not null ? _alternate.GetHashCode(alternate) : OrdinalCasing.GetHashCode(alternate);
         public string Create(ReadOnlySpan<char> alternate) => new string(alternate);
 
         public System.Collections.Generic.IEqualityComparer<string> GetUnderlyingEqualityComparer() => _underlying;

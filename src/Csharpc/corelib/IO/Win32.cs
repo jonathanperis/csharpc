@@ -25,10 +25,10 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int _set_errno(int value);
         [DllImport("libc")] private static extern byte* strerror(int error);
 
-        [DllImport("kernel32", SetLastError = true)] private static extern int CloseHandle(nint handle);
+        [DllImport("kernel32", SetLastError = true)] internal static extern int CloseHandle(nint handle);
         [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] private static extern int SetCurrentDirectoryW(string name);
         [DllImport("kernel32", SetLastError = true)] private static extern uint GetCurrentDirectoryW(uint length, char* buffer);
-        [DllImport("kernel32")] private static extern uint FormatMessageW(uint flags, void* source, uint id, uint language, char* buffer, uint size, void* args);
+        [DllImport("kernel32")] internal static extern uint FormatMessageW(uint flags, void* source, uint id, uint language, char* buffer, uint size, void* args);
         [DllImport("kernel32")] private static extern void GetSystemTimeAsFileTime(long* time);
         [DllImport("kernel32")] private static extern int FileTimeToSystemTime(long* time, ushort* system);
         [DllImport("kernel32")] private static extern int SystemTimeToFileTime(ushort* system, long* time);

@@ -16,10 +16,9 @@ namespace CsharpcCoreLib
 
     internal sealed class ConsoleOutWriter : TextWriter
     {
-        [DllImport("__Internal")] private static extern void csrt_console_flush();
         public override Encoding Encoding => Console.OutputEncoding;
-        public override void Write(char value) { CoreIntrinsics.csrt_console_write_string_raw(new string(value, 1)); csrt_console_flush(); }
-        public override void Write(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); csrt_console_flush(); }
+        public override void Write(char value) { CoreIntrinsics.csrt_console_write_string_raw(new string(value, 1)); ConsoleKeys.csrt_console_flush(); }
+        public override void Write(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); ConsoleKeys.csrt_console_flush(); }
         public override void WriteLine(string value) { if (value != null) CoreIntrinsics.csrt_console_write_string_raw(value); CoreIntrinsics.csrt_console_newline_raw(); }
         public override void WriteLine() => CoreIntrinsics.csrt_console_newline_raw();
         // Each call is one autoflushed write, as .NET's console writer makes it (TextWriter's defaults would
@@ -28,7 +27,7 @@ namespace CsharpcCoreLib
         public override void Write(ReadOnlySpan<char> buffer) => Write(new string(buffer));
         public override void WriteLine(ReadOnlySpan<char> buffer) => WriteLine(new string(buffer));
         public override void WriteLine(char[] buffer, int index, int count) => WriteLine(new string(buffer, index, count));
-        public override void Flush() => csrt_console_flush();
+        public override void Flush() => ConsoleKeys.csrt_console_flush();
     }
 
     internal sealed class ConsoleErrorWriter : TextWriter

@@ -163,8 +163,6 @@ namespace CsharpcCoreLib
         public static bool IsPositiveInfinity(double d) => d == double.PositiveInfinity;
         public static bool IsNegativeInfinity(double d) => d == double.NegativeInfinity;
         public static bool IsFinite(double d) => d == d && !IsInfinity(d);
-        public static bool IsNegative(double d) => BitConverter.DoubleToInt64Bits(d) < 0; // the sign bit: true for -0.0 and for a NaN with the sign set
-        public static bool IsInteger(double d) => IsFinite(d) && d == Math.Floor(d);
     }
 
     [ShadowMembers("System.Boolean")]
@@ -215,46 +213,6 @@ namespace CsharpcCoreLib
     [ShadowMembers("System.Math")]
     internal static class MathExtras
     {
-        /// <summary>The logarithm of <paramref name="a"/> in <paramref name="newBase"/>: .NET's special cases, then Log(a) / Log(newBase).</summary>
-        public static double Log(double a, double newBase)
-        {
-            if (double.IsNaN(a)) return a;
-            if (double.IsNaN(newBase)) return newBase;
-            if (newBase == 1) return double.NaN;
-            if (a != 1 && (newBase == 0 || double.IsPositiveInfinity(newBase))) return double.NaN;
-            return Math.Log(a) / Math.Log(newBase);
-        }
-
-        /// <summary>x * 2^n computed in steps so intermediate overflow and underflow round once (musl's scalbn, as .NET).</summary>
-        public static double ScaleB(double x, int n)
-        {
-            double y = x;
-            if (n > 1023)
-            {
-                y *= BitConverter.Int64BitsToDouble(0x7FE0000000000000); // 2^1023
-                n -= 1023;
-                if (n > 1023)
-                {
-                    y *= BitConverter.Int64BitsToDouble(0x7FE0000000000000);
-                    n -= 1023;
-                    if (n > 1023) n = 1023;
-                }
-            }
-            else if (n < -1022)
-            {
-                // 2^-1022 * 2^53: keeps the product normal so only the last step rounds
-                y *= BitConverter.Int64BitsToDouble(0x0010000000000000) * 9007199254740992.0;
-                n += 1022 - 53;
-                if (n < -1022)
-                {
-                    y *= BitConverter.Int64BitsToDouble(0x0010000000000000) * 9007199254740992.0;
-                    n += 1022 - 53;
-                    if (n < -1022) n = -1022;
-                }
-            }
-            return y * BitConverter.Int64BitsToDouble((long)(0x3FF + n) << 52);
-        }
-
         public static (nuint Quotient, nuint Remainder) DivRem(nuint left, nuint right)
         {
             nuint quotient = left / right;
@@ -332,27 +290,6 @@ namespace CsharpcCoreLib
             long quotient = a / b;
             result = a - (quotient * b);
             return quotient;
-        }
-
-        public static double CopySign(double x, double y) =>
-            CoreIntrinsics.BitsToDouble((CoreIntrinsics.DoubleToBits(x) & long.MaxValue) | (CoreIntrinsics.DoubleToBits(y) & long.MinValue));
-
-        /// <summary>x - y * round-half-even(x / y), with .NET's algorithm (its sign and NaN rules).</summary>
-        public static double IEEERemainder(double x, double y)
-        {
-            if (double.IsNaN(x)) return x;
-            if (double.IsNaN(y)) return y;
-            double regularMod = x % y;
-            if (double.IsNaN(regularMod)) return double.NaN;
-            if (regularMod == 0 && double.IsNegative(x)) return -0.0;
-            double alternativeResult = regularMod - (Math.Abs(y) * Math.Sign(x));
-            if (Math.Abs(alternativeResult) == Math.Abs(regularMod))
-            {
-                double divisionResult = x / y;
-                double roundedResult = Math.Round(divisionResult);
-                return Math.Abs(roundedResult) > Math.Abs(divisionResult) ? alternativeResult : regularMod;
-            }
-            return Math.Abs(alternativeResult) < Math.Abs(regularMod) ? alternativeResult : regularMod;
         }
     }
 }

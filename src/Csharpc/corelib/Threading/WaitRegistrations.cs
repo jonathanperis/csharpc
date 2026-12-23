@@ -430,13 +430,8 @@ namespace CsharpcCoreLib
             return Register(waitObject, callBack, state, (int)millisecondsTimeOutInterval, executeOnlyOnce);
         }
 
-        public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, TimeSpan timeout, bool executeOnlyOnce)
-        {
-            long milliseconds = (long)timeout.TotalMilliseconds;
-            ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, -1L, "timeout");
-            ArgumentOutOfRangeException.ThrowIfGreaterThan(milliseconds, (long)int.MaxValue, "timeout");
-            return Register(waitObject, callBack, state, (int)milliseconds, executeOnlyOnce);
-        }
+        public static RegisteredWaitHandle RegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, TimeSpan timeout, bool executeOnlyOnce) =>
+            Register(waitObject, callBack, state, WaitTimeouts.TimeoutMilliseconds(timeout), executeOnlyOnce);
 
         public static RegisteredWaitHandle UnsafeRegisterWaitForSingleObject(WaitHandle waitObject, WaitOrTimerCallback callBack, object state, int millisecondsTimeOutInterval, bool executeOnlyOnce) =>
             RegisterWaitForSingleObject(waitObject, callBack, state, millisecondsTimeOutInterval, executeOnlyOnce);
@@ -528,7 +523,6 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_WINDOWS
         [DllImport("kernel32", SetLastError = true)] private static extern IntPtr CreateEventW(void* attributes, int manualReset, int initialState, void* name);
         [DllImport("kernel32", SetLastError = true)] private static extern int SetEvent(IntPtr handle);
-        [DllImport("kernel32", SetLastError = true)] private static extern int CloseHandle(IntPtr handle);
         [DllImport("kernel32")] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
         [DllImport("kernel32")] private static extern uint WaitForMultipleObjects(uint count, IntPtr* handles, int waitAll, uint milliseconds);
 
@@ -592,7 +586,7 @@ namespace CsharpcCoreLib
                     lock (_lock)
                     {
                         _closed = true;
-                        CloseHandle(_stop);
+                        Posix.CloseHandle(_stop);
                     }
                     // Release before clearing _hasRef so TryAddRefIfActive cannot resurrect a handle whose sole ref was the bridge.
                     _safe.DangerousRelease();
@@ -697,7 +691,7 @@ namespace CsharpcCoreLib
                     impl._event = null;
                     impl._osBridge = null;
                     if (mre != null) s_handles.Remove(mre);
-                    CloseHandle(stop);
+                    Posix.CloseHandle(stop);
                     value.DangerousRelease();
                     throw;
                 }
@@ -738,7 +732,7 @@ namespace CsharpcCoreLib
                 }
                 finally
                 {
-                    if (Interlocked.Decrement(ref _refs) == 0) CloseHandle(_os);
+                    if (Interlocked.Decrement(ref _refs) == 0) Posix.CloseHandle(_os);
                 }
             }
 
@@ -746,7 +740,7 @@ namespace CsharpcCoreLib
             {
                 _stop = true;
                 SetEvent(_os);
-                if (Interlocked.Decrement(ref _refs) == 0) CloseHandle(_os);
+                if (Interlocked.Decrement(ref _refs) == 0) Posix.CloseHandle(_os);
             }
         }
 
@@ -779,7 +773,7 @@ namespace CsharpcCoreLib
             }
             catch
             {
-                CloseHandle(os);
+                Posix.CloseHandle(os);
                 throw;
             }
             s_bridges[os] = bridge;
@@ -798,7 +792,7 @@ namespace CsharpcCoreLib
                 bridge.Stop();
                 return true;
             }
-            return CloseHandle(handle) != 0;
+            return Posix.CloseHandle(handle) != 0;
         }
 #else
         private sealed class Bridge { }

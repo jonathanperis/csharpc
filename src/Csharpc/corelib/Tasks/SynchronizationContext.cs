@@ -162,9 +162,9 @@ namespace CsharpcCoreLib
         {
             // A source coroutine writes its entry callerFlow back on return, so suppressed _frame resumes still save/restore savedFlow.
             bool restoreSavedFlow = _restoreFlow || _action == null;
-            IntPtr savedFlow = restoreSavedFlow ? FlowGet() : IntPtr.Zero;
+            IntPtr savedFlow = restoreSavedFlow ? ExecutionFlow.FlowGet() : IntPtr.Zero;
             SynchronizationContext savedContext = SynchronizationContext.Current;
-            if (_restoreFlow) FlowSet(_flow);
+            if (_restoreFlow) ExecutionFlow.FlowSet(_flow);
             try
             {
                 if (_action != null) _action();
@@ -172,17 +172,11 @@ namespace CsharpcCoreLib
             }
             finally
             {
-                if (restoreSavedFlow) FlowSet(savedFlow);
+                if (restoreSavedFlow) ExecutionFlow.FlowSet(savedFlow);
                 if (SynchronizationContext.Current != savedContext)
                     SynchronizationContext.SetSynchronizationContext(savedContext);
             }
         }
-
-        [DllImport("__Internal", EntryPoint = "csrt_flow_get")]
-        private static extern IntPtr FlowGet();
-
-        [DllImport("__Internal", EntryPoint = "csrt_flow_set")]
-        private static extern void FlowSet(IntPtr flow);
 
         [DllImport("__Internal", EntryPoint = "csrt_coro_resume")]
         private static extern void csrt_coro_resume(IntPtr frame);

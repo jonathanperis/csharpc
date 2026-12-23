@@ -352,11 +352,10 @@ namespace CsharpcCoreLib
         private static string ReadProcessPath() => null;
 #elif CSHARPC_TARGET_MACOS
         [DllImport("libc")] private static extern int _NSGetExecutablePath(byte* buffer, uint* size);
-        [DllImport("libc")] private static extern byte* realpath(byte* path, byte* resolved);
 
         private static string ResolveProcessPath(byte* raw)
         {
-            byte* resolved = realpath(raw, null);
+            byte* resolved = SystemNative.realpath(raw, null);
             if (resolved == null) return Utf8.FromNative(raw);
             string path = Utf8.FromNative(resolved);
             Libc.free(resolved);
@@ -374,8 +373,6 @@ namespace CsharpcCoreLib
                 return _NSGetExecutablePath(p, &size) == 0 ? ResolveProcessPath(p) : null;
         }
 #else
-        [DllImport("libc")] private static extern nint readlink(byte* path, byte* buffer, nuint size);
-
         private static string ReadProcessPath()
         {
             byte* link = Utf8.ToNative("/proc/self/exe");
@@ -385,7 +382,7 @@ namespace CsharpcCoreLib
                 {
                     byte[] buffer = new byte[size];
                     nint n;
-                    fixed (byte* p = buffer) n = readlink(link, p, (nuint)size);
+                    fixed (byte* p = buffer) n = SystemNative.readlink(link, p, (nuint)size);
                     if (n < 0) return null;
                     if (n < size) return System.Text.Encoding.UTF8.GetString(buffer, 0, (int)n);
                 }

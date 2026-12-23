@@ -14,10 +14,10 @@ namespace CsharpcCoreLib
     internal abstract class ExecutionFlow
     {
         [DllImport("__Internal", EntryPoint = "csrt_flow_get")]
-        private static extern IntPtr FlowGet();
+        internal static extern IntPtr FlowGet();
 
         [DllImport("__Internal", EntryPoint = "csrt_flow_set")]
-        private static extern void FlowSet(IntPtr flow);
+        internal static extern void FlowSet(IntPtr flow);
 
         [DllImport("__Internal", EntryPoint = "csrt_flow_capture")]
         private static extern IntPtr FlowCapture();

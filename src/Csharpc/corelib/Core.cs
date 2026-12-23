@@ -139,10 +139,6 @@ namespace CsharpcCoreLib
         /// <summary>The bytes ManifestResourceIndex's offsets point into.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe byte* ManifestResourceData();
         /// <summary>
-        /// The product version of the .NET runtime csharpc compiles against ("11.0.0-rc.2.26504.105"): System.Private.CoreLib's
-        /// informational version without the commit, which .NET compiles into Environment.Version and RuntimeInformation.FrameworkDescription.
-        /// </summary>
-        /// <summary>
         /// The program's CsharpcCoreLib.ProgramHooks.ResourceObject(type, text) if it has one: a one-element array holding the
         /// object a resource of that type and TypeConverter string is, or null when the program has no conversion for the
         /// type (Frontend/ResourceConverters.cs generates one for the types its .resources files hold).

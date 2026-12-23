@@ -41,17 +41,16 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int posix_spawn_file_actions_addchdir_np(void* fileActions, byte* path);
         [DllImport("libc")] private static extern int sigemptyset(void* set);
         [DllImport("libc")] private static extern int sigaddset(void* set, int signo);
-        [DllImport("libc")] private static extern int sigaction(int signo, void* action, void* oldAction);
+        [DllImport("libc")] internal static extern int sigaction(int signo, void* action, void* oldAction);
         [DllImport("libc")] private static extern int pthread_sigmask(int how, void* set, void* oldSet);
         [DllImport("libc")] private static extern int kill(int pid, int signal);
-        [DllImport("libc")] private static extern int getpid();
         [DllImport("libc")] private static extern int getsid(int pid);
         [DllImport("libc")] private static extern int waitpid(int pid, int* status, int options);
         [DllImport("libc")] private static extern int waitid(int idType, uint id, void* info, int options);
         [DllImport("libc")] private static extern int getpriority(int which, uint who);
         [DllImport("libc")] private static extern int setpriority(int which, uint who, int nice);
-        [DllImport("libc")] private static extern int access(byte* path, int mode);
-        [DllImport("libc")] private static extern int isatty(int fd);
+        [DllImport("libc")] internal static extern int access(byte* path, int mode);
+        [DllImport("libc")] internal static extern int isatty(int fd);
         [DllImport("libc")] private static extern long sysconf(int name);
         [DllImport("libc")] private static extern int getgrouplist(byte* name, uint group, uint* groups, int* ngroups);
         [DllImport("libc")] private static extern int getpwnam_r(byte* name, void* pwd, byte* buf, nuint buflen, void** result);
@@ -434,14 +433,7 @@ namespace CsharpcCoreLib
             void* result;
             int error;
             while ((error = getpwnam_r(name, native, buf, (nuint)buflen, &result)) == EINTR) { }
-            byte* to = (byte*)pwd;
-            new Span<byte>(to, 48).Clear();
-            if (error != 0 || result == null) return error != 0 ? error : -1;
-            Buffer.MemoryCopy(native, to, 24, 24);                // pw_name, pw_passwd, pw_uid, pw_gid
-            *(void**)(to + 24) = *(void**)(native + 40);           // pw_gecos
-            *(void**)(to + 32) = *(void**)(native + 48);           // pw_dir
-            *(void**)(to + 40) = *(void**)(native + 56);           // pw_shell
-            return 0;
+            return CopyPasswd(native, pwd, error, result);
         }
 
         /// <summary>SystemNative_GetRLimit (macOS IL only): getrlimit with the PAL's resource numbers, RLIM_INFINITY as ulong.MaxValue.</summary>
@@ -482,13 +474,7 @@ namespace CsharpcCoreLib
             void* result;
             int error;
             while ((error = getpwnam_r(name, native, buf, (nuint)buflen, &result)) == EINTR) { }
-            if (error != 0 || result == null)
-            {
-                new Span<byte>(pwd, 48).Clear();
-                return error != 0 ? error : -1;
-            }
-            Buffer.MemoryCopy(native, pwd, 48, 48);
-            return 0;
+            return CopyPasswd(native, pwd, error, result);
         }
 
         /// <summary>SystemNative_SchedGetAffinity (Linux IL only): the first 64 (32) processors of the affinity mask, one bit each.</summary>

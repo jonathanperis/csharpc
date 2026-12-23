@@ -181,7 +181,7 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_WINDOWS
                 fixed (char* ptr = _chars)
                 {
-                    void* bstr = SysAllocStringLen(ptr, (uint)_length);
+                    void* bstr = MarshalImpl.SysAllocStringLen(ptr, (uint)_length);
                     if (bstr == null) throw new OutOfMemoryException();
                     return (IntPtr)bstr;
                 }
@@ -239,7 +239,6 @@ namespace CsharpcCoreLib
         }
 
 #if CSHARPC_TARGET_WINDOWS
-        [DllImport("oleaut32")] private static extern void* SysAllocStringLen(char* text, uint length);
         [DllImport("kernel32")] private static extern int WideCharToMultiByte(uint codePage, uint flags, char* wide, int wideCount,
             byte* multi, int multiCount, byte* defaultChar, int* usedDefault);
 #else

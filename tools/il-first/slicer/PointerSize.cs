@@ -53,7 +53,7 @@ static class PointerSize
     }
 
     /// <summary>A CoreLib built for Unix carries Interop.Sys (libSystem.Native's entry points); the Windows one carries Interop.Kernel32 instead.</summary>
-    static bool IsUnix(ModuleDefinition coreLib) => coreLib.GetType("Interop")?.NestedTypes.Any(n => n.Name == "Sys") == true;
+    internal static bool IsUnix(ModuleDefinition coreLib) => coreLib.GetType("Interop")?.NestedTypes.Any(n => n.Name == "Sys") == true;
 
     static HashSet<string> MapKeys(string map) =>
         File.ReadAllLines(map).Where(l => l.IndexOf('=') > 0).Select(l => l[..l.IndexOf('=')]).ToHashSet(StringComparer.Ordinal);

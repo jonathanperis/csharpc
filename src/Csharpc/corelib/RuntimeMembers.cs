@@ -117,22 +117,11 @@ namespace CsharpcCoreLib
         }
 
 #if CSHARPC_TARGET_MACOS
-        [DllImport("libc")] private static extern unsafe int sysctlbyname(byte* name, byte* value, nuint* length, byte* newValue, nuint newLength);
-
         /// <summary>"macOS " + NSProcessInfo's major.minor.patch (kern.osproductversion).</summary>
-        private static unsafe string MacProductVersion()
-        {
-            byte* value = stackalloc byte[64];
-            nuint length = 64;
-            fixed (byte* name = "kern.osproductversion\0"u8)
-                if (sysctlbyname(name, value, &length, null, 0) != 0 || length == 0) return "macOS";
-            value[length < 64 ? (int)length : 63] = 0;
-            string[] parts = Utf8.FromNative(value).Split('.');
-            int major = parts.Length > 0 && int.TryParse(parts[0], out int a) ? a : 0;
-            int minor = parts.Length > 1 && int.TryParse(parts[1], out int b) ? b : 0;
-            int patch = parts.Length > 2 && int.TryParse(parts[2], out int c) ? c : 0;
-            return "macOS " + major + "." + minor + "." + patch;
-        }
+        private static string MacProductVersion() =>
+            OperatingSystemImpl.TryGetMacProductVersion(out int major, out int minor, out int patch)
+                ? "macOS " + major + "." + minor + "." + patch
+                : "macOS";
 #endif
 
 #if !CSHARPC_TARGET_WINDOWS && !CSHARPC_TARGET_MACOS && !CSHARPC_TARGET_WASI
@@ -213,15 +202,12 @@ namespace CsharpcCoreLib
             }
         }
 
-        [DllImport("__Internal", EntryPoint = "csrt_trace_capture")]
-        private static extern int CaptureStack(int skip, int needFileInfo, int skipSelf, int maxFrames, out nint frames);
-
         public static string StackTrace
         {
             [MethodImpl(MethodImplOptions.NoInlining)]
             get
             {
-                int count = CaptureStack(0, 1, 0, 0, out nint raw);
+                int count = StackFrameImpl.CaptureStack(0, 1, 0, 0, out nint raw);
                 if (count < 0) throw new NotSupportedException("Environment.StackTrace is not supported by csharpc yet on this platform.");
                 return StackTraceImpl.FormatEnvironmentStackTrace(raw, count);
             }
@@ -267,7 +253,6 @@ namespace CsharpcCoreLib
     internal static unsafe class WorkingSetMembers
     {
 #if CSHARPC_TARGET_MACOS
-        [DllImport("libc")] private static extern int getpid();
         [DllImport("libc")] private static extern int proc_pidinfo(int pid, int flavor, ulong arg, void* buffer, int size);
         private const int PROC_PIDTASKINFO = 4, ProcTaskInfoSize = 96; // struct proc_taskinfo; pti_resident_size at 8
 #elif CSHARPC_TARGET_WINDOWS
@@ -296,7 +281,7 @@ namespace CsharpcCoreLib
                 catch (Exception) { return 0; }
 #elif CSHARPC_TARGET_MACOS
                 byte* info = stackalloc byte[ProcTaskInfoSize];
-                return proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, info, ProcTaskInfoSize) == ProcTaskInfoSize ? (long)*(ulong*)(info + 8) : 0;
+                return proc_pidinfo(Posix.getpid(), PROC_PIDTASKINFO, 0, info, ProcTaskInfoSize) == ProcTaskInfoSize ? (long)*(ulong*)(info + 8) : 0;
 #elif CSHARPC_TARGET_WINDOWS
                 byte* counters = stackalloc byte[ProcessMemoryCountersSize];
                 *(int*)counters = ProcessMemoryCountersSize;
@@ -337,8 +322,6 @@ namespace CsharpcCoreLib
         [DllImport("kernel32")] private static extern int GetProcessTimes(nint process, long* creation, long* exit, long* kernel, long* user);
 #elif CSHARPC_TARGET_WASI
         [DllImport("__Internal", EntryPoint = "csrt_wasi_cpu_ticks")] private static extern long WasiCpuTicks();
-#else
-        [DllImport("libc")] private static extern int getrusage(int who, long* usage);
 #endif
 
         /// <summary>getrusage(RUSAGE_SELF): ru_utime and ru_stime (struct timeval each).</summary>
@@ -356,7 +339,7 @@ namespace CsharpcCoreLib
                 return (Environment.ProcessCpuUsage)(object)new ProcessCpuUsageImpl(new TimeSpan(WasiCpuTicks()), TimeSpan.Zero);
 #else
                 long* usage = stackalloc long[18];
-                if (getrusage(0, usage) != 0) return default;
+                if (SystemNative.getrusage(0, (byte*)usage) != 0) return default;
 #if CSHARPC_TARGET_MACOS
                 // Darwin struct timeval is { int64_t tv_sec; int32_t tv_usec; /* 4B padding */ }.
                 var user = new TimeSpan(usage[0] * TimeSpan.TicksPerSecond + *(int*)(usage + 1) * 10L);
@@ -556,11 +539,9 @@ namespace CsharpcCoreLib
     internal static class FailFastMembers
     {
 #if CSHARPC_TARGET_WINDOWS
-        [DllImport("kernel32")] private static extern void ExitProcess(uint exitCode);
-        private static void Terminate() => ExitProcess(0x80131623); // COR_E_FAILFAST, the exit status .NET reports on Windows
+        private static void Terminate() => DebugImpl.ExitProcess(0x80131623); // COR_E_FAILFAST, the exit status .NET reports on Windows
 #else
-        [DllImport("libc")] private static extern void abort();
-        private static void Terminate() => abort();
+        private static void Terminate() => DebugImpl.abort();
 #endif
 
         public static void FailFast(string message) => FailFast(message, null);

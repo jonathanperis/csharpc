@@ -112,7 +112,6 @@ namespace CsharpcCoreLib
         // Data symbols: each holds a gss_OID.
         private static GssOidDesc* GSS_C_NT_USER_NAME, GSS_C_NT_HOSTBASED_SERVICE, gss_mech_krb5;
 
-        [DllImport("libc")] private static extern void abort();
         [DllImport("libc")] private static extern byte* dlerror();
 
         private static readonly object s_initLock = new object();
@@ -126,7 +125,7 @@ namespace CsharpcCoreLib
             Console.Error.Write("Cannot get symbol " + name + " from " + GssLibName + " \nError: "
                 + (error == null ? "(null)" : Marshal.PtrToStringUTF8((IntPtr)error)) + "\n");
             Console.Error.Flush();
-            abort();
+            DebugImpl.abort();
             return null;
         }
 

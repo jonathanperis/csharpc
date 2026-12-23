@@ -232,22 +232,17 @@ namespace CsharpcCoreLib
         [DllImport("libc")] private static extern int getsockname(int fd, byte* address, uint* length);
         [DllImport("libc")] private static extern int getsockopt(int fd, int level, int name, void* value, uint* length);
         [DllImport("libc")] private static extern int setsockopt(int fd, int level, int name, void* value, uint length);
-        [DllImport("libc")] private static extern nint recv(int fd, void* buffer, nuint length, int flags);
-        [DllImport("libc")] private static extern nint send(int fd, void* buffer, nuint length, int flags);
+        [DllImport("libc")] internal static extern nint recv(int fd, void* buffer, nuint length, int flags);
+        [DllImport("libc")] internal static extern nint send(int fd, void* buffer, nuint length, int flags);
         [DllImport("libc")] private static extern nint recvmsg(int fd, void* message, int flags);
         [DllImport("libc")] private static extern nint sendmsg(int fd, void* message, int flags);
         [DllImport("libc")] private static extern int getaddrinfo(byte* node, byte* service, void* hints, void** result);
         [DllImport("libc")] private static extern void freeaddrinfo(void* info);
         [DllImport("libc")] private static extern int getnameinfo(byte* address, uint addressLength, byte* host, uint hostLength, byte* service, uint serviceLength, int flags);
-        [DllImport("libc")] private static extern int gethostname(byte* name, nuint length);
-        [DllImport("libc")] private static extern int getifaddrs(void** addresses);
-        [DllImport("libc")] private static extern void freeifaddrs(void* addresses);
+        [DllImport("libc")] internal static extern int getifaddrs(void** addresses);
+        [DllImport("libc")] internal static extern void freeifaddrs(void* addresses);
         [DllImport("libc")] private static extern int strcasecmp(byte* a, byte* b);
-        [DllImport("libc")] private static extern nuint strlen(byte* s);
         [DllImport("libc")] private static extern uint if_nametoindex(byte* name);
-        [DllImport("libc")] private static extern void* malloc(nuint size);
-        [DllImport("libc")] private static extern void* calloc(nuint count, nuint size);
-        [DllImport("libc")] private static extern void free(void* pointer);
         [DllImport("__Internal", EntryPoint = "csrt_ioctl_ptr")] private static extern int ioctl_ptr(int fd, nuint request, void* argument);
 #if CSHARPC_TARGET_MACOS
         [DllImport("libc")] private static extern int accept(int fd, byte* address, uint* length);
@@ -419,8 +414,8 @@ namespace CsharpcCoreLib
                 byte* canon = *(byte**)(ai + AiCanonNameOffset);
                 if (entry->CanonicalName == null && canon != null)
                 {
-                    nuint length = strlen(canon) + 1;
-                    byte* copy = (byte*)malloc(length);
+                    nuint length = Libc.strlen(canon) + 1;
+                    byte* copy = (byte*)Libc.malloc(length);
                     if (copy == null) { ret = GaiToPal(EAI_MEMORY); goto cleanup; }
                     Buffer.MemoryCopy(canon, copy, (long)length, (long)length);
                     entry->CanonicalName = copy;
@@ -431,7 +426,7 @@ namespace CsharpcCoreLib
 
             bool includeIPv4Loopback = true, includeIPv6Loopback = true;
             byte* name = stackalloc byte[HostNameMax + 1];
-            if (gethostname(name, HostNameMax) == 0)
+            if (Posix.gethostname(name, HostNameMax) == 0)
             {
                 name[HostNameMax] = 0;
                 if (strcasecmp(address, name) == 0 && getifaddrs(&addrs) == 0)
@@ -458,7 +453,7 @@ namespace CsharpcCoreLib
 
             if (capacity > 0)
             {
-                byte* list = (byte*)calloc((nuint)capacity, PalIPAddressSize);
+                byte* list = (byte*)Libc.calloc((nuint)capacity, PalIPAddressSize);
                 if (list == null) { ret = GaiToPal(EAI_MEMORY); goto cleanup; }
                 entry->IPAddressList = list;
                 int count = 0;
@@ -492,8 +487,8 @@ namespace CsharpcCoreLib
         public static void FreeHostEntry(HostEntry* entry)
         {
             if (entry == null) return;
-            free(entry->CanonicalName);
-            free(entry->IPAddressList);
+            Libc.free(entry->CanonicalName);
+            Libc.free(entry->IPAddressList);
             entry->CanonicalName = null;
             entry->IPAddressList = null;
             entry->IPAddressCount = 0;
@@ -541,7 +536,7 @@ namespace CsharpcCoreLib
         public static int GetHostName(byte* name, int nameLength)
         {
             if (name == null || nameLength <= 0) return Fail(EINVAL);
-            return gethostname(name, (nuint)nameLength);
+            return Posix.gethostname(name, (nuint)nameLength);
         }
 
         [RuntimeExport("SystemNative_InterfaceNameToIndex", Trigger + "SystemNative_InterfaceNameToIndex")]
@@ -688,7 +683,7 @@ namespace CsharpcCoreLib
             // soi_protocol, soi_family and soi_options follow vinfo_stat (136 bytes) and two 64-bit words.
             const int PROC_PIDFDSOCKETINFO = 3, SoiType = 24 + 136 + 16, SoiProtocol = SoiType + 4, SoiFamily = SoiType + 8, SoiOptions = SoiType + 12;
             byte* info = stackalloc byte[1024];
-            int got = proc_pidfdinfo(getpid(), fd, PROC_PIDFDSOCKETINFO, info, 1024);
+            int got = proc_pidfdinfo(Posix.getpid(), fd, PROC_PIDFDSOCKETINFO, info, 1024);
             if (got < SoiOptions + 2) return Error_EFAULT;
             if (!TryFamilyPlatformToPal(*(int*)(info + SoiFamily), out int pal)) pal = PalAF_UNKNOWN;
             *addressFamily = pal;
@@ -1479,7 +1474,7 @@ namespace CsharpcCoreLib
             if (milliseconds < -1) return Error_EINVAL;
             if (eventCount > int.MaxValue / 8) return Error_ENOMEM;
             byte* stackBuffer = stackalloc byte[256 * 8];
-            byte* fds = eventCount <= 256 ? stackBuffer : (byte*)calloc(eventCount, 8);
+            byte* fds = eventCount <= 256 ? stackBuffer : (byte*)Libc.calloc(eventCount, 8);
             if (fds == null) return Error_ENOMEM;
             for (uint i = 0; i < eventCount; i++)
             {
@@ -1492,13 +1487,13 @@ namespace CsharpcCoreLib
             if (rv < 0)
             {
                 int error = Errno;
-                if (eventCount > 256) free(fds);
+                if (eventCount > 256) Libc.free(fds);
                 *triggered = 0;
                 return ToPal(error);
             }
             for (uint i = 0; i < eventCount; i++) *(short*)(pollEvents + i * 8 + 6) = PollPlatformToPal(*(short*)(fds + i * 8 + 6));
             *triggered = (uint)rv;
-            if (eventCount > 256) free(fds);
+            if (eventCount > 256) Libc.free(fds);
             return Error_SUCCESS;
         }
 
@@ -1512,12 +1507,12 @@ namespace CsharpcCoreLib
             // 32-bit words, at least FD_SETSIZE (1024) bits, computed in ulong so maxFd near int.MaxValue cannot overflow.
             ulong bits = Math.Max(1024UL, (ulong)(uint)maxFd + 1UL);
             nuint words = (nuint)((bits + 31UL) / 32UL);
-            uint* readSet = readFdsCount == 0 ? null : (uint*)calloc(words, 4);
-            uint* writeSet = writeFdsCount == 0 ? null : (uint*)calloc(words, 4);
-            uint* errorSet = errorFdsCount == 0 ? null : (uint*)calloc(words, 4);
+            uint* readSet = readFdsCount == 0 ? null : (uint*)Libc.calloc(words, 4);
+            uint* writeSet = writeFdsCount == 0 ? null : (uint*)Libc.calloc(words, 4);
+            uint* errorSet = errorFdsCount == 0 ? null : (uint*)Libc.calloc(words, 4);
             if (readFdsCount != 0 && readSet == null || writeFdsCount != 0 && writeSet == null || errorFdsCount != 0 && errorSet == null)
             {
-                free(readSet); free(writeSet); free(errorSet);
+                Libc.free(readSet); Libc.free(writeSet); Libc.free(errorSet);
                 return Error_ENOMEM;
             }
             bool Set(uint* set, int fd)
@@ -1530,7 +1525,7 @@ namespace CsharpcCoreLib
             for (int i = 0; i < readFdsCount; i++) ok &= Set(readSet, readFds[i]);
             for (int i = 0; i < writeFdsCount; i++) ok &= Set(writeSet, writeFds[i]);
             for (int i = 0; i < errorFdsCount; i++) ok &= Set(errorSet, errorFds[i]);
-            if (!ok) { free(readSet); free(writeSet); free(errorSet); return Error_EINVAL; }
+            if (!ok) { Libc.free(readSet); Libc.free(writeSet); Libc.free(errorSet); return Error_EINVAL; }
             long* timeout = stackalloc long[2];
             timeout[0] = microseconds / 1000000;
             timeout[1] = microseconds % 1000000;
@@ -1543,7 +1538,7 @@ namespace CsharpcCoreLib
                 for (int i = 0; i < writeFdsCount; i++) writeFds[i] = (int)(writeSet[writeFds[i] / 32] >> (writeFds[i] % 32)) & 1;
                 for (int i = 0; i < errorFdsCount; i++) errorFds[i] = (int)(errorSet[errorFds[i] / 32] >> (errorFds[i] % 32)) & 1;
             }
-            free(readSet); free(writeSet); free(errorSet);
+            Libc.free(readSet); Libc.free(writeSet); Libc.free(errorSet);
             return result;
 #else
             return ToPal(ENOTSUP);
@@ -1591,14 +1586,14 @@ namespace CsharpcCoreLib
         {
             if (buffer == null || count < 0) return Error_EFAULT;
             if ((long)count * SocketEventElementSize > int.MaxValue) return Error_ENOMEM;
-            *buffer = malloc((nuint)((long)count * SocketEventElementSize));
+            *buffer = Libc.malloc((nuint)((long)count * SocketEventElementSize));
             return *buffer == null ? Error_ENOMEM : Error_SUCCESS;
         }
 
         [RuntimeExport("SystemNative_FreeSocketEventBuffer", Trigger + "SystemNative_FreeSocketEventBuffer")]
         public static int FreeSocketEventBuffer(void* buffer)
         {
-            free(buffer);
+            Libc.free(buffer);
             return Error_SUCCESS;
         }
 

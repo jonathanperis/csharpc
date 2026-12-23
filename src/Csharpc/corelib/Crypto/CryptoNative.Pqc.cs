@@ -71,7 +71,7 @@ namespace CsharpcCoreLib
             return ret;
         }
 
-        private static int SignPure(IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* context, int contextLen, byte* destination, int destinationLen)
+        private static int SignOrVerifyPure(bool sign, IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* context, int contextLen, byte* buffer, int bufferLen)
         {
             if (contextLen < 0) return -1;
             OsslParam* p = stackalloc OsslParam[2];
@@ -79,21 +79,15 @@ namespace CsharpcCoreLib
             fixed (byte* name = "context-string\0"u8)
             {
                 if (context != null) p[0] = OctetParam(name, context, (nuint)contextLen);
-                return SignWithParams(pkey, extraHandle, p, msg, msgLen, destination, destinationLen);
+                return sign ? SignWithParams(pkey, extraHandle, p, msg, msgLen, buffer, bufferLen) : VerifyWithParams(pkey, extraHandle, p, msg, msgLen, buffer, bufferLen);
             }
         }
 
-        private static int VerifyPure(IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* context, int contextLen, byte* sig, int sigLen)
-        {
-            if (contextLen < 0) return -1;
-            OsslParam* p = stackalloc OsslParam[2];
-            p[0] = EndParam(); p[1] = EndParam();
-            fixed (byte* name = "context-string\0"u8)
-            {
-                if (context != null) p[0] = OctetParam(name, context, (nuint)contextLen);
-                return VerifyWithParams(pkey, extraHandle, p, msg, msgLen, sig, sigLen);
-            }
-        }
+        private static int SignPure(IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* context, int contextLen, byte* destination, int destinationLen) =>
+            SignOrVerifyPure(true, pkey, extraHandle, msg, msgLen, context, contextLen, destination, destinationLen);
+
+        private static int VerifyPure(IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* context, int contextLen, byte* sig, int sigLen) =>
+            SignOrVerifyPure(false, pkey, extraHandle, msg, msgLen, context, contextLen, sig, sigLen);
 
         private static int SignOrVerifyIntParam(ReadOnlySpan<byte> name, int value, bool sign, IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* buffer, int bufferLen)
         {

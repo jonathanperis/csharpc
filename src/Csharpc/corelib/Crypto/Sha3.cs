@@ -111,6 +111,34 @@ namespace CsharpcCoreLib
             WriteDigest(_state, _digestBytes, destination);
         }
 
+        internal static byte[] HashData(int digestBytes, byte[] source)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            return HashData(digestBytes, new ReadOnlySpan<byte>(source));
+        }
+
+        internal static byte[] HashData(int digestBytes, ReadOnlySpan<byte> source)
+        {
+            byte[] digest = new byte[digestBytes];
+            HashTo(digestBytes, source, digest);
+            return digest;
+        }
+
+        internal static int HashData(int digestBytes, ReadOnlySpan<byte> source, Span<byte> destination)
+        {
+            if (destination.Length < digestBytes) throw new ArgumentException("Destination is too short.", "destination");
+            HashTo(digestBytes, source, destination);
+            return digestBytes;
+        }
+
+        internal static bool TryHashData(int digestBytes, ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
+        {
+            if (destination.Length < digestBytes) { bytesWritten = 0; return false; }
+            HashTo(digestBytes, source, destination);
+            bytesWritten = digestBytes;
+            return true;
+        }
+
         internal static void HashTo(int digestBytes, ReadOnlySpan<byte> source, Span<byte> destination)
         {
             int rate = 200 - 2 * digestBytes;
@@ -238,33 +266,10 @@ namespace CsharpcCoreLib
         public static bool IsSupported => true;
         public static SHA3_256 Create() => (SHA3_256)(object)new Sha3_256Algorithm();
 
-        public static byte[] HashData(byte[] source)
-        {
-            if (source == null) throw new ArgumentNullException("source");
-            return HashData(new ReadOnlySpan<byte>(source));
-        }
-
-        public static byte[] HashData(ReadOnlySpan<byte> source)
-        {
-            byte[] digest = new byte[HashSizeInBytes];
-            Sha3Engine.HashTo(HashSizeInBytes, source, digest);
-            return digest;
-        }
-
-        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
-        {
-            if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
-            return HashSizeInBytes;
-        }
-
-        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
-        {
-            if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
-            bytesWritten = HashSizeInBytes;
-            return true;
-        }
+        public static byte[] HashData(byte[] source) => Sha3Engine.HashData(HashSizeInBytes, source);
+        public static byte[] HashData(ReadOnlySpan<byte> source) => Sha3Engine.HashData(HashSizeInBytes, source);
+        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination) => Sha3Engine.HashData(HashSizeInBytes, source, destination);
+        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten) => Sha3Engine.TryHashData(HashSizeInBytes, source, destination, out bytesWritten);
     }
 
     [Shadows("System.Security.Cryptography.SHA3_384")]
@@ -278,33 +283,10 @@ namespace CsharpcCoreLib
         public static bool IsSupported => true;
         public static SHA3_384 Create() => (SHA3_384)(object)new Sha3_384Algorithm();
 
-        public static byte[] HashData(byte[] source)
-        {
-            if (source == null) throw new ArgumentNullException("source");
-            return HashData(new ReadOnlySpan<byte>(source));
-        }
-
-        public static byte[] HashData(ReadOnlySpan<byte> source)
-        {
-            byte[] digest = new byte[HashSizeInBytes];
-            Sha3Engine.HashTo(HashSizeInBytes, source, digest);
-            return digest;
-        }
-
-        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
-        {
-            if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
-            return HashSizeInBytes;
-        }
-
-        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
-        {
-            if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
-            bytesWritten = HashSizeInBytes;
-            return true;
-        }
+        public static byte[] HashData(byte[] source) => Sha3Engine.HashData(HashSizeInBytes, source);
+        public static byte[] HashData(ReadOnlySpan<byte> source) => Sha3Engine.HashData(HashSizeInBytes, source);
+        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination) => Sha3Engine.HashData(HashSizeInBytes, source, destination);
+        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten) => Sha3Engine.TryHashData(HashSizeInBytes, source, destination, out bytesWritten);
     }
 
     [Shadows("System.Security.Cryptography.SHA3_512")]
@@ -318,33 +300,10 @@ namespace CsharpcCoreLib
         public static bool IsSupported => true;
         public static SHA3_512 Create() => (SHA3_512)(object)new Sha3_512Algorithm();
 
-        public static byte[] HashData(byte[] source)
-        {
-            if (source == null) throw new ArgumentNullException("source");
-            return HashData(new ReadOnlySpan<byte>(source));
-        }
-
-        public static byte[] HashData(ReadOnlySpan<byte> source)
-        {
-            byte[] digest = new byte[HashSizeInBytes];
-            Sha3Engine.HashTo(HashSizeInBytes, source, digest);
-            return digest;
-        }
-
-        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination)
-        {
-            if (destination.Length < HashSizeInBytes) throw new ArgumentException("Destination is too short.", "destination");
-            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
-            return HashSizeInBytes;
-        }
-
-        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
-        {
-            if (destination.Length < HashSizeInBytes) { bytesWritten = 0; return false; }
-            Sha3Engine.HashTo(HashSizeInBytes, source, destination);
-            bytesWritten = HashSizeInBytes;
-            return true;
-        }
+        public static byte[] HashData(byte[] source) => Sha3Engine.HashData(HashSizeInBytes, source);
+        public static byte[] HashData(ReadOnlySpan<byte> source) => Sha3Engine.HashData(HashSizeInBytes, source);
+        public static int HashData(ReadOnlySpan<byte> source, Span<byte> destination) => Sha3Engine.HashData(HashSizeInBytes, source, destination);
+        public static bool TryHashData(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten) => Sha3Engine.TryHashData(HashSizeInBytes, source, destination, out bytesWritten);
     }
 
     internal sealed class Sha3_256Algorithm : SHA3_256

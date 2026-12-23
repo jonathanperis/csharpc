@@ -107,16 +107,8 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern int X509_cmp_time(IntPtr s, long* t);
         [DllImport(LibCrypto)] private static extern int ASN1_TIME_to_tm(IntPtr s, void* tm);
 
-        [DllImport("libc")] private static extern IntPtr getenv(byte* name);
         [DllImport("libc")] private static extern int open(byte* path, int flags, int mode);
-        [DllImport("libc")] private static extern int close(int fd);
-        [DllImport("libc")] private static extern int rename(byte* oldPath, byte* newPath);
-        [DllImport("libc")] private static extern int unlink(byte* path);
-        [DllImport("libc")] private static extern long time(long* t);
         [DllImport("libc")] private static extern long timegm(void* tm);
-        [DllImport("libc")] private static extern IntPtr opendir(byte* name);
-        [DllImport("libc")] private static extern byte* readdir(IntPtr dir);
-        [DllImport("libc")] private static extern int closedir(IntPtr dir);
 
         private const int O_WRONLY = 1, O_CREAT = 0x40, O_EXCL = 0x80, O_CLOEXEC = 0x80000;
 #if CSHARPC_TARGET_ARM64
@@ -458,12 +450,12 @@ namespace CsharpcCoreLib
             if (stack == IntPtr.Zero || storePath == null) return -1;
             ERR_clear_error();
             int clearError = 1;
-            IntPtr dir = opendir(storePath);
+            IntPtr dir = (IntPtr)SystemNative.opendir(storePath);
             if (dir == IntPtr.Zero) return clearError;
             nuint storePathLen = Strlen(storePath);
             if (storePathLen > (nuint)int.MaxValue - (NAME_MAX + 2))
             {
-                closedir(dir);
+                SystemNative.closedir((void*)dir);
                 return 0;
             }
             nuint allocSize = storePathLen + NAME_MAX + 2;
@@ -471,7 +463,7 @@ namespace CsharpcCoreLib
             if (pathTmp == null)
             {
                 X509PutMallocFailure();
-                closedir(dir);
+                SystemNative.closedir((void*)dir);
                 return 0;
             }
             Buffer.MemoryCopy(storePath, pathTmp, (long)allocSize, (long)storePathLen);
@@ -482,7 +474,7 @@ namespace CsharpcCoreLib
             if (tmpStack == IntPtr.Zero)
             {
                 Libc.free(pathTmp);
-                closedir(dir);
+                SystemNative.closedir((void*)dir);
                 return 0;
             }
             IntPtr cert;
@@ -497,7 +489,7 @@ namespace CsharpcCoreLib
             }
             OPENSSL_sk_free(tmpStack);
             Libc.free(pathTmp);
-            closedir(dir);
+            SystemNative.closedir((void*)dir);
             if (clearError != 0) ERR_clear_error();
             return clearError;
         }
@@ -505,7 +497,7 @@ namespace CsharpcCoreLib
         private static IntPtr ReadNextPublicCert(IntPtr dir, IntPtr tmpStack, byte* pathTmp, byte* nextFileWrite, nuint remaining)
         {
             byte* entry;
-            while ((entry = readdir(dir)) != null)
+            while ((entry = SystemNative.readdir((void*)dir)) != null)
             {
                 byte* name = entry + DirentNameOffset;
                 nuint len = 0;
@@ -771,7 +763,7 @@ namespace CsharpcCoreLib
                     IntPtr thisupd = IntPtr.Zero, nextupd = IntPtr.Zero;
                     if (OCSP_resp_find_status(basicResp, certId, &status, null, null, &thisupd, &nextupd) != 0)
                     {
-                        long currentTime = time(null);
+                        long currentTime = Posix.time(null);
                         int nextUpdComparison = nextupd == IntPtr.Zero ? 0 : X509_cmp_time(nextupd, &currentTime);
                         if (status == 1 /* REVOKED */) ret = PAL_X509_V_ERR_CERT_REVOKED;
                         else if (nextupd != IntPtr.Zero && nextUpdComparison <= 0) ret = PAL_X509_V_ERR_CRL_HAS_EXPIRED;
@@ -854,7 +846,7 @@ namespace CsharpcCoreLib
             }
             if (ret == PAL_X509_V_ERR_UNABLE_TO_GET_CRL)
             {
-                unlink(fullPath);
+                SystemNative.unlink(fullPath);
                 ERR_clear_error();
             }
             Libc.free(fullPath);
@@ -963,16 +955,16 @@ namespace CsharpcCoreLib
                         if (wrote)
                         {
                             int renamed;
-                            do renamed = rename(tmpPath, fullPath);
+                            do renamed = SystemNative.rename(tmpPath, fullPath);
                             while (renamed < 0 && Errno == EINTR);
                             ok = renamed == 0;
                         }
                     }
                     else
                     {
-                        close(fd);
+                        SystemNative.close(fd);
                     }
-                    if (!ok) unlink(tmpPath);
+                    if (!ok) SystemNative.unlink(tmpPath);
                 }
             }
             if (!ok) ERR_clear_error();
@@ -1019,7 +1011,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_GetX509RootStorePath", Trigger + "CryptoNative_GetX509RootStorePath")]
         public static byte* GetX509RootStorePath(byte* defaultPath)
         {
-            byte* dir = (byte*)getenv((byte*)X509_get_default_cert_dir_env());
+            byte* dir = Posix.getenv((byte*)X509_get_default_cert_dir_env());
             *defaultPath = 0;
             if (dir == null)
             {
@@ -1032,7 +1024,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_GetX509RootStoreFile", Trigger + "CryptoNative_GetX509RootStoreFile")]
         public static byte* GetX509RootStoreFile(byte* defaultPath)
         {
-            byte* file = (byte*)getenv((byte*)X509_get_default_cert_file_env());
+            byte* file = Posix.getenv((byte*)X509_get_default_cert_file_env());
             *defaultPath = 0;
             if (file == null)
             {

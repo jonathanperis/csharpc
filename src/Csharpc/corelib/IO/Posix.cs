@@ -113,7 +113,7 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_WASI
         public static IntPtr GetMainProgramHandle() => throw new PlatformNotSupportedException();
 #else
-        [DllImport("libc")] private static extern nint dlopen(byte* path, int mode);
+        [DllImport("libc")] internal static extern nint dlopen(byte* path, int mode);
 
         public static IntPtr GetMainProgramHandle()
         {

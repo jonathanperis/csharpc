@@ -158,7 +158,7 @@ namespace CsharpcCoreLib
                 else if (family == AF_INET6) ip6count++;
             }
             nuint totalBytes = checked((nuint)count * NiiSize + (nuint)(ip4count + ip6count) * 24);
-            byte* block = (byte*)calloc(1, totalBytes == 0 ? 1 : totalBytes);
+            byte* block = (byte*)Libc.calloc(1, totalBytes == 0 ? 1 : totalBytes);
             if (block == null)
             {
                 freeifaddrs(head);
@@ -179,7 +179,7 @@ namespace CsharpcCoreLib
                     int saved = Errno;
                     if (saved == ENODEV) continue;
                     freeifaddrs(head);
-                    free(block);
+                    Libc.free(block);
                     if (socketFd != -1) close(socketFd);
                     return Fail(saved);
                 }
