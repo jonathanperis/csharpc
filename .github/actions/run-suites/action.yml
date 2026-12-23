@@ -155,3 +155,9 @@ runs:
       if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
       shell: bash
       run: tests/wasm-reactor.sh
+
+    # Native wasm32-wasip2 components and finalized exnref WebAssembly EH (try_table + throw) (#1064).
+    - name: WASI Preview 2 and exnref EH
+      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
+      shell: bash
+      run: tests/wasm-wasip2.sh
