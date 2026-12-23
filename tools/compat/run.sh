@@ -216,7 +216,27 @@ while IFS=$'\t' read -r id repo sha proj url; do
   filter_ok "$id" && printf '%s\t%s\t%s\n' "$id" "$repo" "$proj" >> "$list"
 done < "$WORK/programs.tsv"
 echo "running $(wc -l < "$list") programs with -j $JOBS (work dir $WORK, NativeAOT $([[ $AOT == 1 ]] && echo "$AOT_RID" || echo off))"
-# shellcheck disable=SC2016
-tr '\t' '\n' < "$list" | xargs -d '\n' -n 3 -P "$JOBS" bash -c 'one "$1" "$2" "$3"; cut -f1,2,4 "$WORK/results/$1.tsv"' _
+python3 -I - "$list" "$JOBS" <<'PY'
+import concurrent.futures, subprocess, sys
+
+list_path, jobs = sys.argv[1], max(1, int(sys.argv[2]))
+with open(list_path, encoding="utf-8") as fh:
+    rows = [line.rstrip("\n").split("\t") for line in fh if line.strip()]
+
+def run_one(row):
+    item_id, repo, proj = row[0], row[1], row[2]
+    p = subprocess.run(
+        ["bash", "-c", 'one "$1" "$2" "$3"; cut -f1,2,4 "$WORK/results/$1.tsv"', "_", item_id, repo, proj],
+        text=True,
+    )
+    return p.returncode
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+    rc = 0
+    for code in pool.map(run_one, rows):
+        if code != 0 and rc == 0:
+            rc = code
+sys.exit(rc)
+PY
 
 python3 -I "$HERE/analyze.py" "$WORK"
