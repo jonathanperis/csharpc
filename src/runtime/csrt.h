@@ -769,6 +769,15 @@ typedef struct {
 
 csrt_String* csrt_str_pool_materialize(const csrt_StringPool* pool, uint32_t id);
 
+// Constant and materialized-pool string registry for MemoryMarshal.TryGetString (#1126).
+typedef struct {
+    const csrt_String* const* static_strings;
+    const csrt_StringPool* string_pool;
+    uint32_t static_count;
+} csrt_ConstantStrings;
+
+void* csrt_find_constant_string(const csrt_ConstantStrings* desc, const void* data);
+
 // Compressed MethodTable.name UTF-8 pool (ModuleCodeGen.MtNames.cs).
 typedef struct {
     const uint8_t* data;

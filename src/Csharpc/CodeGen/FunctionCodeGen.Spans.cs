@@ -558,11 +558,20 @@ public sealed partial class FunctionCodeGen
                     if (method.TypeArguments is [var t]) element = S(t);
                     return ArraySpan(EmitValue(source.Value), element, start, length, writable: true);
                 }
-                var span = StringSpan(EmitValue(source.Value));
-                if (start is null) return span;
-                var len = length ?? _b.BinOp(LLVMOpcode.Sub, SpanLength(span), start.Value);
-                CheckWindow(start.Value, len, SpanLength(span));
-                return MakeSpan(_b.InBoundsGep(L.I16, SpanPointer(span), [_b.Cast(LLVMOpcode.ZExt, start.Value, L.I64)]), len);
+                var str = EmitValue(source.Value);
+                var span = StringSpan(str);
+                if (start is not null)
+                {
+                    var len = length ?? _b.BinOp(LLVMOpcode.Sub, SpanLength(span), start.Value);
+                    CheckWindow(start.Value, len, SpanLength(span));
+                    span = MakeSpan(_b.InBoundsGep(L.I16, SpanPointer(span), [_b.Cast(LLVMOpcode.ZExt, start.Value, L.I64)]), len);
+                }
+                if (method.Name == "AsMemory")
+                {
+                    var isNull = _b.ICmp(LLVMIntPredicate.EQ, str, LlvmContext.Null(L.Ptr));
+                    span = _b.Select(isNull, LlvmContext.Null(SpanType), span);
+                }
+                return span;
             }
             case "IndexOf" or "LastIndexOf" or "Contains" or "StartsWith" or "EndsWith" when args.Length == 2 && !TypeMapper.IsSpan(S(args[1].Parameter!.Type)):
             {

@@ -54,23 +54,42 @@ namespace CsharpcCoreLib
 
         /// <summary>
         /// The string behind a ReadOnlyMemory&lt;char&gt;, found like the array in TryGetArray: the heap object the data
-        /// pointer is in, when that is a string. A default memory (no pointer) is not string-backed.
+        /// pointer is in, when that is a string, or a non-GC constant/pooled string registered for the module (#1126).
+        /// A default memory (no pointer) is not string-backed.
         /// </summary>
         public static bool TryGetString(ReadOnlyMemory<char> memory, out string text, out int start, out int length)
         {
             byte* data = (byte*)CoreIntrinsics.SpanAddress(memory.Span);
-            byte* head = data == null ? null : (byte*)CoreIntrinsics.csrt_gc_object_base(data);
-            if (head != null && *(nint*)head == CoreIntrinsics.csrt_type_handle(typeof(string)))
+            if (data != null)
             {
-                text = CoreIntrinsics.ReinterpretAs<string>(CoreIntrinsics.PointerToObject((nint)head));
-                start = (int)((data - (head + sizeof(nint) + 4)) / 2); // { mt, int32 length, chars }
-                length = memory.Length;
-                return true;
+                byte* head = (byte*)CoreIntrinsics.csrt_gc_object_base(data);
+                if (head != null && *(nint*)head == CoreIntrinsics.csrt_type_handle(typeof(string)))
+                {
+                    text = CoreIntrinsics.ReinterpretAs<string>(CoreIntrinsics.PointerToObject((nint)head));
+                    int offset = (int)((data - (head + sizeof(nint) + 4)) / 2); // { mt, int32 length, chars }
+                    if ((uint)offset <= (uint)text.Length && (uint)memory.Length <= (uint)(text.Length - offset))
+                    {
+                        start = offset;
+                        length = memory.Length;
+                        return true;
+                    }
+                }
+                else if (head == null)
+                {
+                    byte* found = (byte*)CoreIntrinsics.csrt_find_constant_string(CoreIntrinsics.ConstantStringsDescriptor(), data);
+                    if (found != null)
+                    {
+                        text = CoreIntrinsics.ReinterpretAs<string>(CoreIntrinsics.PointerToObject((nint)found));
+                        int offset = (int)((data - (found + sizeof(nint) + 4)) / 2);
+                        if ((uint)offset <= (uint)text.Length && (uint)memory.Length <= (uint)(text.Length - offset))
+                        {
+                            start = offset;
+                            length = memory.Length;
+                            return true;
+                        }
+                    }
+                }
             }
-            // Outside the GC heap the only ReadOnlyMemory<char> csharpc can hold is one over a string constant (static
-            // data), whose string object can't be found from an interior pointer: not guessing.
-            if (data != null && head == null)
-                throw new NotSupportedException("MemoryMarshal.TryGetString on memory over a constant string is not supported by csharpc yet.");
             text = null;
             start = 0;
             length = 0;

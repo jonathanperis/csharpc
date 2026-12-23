@@ -230,6 +230,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool UseSystemResourceKeys();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_delegate_create(nint mt, nint target, nint fn);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_gc_object_base(void* p);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* ConstantStringsDescriptor();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern unsafe void* csrt_find_constant_string(void* descriptor, void* data);
         /// <summary>The function a delegate calls (the last one of a multicast delegate).</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern nint DelegateFunction(Delegate d);
         /// <summary>The object a delegate is bound to (the last one of a multicast delegate).</summary>

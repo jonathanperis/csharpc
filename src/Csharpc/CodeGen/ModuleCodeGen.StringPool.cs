@@ -23,6 +23,8 @@ public sealed partial class ModuleCodeGen
     private readonly List<string> _pooledStrings = [];
     private int _coldStringWarmupChars;
     private LoweredFunction? _strPoolGetter;
+    private LLVMValueRef _strPoolGlobal;
+    private LLVMValueRef _constantStringsDesc;
 
     /// <summary>
     /// Emits code to obtain the interned <c>System.String</c> object for <paramref name="value"/>: returns a
@@ -195,6 +197,7 @@ public sealed partial class ModuleCodeGen
             Llvm.ConstUInt(Llvm.I32, (uint)overrides.Count));
         var poolGlobal = Module.AddGlobal("csharpc.strpool", Native.LLVMTypeOf(poolInit), poolInit, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(poolGlobal, (uint)Types.PointerSize);
+        _strPoolGlobal = poolGlobal;
 
         var fn = getter.Fn;
         using var b = new IrBuilder(Llvm);
@@ -215,5 +218,50 @@ public sealed partial class ModuleCodeGen
         b.Ret(made);
         b.PositionAtEnd(doneBb);
         b.Ret(cached);
+    }
+
+    private LLVMTypeRef ConstantStringsDescType => Llvm.Struct(Llvm.Ptr, Llvm.Ptr, Llvm.I32);
+
+    /// <summary>
+    /// Lazily declares the pay-for-play descriptor listing static <c>.str</c> literals and the
+    /// compressed string pool so <c>MemoryMarshal.TryGetString</c> can recover non-GC strings (#1126).
+    /// Programs that never call <c>TryGetString</c> emit zero table bytes.
+    /// </summary>
+    internal LLVMValueRef ConstantStringsDescriptor()
+    {
+        if (!_constantStringsDesc.IsNull) return _constantStringsDesc;
+        _constantStringsDesc = Module.AddGlobal("csharpc.const_strings", ConstantStringsDescType,
+            LlvmContext.Null(ConstantStringsDescType), constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetAlignment(_constantStringsDesc, (uint)Types.PointerSize);
+        return _constantStringsDesc;
+    }
+
+    private void FinishConstantStringsTable()
+    {
+        if (_constantStringsDesc.IsNull) return;
+        var items = new List<LLVMValueRef>(_strings.Count);
+        foreach (var (text, g) in _strings)
+        {
+            if (text.Length == 0) continue; // csrt_string_empty is checked directly in csrt_find_constant_string.
+            Native.LLVMSetUnnamedAddress(g, 0);
+            items.Add(g);
+        }
+        LLVMValueRef staticArrPtr;
+        if (items.Count == 0)
+        {
+            staticArrPtr = LlvmContext.Null(Llvm.Ptr);
+        }
+        else
+        {
+            var arrInit = LlvmContext.ConstArray(Llvm.Ptr, [.. items]);
+            var arrGlobal = Module.AddGlobal("csharpc.const_strings.items", Native.LLVMTypeOf(arrInit), arrInit,
+                constant: true, linkage: LLVMLinkage.Private);
+            Native.LLVMSetAlignment(arrGlobal, (uint)Types.PointerSize);
+            staticArrPtr = arrGlobal;
+        }
+        var poolPtr = _strPoolGlobal.IsNull ? LlvmContext.Null(Llvm.Ptr) : _strPoolGlobal;
+        var descInit = LlvmContext.ConstNamedStruct(ConstantStringsDescType,
+            staticArrPtr, poolPtr, Llvm.ConstUInt(Llvm.I32, (uint)items.Count));
+        Native.LLVMSetInitializer(_constantStringsDesc, descInit);
     }
 }
