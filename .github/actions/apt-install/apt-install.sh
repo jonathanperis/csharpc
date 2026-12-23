@@ -110,6 +110,6 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 if [ "$link_clang" = "true" ]; then
-  run_priv ln -sf "$bin_dir/clang-18" "$local_bin_dir/clang"
-  run_priv ln -sf "$bin_dir/ld.lld-18" "$local_bin_dir/ld.lld"
+  run_priv ln -sf "$bin_dir/clang-20" "$local_bin_dir/clang"
+  run_priv ln -sf "$bin_dir/ld.lld-20" "$local_bin_dir/ld.lld"
 fi

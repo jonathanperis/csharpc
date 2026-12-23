@@ -4315,11 +4315,43 @@ __attribute__((noinline)) static bool fin_run_one(void) {
 }
 
 /// Wipes stack slots below the caller's frame (covering the red zone) and zeros
-/// caller-saved registers before the finalizer thread sleeps in pthread_cond_wait,
-/// so conservative GC scanning cannot pin a re-registered object alive (#981).
+/// caller-saved general-purpose and vector/SIMD registers before the finalizer thread
+/// sleeps in pthread_cond_wait, so conservative GC scanning cannot pin a re-registered
+/// object alive (#981).
+#if defined(__x86_64__) && !defined(__AVX__)
+static bool x86_has_avx_state(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    if ((ecx & ((1u << 27) | (1u << 28))) != ((1u << 27) | (1u << 28))) return false;
+    uint32_t xlo, xhi;
+    __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(xlo), "=d"(xhi) : "c"(0));  // xgetbv
+    return (xlo & 0x6u) == 0x6u;  // OS enabled XMM + YMM state
+}
+#endif
+#if defined(__x86_64__)
+#ifdef __AVX__
+#define CSRT_ZERO_XMM(n) "vxorps %%xmm" #n ", %%xmm" #n ", %%xmm" #n "\n"
+#else
+#define CSRT_ZERO_XMM(n) "xorps %%xmm" #n ", %%xmm" #n "\n"
+#endif
+#endif
 CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) {
-    volatile uintptr_t buf[64];
-    for (size_t i = 0; i < 64; i++) buf[i] = 0;
+    uintptr_t buf[128];
+    volatile uintptr_t* p = buf;
+    // Escape `buf`'s address through an asm barrier so LLVM's SROA cannot split the array into
+    // separate padded stack slots and leave unscrubbed holes across the frame (#981).
+    __asm__ volatile("" : "+r"(p) :: "memory");
+    for (size_t i = 0; i < 128; i++) p[i] = 0;
+#if defined(__x86_64__)
+#ifdef __AVX__
+    __asm__ volatile("vzeroupper\n" ::: "memory");
+#else
+    // Clear upper YMM/ZMM halves (volatile on both SysV and Win64 ABIs) before legacy xorps
+    // so AVX2/AVX-512 state left by memcpy/vectorized copies cannot pin finalized objects,
+    // while avoiding AVX-SSE transition penalties.
+    if (x86_has_avx_state()) __asm__ volatile(".byte 0xc5, 0xf8, 0x77\n" ::: "memory");
+#endif
+#endif
 #if defined(__x86_64__) && !defined(_WIN32)
     __asm__ volatile(
         "xorl %%eax, %%eax\n"
@@ -4331,9 +4363,16 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
         "xorl %%r9d, %%r9d\n"
         "xorl %%r10d, %%r10d\n"
         "xorl %%r11d, %%r11d\n"
-        ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory");
+        CSRT_ZERO_XMM(0)  CSRT_ZERO_XMM(1)  CSRT_ZERO_XMM(2)  CSRT_ZERO_XMM(3)
+        CSRT_ZERO_XMM(4)  CSRT_ZERO_XMM(5)  CSRT_ZERO_XMM(6)  CSRT_ZERO_XMM(7)
+        CSRT_ZERO_XMM(8)  CSRT_ZERO_XMM(9)  CSRT_ZERO_XMM(10) CSRT_ZERO_XMM(11)
+        CSRT_ZERO_XMM(12) CSRT_ZERO_XMM(13) CSRT_ZERO_XMM(14) CSRT_ZERO_XMM(15)
+        ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+            "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+            "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+            "cc", "memory");
 #elif defined(__x86_64__) && defined(_WIN32)
-    // On Win64 ABI, rsi and rdi are callee-saved; only zero caller-saved GPRs.
+    // On Win64 ABI, rsi, rdi, and xmm6..xmm15 are callee-saved; only zero caller-saved regs.
     __asm__ volatile(
         "xorl %%eax, %%eax\n"
         "xorl %%ecx, %%ecx\n"
@@ -4342,19 +4381,35 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
         "xorl %%r9d, %%r9d\n"
         "xorl %%r10d, %%r10d\n"
         "xorl %%r11d, %%r11d\n"
-        ::: "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory");
+        CSRT_ZERO_XMM(0) CSRT_ZERO_XMM(1) CSRT_ZERO_XMM(2)
+        CSRT_ZERO_XMM(3) CSRT_ZERO_XMM(4) CSRT_ZERO_XMM(5)
+        ::: "rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+            "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+            "cc", "memory");
 #elif defined(__aarch64__)
-    // Never touch x18 (platform-reserved on macOS/Windows).
+    // Never touch x18 (platform-reserved on macOS/Windows) or v8..v15 (lower 64 bits callee-saved).
     __asm__ volatile(
         "mov x0, #0\n"  "mov x1, #0\n"  "mov x2, #0\n"  "mov x3, #0\n"
         "mov x4, #0\n"  "mov x5, #0\n"  "mov x6, #0\n"  "mov x7, #0\n"
         "mov x8, #0\n"  "mov x9, #0\n"  "mov x10, #0\n" "mov x11, #0\n"
         "mov x12, #0\n" "mov x13, #0\n" "mov x14, #0\n" "mov x15, #0\n"
         "mov x16, #0\n" "mov x17, #0\n"
+        "movi v0.16b, #0\n"  "movi v1.16b, #0\n"  "movi v2.16b, #0\n"  "movi v3.16b, #0\n"
+        "movi v4.16b, #0\n"  "movi v5.16b, #0\n"  "movi v6.16b, #0\n"  "movi v7.16b, #0\n"
+        "movi v16.16b, #0\n" "movi v17.16b, #0\n" "movi v18.16b, #0\n" "movi v19.16b, #0\n"
+        "movi v20.16b, #0\n" "movi v21.16b, #0\n" "movi v22.16b, #0\n" "movi v23.16b, #0\n"
+        "movi v24.16b, #0\n" "movi v25.16b, #0\n" "movi v26.16b, #0\n" "movi v27.16b, #0\n"
+        "movi v28.16b, #0\n" "movi v29.16b, #0\n" "movi v30.16b, #0\n" "movi v31.16b, #0\n"
         ::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
-            "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+            "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+            "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+            "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+            "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory");
 #endif
 }
+#ifdef CSRT_ZERO_XMM
+#undef CSRT_ZERO_XMM
+#endif
 
 static void finalizer_loop(void) {
     gc_lock();
@@ -5666,8 +5721,10 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 /// alignment padding inside csrt_gc_collect_now (between jmp_buf and the stack canary) cannot
 /// conservatively pin pointers left by recently returned calls (#981).
 CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void gc_scrub_below_sp(void) {
-    volatile uintptr_t buf[64];
-    for (size_t i = 0; i < 64; i++) buf[i] = 0;
+    uintptr_t buf[64];
+    volatile uintptr_t* p = buf;
+    __asm__ volatile("" : "+r"(p) :: "memory");
+    for (size_t i = 0; i < 64; i++) p[i] = 0;
 }
 
 CSRT_MINSIZE static void gc_collect(bool force_major) {

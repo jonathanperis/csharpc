@@ -293,7 +293,7 @@ if "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/with spaces/rsp/obj.ilc.rsp" > "$WORK/
     [[ -n "$PACK_VER" ]] && PACK_NATIVE="$NATIVEAOT_PACK/$PACK_VER/runtimes/$HOST_RID/native"
   fi
 
-  CLANG_BIN="$(command -v clang || command -v clang-18 || true)"
+  CLANG_BIN="$(command -v clang || command -v clang-20 || command -v clang-18 || true)"
   if [[ -n "$CLANG_BIN" ]]; then
     LINKED_BIN="$WORK/with spaces/out/App-linked$EXE_SUFFIX"
     case "$HOST_OS" in

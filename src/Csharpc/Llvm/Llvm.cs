@@ -408,6 +408,8 @@ public sealed class TargetMachine : IDisposable
     /// <summary>macOS (Mach-O, libSystem, Apple's linker).</summary>
     public bool IsDarwin => IsDarwinTriple(Triple);
     public static bool IsDarwinTriple(string triple) => triple.Contains("-apple-", StringComparison.Ordinal);
+    private static bool IsDarwinArm64Triple(string triple) =>
+        IsDarwinTriple(triple) && (triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal));
     /// <summary>Windows (PE/COFF). csharpc targets the MinGW-w64 environment (x86_64-w64-windows-gnu):
     /// Itanium-style exceptions on SEH unwind tables, linked by lld against the UCRT.</summary>
     public bool IsWindows => IsWindowsTriple(Triple);
@@ -641,7 +643,11 @@ public sealed class TargetMachine : IDisposable
         if (cpu is "native") cpu = hostCpu;
         // A cross build for x86-64 targets NativeAOT's baseline (x86-64-v2): its SSE4.2 and POPCNT are what the framework's Sse42/Popcnt
         // paths, reported supported as under NativeAOT (FunctionCodeGen.X86Isa.cs), compile to.
-        cpu ??= host ? DefaultHostCpu(triple, hostCpu) : triple.StartsWith("x86_64", StringComparison.Ordinal) ? "x86-64-v2" : "generic";
+        cpu ??= host
+            ? DefaultHostCpu(triple, hostCpu)
+            : triple.StartsWith("x86_64", StringComparison.Ordinal) ? "x86-64-v2"
+            : IsDarwinArm64Triple(triple) ? "apple-m1"
+            : "generic";
         features ??= host && cpu == hostCpu ? TakeMessage(LLVMGetHostCPUFeatures())! : "";
         // AArch64 selects -O0 code with GlobalISel, falling back to SelectionDAG per function for what it
         // can't select (e.g. a saturating double -> long conversion). With LLVM 18 on Darwin the two lay
@@ -650,8 +656,7 @@ public sealed class TargetMachine : IDisposable
         // like Guid by value to a GlobalISel callee hands it garbage. The backend's -O1 uses
         // SelectionDAG everywhere, as -O2 does (merely turning GlobalISel off left FastISel code in which
         // thrown exceptions aborted on macOS); the IR itself stays unoptimized.
-        if (level == LLVMCodeGenOptLevel.None && IsDarwinTriple(triple)
-            && (triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal)))
+        if (level == LLVMCodeGenOptLevel.None && IsDarwinArm64Triple(triple))
             level = LLVMCodeGenOptLevel.Less;
         // WebAssembly executables are statically linked (PIC there means dynamic linking: GOT imports).
         var reloc = IsWasmTriple(triple) ? LLVMRelocMode.Static : LLVMRelocMode.PIC;
@@ -672,6 +677,11 @@ public sealed class TargetMachine : IDisposable
     /// </summary>
     private static string DefaultHostCpu(string triple, string hostCpu)
     {
+        // Every Apple Silicon Mac is at least M1 (matching clang's macOS arm64 default). Virtualized
+        // runners where LLVM's host probe falls back to "generic" otherwise lose M1 ISA/scheduling
+        // (and generic's -O1 scheduler reorders loads across -O0 -g line boundaries).
+        if (IsDarwinArm64Triple(triple) && (string.IsNullOrEmpty(hostCpu) || hostCpu == "generic"))
+            return "apple-m1";
         if (!triple.StartsWith("x86_64", StringComparison.Ordinal)) return hostCpu;
         var features = (TakeMessage(LLVMGetHostCPUFeatures()) ?? "").Split(',').ToHashSet();
         bool Has(params string[] names) => names.All(n => features.Contains("+" + n));

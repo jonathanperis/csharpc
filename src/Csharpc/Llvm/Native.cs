@@ -65,16 +65,20 @@ internal static unsafe partial class Native
         [
             Environment.GetEnvironmentVariable("CSHARPC_LIBLLVM"),
             // Bundled next to the NativeAOT / self-contained release layout.
+            Path.Combine(lib, "libLLVM-20.so"), Path.Combine(lib, "libLLVM.so.20.1"),
             Path.Combine(lib, "libLLVM-18.so"), Path.Combine(lib, "libLLVM.so.18.1"),
-            Path.Combine(lib, "libLLVM.dylib"), Path.Combine(lib, "libLLVM-18.dll"),
-            Path.Combine(dir, "libLLVM-18.so"), Path.Combine(dir, "libLLVM.dylib"), Path.Combine(dir, "libLLVM-18.dll"),
+            Path.Combine(lib, "libLLVM.dylib"), Path.Combine(lib, "libLLVM-20.dll"), Path.Combine(lib, "libLLVM-18.dll"),
+            Path.Combine(dir, "libLLVM-20.so"), Path.Combine(dir, "libLLVM-18.so"),
+            Path.Combine(dir, "libLLVM.dylib"), Path.Combine(dir, "libLLVM-20.dll"), Path.Combine(dir, "libLLVM-18.dll"),
+            "libLLVM-20.so", "libLLVM.so.20.1", "/usr/lib/llvm-20/lib/libLLVM.so",
+            "libLLVM-19.so", "libLLVM.so.19.1",
             "libLLVM-18.so", "libLLVM.so.18.1", "/usr/lib/llvm-18/lib/libLLVM.so",
-            "libLLVM-19.so", "libLLVM.so.19.1", "libLLVM-20.so", "libLLVM.so.20.1",
             "libLLVM.so",
-            // macOS: Homebrew's llvm@18 (Apple silicon prefix, then Intel), then the loader's search path.
+            // macOS: Homebrew's llvm@20 (then llvm@18, Apple silicon prefix then Intel), then the loader's search path.
+            "/opt/homebrew/opt/llvm@20/lib/libLLVM.dylib", "/usr/local/opt/llvm@20/lib/libLLVM.dylib",
             "/opt/homebrew/opt/llvm@18/lib/libLLVM.dylib", "/usr/local/opt/llvm@18/lib/libLLVM.dylib", "libLLVM.dylib",
             // Windows: LLVM-MinGW's libLLVM (on PATH next to its clang), or an official LLVM's C API DLL.
-            "libLLVM-18.dll", "LLVM-C.dll",
+            "libLLVM-20.dll", "libLLVM-18.dll", "LLVM-C.dll",
         ];
         foreach (var candidate in candidates)
             if (candidate is not null && NativeLibrary.TryLoad(candidate, out var handle))
@@ -83,8 +87,8 @@ internal static unsafe partial class Native
                 return handle;
             }
         throw new DllNotFoundException(
-            "csharpc could not locate libLLVM (tried the release bundle's lib/, then LLVM 18-20 on the system). " +
-            "Install LLVM 18 (apt: libllvm18; brew: llvm@18; Windows: LLVM-MinGW) or set CSHARPC_LIBLLVM to the shared library path. " +
+            "csharpc could not locate libLLVM (tried the release bundle's lib/, then LLVM 20-18 on the system). " +
+            "Install LLVM 20 (apt: libllvm20; brew: llvm@20; Windows: LLVM-MinGW) or set CSHARPC_LIBLLVM to the shared library path. " +
             "See https://github.com/jonathanperis/csharpc#install");
     }
 
@@ -158,14 +162,14 @@ internal static unsafe partial class Native
         get { LLVMGetVersion(out var major, out var minor, out var patch); return (major, minor, patch); }
     }
 
-    /// <summary>csharpc is built and tested against LLVM 18 and takes 19 and 20; others fail with a message, not inside LLVM.</summary>
+    /// <summary>csharpc is built and tested against LLVM 20 and takes 18 to 20; others fail with a message, not inside LLVM.</summary>
     public static void EnsureSupportedVersion()
     {
         var (major, minor, patch) = LlvmVersion;
         if (major is >= 18 and <= 20) return;
         throw new InvalidOperationException($"csharpc supports libLLVM 18 to 20, but loaded libLLVM {major}.{minor}.{patch}"
             + (LoadedLibraryPath is { } path ? $" ({path})" : "")
-            + ": install LLVM 18 (apt: libllvm18; brew: llvm@18; Windows: LLVM-MinGW) or point CSHARPC_LIBLLVM at one of those.");
+            + ": install LLVM 20 (apt: libllvm20; brew: llvm@20; Windows: LLVM-MinGW) or point CSHARPC_LIBLLVM at one of those.");
     }
 
     /// <summary>The name of a global value.</summary>

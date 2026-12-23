@@ -41,16 +41,16 @@ resolve_libllvm() {
   case "$RID" in
     linux-*)
       for candidate in \
-        /usr/lib/llvm-18/lib/libLLVM.so.18.1 \
-        /usr/lib/llvm-18/lib/libLLVM.so \
-        /usr/lib/*/libLLVM.so.18.1 \
-        /usr/lib/libLLVM.so.18.1; do
+        /usr/lib/llvm-20/lib/libLLVM.so.20.1 \
+        /usr/lib/llvm-20/lib/libLLVM.so \
+        /usr/lib/*/libLLVM.so.20.1 \
+        /usr/lib/libLLVM.so.20.1; do
         if [[ -e $candidate ]]; then printf '%s' "$candidate"; return; fi
       done
       ;;
     osx-arm64)
       local brew_prefix
-      brew_prefix="$(brew --prefix llvm@18 2>/dev/null || true)"
+      brew_prefix="$(brew --prefix llvm@20 2>/dev/null || true)"
       if [[ -n $brew_prefix && -e $brew_prefix/lib/libLLVM.dylib ]]; then
         printf '%s' "$brew_prefix/lib/libLLVM.dylib"
         return
@@ -61,11 +61,11 @@ resolve_libllvm() {
       clang_bin="$(command -v clang || true)"
       if [[ -n $clang_bin ]]; then
         bin_dir="$(cd "$(dirname "$clang_bin")" && pwd)"
-        if [[ -e $bin_dir/libLLVM-18.dll ]]; then printf '%s' "$bin_dir/libLLVM-18.dll"; return; fi
+        if [[ -e $bin_dir/libLLVM-20.dll ]]; then printf '%s' "$bin_dir/libLLVM-20.dll"; return; fi
       fi
       ;;
   esac
-  echo "pack-release: libLLVM 18 not found; set CSHARPC_LIBLLVM" >&2
+  echo "pack-release: libLLVM 20 not found; set CSHARPC_LIBLLVM" >&2
   exit 1
 }
 
@@ -177,10 +177,10 @@ fi
 mkdir -p "$PUBLISH/lib"
 case "$RID" in
   linux-*)
-    if [[ ! -e $PUBLISH/lib/libLLVM.so.18.1 ]]; then
-      cp -L "$LIBLLVM" "$PUBLISH/lib/libLLVM.so.18.1"
+    if [[ ! -e $PUBLISH/lib/libLLVM.so.20.1 ]]; then
+      cp -L "$LIBLLVM" "$PUBLISH/lib/libLLVM.so.20.1"
     fi
-    ln -sfn libLLVM.so.18.1 "$PUBLISH/lib/libLLVM-18.so"
+    ln -sfn libLLVM.so.20.1 "$PUBLISH/lib/libLLVM-20.so"
     ;;
   osx-arm64)
     if [[ ! -e $PUBLISH/lib/libLLVM.dylib ]]; then
@@ -188,8 +188,8 @@ case "$RID" in
     fi
     ;;
   win-x64)
-    if [[ ! -e $PUBLISH/lib/libLLVM-18.dll ]]; then
-      cp -L "$LIBLLVM" "$PUBLISH/lib/libLLVM-18.dll"
+    if [[ ! -e $PUBLISH/lib/libLLVM-20.dll ]]; then
+      cp -L "$LIBLLVM" "$PUBLISH/lib/libLLVM-20.dll"
     fi
     ;;
 esac

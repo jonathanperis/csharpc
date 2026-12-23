@@ -17,7 +17,7 @@ inputs:
     required: false
     default: "600"
   link-clang:
-    description: "Symlink clang-18 and ld.lld-18 to /usr/local/bin/{clang,ld.lld}"
+    description: "Symlink clang-20 and ld.lld-20 to /usr/local/bin/{clang,ld.lld}"
     required: false
     default: "false"
 runs:

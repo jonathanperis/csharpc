@@ -6,7 +6,7 @@ namespace Csharpc.Llvm;
 public readonly record struct LLVMDIBuilderRef(nint Handle);
 public readonly record struct LLVMMetadataRef(nint Handle) { public bool IsNull => Handle == 0; }
 
-/// <summary>llvm-c/DebugInfo.h (LLVM 18). Strings are passed as (pointer, length) pairs.</summary>
+/// <summary>llvm-c/DebugInfo.h (LLVM 18–20). Strings are passed as (pointer, length) pairs.</summary>
 internal static unsafe partial class Native
 {
     [LibraryImport(Lib)] public static partial LLVMDIBuilderRef LLVMCreateDIBuilder(LLVMModuleRef m);
@@ -98,12 +98,40 @@ internal static unsafe partial class Native
     public static partial LLVMMetadataRef LLVMDIBuilderCreateExpression(LLVMDIBuilderRef b, [In] ulong[]? addr, nuint length);
 
     [LibraryImport(Lib)]
-    public static partial LLVMValueRef LLVMDIBuilderInsertDeclareAtEnd(LLVMDIBuilderRef b, LLVMValueRef storage, LLVMMetadataRef varInfo,
+    private static partial LLVMValueRef LLVMDIBuilderInsertDeclareAtEnd(LLVMDIBuilderRef b, LLVMValueRef storage, LLVMMetadataRef varInfo,
         LLVMMetadataRef expr, LLVMMetadataRef debugLoc, LLVMBasicBlockRef block);
 
     [LibraryImport(Lib)]
-    public static partial LLVMValueRef LLVMDIBuilderInsertDbgValueAtEnd(LLVMDIBuilderRef b, LLVMValueRef value, LLVMMetadataRef varInfo,
+    private static partial nint LLVMDIBuilderInsertDeclareRecordAtEnd(LLVMDIBuilderRef b, LLVMValueRef storage, LLVMMetadataRef varInfo,
         LLVMMetadataRef expr, LLVMMetadataRef debugLoc, LLVMBasicBlockRef block);
+
+    [LibraryImport(Lib)]
+    private static partial LLVMValueRef LLVMDIBuilderInsertDbgValueAtEnd(LLVMDIBuilderRef b, LLVMValueRef value, LLVMMetadataRef varInfo,
+        LLVMMetadataRef expr, LLVMMetadataRef debugLoc, LLVMBasicBlockRef block);
+
+    [LibraryImport(Lib)]
+    private static partial nint LLVMDIBuilderInsertDbgValueRecordAtEnd(LLVMDIBuilderRef b, LLVMValueRef value, LLVMMetadataRef varInfo,
+        LLVMMetadataRef expr, LLVMMetadataRef debugLoc, LLVMBasicBlockRef block);
+
+    /// <summary>Dispatches between LLVM 18 debug intrinsics and LLVM 19+ DbgRecord insertion APIs.</summary>
+    public static void InsertDeclareAtEnd(LLVMDIBuilderRef b, LLVMValueRef storage, LLVMMetadataRef varInfo,
+        LLVMMetadataRef expr, LLVMMetadataRef debugLoc, LLVMBasicBlockRef block)
+    {
+        if (LlvmVersion.Major >= 19)
+            LLVMDIBuilderInsertDeclareRecordAtEnd(b, storage, varInfo, expr, debugLoc, block);
+        else
+            LLVMDIBuilderInsertDeclareAtEnd(b, storage, varInfo, expr, debugLoc, block);
+    }
+
+    /// <summary>Dispatches between LLVM 18 debug intrinsics and LLVM 19+ DbgRecord insertion APIs.</summary>
+    public static void InsertDbgValueAtEnd(LLVMDIBuilderRef b, LLVMValueRef value, LLVMMetadataRef varInfo,
+        LLVMMetadataRef expr, LLVMMetadataRef debugLoc, LLVMBasicBlockRef block)
+    {
+        if (LlvmVersion.Major >= 19)
+            LLVMDIBuilderInsertDbgValueRecordAtEnd(b, value, varInfo, expr, debugLoc, block);
+        else
+            LLVMDIBuilderInsertDbgValueAtEnd(b, value, varInfo, expr, debugLoc, block);
+    }
 
     [LibraryImport(Lib)]
     public static partial LLVMMetadataRef LLVMDIBuilderCreateDebugLocation(LLVMContextRef c, uint line, uint column, LLVMMetadataRef scope,

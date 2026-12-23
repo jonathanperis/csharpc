@@ -24,7 +24,7 @@ fi
 
 ADAPTER="${WASI_REACTOR_ADAPTER:-}"
 if [[ -z "$ADAPTER" ]]; then
-  for cand in "$HOME/.local/wasm-18/wasi_snapshot_preview1.reactor.wasm" /opt/wasi-sdk/wasi_snapshot_preview1.reactor.wasm; do
+  for cand in "$HOME/.local/wasm-20/wasi_snapshot_preview1.reactor.wasm" "$HOME/.local/wasm-18/wasi_snapshot_preview1.reactor.wasm" /opt/wasi-sdk/wasi_snapshot_preview1.reactor.wasm; do
     if [[ -f "$cand" ]]; then ADAPTER="$cand"; break; fi
   done
 fi

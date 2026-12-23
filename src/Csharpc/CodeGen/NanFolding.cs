@@ -506,4 +506,58 @@ public static partial class NanFolding
         finally { LLVMDisposeBuilder(builder); }
         return targets.Count;
     }
+
+    /// <summary>
+    /// Lowers surviving scalar constant-divisor <c>frem</c> instructions to <c>fmodf</c>/<c>fmod</c> before
+    /// codegen so LLVM 20's SelectionDAG cannot rewrite <c>frem(x, pow2)</c> on targets with native
+    /// <c>FTRUNC</c> (SSE4.1, Wasm, Arm64) to <c>copysign(x - trunc(x), x)</c>, which overwrites the
+    /// invalid-operation default NaN sign bit with <c>x</c>'s sign (sample 1640).
+    /// </summary>
+    public static int LowerConstantDivisorFRem(LLVMModuleRef module)
+    {
+        var targets = new List<LLVMValueRef>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                    if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.FRem
+                        && inst.Type.Kind is LLVMTypeKind.Float or LLVMTypeKind.Double
+                        && LLVMIsConstant(LLVMGetOperand(inst, 1)) != 0)
+                        targets.Add(inst);
+        if (targets.Count == 0) return 0;
+
+        var context = LLVMGetModuleContext(module);
+        var builder = LLVMCreateBuilderInContext(context);
+        var lowered = 0;
+        try
+        {
+            var nounwindKind = LLVMGetEnumAttributeKindForName("nounwind", 8);
+            var nounwind = nounwindKind != 0 ? LLVMCreateEnumAttribute(context, nounwindKind, 0) : default;
+            foreach (var inst in targets)
+            {
+                var type = inst.Type;
+                var isDouble = type.Kind == LLVMTypeKind.Double;
+                var name = isDouble ? "fmod" : "fmodf";
+                var fnType = LLVMFunctionType(type, [type, type], 2, 0);
+                var fn = LLVMGetNamedFunction(module, name);
+                if (fn.IsNull)
+                {
+                    fn = LLVMAddFunction(module, name, fnType);
+                    if (nounwind.Handle != 0) LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, nounwind);
+                }
+                else if (LLVMGlobalGetValueType(fn) != fnType)
+                {
+                    continue;
+                }
+                LLVMPositionBuilderBefore(builder, inst);
+                var call = LLVMBuildCall2(builder, fnType, fn, [LLVMGetOperand(inst, 0), LLVMGetOperand(inst, 1)], 2, "");
+                if (LLVMInstructionGetDebugLoc(inst) is var loc && loc.Handle != 0)
+                    LLVMInstructionSetDebugLoc(call, loc);
+                LLVMReplaceAllUsesWith(inst, call);
+                LLVMInstructionEraseFromParent(inst);
+                lowered++;
+            }
+        }
+        finally { LLVMDisposeBuilder(builder); }
+        return lowered;
+    }
 }

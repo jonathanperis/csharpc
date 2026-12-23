@@ -1,5 +1,5 @@
 name: Setup csharpc toolchain
-description: LLVM 18, clang, the .NET 11 SDK, and (for wasm) the WASI SDK and wasmtime.
+description: LLVM 20, clang, the .NET 11 SDK, and (for wasm) the WASI SDK and wasmtime.
 inputs:
   os:
     description: "linux, macos, windows, or wasm"
@@ -14,43 +14,43 @@ runs:
       shell: bash
       run: echo "NuGetAudit=false" >> "$GITHUB_ENV"
 
-    - name: Install LLVM 18, clang and lld (Linux)
+    - name: Install LLVM 20, clang and lld (Linux)
       if: inputs.os == 'linux'
       uses: ./.github/actions/apt-install
       with:
-        packages: llvm-18 clang-18 libllvm18 lld-18
+        packages: llvm-20 clang-20 libllvm20 lld-20
         link-clang: "true"
 
-    # Homebrew's clang 18 (not Apple clang) compiles the runtime, so its LTO bitcode matches the
-    # LLVM 18 that csharpc links it into; Apple's ld still links. The test scripts use bash 4+ and
+    # Homebrew's clang 20 (not Apple clang) compiles the runtime, so its LTO bitcode matches the
+    # LLVM 20 that csharpc links it into; Apple's ld still links. The test scripts use bash 4+ and
     # GNU coreutils (timeout, stat -c, date +%N).
-    - name: Install LLVM 18, bash and GNU coreutils (macOS)
+    - name: Install LLVM 20, bash and GNU coreutils (macOS)
       if: inputs.os == 'macos'
       shell: bash
       run: |
         set -euo pipefail
-        brew install llvm@18 bash coreutils
+        brew install llvm@20 bash coreutils
         # TLS, X.509 and RSA use .NET's own macOS code over Security.framework, as NativeAOT does (docs/adr/0022-tls.md, "macOS
         # without OpenSSL", #144): the runner's preinstalled openssl@3 is moved away so that nothing can quietly depend on it.
         for d in "$(brew --prefix)/opt/openssl@3" "$(brew --prefix)/Cellar/openssl@3"; do
           if [ -e "$d" ]; then sudo mv "$d" "$d.hidden-by-csharpc"; fi
         done
-        llvm="$(brew --prefix llvm@18)"
+        llvm="$(brew --prefix llvm@20)"
         echo "$llvm/bin" >> "$GITHUB_PATH"
         echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
         echo "CSHARPC_LIBLLVM=$llvm/lib/libLLVM.dylib" >> "$GITHUB_ENV"
         echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
 
     # LLVM-MinGW: clang (the runtime compiler and linker driver), lld, compiler-rt, libunwind,
-    # and the UCRT import libraries, plus libLLVM-18.dll for the compiler itself (the
-    # same LLVM 18, so the runtime's LTO bitcode matches). Pinned release and checksum.
+    # and the UCRT import libraries, plus libLLVM-20.dll for the compiler itself (the
+    # same LLVM 20, so the runtime's LTO bitcode matches). Pinned release and checksum.
     - name: Install LLVM-MinGW (Windows)
       if: inputs.os == 'windows'
       shell: bash
       run: |
         set -euo pipefail
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20240619/llvm-mingw-20240619-ucrt-x86_64.zip
-        echo "810703594a7e3eea03385b5329c7ea3bd65f5e496b44cf1b68c17ff436d265e7  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
+        echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
         if command -v unzip >/dev/null 2>&1; then
           unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$RUNNER_TEMP"
         elif command -v 7z >/dev/null 2>&1; then
@@ -58,30 +58,30 @@ runs:
         else
           pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP")' -Force"
         fi
-        bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20240619-ucrt-x86_64/bin")"
+        bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20250709-ucrt-x86_64/bin")"
         echo "$bin" >> "$GITHUB_PATH"
-        echo "CSHARPC_LIBLLVM=$bin\\libLLVM-18.dll" >> "$GITHUB_ENV"
+        echo "CSHARPC_LIBLLVM=$bin\\libLLVM-20.dll" >> "$GITHUB_ENV"
 
     # TLS, X.509 and RSA on Windows use .NET's own SSPI/CNG/crypt32 code, as NativeAOT does (docs/adr/0022-tls.md,
     # "Windows without OpenSSL", #143): no OpenSSL DLLs are provided, so no test can depend on them.
 
-    - name: Install LLVM 18 (WebAssembly host)
+    - name: Install LLVM 20 (WebAssembly host)
       if: inputs.os == 'wasm'
       uses: ./.github/actions/apt-install
       with:
-        packages: llvm-18 libllvm18
+        packages: llvm-20 libllvm20
 
-    # Pinned releases and checksums: the WASI SDK (clang 18, wasm-ld, wasi-libc, compiler-rt) and the
-    # wasmtime LTS line. csharpc and the SDK must both be LLVM 18 (wasi-sdk 24).
+    # Pinned releases and checksums: the WASI SDK (clang 20, wasm-ld, wasi-libc, compiler-rt) and the
+    # wasmtime LTS line. csharpc and the SDK must both be LLVM 20 (wasi-sdk 27).
     - name: Install the WASI SDK and wasmtime
       if: inputs.os == 'wasm'
       shell: bash
       run: |
         set -euo pipefail
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi-sdk.tar.gz" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-24/wasi-sdk-24.0-x86_64-linux.tar.gz
-        echo "c6c38aab56e5de88adf6c1ebc9c3ae8da72f88ec2b656fb024eda8d4167a0bc5  $RUNNER_TEMP/wasi-sdk.tar.gz" | sha256sum -c -
+        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi-sdk.tar.gz" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-27/wasi-sdk-27.0-x86_64-linux.tar.gz
+        echo "b7d4d944c88503e4f21d84af07ac293e3440b1b6210bfd7fe78e0afd92c23bc2  $RUNNER_TEMP/wasi-sdk.tar.gz" | sha256sum -c -
         tar xf "$RUNNER_TEMP/wasi-sdk.tar.gz" -C "$RUNNER_TEMP"
-        echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-24.0-x86_64-linux" >> "$GITHUB_ENV"
+        echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-27.0-x86_64-linux" >> "$GITHUB_ENV"
         curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasmtime.tar.xz" https://github.com/bytecodealliance/wasmtime/releases/download/v36.0.19/wasmtime-v36.0.19-x86_64-linux.tar.xz
         echo "c6070b3043023f3b8e8dc3473a4c360c0d6784aa4294f5a6fc803580fcb2c875  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c -
         tar xf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$RUNNER_TEMP"

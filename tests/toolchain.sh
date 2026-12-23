@@ -6,7 +6,7 @@
 #      older libLLVM can't read).
 #   2. When the runtime's bitcode can't be read, the error says why and what to set.
 #
-# Linux and macOS (Homebrew llvm@18 / apt's llvm-18); skipped elsewhere or when no such install exists.
+# Linux and macOS (Homebrew llvm@20 / apt's llvm-20, or llvm-18); skipped elsewhere or when no such install exists.
 source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"  # bash >= 4.4 (#198)
 set -uo pipefail
 
@@ -18,10 +18,12 @@ trap 'rm -rf "$WORK"' EXIT
 pass=0; fail=0
 
 lib=""
-for candidate in /usr/lib/llvm-18/lib/libLLVM.so "$(brew --prefix llvm@18 2>/dev/null)/lib/libLLVM.dylib"; do
+for candidate in /usr/lib/llvm-20/lib/libLLVM.so "$(brew --prefix llvm@20 2>/dev/null)/lib/libLLVM.dylib" \
+                 /usr/lib/llvm-18/lib/libLLVM.so "$(brew --prefix llvm@18 2>/dev/null)/lib/libLLVM.dylib"; do
   [[ -f "$candidate" && -x "$(dirname "$candidate")/../bin/clang" ]] && { lib="$candidate"; break; }
 done
-if [[ -z "$lib" || "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then echo "SKIP toolchain: no LLVM 18 install with a clang next to libLLVM"; exit 0; fi
+if [[ -z "$lib" || "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then echo "SKIP toolchain: no LLVM 18/20 install with a clang next to libLLVM"; exit 0; fi
+if [[ "$lib" == *20* ]]; then llvm_major=20; else llvm_major=18; fi
 real_clang="$(cd "$(dirname "$lib")/../bin" && pwd)/clang"
 
 [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
@@ -58,7 +60,7 @@ else echo "FAIL unreadable runtime bitcode: unhelpful message"; sed 's/^/     /'
 cat > "$WORK/verclang" <<SH
 #!/bin/sh
 if [ "\$1" = "--version" ]; then
-  echo "clang version 18.1.0 (fake-tag-\${FAKE_VER:-1})"
+  echo "clang version ${llvm_major}.1.0 (fake-tag-\${FAKE_VER:-1})"
   exit 0
 fi
 exec "$real_clang" "\$@"
@@ -77,11 +79,11 @@ else
   fail=$((fail+1))
 fi
 
-# 4. A clang newer than libLLVM (e.g. NDK clang 19 with libLLVM 18) automatically falls back to runtime objects without --no-runtime-lto (#968).
+# 4. A clang newer than libLLVM (e.g. NDK clang 21 with libLLVM 20) automatically falls back to runtime objects without --no-runtime-lto (#968).
 cat > "$WORK/newerclang" <<SH
 #!/bin/sh
 if [ "\$1" = "--version" ]; then
-  echo "Android (fake) clang version 19.0.1"
+  echo "Android (fake) clang version $((llvm_major + 1)).0.1"
   exit 0
 fi
 case " \$* " in *" -emit-llvm "*) echo "should not emit bitcode for newer clang" >&2; exit 1 ;; esac
@@ -153,7 +155,7 @@ fi
 bare_soname=""
 if [[ "$(uname -s)" == Linux ]]; then
   ld_cache="$(ldconfig -p 2>/dev/null || true)"
-  for cand in libLLVM-18.so libLLVM.so.18.1 libLLVM-18.so.1; do
+  for cand in "libLLVM-${llvm_major}.so" "libLLVM.so.${llvm_major}.1" "libLLVM-${llvm_major}.so.1"; do
     if grep -qE "^[[:space:]]+${cand//./\\.}[[:space:]]" <<< "$ld_cache"; then bare_soname="$cand"; break; fi
   done
 fi
@@ -321,7 +323,7 @@ fi
 cat > "$WORK/crossclang" <<SH
 #!/bin/sh
 if [ "\$1" = "--version" ]; then
-  echo "clang version 18.1.0 (fake-cross)"
+  echo "clang version ${llvm_major}.1.0 (fake-cross)"
   exit 0
 fi
 for arg in "\$@"; do

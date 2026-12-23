@@ -19,7 +19,7 @@ pass=0; fail=0
 
 if [[ $HOST_OS == windows ]]; then echo "SKIP framework-native: the Windows shim archives are MSVC libraries (not covered yet)"; exit 0; fi
 if [[ $TARGET_OS == wasi ]]; then
-  : "${WASI_SDK_PATH:?set WASI_SDK_PATH to a wasi-sdk 24 install}"
+  : "${WASI_SDK_PATH:?set WASI_SDK_PATH to a wasi-sdk 27 install}"
   CC=("$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip1 "--sysroot=$WASI_SDK_PATH/share/wasi-sysroot")
   AR="$WASI_SDK_PATH/bin/llvm-ar"
 else

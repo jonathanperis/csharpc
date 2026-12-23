@@ -140,7 +140,7 @@
   <!-- NativeAOT MSBuild compatibility placeholder targets for external BeforeTargets/AfterTargets hooks -->
   <Target Name="SetupProperties" Condition="'$(_CsharpcNativeAotActive)' == 'true'" />
   <Target Name="SetupOSSpecificProps" DependsOnTargets="SetupProperties;ComputeAggregateExecutableInputs" Condition="'$(_CsharpcNativeAotActive)' == 'true'">
-    <Exec Command="command -v objcopy || command -v llvm-objcopy || command -v llvm-objcopy-18"
+    <Exec Command="command -v objcopy || command -v llvm-objcopy || command -v llvm-objcopy-20 || command -v llvm-objcopy-18"
           Condition="'$(ObjCopyName)' == '' and '$(StripSymbols)' == 'true' and '$(NativeDebugSymbols)' == 'true' and '$(CopyOutputSymbolsToPublishDirectory)' == 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and '$(NativeLib)' != 'Static' and !$([MSBuild]::IsOSPlatform('Windows'))"
           IgnoreExitCode="true"
           StandardOutputImportance="Low"
@@ -154,7 +154,7 @@
       <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == '' and '$(CppLinker)' != ''">$(CppLinker)</_CsharpcShimCompiler>
       <_CsharpcShimCompiler Condition="'$(_CsharpcShimCompiler)' == '' and '$(CSHARPC_CC)' != ''">$(CSHARPC_CC)</_CsharpcShimCompiler>
     </PropertyGroup>
-    <Exec Command="command -v clang || command -v clang-18"
+    <Exec Command="command -v clang || command -v clang-20 || command -v clang-18"
           Condition="'$(_AggregateExecutable)' == 'true' and '$(_CsharpcShimCompiler)' == '' and '$(_targetOS)' != 'win' and !$([MSBuild]::IsOSPlatform('Windows'))"
           IgnoreExitCode="true"
           StandardOutputImportance="Low"

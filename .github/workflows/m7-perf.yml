@@ -46,10 +46,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install LLVM 18, clang, wrk, TechEmpower's verification dependencies and NativeAOT prerequisites
+      - name: Install LLVM 20, clang, wrk, TechEmpower's verification dependencies and NativeAOT prerequisites
         uses: ./.github/actions/apt-install
         with:
-          packages: llvm-18 clang-18 libllvm18 lld-18 zlib1g-dev wrk siege python3-requests python3-colorama python3-psycopg2
+          packages: llvm-20 clang-20 libllvm20 lld-20 zlib1g-dev wrk siege python3-requests python3-colorama python3-psycopg2
           link-clang: "true"
 
       - name: Configure kernel socket limits

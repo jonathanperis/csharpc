@@ -84,7 +84,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     /// <summary>
     /// The WASI SDK (clang, wasm-ld, wasi-libc, compiler-rt): $WASI_SDK_PATH, else /opt/wasi-sdk. Its
-    /// clang must be LLVM 18, like csharpc's (wasi-sdk 22-24), because the runtime's bitcode is linked
+    /// clang must be LLVM 20, like csharpc's (wasi-sdk 26-27), because the runtime's bitcode is linked
     /// into the program.
     /// </summary>
     private static string WasiSdk => Environment.GetEnvironmentVariable("WASI_SDK_PATH") is { Length: > 0 } sdk ? sdk : "/opt/wasi-sdk";
@@ -95,7 +95,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private string CC => _resolvedCc ??= options.CC != "clang" || Environment.GetEnvironmentVariable("CSHARPC_CC") is not null ? options.CC
         : target.IsWasm ? Path.Combine(WasiSdk, "bin", OperatingSystem.IsWindows() ? "clang.exe" : "clang")
         : target.IsAndroid ? FindAndroidNdkClang(target.Triple)
-        : SiblingClang() ?? HomebrewClang() ?? options.CC;
+        : SiblingClang() ?? HomebrewClang() ?? LinuxLlvmClang() ?? options.CC;
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> s_ccVersions = new(StringComparer.Ordinal);
 
@@ -226,11 +226,11 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     }
 
     /// <summary>
-    /// The clang of the LLVM install csharpc loaded libLLVM from (Homebrew's llvm@18/bin, /usr/lib/llvm-18/bin,
-    /// or LLVM-MinGW's bin/ next to libLLVM-18.dll): the runtime's bitcode is read by that libLLVM, so a clang
-    /// of the same install always matches, where clang on PATH (Apple clang, or a newer LLVM) may write bitcode
-    /// it cannot read. Follows symlinks so Debian/Ubuntu's /usr/lib/&lt;triple&gt;/libLLVM-18.so.1 resolves to
-    /// /usr/lib/llvm-18/lib/libLLVM.so.1 (#977).
+    /// The clang of the LLVM install csharpc loaded libLLVM from (Homebrew's llvm@20/bin, /usr/lib/llvm-20/bin,
+    /// or LLVM-MinGW's bin/ next to libLLVM-20.dll): the runtime's bitcode is read by that libLLVM, so a clang
+    /// of the same install always matches, where clang on PATH (Apple clang, or another LLVM) may write bitcode
+    /// it cannot read. Follows symlinks so Debian/Ubuntu's /usr/lib/&lt;triple&gt;/libLLVM-20.so.1 resolves to
+    /// /usr/lib/llvm-20/lib/libLLVM.so.1 (#977).
     /// </summary>
     private static string? SiblingClang()
     {
@@ -266,6 +266,20 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             if (File.Exists(clang)) return clang;
         }
         return null;
+    }
+
+    /// <summary>
+    /// On Linux, when libLLVM was loaded from a multiarch path whose real file lives outside
+    /// <c>/usr/lib/llvm-&lt;major&gt;/lib</c> (Debian/Ubuntu's <c>libllvm20</c> puts the real library in
+    /// <c>/usr/lib/&lt;multiarch&gt;/libLLVM.so.20.1</c>) or from a standalone bundle, prefer the matching
+    /// <c>/usr/lib/llvm-&lt;major&gt;/bin/clang</c> over an unrelated <c>clang</c> on PATH.
+    /// </summary>
+    private static string? LinuxLlvmClang()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        var major = Csharpc.Llvm.Native.LlvmVersion.Major;
+        var clang = $"/usr/lib/llvm-{major}/bin/clang";
+        return File.Exists(clang) ? clang : null;
     }
 
     /// <summary>Validates --sysroot / $CSHARPC_SYSROOT eagerly so missing paths fail before front-end work (#980).</summary>
