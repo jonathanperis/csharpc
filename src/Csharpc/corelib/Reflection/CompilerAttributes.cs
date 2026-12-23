@@ -57,6 +57,7 @@ namespace CsharpcCoreLib
         public RequiresUnreferencedCodeAttributeImpl(string message) { Message = message; }
         public string Message { get; }
         public string Url { get; set; }
+        public bool ExcludeStatics { get; set; }
     }
 
     [Shadows("System.FlagsAttribute")]
