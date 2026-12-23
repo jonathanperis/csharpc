@@ -84,6 +84,9 @@
 #ifndef __wasi__
 #include <setjmp.h>
 #include <signal.h>
+#if defined(__linux__) && defined(__x86_64__)
+#include <ucontext.h>
+#endif
 #endif
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -2800,6 +2803,9 @@ CSRT_MINSIZE static void scan_roots(void) {
         else {
 #ifdef _WIN32
             scan_range(t->context, (const CONTEXT*)t->context + 1);  // registers (GetThreadContext)
+#elif defined(__linux__) && defined(__x86_64__)
+            if (t->reg_lo) scan_range(t->reg_lo, t->reg_hi);
+            if (t->fp_lo) scan_range(t->fp_lo, t->fp_hi);
 #endif
             scan_range((const void*)t->stack_top, t->stack_bottom);
         }
@@ -2851,6 +2857,70 @@ static void resume_world(void) {
         if (t->state == THREAD_RUNNING && t != tl_self) ResumeThread(t->handle);
 }
 #else
+#if defined(__linux__) && defined(__x86_64__)
+CSRT_MINSIZE static void suspend_handler(int sig, siginfo_t* info, void* uctx) {
+    (void)sig;
+    (void)info;
+    int saved_errno = errno;
+    csrt_GcThread* me = tl_self;
+    int epoch = atomic_load(&g.stop_epoch);
+    jmp_buf registers;
+    volatile uintptr_t marker = 0;
+    if (me) {
+        bool used_ucontext = false;
+        if (uctx) {
+            const ucontext_t* uc = (const ucontext_t*)uctx;
+            uintptr_t sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+            uintptr_t here = (uintptr_t)&marker;
+            // On Linux x86-64, SIG_SUSPEND is delivered on the same stack below the 128-byte SysV red zone,
+            // so the interrupted RSP lies shortly above `here` and <= stack_bottom. Scan only the live
+            // interrupted stack (including its 128-byte red zone) plus the kernel-saved GPRs and XMMs —
+            // never the kernel's rt_sigframe, whose unwritten __fpregs_mem hole exposes stale dead stack.
+            if (sp > here && sp >= 128 && sp <= (uintptr_t)me->stack_bottom && (sp - here) < (64u * 1024u) && (sp - 128) >= here) {
+                me->reg_lo = &uc->uc_mcontext.gregs;
+                me->reg_hi = (const char*)&uc->uc_mcontext.gregs + sizeof(uc->uc_mcontext.gregs);
+                if (uc->uc_mcontext.fpregs) {
+                    me->fp_lo = &uc->uc_mcontext.fpregs->_xmm;
+                    me->fp_hi = (const char*)&uc->uc_mcontext.fpregs->_xmm + sizeof(uc->uc_mcontext.fpregs->_xmm);
+                } else {
+                    me->fp_lo = me->fp_hi = NULL;
+                }
+                me->stack_top = (void*)(sp - 128);
+                used_ucontext = true;
+            }
+        }
+        if (!used_ucontext) {
+            setjmp(registers);
+            __builtin_unwind_init();
+            const void* top = (const void*)&marker;
+            if ((const void*)registers < top) top = (const void*)registers;
+            me->reg_lo = me->reg_hi = me->fp_lo = me->fp_hi = NULL;
+            me->stack_top = (void*)top;
+        }
+    }
+    ack_post();
+    sigset_t mask;
+    sigfillset(&mask);
+    sigdelset(&mask, SIG_RESUME);
+    while (atomic_load(&g.world_stopped) && atomic_load(&g.stop_epoch) == epoch) sigsuspend(&mask);
+    if (me) { me->reg_lo = me->reg_hi = me->fp_lo = me->fp_hi = NULL; }
+    errno = saved_errno;
+}
+
+static void resume_handler(int sig) { (void)sig; }
+
+static void install_signal_handlers(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_flags = SA_RESTART | SA_SIGINFO;
+    sigfillset(&sa.sa_mask);
+    sa.sa_sigaction = suspend_handler;
+    sigaction(SIG_SUSPEND, &sa, NULL);
+    sa.sa_flags = SA_RESTART;
+    sa.sa_handler = resume_handler;
+    sigaction(SIG_RESUME, &sa, NULL);
+}
+#else
 CSRT_MINSIZE static void suspend_handler(int sig) {
     (void)sig;
     int saved_errno = errno;
@@ -2883,6 +2953,7 @@ static void install_signal_handlers(void) {
     sa.sa_handler = resume_handler;
     sigaction(SIG_RESUME, &sa, NULL);
 }
+#endif
 
 static int stop_world(void) {
     if (!s_multithreaded) return 0;
@@ -4315,11 +4386,23 @@ __attribute__((noinline)) static bool fin_run_one(void) {
 }
 
 /// Wipes stack slots below the caller's frame (covering the red zone) and zeros
-/// caller-saved registers before the finalizer thread sleeps in pthread_cond_wait,
-/// so conservative GC scanning cannot pin a re-registered object alive (#981).
+/// caller-saved general-purpose and vector/SIMD registers before the finalizer thread
+/// sleeps in pthread_cond_wait, so conservative GC scanning cannot pin a re-registered
+/// object alive (#981).
+#if defined(__x86_64__)
+#ifdef __AVX__
+#define CSRT_ZERO_XMM(n) "vxorps %%xmm" #n ", %%xmm" #n ", %%xmm" #n "\n"
+#else
+#define CSRT_ZERO_XMM(n) "xorps %%xmm" #n ", %%xmm" #n "\n"
+#endif
+#endif
 CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) {
-    volatile uintptr_t buf[64];
-    for (size_t i = 0; i < 64; i++) buf[i] = 0;
+    uintptr_t buf[128];
+    volatile uintptr_t* p = buf;
+    // Escape `buf`'s address through an asm barrier so LLVM's SROA cannot split the array into
+    // separate padded stack slots and leave unscrubbed holes across the frame (#981).
+    __asm__ volatile("" : "+r"(p) :: "memory");
+    for (size_t i = 0; i < 128; i++) p[i] = 0;
 #if defined(__x86_64__) && !defined(_WIN32)
     __asm__ volatile(
         "xorl %%eax, %%eax\n"
@@ -4331,9 +4414,16 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
         "xorl %%r9d, %%r9d\n"
         "xorl %%r10d, %%r10d\n"
         "xorl %%r11d, %%r11d\n"
-        ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "cc", "memory");
+        CSRT_ZERO_XMM(0)  CSRT_ZERO_XMM(1)  CSRT_ZERO_XMM(2)  CSRT_ZERO_XMM(3)
+        CSRT_ZERO_XMM(4)  CSRT_ZERO_XMM(5)  CSRT_ZERO_XMM(6)  CSRT_ZERO_XMM(7)
+        CSRT_ZERO_XMM(8)  CSRT_ZERO_XMM(9)  CSRT_ZERO_XMM(10) CSRT_ZERO_XMM(11)
+        CSRT_ZERO_XMM(12) CSRT_ZERO_XMM(13) CSRT_ZERO_XMM(14) CSRT_ZERO_XMM(15)
+        ::: "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+            "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+            "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+            "cc", "memory");
 #elif defined(__x86_64__) && defined(_WIN32)
-    // On Win64 ABI, rsi and rdi are callee-saved; only zero caller-saved GPRs.
+    // On Win64 ABI, rsi, rdi, and xmm6..xmm15 are callee-saved; only zero caller-saved regs.
     __asm__ volatile(
         "xorl %%eax, %%eax\n"
         "xorl %%ecx, %%ecx\n"
@@ -4342,19 +4432,35 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
         "xorl %%r9d, %%r9d\n"
         "xorl %%r10d, %%r10d\n"
         "xorl %%r11d, %%r11d\n"
-        ::: "rax", "rcx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory");
+        CSRT_ZERO_XMM(0) CSRT_ZERO_XMM(1) CSRT_ZERO_XMM(2)
+        CSRT_ZERO_XMM(3) CSRT_ZERO_XMM(4) CSRT_ZERO_XMM(5)
+        ::: "rax", "rcx", "rdx", "r8", "r9", "r10", "r11",
+            "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5",
+            "cc", "memory");
 #elif defined(__aarch64__)
-    // Never touch x18 (platform-reserved on macOS/Windows).
+    // Never touch x18 (platform-reserved on macOS/Windows) or v8..v15 (lower 64 bits callee-saved).
     __asm__ volatile(
         "mov x0, #0\n"  "mov x1, #0\n"  "mov x2, #0\n"  "mov x3, #0\n"
         "mov x4, #0\n"  "mov x5, #0\n"  "mov x6, #0\n"  "mov x7, #0\n"
         "mov x8, #0\n"  "mov x9, #0\n"  "mov x10, #0\n" "mov x11, #0\n"
         "mov x12, #0\n" "mov x13, #0\n" "mov x14, #0\n" "mov x15, #0\n"
         "mov x16, #0\n" "mov x17, #0\n"
+        "movi v0.16b, #0\n"  "movi v1.16b, #0\n"  "movi v2.16b, #0\n"  "movi v3.16b, #0\n"
+        "movi v4.16b, #0\n"  "movi v5.16b, #0\n"  "movi v6.16b, #0\n"  "movi v7.16b, #0\n"
+        "movi v16.16b, #0\n" "movi v17.16b, #0\n" "movi v18.16b, #0\n" "movi v19.16b, #0\n"
+        "movi v20.16b, #0\n" "movi v21.16b, #0\n" "movi v22.16b, #0\n" "movi v23.16b, #0\n"
+        "movi v24.16b, #0\n" "movi v25.16b, #0\n" "movi v26.16b, #0\n" "movi v27.16b, #0\n"
+        "movi v28.16b, #0\n" "movi v29.16b, #0\n" "movi v30.16b, #0\n" "movi v31.16b, #0\n"
         ::: "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7",
-            "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+            "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+            "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
+            "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+            "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory");
 #endif
 }
+#ifdef CSRT_ZERO_XMM
+#undef CSRT_ZERO_XMM
+#endif
 
 static void finalizer_loop(void) {
     gc_lock();
@@ -4553,6 +4659,9 @@ CSRT_GC_NO_SANITIZE CSRT_MINSIZE static void retired_chunk_sets_collect(uintptr_
             if (t->state != THREAD_RUNNING || t == tl_self) continue;
 #ifdef _WIN32
             if (t->context && range_has_ptr(t->context, (const CONTEXT*)t->context + 1, lo, hi)) pinned = true;
+#elif defined(__linux__) && defined(__x86_64__)
+            if (!pinned && t->reg_lo && range_has_ptr(t->reg_lo, t->reg_hi, lo, hi)) pinned = true;
+            if (!pinned && t->fp_lo && range_has_ptr(t->fp_lo, t->fp_hi, lo, hi)) pinned = true;
 #endif
             if (!pinned && t->stack_top && t->stack_bottom && range_has_ptr(t->stack_top, t->stack_bottom, lo, hi)) pinned = true;
         }
@@ -5666,8 +5775,10 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 /// alignment padding inside csrt_gc_collect_now (between jmp_buf and the stack canary) cannot
 /// conservatively pin pointers left by recently returned calls (#981).
 CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void gc_scrub_below_sp(void) {
-    volatile uintptr_t buf[64];
-    for (size_t i = 0; i < 64; i++) buf[i] = 0;
+    uintptr_t buf[64];
+    volatile uintptr_t* p = buf;
+    __asm__ volatile("" : "+r"(p) :: "memory");
+    for (size_t i = 0; i < 64; i++) p[i] = 0;
 }
 
 CSRT_MINSIZE static void gc_collect(bool force_major) {

@@ -956,6 +956,7 @@ public static class ParallelOptimize
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
+                Csharpc.CodeGen.NanFolding.LowerConstantDivisorFRem(m);
                 DropUnusedDeclarations(m);
                 if (target.Triple.Contains("linux", StringComparison.Ordinal))
                 {

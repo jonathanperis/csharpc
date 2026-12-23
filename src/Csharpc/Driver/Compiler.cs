@@ -244,6 +244,8 @@ public sealed class Compiler(CompilerOptions options)
                 }
                 else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
             }
+            if (prebuiltObjects is null)
+                NanFolding.LowerConstantDivisorFRem(module.Ref);
 
             if (wasm)
             {
