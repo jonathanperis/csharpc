@@ -32,12 +32,16 @@ public static class RootSpilling
         var m = module.Ref;
         var collector = LLVMGetNamedFunction(m, Collector);
         if (collector.IsNull || LLVMIsDeclaration(collector) != 0) return; // no GC in this program
-        var mayCollect = new Ir.CallGraph(m).Reaching([collector.Handle]);
+        var graph = new Ir.CallGraph(m);
+        var mayCollect = graph.Reaching([collector.Handle]);
         bool CallMayCollect(LLVMValueRef call)
         {
             if (Ir.IsInlineAsmCall(call)) return false;
             var callee = Ir.DirectCallee(call);
-            return callee.IsNull || mayCollect.Contains(callee.Handle);
+            if (!callee.IsNull) return mayCollect.Contains(callee.Handle);
+            if (graph.ResolveClosedCall(call) is { } targets)
+                return targets.Any(t => mayCollect.Contains(t));
+            return true;
         }
         using var b = new IrBuilder(llvm);
         foreach (var fn in Ir.DefinedFunctions(m))

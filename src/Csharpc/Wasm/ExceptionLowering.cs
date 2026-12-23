@@ -32,6 +32,53 @@ public static class ExceptionLowering
     private static readonly HashSet<string> s_catching =
         ["csrt_trap_call", "csrt_call_catching_void", "csrt_call_catching_ptr", "csrt_trace_frame", "csrt_trace_finally"];
 
+    /// <summary>
+    /// Runs lightweight constant propagation and CFG cleanup before <see cref="Run"/> on <c>-O1+</c> builds
+    /// so dead throw branches behind compile-time constants (e.g. feature switches or constant bounds) are
+    /// pruned before the may-throw call graph is built.
+    ///
+    /// Clang compiles <c>src/runtime/*.c</c> on <c>__wasm__</c> without <c>-fexceptions</c> and marks throwing
+    /// helpers <c>nounwind</c>, while csharpc declares <c>csrt_throw*</c> as <c>noreturn</c>. Both attributes
+    /// are stripped from may-throw functions and their call/invoke sites before <c>ipsccp,simplifycfg,globaldce</c>
+    /// runs so <c>simplifycfg</c> keeps <c>invoke</c> unwind edges intact and does not treat returning Wasm throw
+    /// helpers as <c>noreturn</c> UB.
+    /// </summary>
+    public static void PruneDeadThrows(LlvmModule module, TargetMachine target)
+    {
+        var m = module.Ref;
+        var pending = LLVMGetNamedGlobal(m, PendingGlobal);
+        if (pending.IsNull) return;
+        var catching = Ir.DefinedFunctions(m).Where(fn => s_catching.Contains(Ir.Name(fn))).Select(fn => fn.Handle).ToHashSet();
+        var throwers = Ir.DefinedFunctions(m).Where(fn => StoresException(fn, pending)).Select(fn => fn.Handle).ToList();
+        if (throwers.Count == 0) return;
+
+        var graph = new Ir.CallGraph(m);
+        var mayThrow = graph.Reaching(throwers, except: catching);
+        uint[] stalePreAttrs = [.. new[] { "nounwind", "noreturn" }.Select(Ir.KindOf).Where(k => k != 0)];
+        if (stalePreAttrs.Length > 0)
+        {
+            foreach (var fn in Ir.DefinedFunctions(m))
+            {
+                if (mayThrow.Contains(fn.Handle))
+                    foreach (var kind in stalePreAttrs)
+                        LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, kind);
+                foreach (var bb in Ir.Blocks(fn))
+                    foreach (var inst in Ir.Instructions(bb))
+                    {
+                        if (!Ir.IsCall(inst) || Ir.IsInlineAsmCall(inst)) continue;
+                        var callee = Ir.DirectCallee(inst);
+                        var callMayThrow = !callee.IsNull
+                            ? mayThrow.Contains(callee.Handle)
+                            : graph.ResolveClosedCall(inst) is not { } targets || targets.Any(t => mayThrow.Contains(t));
+                        if (callMayThrow)
+                            foreach (var kind in stalePreAttrs)
+                                LLVMRemoveCallSiteEnumAttribute(inst, FunctionAttributeIndex, kind);
+                    }
+            }
+        }
+        module.RunPasses("ipsccp,simplifycfg,globaldce", target);
+    }
+
     public static void Run(LlvmModule module, LlvmContext llvm)
     {
         var m = module.Ref;
@@ -42,13 +89,16 @@ public static class ExceptionLowering
         var pending = LLVMGetNamedGlobal(m, PendingGlobal);
         var catching = Ir.DefinedFunctions(m).Where(fn => s_catching.Contains(Ir.Name(fn))).Select(fn => fn.Handle).ToHashSet();
         var throwers = pending.IsNull ? [] : Ir.DefinedFunctions(m).Where(fn => StoresException(fn, pending)).Select(fn => fn.Handle).ToList();
-        var mayThrow = throwers.Count == 0 ? [] : new Ir.CallGraph(m).Reaching(throwers, except: catching);
+        var graph = new Ir.CallGraph(m);
+        var mayThrow = throwers.Count == 0 ? [] : graph.Reaching(throwers, except: catching);
         bool CallMayThrow(LLVMValueRef call)
         {
             if (throwers.Count == 0 || Ir.IsInlineAsmCall(call)) return false;
             var callee = Ir.DirectCallee(call);
-            if (callee.IsNull) return true;                       // virtual / delegate / function pointer
-            return mayThrow.Contains(callee.Handle);              // declarations (libc, WASI) never throw
+            if (!callee.IsNull) return mayThrow.Contains(callee.Handle); // declarations (libc, WASI) never throw
+            if (graph.ResolveClosedCall(call) is { } targets)
+                return targets.Any(t => mayThrow.Contains(t));
+            return true;                                                 // unknown virtual / delegate / fn ptr
         }
 
         using var b = new IrBuilder(llvm);
@@ -67,6 +117,7 @@ public static class ExceptionLowering
         uint[] staleFn = [.. new[] { "noreturn", "memory" }.Select(Ir.KindOf).Where(k => k != 0)];
         uint[] staleRet = [.. new[] { "noundef", "nonnull", "dereferenceable", "dereferenceable_or_null", "range" }.Select(Ir.KindOf).Where(k => k != 0)];
         var returnedKind = Ir.KindOf("returned");
+        var nounwindKind = Ir.KindOf("nounwind");
         foreach (var fn in Ir.Functions(m))
         {
             if (LLVMHasPersonalityFn(fn) != 0) LLVMSetPersonalityFn(fn, default);
@@ -80,6 +131,10 @@ public static class ExceptionLowering
                     for (var i = 1u; i <= paramCount; i++)
                         LLVMRemoveEnumAttributeAtIndex(fn, i, returnedKind);
                 }
+            }
+            else if (LLVMIsDeclaration(fn) == 0 && nounwindKind != 0 && !Ir.HasEnumAttribute(fn, "nounwind"))
+            {
+                LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, LLVMCreateEnumAttribute(llvm.Ref, nounwindKind, 0));
             }
             if (LLVMIsDeclaration(fn) != 0) continue;
             foreach (var bb in Ir.Blocks(fn))

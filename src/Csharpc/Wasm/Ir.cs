@@ -67,16 +67,19 @@ internal static class Ir
     }
 
     /// <summary>
-    /// Calls, per defined function, whose callee is a defined function, plus whether the function makes
-    /// an indirect call (a virtual or delegate call, a function pointer) that could reach anything.
+    /// Calls, per defined function, whose callee is a defined function (or loaded from a closed internal/private
+    /// global function pointer whose stored values are only null or direct functions), plus whether the function
+    /// makes an unknown indirect call that could reach anything.
     /// </summary>
     public sealed class CallGraph
     {
         public Dictionary<nint, HashSet<nint>> Callees { get; } = [];
         public HashSet<nint> HasIndirectCall { get; } = [];
+        private readonly Dictionary<nint, HashSet<nint>> _closedGlobals;
 
         public CallGraph(LLVMModuleRef module)
         {
+            _closedGlobals = FindClosedGlobals(module);
             foreach (var fn in DefinedFunctions(module))
             {
                 var callees = Callees[fn.Handle] = [];
@@ -85,10 +88,69 @@ internal static class Ir
                     {
                         if (!IsCall(inst) || IsInlineAsmCall(inst)) continue;
                         var callee = DirectCallee(inst);
-                        if (callee.IsNull) HasIndirectCall.Add(fn.Handle);
-                        else callees.Add(callee.Handle);
+                        if (!callee.IsNull)
+                            callees.Add(callee.Handle);
+                        else if (ResolveClosedCall(inst) is { } targets)
+                            foreach (var target in targets) callees.Add(target);
+                        else
+                            HasIndirectCall.Add(fn.Handle);
                     }
             }
+        }
+
+        /// <summary>
+        /// If <paramref name="call"/> invokes a function pointer loaded directly from a closed internal/private
+        /// global, returns the exact set of direct callee handles that global may hold (empty if always null);
+        /// otherwise returns null.
+        /// </summary>
+        public HashSet<nint>? ResolveClosedCall(LLVMValueRef call)
+        {
+            var called = LLVMGetCalledValue(call);
+            if (LLVMIsAInstruction(called).IsNull || Opcode(called) != LLVMOpcode.Load) return null;
+            var ptr = LLVMGetOperand(called, 0);
+            return _closedGlobals.TryGetValue(ptr.Handle, out var targets) ? targets : null;
+        }
+
+        private static Dictionary<nint, HashSet<nint>> FindClosedGlobals(LLVMModuleRef module)
+        {
+            Dictionary<nint, HashSet<nint>> result = [];
+            for (var g = LLVMGetFirstGlobal(module); !g.IsNull; g = LLVMGetNextGlobal(g))
+            {
+                if (LLVMIsDeclaration(g) != 0) continue;
+                if (LLVMGetLinkage(g) is not (LLVMLinkage.Internal or LLVMLinkage.Private)) continue;
+                if (!LLVMGlobalGetValueType(g).IsPointer) continue;
+
+                HashSet<nint> targets = [];
+                var init = LLVMGetInitializer(g);
+                if (!init.IsNull && LLVMIsNull(init) == 0)
+                {
+                    var fn = LLVMIsAFunction(init);
+                    if (fn.IsNull) continue;
+                    targets.Add(fn.Handle);
+                }
+
+                var closed = true;
+                for (var use = LLVMGetFirstUse(g); use != 0; use = LLVMGetNextUse(use))
+                {
+                    var user = LLVMGetUser(use);
+                    if (LLVMIsAInstruction(user).IsNull) { closed = false; break; }
+                    var op = Opcode(user);
+                    if (op == LLVMOpcode.Load) continue;
+                    if (op == LLVMOpcode.Store && LLVMGetOperand(user, 1) == g && LLVMGetOperand(user, 0) != g)
+                    {
+                        var stored = LLVMGetOperand(user, 0);
+                        if (LLVMIsNull(stored) != 0) continue;
+                        var fn = LLVMIsAFunction(stored);
+                        if (fn.IsNull) { closed = false; break; }
+                        targets.Add(fn.Handle);
+                        continue;
+                    }
+                    closed = false;
+                    break;
+                }
+                if (closed) result[g.Handle] = targets;
+            }
+            return result;
         }
 
         /// <summary>

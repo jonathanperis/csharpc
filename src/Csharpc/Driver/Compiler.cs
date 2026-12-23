@@ -168,6 +168,7 @@ public sealed class Compiler(CompilerOptions options)
         }
         if (wasm)
         {
+            if (options.OptLevel > 0) Csharpc.Wasm.ExceptionLowering.PruneDeadThrows(module, target);
             Csharpc.Wasm.ExceptionLowering.Run(module, llvm);
             if (VerifyOrDump(module, "after exception lowering") is { } code) return code;
             Phase("lower exceptions to explicit propagation (wasm)");
