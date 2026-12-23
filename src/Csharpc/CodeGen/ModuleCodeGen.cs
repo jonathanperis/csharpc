@@ -558,6 +558,10 @@ public sealed partial class ModuleCodeGen
         }
         _functions[method] = lowered;
         _functionsByRef[original] = (method, lowered);
+        if (!_hasMakeGenericMethod && method.Name == "MakeGenericMethod"
+            && method.ContainingType is { Name: "RuntimeMethodInfoImpl" or "MethodInfoImpl" }
+            && CoreLib.IsCoreLib(method))
+            _hasMakeGenericMethod = true;
         return lowered;
     }
 

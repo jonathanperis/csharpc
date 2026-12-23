@@ -255,15 +255,27 @@ public sealed partial class ModuleCodeGen
                 for (var t = type as INamedTypeSymbol; t is not null && t.SpecialType != SpecialType.System_Object; t = t.BaseType)
                 {
                     if (!seen.Add(t)) return;
-                    foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
-                        if (m.MethodKind == MethodKind.UserDefinedOperator)
-                            foreach (var p in m.Parameters) result.OperatorParameters.Add(p.Type);
+                    foreach (var p in UserOperatorParamTypesOf(t))
+                        result.OperatorParameters.Add(p);
                 }
             }
             foreach (var (type, _) in DynamicRuntimeTypes()) if (HasUserOperators(type)) AddOperators(type);
             foreach (var o in site.Operands) if (o.Type is { } t) AddOperators(t);
         }
         return result;
+    }
+
+    private readonly Dictionary<INamedTypeSymbol, ITypeSymbol[]> _userOperatorParamTypes = new(SymbolEqualityComparer.Default);
+
+    private ITypeSymbol[] UserOperatorParamTypesOf(INamedTypeSymbol t)
+    {
+        if (_userOperatorParamTypes.TryGetValue(t, out var cached)) return cached;
+        List<ITypeSymbol>? list = null;
+        foreach (var m in t.GetMembers().OfType<IMethodSymbol>())
+            if (m.MethodKind == MethodKind.UserDefinedOperator)
+                foreach (var p in m.Parameters)
+                    (list ??= []).Add(p.Type);
+        return _userOperatorParamTypes[t] = list is null ? [] : [.. list];
     }
 
     private static bool ContainsMethodTypeParameter(ITypeSymbol type) => type switch
@@ -577,7 +589,7 @@ public sealed partial class ModuleCodeGen
                 expression = $"{Receiver()}@{site.Name}";
                 break;
             case DynamicKind.SetMember:
-                expression = $"{Receiver()}@{site.Name} {(site.Compound ? site.Operator : "")}= {CompoundValueText(site, declarations.ToString(), needsJump, $"{Receiver()}@{site.Name}", texts[^1])}";
+                expression = $"{Receiver()}@{site.Name} {(site.Compound ? site.Operator : "")}= {CompoundValueText(site, declarations, needsJump, $"{Receiver()}@{site.Name}", texts[^1])}";
                 break;
             case DynamicKind.GetIndex:
                 expression = $"{Parenthesized(texts[0])}[{Arguments(1, operands.Count)}]";
@@ -585,7 +597,7 @@ public sealed partial class ModuleCodeGen
             case DynamicKind.SetIndex:
             {
                 var access = $"{Parenthesized(texts[0])}[{Arguments(1, operands.Count - 1)}]";
-                expression = $"{access} = {CompoundValueText(site, declarations.ToString(), needsJump, access, texts[^1])}";
+                expression = $"{access} = {CompoundValueText(site, declarations, needsJump, access, texts[^1])}";
                 break;
             }
             case DynamicKind.Invoke:
@@ -946,12 +958,13 @@ public sealed partial class ModuleCodeGen
     /// The value of a compound assignment's store: `checked((T)value)` (or unchecked), T the type of the member or
     /// indexer stored to — bound first as a read. Not a compound store, or a target that doesn't read: the value.
     /// </summary>
-    private string CompoundValueText(DynamicSite site, string declarations, bool jump, string access, string value)
+    private string CompoundValueText(DynamicSite site, System.Text.StringBuilder declarations, bool jump, string access, string value)
     {
         if (!site.CompoundValue || site.Compound) return value;
+        var decls = declarations.ToString();
         var text = jump
-            ? $"{{ goto __csdynL; {declarations} __csdynL: ; var __csdynt = {access}; }}"
-            : $"{{ {declarations} var __csdynt = {access}; }}";
+            ? $"{{ goto __csdynL; {decls} __csdynL: ; var __csdynt = {access}; }}"
+            : $"{{ {decls} var __csdynt = {access}; }}";
         var block = IlSpeakable(site, (BlockSyntax)SyntaxFactory.ParseStatement(text));
         if (block.ContainsDiagnostics || !site.Model.TryGetSpeculativeSemanticModel(site.Position, block, out var model)) return value;
         var read = block.DescendantNodes().OfType<VariableDeclaratorSyntax>().Last().Initializer!.Value;
@@ -1101,7 +1114,7 @@ public sealed partial class ModuleCodeGen
                 if (named.TypeKind == TypeKind.Dynamic) return "dynamic";
                 if (named.IsAnonymousType)
                 {
-                    var index = _anonymous.TryGetValue(named, out var layout) ? _anonymous.Values.ToList().IndexOf(layout) : 0;
+                    var index = _anonymous.TryGetValue(named, out var layout) ? layout.Index : 0;
                     var properties = named.GetMembers().OfType<IPropertySymbol>().Select(p => BinderTypeName(p.Type));
                     return "<>f__AnonymousType" + index + "<" + string.Join(",", properties) + ">";
                 }

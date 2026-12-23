@@ -24,7 +24,7 @@ public sealed partial class ModuleCodeGen
     private readonly List<INamedTypeSymbol> _makeGenericOrder = [];
     private readonly HashSet<ITypeSymbol> _reflectionRoots = new(SymbolEqualityComparer.Default);
     private readonly List<ITypeSymbol> _reflectionRootOrder = [];
-    private readonly HashSet<string> _rootedInstantiations = [];
+    private readonly Dictionary<INamedTypeSymbol, bool> _rootedInstantiations = new(SymbolEqualityComparer.Default);
     private readonly HashSet<INamedTypeSymbol> _speculativeInstances = new(SymbolEqualityComparer.Default);
 
     /// <summary>
@@ -181,20 +181,12 @@ public sealed partial class ModuleCodeGen
     {
         if (arguments.Any(a => a is IPointerTypeSymbol or IFunctionPointerTypeSymbol || a.IsRefLikeType || a.SpecialType == SpecialType.System_Void || TypeSubstitution.IsOpen(a)
                 || ReflectionNestingDepth(a) > 4)) return false;
-        var keySb = new System.Text.StringBuilder();
-        keySb.Append(IdentityKey(definition)).Append('<');
-        for (var i = 0; i < arguments.Length; i++)
-        {
-            if (i > 0) keySb.Append(',');
-            keySb.Append(IdentityKey(arguments[i]));
-        }
-        keySb.Append('>');
-        var key = keySb.ToString();
-        if (!_rootedInstantiations.Add(key)) return false;
         if (!SatisfiesConstraints(definition, arguments)) return false;
         try
         {
             var closed = definition.Construct([.. arguments]);
+            if (_rootedInstantiations.TryGetValue(closed, out var prev) && prev) return false;
+            _rootedInstantiations[closed] = true;
             if (s_traceDam) Console.Error.WriteLine($"[csharpc] instantiate {closed}");
             _speculativeInstances.Add(closed);
             var outer = _inSpeculativeInstantiation;

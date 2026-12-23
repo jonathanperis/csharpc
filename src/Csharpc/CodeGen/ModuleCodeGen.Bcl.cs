@@ -10,6 +10,14 @@ public sealed partial class ModuleCodeGen
     private readonly List<(LLVMValueRef ArrayMt, INamedTypeSymbol ElementType)> _arrayInitCandidates = [];
     private readonly Dictionary<INamedTypeSymbol, LLVMValueRef> _arrayInitWrappers = new(SymbolEqualityComparer.Default);
     private LLVMValueRef _arrayInitTable;
+    private LLVMValueRef[]? _defaultObjectSlots;
+
+    private LLVMValueRef[] DefaultObjectSlots() => _defaultObjectSlots ??=
+    [
+        Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
+        Runtime("csrt_object_equals_default", Llvm.Ptr, Llvm.Ptr).Fn,
+        Runtime("csrt_object_get_hash_code_default", Llvm.Ptr, Llvm.Ptr).Fn,
+    ];
 
     private LoweredFunction NewComparer(string key, out bool existed)
     {
@@ -44,7 +52,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef? ComparableComparer(ITypeSymbol element)
     {
         var comparable = element.AllInterfaces.FirstOrDefault(i =>
-            i.OriginalDefinition.ToDisplayString() == "System.IComparable<T>" && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], element));
+            i.OriginalDefinition.Name == "IComparable" && i.TypeArguments.Length == 1 && IsInNamespace(i, "System") && SymbolEqualityComparer.Default.Equals(i.TypeArguments[0], element));
         if (comparable is null || !IsUserType(element)) return null;
         var member = comparable.GetMembers("CompareTo").OfType<IMethodSymbol>().First();
         if (element.FindImplementationForInterfaceMember(member) is not IMethodSymbol impl) return null;
@@ -304,8 +312,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private LLVMValueRef ArrayMethodTableInit(TaggedArray array, LLVMValueRef interfaceMap, int interfaceCount)
     {
-        string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
-        var slots = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
+        var slots = DefaultObjectSlots();
         var elementType = array.ElementType;
         var flags = (uint)((TypeHasNoReferences(elementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0) | ArrayElementFlags(elementType));
         var (arrMtName, arrMtNameFlag) = MtNameField(array.Name);
@@ -374,8 +381,7 @@ public sealed partial class ModuleCodeGen
         if (IsCanonDependent(array)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
         var key = "mdarray:" + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(array, Compilation)));
         if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
-        string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
-        var slots = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
+        var slots = DefaultObjectSlots();
         var flags = 32 /* CSRT_MT_MDARRAY */ | (TypeHasNoReferences(array.ElementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0)
             | ArrayElementFlags(array.ElementType);
         var name = ClrName(array);

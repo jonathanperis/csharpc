@@ -9,6 +9,7 @@ public sealed class AnonymousLayout
     public required INamedTypeSymbol Type { get; init; }
     public required LLVMTypeRef InstanceType { get; init; }
     public required IReadOnlyList<IPropertySymbol> Properties { get; init; }
+    internal int Index { get; init; }
     public ulong InstanceSize { get; set; }
     public LLVMValueRef MethodTable { get; set; }
 }
@@ -57,7 +58,7 @@ public sealed partial class ModuleCodeGen
             throw CompileError.Unsupported("anonymous types with generic member types", type);
         var instanceType = Llvm.NamedStruct("anon." + _anonymous.Count);
         LlvmContext.SetBody(instanceType, [Llvm.Ptr, .. properties.Select(p => Types.Storage(p.Type))]);
-        var layout = new AnonymousLayout { Type = type, InstanceType = instanceType, Properties = properties };
+        var layout = new AnonymousLayout { Type = type, InstanceType = instanceType, Properties = properties, Index = _anonymous.Count };
         layout.InstanceSize = Types.Target.SizeOf(instanceType);
         _anonymous[type] = layout;
 

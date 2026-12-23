@@ -26,7 +26,8 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>The shapes (definition and canonical arguments: <see cref="RdXmlShape"/>) of rooted generic instantiations and their DAM masks.</summary>
     private readonly Dictionary<string, int> _rdXmlTemplates = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _rdXmlTemplateDefinitions = new(StringComparer.Ordinal);
+    private readonly HashSet<INamedTypeSymbol> _rdXmlTemplateDefinitions = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, int> _rdXmlTemplateKindsCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, int> _rdXmlTemplateInstances = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<INamedTypeSymbol, int> _rdXmlRootedTypes = new(SymbolEqualityComparer.Default);
 
@@ -123,7 +124,8 @@ public sealed partial class ModuleCodeGen
             {
                 var shape = RdXmlShape(definition, [.. Enumerable.Repeat<ITypeSymbol?>(null, chainCount)]);
                 _rdXmlTemplates[shape] = _rdXmlTemplates.TryGetValue(shape, out var prev) ? prev | addedKinds : addedKinds;
-                _rdXmlTemplateDefinitions.Add(RdXmlDefKey(definition));
+                _rdXmlTemplateKindsCache.Clear();
+                _rdXmlTemplateDefinitions.Add(definition);
             }
             MarkDynamicallyAccessed(definition, addedKinds, describeOpen: true);
             return;
@@ -132,7 +134,8 @@ public sealed partial class ModuleCodeGen
         {
             var shape = RdXmlShapeOf(real);
             _rdXmlTemplates[shape] = _rdXmlTemplates.TryGetValue(shape, out var prev) ? prev | addedKinds : addedKinds;
-            _rdXmlTemplateDefinitions.Add(RdXmlDefKey(real.OriginalDefinition));
+            _rdXmlTemplateKindsCache.Clear();
+            _rdXmlTemplateDefinitions.Add(real.OriginalDefinition);
             _rdXmlTemplateInstances[real] = _rdXmlTemplateInstances.TryGetValue(real, out var prevInst) ? prevInst | addedKinds : addedKinds;
             NoteNonSpeculativeTypeInstance(real);
         }
@@ -145,7 +148,7 @@ public sealed partial class ModuleCodeGen
             NoteMetadataUsed(owner);
             try { MetadataMethodTable(owner); }
             catch (CompileError) { }
-            if (!_descriptorNestedTypes.Any(p => SymbolEqualityComparer.Default.Equals(p.Owner, owner) && SymbolEqualityComparer.Default.Equals(p.Nested, type)))
+            if (_descriptorNestedTypeSet.Add((owner, type)))
                 _descriptorNestedTypes.Add((owner, type));
         }
         MarkDynamicallyAccessed(type, addedKinds);
@@ -201,19 +204,19 @@ public sealed partial class ModuleCodeGen
     {
         if (_rdXmlTemplates.Count == 0 || !closed.IsGenericType) return 0;
         var real = RealType(closed) as INamedTypeSymbol ?? closed;
-        return _rdXmlTemplateDefinitions.Contains(RdXmlDefKey(real.OriginalDefinition))
-            && _rdXmlTemplates.TryGetValue(RdXmlShapeOf(real), out var kinds)
-            ? kinds : 0;
+        if (_rdXmlTemplateKindsCache.TryGetValue(real, out var cached)) return cached;
+        var kinds = _rdXmlTemplateDefinitions.Contains(real.OriginalDefinition)
+            && _rdXmlTemplates.TryGetValue(RdXmlShapeOf(real), out var found)
+            ? found : 0;
+        _rdXmlTemplateKindsCache[real] = kinds;
+        return kinds;
     }
 
     internal bool HasRdXmlTemplate(INamedTypeSymbol closed) => RdXmlTemplateKinds(closed) != 0;
 
     internal bool IsRdXmlTemplateDefinition(INamedTypeSymbol definition) =>
         _rdXmlTemplateDefinitions.Count > 0
-        && _rdXmlTemplateDefinitions.Contains(RdXmlDefKey((RealType(definition) as INamedTypeSymbol ?? definition).OriginalDefinition));
-
-    private static string RdXmlDefKey(INamedTypeSymbol definition) =>
-        Mangler.MetadataName(definition.OriginalDefinition);
+        && _rdXmlTemplateDefinitions.Contains((RealType(definition) as INamedTypeSymbol ?? definition).OriginalDefinition);
 
     /// <summary>Applies a template's directives to an instantiation of its shape (see <see cref="RdXmlTemplateKinds"/>).</summary>
     private void ApplyRdXmlTemplate(INamedTypeSymbol closed, int kinds)
