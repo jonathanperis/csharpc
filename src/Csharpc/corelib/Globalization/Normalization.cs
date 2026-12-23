@@ -20,7 +20,7 @@ namespace CsharpcCoreLib.Globalization
 
         private static bool IsAscii(ReadOnlySpan<char> s)
         {
-            foreach (char c in s) if (c > 0x7F) return false;
+            for (int i = 0; i < s.Length; i++) if (s[i] > 0x7F) return false;
             return true;
         }
 
@@ -49,13 +49,29 @@ namespace CsharpcCoreLib.Globalization
             CheckNormalizationForm(normalizationForm);
             if (GlobalizationMode.Invariant || IsAscii(strInput)) return strInput;
             ValidateArguments(strInput, "strInput");
-            char[] buffer = new char[Math.Max(strInput.Length, 16)];
+            char* stackBuf = stackalloc char[256];
+            char[] buffer = null;
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 int length;
                 fixed (char* src = strInput)
-                fixed (char* dst = buffer)
-                    length = Interop.Globalization.NormalizeString((int)normalizationForm, src, strInput.Length, dst, buffer.Length);
+                {
+                    if (attempt == 0 && strInput.Length <= 256)
+                    {
+                        length = Interop.Globalization.NormalizeString((int)normalizationForm, src, strInput.Length, stackBuf, 256);
+                        if (length == -1) throw new ArgumentException(InvalidSequence, "strInput");
+                        if (length <= 256)
+                        {
+                            ReadOnlySpan<char> normalized = new ReadOnlySpan<char>(stackBuf, length);
+                            return normalized.SequenceEqual(strInput.AsSpan()) ? strInput : new string(normalized);
+                        }
+                        buffer = new char[length];
+                        continue;
+                    }
+                    buffer ??= new char[Math.Max(strInput.Length, 16)];
+                    fixed (char* dst = buffer)
+                        length = Interop.Globalization.NormalizeString((int)normalizationForm, src, strInput.Length, dst, buffer.Length);
+                }
                 if (length == -1) throw new ArgumentException(InvalidSequence, "strInput");
                 if (length <= buffer.Length)
                 {

@@ -161,14 +161,14 @@ namespace CsharpcCoreLib
         public static string ExpandEnvironmentVariables(string name)
         {
             if (name == null) throw new ArgumentNullException("name");
-            if (name.Length == 0) return name;
+            if (name.Length == 0 || name.IndexOf('%') < 0) return name;
             var result = new System.Text.StringBuilder(name.Length);
             int lastPos = 0, pos;
             while (lastPos < name.Length && (pos = name.IndexOf('%', lastPos + 1)) >= 0)
             {
                 if (name[lastPos] == '%')
                 {
-                    string value = GetEnvironmentVariable(name.Substring(lastPos + 1, pos - lastPos - 1));
+                    string value = GetEnvironmentVariable(name.AsSpan(lastPos + 1, pos - lastPos - 1));
                     if (value != null)
                     {
                         result.Append(value);
@@ -183,13 +183,34 @@ namespace CsharpcCoreLib
             return result.ToString();
         }
 
-        public static string GetEnvironmentVariable(string variable)
+        private static string GetEnvironmentVariable(ReadOnlySpan<char> variable)
         {
-            if (variable == null) throw new ArgumentNullException("variable");
-            byte* name = Utf8.ToNative(variable);
+            if (variable.Length <= 80)
+            {
+                byte* buf = stackalloc byte[256];
+                bool ascii = true;
+                for (int i = 0; i < variable.Length; i++)
+                {
+                    char c = variable[i];
+                    if (c >= 0x80) { ascii = false; break; }
+                    buf[i] = (byte)c;
+                }
+                if (ascii)
+                {
+                    buf[variable.Length] = 0;
+                    return Utf8.FromNative(Posix.getenv(buf));
+                }
+            }
+            byte* name = Utf8.ToNative(new string(variable));
             byte* value = Posix.getenv(name);
             Libc.free(name);
             return Utf8.FromNative(value);
+        }
+
+        public static string GetEnvironmentVariable(string variable)
+        {
+            if (variable == null) throw new ArgumentNullException("variable");
+            return GetEnvironmentVariable(variable.AsSpan());
         }
 
         public static void SetEnvironmentVariable(string variable, string value)

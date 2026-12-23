@@ -218,6 +218,8 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        [ThreadStatic] private static object[] s_sleeper;
+
         private static bool WaitAllCore(WaitHandle[] waitHandles, int millisecondsTimeout)
         {
             Validate(waitHandles, true);
@@ -226,11 +228,11 @@ namespace CsharpcCoreLib
             if (TryTakeAll(waitHandles, ref abandoned)) return Finish(abandoned);
             if (millisecondsTimeout == 0) return false;
             object[] held = Hold(waitHandles);
+            object[] sleeper = s_sleeper ??= new object[1];
             try
             {
                 object[] states = States(waitHandles, held);
                 if (TryTakeAllStates(states, ref abandoned, out int failed)) return Finish(abandoned);
-                var sleeper = new object[1];
                 long start = Environment.TickCount64;
                 for (int rounds = 0; ; rounds++)
                 {
@@ -258,6 +260,7 @@ namespace CsharpcCoreLib
             }
             finally
             {
+                sleeper[0] = null;
                 Release(held);
             }
         }

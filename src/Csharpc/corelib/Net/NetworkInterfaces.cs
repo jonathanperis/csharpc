@@ -113,30 +113,34 @@ namespace CsharpcCoreLib
             if (getifaddrs(&list) != 0) throw new InvalidOperationException("getifaddrs failed (errno " + Marshal.GetLastSystemError() + ").");
             try
             {
-                var names = new List<string>();
+                var byName = new Dictionary<string, UnicastIPAddressInformationCollectionImpl>();
                 var collections = new List<UnicastIPAddressInformationCollectionImpl>();
                 for (byte* entry = list; entry != null; entry = *(byte**)entry)
                 {
                     string name = Marshal.PtrToStringUTF8((IntPtr)(*(byte**)(entry + 8)));
-                    int index = names.IndexOf(name);
-                    if (index < 0)
+                    if (!byName.TryGetValue(name, out var collection))
                     {
-                        names.Add(name);
-                        collections.Add(new UnicastIPAddressInformationCollectionImpl());
-                        index = names.Count - 1;
+                        collection = new UnicastIPAddressInformationCollectionImpl();
+                        byName[name] = collection;
+                        collections.Add(collection);
                     }
                     byte* sockaddr = *(byte**)(entry + 24);
                     if (sockaddr == null) continue;
                     int family = sockaddr[1];
                     IPAddress address = null;
-                    if (family == 2) address = new IPAddress(new byte[] { sockaddr[4], sockaddr[5], sockaddr[6], sockaddr[7] });
+                    if (family == 2)
+                    {
+                        Span<byte> v4 = stackalloc byte[4];
+                        v4[0] = sockaddr[4]; v4[1] = sockaddr[5]; v4[2] = sockaddr[6]; v4[3] = sockaddr[7];
+                        address = new IPAddress(v4);
+                    }
                     else if (family == AF_INET6)
                     {
-                        var bytes = new byte[16];
-                        for (int i = 0; i < 16; i++) bytes[i] = sockaddr[8 + i];
-                        address = new IPAddress(bytes, *(uint*)(sockaddr + 24));
+                        Span<byte> v6 = stackalloc byte[16];
+                        for (int i = 0; i < 16; i++) v6[i] = sockaddr[8 + i];
+                        address = new IPAddress(v6, *(uint*)(sockaddr + 24));
                     }
-                    if (address != null) collections[index].AddInternal((UnicastIPAddressInformation)(object)new AdapterAddress(address));
+                    if (address != null) collection.AddInternal((UnicastIPAddressInformation)(object)new AdapterAddress(address));
                 }
                 var adapters = new List<AdapterInfo>();
                 foreach (var unicast in collections)

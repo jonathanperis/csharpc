@@ -69,8 +69,7 @@ namespace CsharpcCoreLib
         private static double AssembleDouble(ulong q, int shift, bool sticky, bool negative, bool roundToOdd = false)
         {
             long signBit = negative ? long.MinValue : 0;
-            int bitLength = 0;
-            for (ulong t = q; t != 0; t >>= 1) bitLength++;
+            int bitLength = q == 0 ? 0 : 64 - System.Numerics.BitOperations.LeadingZeroCount(q);
             int leadExp = bitLength - 1 - shift;
             if (leadExp > 1023) return negative ? double.NegativeInfinity : double.PositiveInfinity;
             int lsbExp = leadExp - 52;

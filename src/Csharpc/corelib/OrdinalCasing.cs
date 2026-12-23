@@ -89,13 +89,15 @@ namespace CsharpcCoreLib
         private static char MapCase(char c, ReadOnlySpan<byte> dense, ReadOnlySpan<byte> runs, int runCount)
         {
             if (c < UnicodeData.DenseCaseLimit) return (char)(c + Decode(dense, c * 3));
-            for (int i = 0; i < runCount; i++)
+            int lo = 0, hi = runCount - 1;
+            while (lo <= hi)
             {
-                int at = i * 12;
+                int mid = (int)((uint)(lo + hi) >> 1);
+                int at = mid * 12;
                 int start = Decode(runs, at);
-                if (c < start) break; // runs are sorted by start
-                if (c <= Decode(runs, at + 3) && (c - start) % Decode(runs, at + 6) == 0)
-                    return (char)(c + Decode(runs, at + 9));
+                if (c < start) hi = mid - 1;
+                else if (c > Decode(runs, at + 3)) lo = mid + 1;
+                else return (c - start) % Decode(runs, at + 6) == 0 ? (char)(c + Decode(runs, at + 9)) : c;
             }
             return c;
         }

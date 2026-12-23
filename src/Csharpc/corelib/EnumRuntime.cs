@@ -149,18 +149,39 @@ namespace CsharpcCoreLib
             throw new NotSupportedException("Enum.Parse of '" + enumType + "' (a Type known only at run time) is not supported by csharpc yet.");
         }
 
+        private sealed class EntryIndex
+        {
+            internal readonly nint TableAddr;
+            internal readonly System.Collections.Generic.Dictionary<nint, nint> ByMt;
+            internal EntryIndex(nint tableAddr, System.Collections.Generic.Dictionary<nint, nint> byMt) { TableAddr = tableAddr; ByMt = byMt; }
+        }
+
+        private static EntryIndex s_entryIndex;
+
         /// <summary>The table entry of an enum whose Type object can exist: its names, values and layout (see Parse).</summary>
         private static unsafe byte* Entry(Type enumType, out int count)
         {
-            byte* table = (byte*)CoreIntrinsics.EnumParseTableAddress();
+            nint addr = CoreIntrinsics.EnumParseTableAddress();
+            byte* table = (byte*)addr;
             long total = *(long*)table;
-            byte* entries = (byte*)*(nint*)(table + 8);
-            nint mt = CoreIntrinsics.csrt_type_handle(enumType);
+            if (total == 0) { count = 0; return null; }
             int p = IntPtr.Size, size = 3 * p + 16;
-            for (long i = 0; i < total; i++)
+            var index = System.Threading.Volatile.Read(ref s_entryIndex);
+            if (index == null || index.TableAddr != addr)
             {
-                byte* entry = entries + i * size;
-                if (*(nint*)entry != mt) continue;
+                byte* entries = (byte*)*(nint*)(table + 8);
+                var map = new System.Collections.Generic.Dictionary<nint, nint>((int)total);
+                for (long i = 0; i < total; i++)
+                {
+                    byte* e = entries + i * size;
+                    map.TryAdd(*(nint*)e, (nint)e);
+                }
+                index = new EntryIndex(addr, map);
+                System.Threading.Volatile.Write(ref s_entryIndex, index);
+            }
+            if (index.ByMt.TryGetValue(CoreIntrinsics.csrt_type_handle(enumType), out nint found))
+            {
+                byte* entry = (byte*)found;
                 count = *(int*)(entry + 3 * p);
                 return entry;
             }
@@ -191,6 +212,21 @@ namespace CsharpcCoreLib
             ulong* values = (ulong*)*(nint*)(entry + p);
             int bits = *(int*)(entry + 3 * p + 4);
             bool signed = *(int*)(entry + 3 * p + 8) != 0;
+            Type underlying = Enum.GetUnderlyingType(enumType);
+            if (underlying == typeof(long))
+            {
+                var longs = new long[count];
+                for (int i = 0; i < count; i++) longs[i] = (long)values[i];
+                Array.Sort(longs);
+                return longs;
+            }
+            if (underlying == typeof(ulong))
+            {
+                var ulongs = new ulong[count];
+                for (int i = 0; i < count; i++) ulongs[i] = values[i];
+                Array.Sort(ulongs);
+                return ulongs;
+            }
             // Each value as a sign- or zero-extended 64-bit number, so that one ordering sorts them.
             long[] raw = new long[count];
             for (int i = 0; i < count; i++)
@@ -200,11 +236,8 @@ namespace CsharpcCoreLib
             }
             if (signed) Array.Sort(raw);
             else { ulong[] unsignedValues = new ulong[count]; for (int i = 0; i < count; i++) unsignedValues[i] = (ulong)raw[i]; Array.Sort(unsignedValues); for (int i = 0; i < count; i++) raw[i] = (long)unsignedValues[i]; }
-            Type underlying = Enum.GetUnderlyingType(enumType);
             if (underlying == typeof(int)) { var a = new int[count]; for (int i = 0; i < count; i++) a[i] = (int)raw[i]; return a; }
             if (underlying == typeof(uint)) { var a = new uint[count]; for (int i = 0; i < count; i++) a[i] = (uint)raw[i]; return a; }
-            if (underlying == typeof(long)) { var a = new long[count]; for (int i = 0; i < count; i++) a[i] = raw[i]; return a; }
-            if (underlying == typeof(ulong)) { var a = new ulong[count]; for (int i = 0; i < count; i++) a[i] = (ulong)raw[i]; return a; }
             if (underlying == typeof(short)) { var a = new short[count]; for (int i = 0; i < count; i++) a[i] = (short)raw[i]; return a; }
             if (underlying == typeof(ushort)) { var a = new ushort[count]; for (int i = 0; i < count; i++) a[i] = (ushort)raw[i]; return a; }
             if (underlying == typeof(sbyte)) { var a = new sbyte[count]; for (int i = 0; i < count; i++) a[i] = (sbyte)raw[i]; return a; }

@@ -199,23 +199,29 @@ namespace CsharpcCoreLib
     /// <summary>The bytes behind the UnmanagedMemoryStreams of Stream entries: native copies that live as long as the program (as the assembly image's would).</summary>
     internal static unsafe class ResourceStreams
     {
-        private static readonly Dictionary<string, IntPtr> s_memory = new Dictionary<string, IntPtr>();
+        private static readonly Dictionary<string, (IntPtr Ptr, int Length)> s_memory = new Dictionary<string, (IntPtr, int)>();
 
         /// <summary>A new read-only stream over the bytes `text` (base64) encodes; the same text shares one copy.</summary>
         internal static UnmanagedMemoryStream Open(string text)
         {
-            byte[] bytes = Convert.FromBase64String(text);
-            IntPtr memory;
+            (IntPtr Ptr, int Length) entry;
             lock (s_memory)
             {
-                if (!s_memory.TryGetValue(text, out memory))
+                if (s_memory.TryGetValue(text, out entry))
+                    return new UnmanagedMemoryStream((byte*)entry.Ptr, entry.Length);
+            }
+            byte[] bytes = Convert.FromBase64String(text);
+            lock (s_memory)
+            {
+                if (!s_memory.TryGetValue(text, out entry))
                 {
-                    memory = Marshal.AllocHGlobal(bytes.Length == 0 ? 1 : bytes.Length);
+                    IntPtr memory = Marshal.AllocHGlobal(bytes.Length == 0 ? 1 : bytes.Length);
                     Marshal.Copy(bytes, 0, memory, bytes.Length);
-                    s_memory[text] = memory;
+                    entry = (memory, bytes.Length);
+                    s_memory[text] = entry;
                 }
             }
-            return new UnmanagedMemoryStream((byte*)memory, bytes.Length);
+            return new UnmanagedMemoryStream((byte*)entry.Ptr, entry.Length);
         }
     }
 }

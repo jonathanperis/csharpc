@@ -387,9 +387,14 @@ namespace CsharpcCoreLib
             {
                 DangerousAddRef(ref mustCallRelease);
                 nuint elemSize = (nuint)(uint)sizeof(T);
-                CheckBounds(byteOffset, (ulong)elemSize * (ulong)(uint)count);
-                byte* ptr = (byte*)handle + (nuint)byteOffset;
-                for (int i = 0; i < count; i++) array[index + i] = Unsafe.ReadUnaligned<T>(ptr + (nuint)i * elemSize);
+                ulong byteCount = (ulong)elemSize * (ulong)(uint)count;
+                CheckBounds(byteOffset, byteCount);
+                if (count > 0)
+                {
+                    byte* ptr = (byte*)handle + (nuint)byteOffset;
+                    fixed (T* dst = &array[index])
+                        Buffer.MemoryCopy(ptr, dst, byteCount, byteCount);
+                }
             }
             finally
             {
@@ -410,9 +415,14 @@ namespace CsharpcCoreLib
             {
                 DangerousAddRef(ref mustCallRelease);
                 nuint elemSize = (nuint)(uint)sizeof(T);
-                CheckBounds(byteOffset, (ulong)elemSize * (ulong)(uint)count);
-                byte* ptr = (byte*)handle + (nuint)byteOffset;
-                for (int i = 0; i < count; i++) Unsafe.WriteUnaligned(ptr + (nuint)i * elemSize, array[index + i]);
+                ulong byteCount = (ulong)elemSize * (ulong)(uint)count;
+                CheckBounds(byteOffset, byteCount);
+                if (count > 0)
+                {
+                    byte* ptr = (byte*)handle + (nuint)byteOffset;
+                    fixed (T* src = &array[index])
+                        Buffer.MemoryCopy(src, ptr, byteCount, byteCount);
+                }
             }
             finally
             {

@@ -38,7 +38,7 @@ namespace CsharpcCoreLib
         {
             bool hasSeparator = directory.Length != 0 && (directory[directory.Length - 1] == Path.DirectorySeparatorChar
                 || directory[directory.Length - 1] == Path.AltDirectorySeparatorChar);
-            return hasSeparator ? directory + name : directory + Path.DirectorySeparatorChar.ToString() + name;
+            return hasSeparator ? directory + name : string.Concat(directory, Path.DirectorySeparatorChar == '/' ? "/" : "\\", name);
         }
 
         public WatcherChangeTypes ChangeType => _changeType;

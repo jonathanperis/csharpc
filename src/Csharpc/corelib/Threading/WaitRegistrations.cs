@@ -137,6 +137,9 @@ namespace CsharpcCoreLib
             End();
         }
 
+        private static readonly WaitCallback s_runSignaled = static s => ((RegisteredWaitHandleImpl)s).RunCallback(false);
+        private static readonly WaitCallback s_runTimedOut = static s => ((RegisteredWaitHandleImpl)s).RunCallback(true);
+
         /// <summary>The wait was satisfied or timed out: queues the callback. Is there another wait to do?</summary>
         private bool Complete(bool timedOut)
         {
@@ -145,7 +148,7 @@ namespace CsharpcCoreLib
                 if (timedOut && _cancel.Canceled != 0) return false;
                 _running++;
             }
-            ThreadPool.QueueUserWorkItem(_ => RunCallback(timedOut));
+            ThreadPool.QueueUserWorkItem(timedOut ? s_runTimedOut : s_runSignaled, this);
             return !_executeOnlyOnce;
         }
 
@@ -372,9 +375,14 @@ namespace CsharpcCoreLib
                             s_started = false;
                             return;
                         }
-                        foreach (RegisteredWaitHandleImpl wait in s_waits)
+                        int write = 0;
+                        for (int read = 0; read < s_waits.Count; read++)
+                        {
+                            RegisteredWaitHandleImpl wait = s_waits[read];
                             if (!Poll(wait)) ended.Add(wait);
-                        foreach (RegisteredWaitHandleImpl wait in ended) s_waits.Remove(wait);
+                            else s_waits[write++] = wait;
+                        }
+                        if (write < s_waits.Count) s_waits.RemoveRange(write, s_waits.Count - write);
                     }
                     foreach (RegisteredWaitHandleImpl wait in ended) wait.End();
                     ended.Clear();

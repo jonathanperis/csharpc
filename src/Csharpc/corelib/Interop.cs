@@ -87,6 +87,12 @@ namespace CsharpcCoreLib
         {
             ArgumentOutOfRangeException.ThrowIfNegative(length, paramName);
             if (length == 0) return "";
+            if (length <= 256)
+            {
+                char* stackBuf = stackalloc char[256];
+                int n = DecodeInto(p, length, stackBuf);
+                return new string(stackBuf, 0, n);
+            }
             char* buffer = (char*)Libc.Alloc(checked((nuint)length * 2));
             try
             {
@@ -890,6 +896,18 @@ namespace CsharpcCoreLib
     {
         public static IntPtr Load(string libraryPath)
         {
+            if (libraryPath != null && libraryPath.Length <= 80)
+            {
+                byte* buf = stackalloc byte[256];
+                bool ascii = true;
+                for (int i = 0; i < libraryPath.Length; i++)
+                {
+                    char c = libraryPath[i];
+                    if (c >= 0x80) { ascii = false; break; }
+                    buf[i] = (byte)c;
+                }
+                if (ascii) { buf[libraryPath.Length] = 0; return (IntPtr)Libc.csrt_pinvoke_load_library(buf, 1); }
+            }
             byte* name = Utf8.ToNative(libraryPath);
             try { return (IntPtr)Libc.csrt_pinvoke_load_library(name, 1); }
             finally { Libc.free(name); }
@@ -902,12 +920,21 @@ namespace CsharpcCoreLib
         {
             if (libraryName == null) throw new ArgumentNullException("libraryName");
             if (assembly == null) throw new ArgumentNullException("assembly");
-            byte* name = Utf8.ToNative(libraryName);
-            try
+            bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
+            if (libraryName.Length <= 80)
             {
-                bool appFirst = searchPath is not { } paths || (paths & System.Runtime.InteropServices.DllImportSearchPath.AssemblyDirectory) != 0;
-                return (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 1, appFirst ? (byte)1 : (byte)0);
+                byte* buf = stackalloc byte[256];
+                bool ascii = true;
+                for (int i = 0; i < libraryName.Length; i++)
+                {
+                    char c = libraryName[i];
+                    if (c >= 0x80) { ascii = false; break; }
+                    buf[i] = (byte)c;
+                }
+                if (ascii) { buf[libraryName.Length] = 0; return (IntPtr)Libc.csrt_pinvoke_load_library_from(buf, 1, appFirst ? (byte)1 : (byte)0); }
             }
+            byte* name = Utf8.ToNative(libraryName);
+            try { return (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 1, appFirst ? (byte)1 : (byte)0); }
             finally { Libc.free(name); }
         }
 

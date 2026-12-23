@@ -392,23 +392,30 @@ namespace CsharpcCoreLib
             s_modifiedLookup = &TryGetSwitch;
         }
 
+        private static Dictionary<string, string> s_initialConfig;
+
         internal static string GetInitialConfigValue(string key)
         {
-            string blob = CoreIntrinsics.RuntimeConfig();
-            string value = null;
-            int i = 0;
-            while (i < blob.Length)
+            var map = Volatile.Read(ref s_initialConfig);
+            if (map == null)
             {
-                int keyLength = (blob[i] << 16) | blob[i + 1];
-                int keyStart = i + 2;
-                i = keyStart + keyLength;
-                int valueLength = (blob[i] << 16) | blob[i + 1];
-                // the last value of a key wins, as in the Data dictionary
-                if (keyLength == key.Length && blob.AsSpan(keyStart, keyLength).SequenceEqual(key.AsSpan()))
-                    value = blob.Substring(i + 2, valueLength);
-                i += 2 + valueLength;
+                string blob = CoreIntrinsics.RuntimeConfig();
+                if (blob.Length == 0) return null;
+                map = new Dictionary<string, string>();
+                int i = 0;
+                while (i < blob.Length)
+                {
+                    int keyLength = (blob[i] << 16) | blob[i + 1];
+                    int keyStart = i + 2;
+                    i = keyStart + keyLength;
+                    int valueLength = (blob[i] << 16) | blob[i + 1];
+                    // the last value of a key wins, as in the Data dictionary
+                    map[blob.Substring(keyStart, keyLength)] = blob.Substring(i + 2, valueLength);
+                    i += 2 + valueLength;
+                }
+                map = Interlocked.CompareExchange(ref s_initialConfig, map, null) ?? map;
             }
-            return value;
+            return map.TryGetValue(key, out string value) ? value : null;
         }
 
         /// <summary>

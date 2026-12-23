@@ -98,7 +98,7 @@ namespace CsharpcCoreLib
         /// <summary>Runs a default asynchronous operation on the thread pool once the stream's previous one has finished.</summary>
         private static Task<int> RunSerialized(Stream stream, Func<int> operation)
         {
-            var gate = s_gates.GetValue(stream, _ => new Gate());
+            var gate = s_gates.GetValue(stream, static _ => new Gate());
             lock (gate)
             {
                 Task previous = gate.Tail;

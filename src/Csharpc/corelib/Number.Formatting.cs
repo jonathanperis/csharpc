@@ -49,7 +49,7 @@ namespace CsharpcCoreLib
         {
             if (s == null) return;
             if (_pos + s.Length > _chars.Length) Grow(s.Length);
-            for (int i = 0; i < s.Length; i++) _chars[_pos + i] = s[i];
+            s.AsSpan().CopyTo(_chars.Slice(_pos));
             _pos += s.Length;
         }
 
@@ -57,7 +57,7 @@ namespace CsharpcCoreLib
         {
             if (count <= 0) return;
             if (_pos + count > _chars.Length) Grow(count);
-            for (int i = 0; i < count; i++) _chars[_pos + i] = c;
+            _chars.Slice(_pos, count).Fill(c);
             _pos += count;
         }
 
@@ -84,7 +84,7 @@ namespace CsharpcCoreLib
             if (size <= 16) size = 16;
             else if (size <= 1 << 30) size = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)size);
             char[] array = new char[size];
-            for (int i = 0; i < _pos; i++) array[i] = _chars[i];
+            _chars.Slice(0, _pos).CopyTo(array);
             _chars = array;
         }
 
@@ -92,8 +92,7 @@ namespace CsharpcCoreLib
         {
             if (_pos == 0) return "";
             string s = CoreIntrinsics.FastAllocateString(_pos);
-            Span<char> dst = CoreIntrinsics.StringChars(s);
-            for (int i = 0; i < _pos; i++) dst[i] = _chars[i];
+            _chars.Slice(0, _pos).CopyTo(CoreIntrinsics.StringChars(s));
             return s;
         }
     }

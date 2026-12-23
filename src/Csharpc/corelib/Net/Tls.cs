@@ -460,7 +460,14 @@ namespace CsharpcCoreLib
             return !previousSpaceOrHyphen;
         }
 
-        public static string WriteString(ReadOnlySpan<char> label, ReadOnlySpan<byte> data) => new string(Write(label, data));
+        public static string WriteString(ReadOnlySpan<char> label, ReadOnlySpan<byte> data)
+        {
+            if (!IsValidLabel(label)) throw new ArgumentException("The specified label is not valid.", "label");
+            int size = GetEncodedSize(label.Length, data.Length);
+            string result = CoreIntrinsics.FastAllocateString(size);
+            WriteCore(label, data, CoreIntrinsics.StringChars(result));
+            return result;
+        }
 
         /// <summary>The length Write produces: both encapsulation boundaries, the newline after the first, base64 lines of 64 plus a newline each.</summary>
         public static int GetEncodedSize(int labelLength, int dataLength)
@@ -480,17 +487,29 @@ namespace CsharpcCoreLib
         public static char[] Write(ReadOnlySpan<char> label, ReadOnlySpan<byte> data)
         {
             if (!IsValidLabel(label)) throw new ArgumentException("The specified label is not valid.", "label");
-            var sb = new StringBuilder();
-            sb.Append("-----BEGIN ").Append(label).Append("-----\n");
+            char[] result = new char[GetEncodedSize(label.Length, data.Length)];
+            WriteCore(label, data, result);
+            return result;
+        }
+
+        private static void WriteCore(ReadOnlySpan<char> label, ReadOnlySpan<byte> data, Span<char> dst)
+        {
+            int pos = 0;
+            "-----BEGIN ".AsSpan().CopyTo(dst); pos += 11;
+            label.CopyTo(dst.Slice(pos)); pos += label.Length;
+            "-----\n".AsSpan().CopyTo(dst.Slice(pos)); pos += 6;
             const int BytesPerLine = 48;
             while (data.Length > 0)
             {
                 int n = Math.Min(BytesPerLine, data.Length);
-                sb.Append(Convert.ToBase64String(data.Slice(0, n))).Append('\n');
+                Convert.TryToBase64Chars(data.Slice(0, n), dst.Slice(pos), out int written);
+                pos += written;
+                dst[pos++] = '\n';
                 data = data.Slice(n);
             }
-            sb.Append("-----END ").Append(label).Append("-----");
-            return sb.ToString().ToCharArray();
+            "-----END ".AsSpan().CopyTo(dst.Slice(pos)); pos += 9;
+            label.CopyTo(dst.Slice(pos)); pos += label.Length;
+            "-----".AsSpan().CopyTo(dst.Slice(pos));
         }
     }
 

@@ -106,6 +106,8 @@ namespace CsharpcCoreLib
         public static void AddRange<T>(List<T> list, ReadOnlySpan<T> source)
         {
             if (list == null) throw new ArgumentNullException("list");
+            if (source.Length == 0) return;
+            list.EnsureCapacity(list.Count + source.Length);
             for (int i = 0; i < source.Length; i++) list.Add(source[i]);
         }
 

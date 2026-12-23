@@ -53,7 +53,8 @@ namespace CsharpcCoreLib
         /// <summary>Decimal.GetBytes(in decimal, Span&lt;byte&gt;): lo, mid, hi and flags as little-endian Int32s (BinaryWriter.Write(decimal)).</summary>
         public static void GetBytes(in decimal d, Span<byte> buffer)
         {
-            int[] bits = decimal.GetBits(d);
+            Span<int> bits = stackalloc int[4];
+            DecimalBits.GetBits(d, bits);
             BinaryPrimitives.WriteInt32LittleEndian(buffer, bits[0]);
             BinaryPrimitives.WriteInt32LittleEndian(buffer.Slice(4), bits[1]);
             BinaryPrimitives.WriteInt32LittleEndian(buffer.Slice(8), bits[2]);
@@ -64,11 +65,15 @@ namespace CsharpcCoreLib
         /// Decimal.ToDecimal(ReadOnlySpan&lt;byte&gt;): the inverse (BinaryReader.ReadDecimal). Invalid flags are the ArgumentException of
         /// decimal(int[]), which BinaryReader turns into IOException("Decimal ... ") as CoreLib's does.
         /// </summary>
-        public static decimal ToDecimal(ReadOnlySpan<byte> span) => new decimal(new[]
+        public static decimal ToDecimal(ReadOnlySpan<byte> span)
         {
-            BinaryPrimitives.ReadInt32LittleEndian(span), BinaryPrimitives.ReadInt32LittleEndian(span.Slice(4)),
-            BinaryPrimitives.ReadInt32LittleEndian(span.Slice(8)), BinaryPrimitives.ReadInt32LittleEndian(span.Slice(12)),
-        });
+            Span<int> bits = stackalloc int[4];
+            bits[0] = BinaryPrimitives.ReadInt32LittleEndian(span);
+            bits[1] = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(4));
+            bits[2] = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(8));
+            bits[3] = BinaryPrimitives.ReadInt32LittleEndian(span.Slice(12));
+            return DecimalBits.FromBitsSpan(bits);
+        }
     }
 
     [ShadowMembers("System.Runtime.CompilerServices.RuntimeHelpers")]

@@ -24,7 +24,7 @@ namespace CsharpcCoreLib
         public static Exception[] FromEnumerable(IEnumerable<Exception> innerExceptions)
         {
             if (innerExceptions == null) throw new ArgumentNullException("innerExceptions");
-            return FromArray(new List<Exception>(innerExceptions).ToArray());
+            return FromArray(innerExceptions is Exception[] arr ? arr : new List<Exception>(innerExceptions).ToArray());
         }
 
         public static Exception[] FromSingle(Exception innerException)
@@ -40,8 +40,11 @@ namespace CsharpcCoreLib
         public static string Message(string message, Exception[] innerExceptions)
         {
             string text = OrDefault(message);
-            for (int i = 0; i < innerExceptions.Length; i++) text = text + " (" + innerExceptions[i].Message + ")";
-            return text;
+            if (innerExceptions.Length == 0) return text;
+            if (innerExceptions.Length == 1) return text + " (" + innerExceptions[0].Message + ")";
+            var sb = new System.Text.StringBuilder(text);
+            for (int i = 0; i < innerExceptions.Length; i++) sb.Append(" (").Append(innerExceptions[i].Message).Append(')');
+            return sb.ToString();
         }
 
         public static Exception First(Exception[] innerExceptions) => innerExceptions.Length > 0 ? innerExceptions[0] : null;
@@ -94,9 +97,18 @@ namespace CsharpcCoreLib
         private static string BaseMessage(Exception aggregate)
         {
             string full = aggregate.Message;
-            string suffix = "";
-            foreach (Exception inner in Inners(aggregate)) suffix += " (" + inner.Message + ")";
-            return full.EndsWith(suffix, StringComparison.Ordinal) ? full.Substring(0, full.Length - suffix.Length) : full;
+            Exception[] inners = Inners(aggregate);
+            if (inners.Length == 0 || full == null) return full;
+            int pos = full.Length;
+            for (int i = inners.Length - 1; i >= 0; i--)
+            {
+                string msg = inners[i].Message ?? "";
+                if (pos < 3 || msg.Length > pos - 3) return full;
+                pos -= msg.Length + 3;
+                if (full[pos] != ' ' || full[pos + 1] != '(' || !full.AsSpan(pos + 2, msg.Length).SequenceEqual(msg.AsSpan()) || full[pos + 2 + msg.Length] != ')')
+                    return full;
+            }
+            return full.Substring(0, pos);
         }
 
         /// <summary>
