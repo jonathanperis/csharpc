@@ -13,8 +13,6 @@ namespace CsharpcCoreLib
     {
         private static readonly object s_lock = new object();
 
-        [DllImport("__Internal")] private static extern IntPtr csrt_delegate_create(IntPtr methodTable, IntPtr target, IntPtr fn);
-
         // The pool is { count, thunk[count], handle[count] } as pointer-sized words.
         public static IntPtr GetPointer(Delegate d, IntPtr table)
         {
@@ -84,7 +82,7 @@ namespace CsharpcCoreLib
             CheckType(methodTable, "t");
             // The delegate's target is the native pointer, boxed (the object the GC keeps); its code calls it.
             object boxed = ptr;
-            IntPtr d = csrt_delegate_create(methodTable, CoreIntrinsics.ObjectToPointer(boxed), CoreIntrinsics.NativeInvokeThunk<T>());
+            IntPtr d = (IntPtr)CoreIntrinsics.csrt_delegate_create(methodTable, CoreIntrinsics.ObjectToPointer(boxed), CoreIntrinsics.NativeInvokeThunk<T>());
             return CoreIntrinsics.PointerToObject(d);
         }
 

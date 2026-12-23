@@ -1,6 +1,4 @@
-// System.Collections.Generic.Dictionary<TKey,TValue> and KeyValuePair<TKey,TValue> — a port of .NET's
-// buckets + entries + free-list design, so enumeration order matches .NET exactly (insertion order,
-// with removed slots reused LIFO by later additions).
+// KeyValuePair<TKey,TValue>, DictionaryEntry, and CollectionCopyChecks (static KeyValuePair and CollectionExtensions come from upstream .NET 11 IL).
 #nullable disable
 using System;
 using System.Collections;
@@ -75,64 +73,7 @@ namespace CsharpcCoreLib
         }
     }
 
-    [Shadows("System.Collections.Generic.KeyValuePair")]
-    public static class KeyValuePairStatics
-    {
-        public static KeyValuePair<TKey, TValue> Create<TKey, TValue>(TKey key, TValue value) => new KeyValuePair<TKey, TValue>(key, value);
-    }
-
-
-    [Shadows("System.Collections.Generic.CollectionExtensions")]
-    public static class CollectionExtensionsImpl
-    {
-        // AsReadOnly (#104): read-only wrappers over the list or dictionary, as .NET's (the wrapper's constructor rejects null).
-        public static System.Collections.ObjectModel.ReadOnlyCollection<T> AsReadOnly<T>(IList<T> list) => new System.Collections.ObjectModel.ReadOnlyCollection<T>(list);
-
-        public static System.Collections.ObjectModel.ReadOnlyDictionary<TKey, TValue> AsReadOnly<TKey, TValue>(IDictionary<TKey, TValue> dictionary) where TKey : notnull =>
-            new System.Collections.ObjectModel.ReadOnlyDictionary<TKey, TValue>(dictionary);
-
-        public static TValue GetValueOrDefault<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> dictionary, TKey key)
-        {
-            ArgumentNullException.ThrowIfNull(dictionary);
-            return dictionary.TryGetValue(key, out TValue value) ? value : default(TValue);
-        }
-
-        public static TValue GetValueOrDefault<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> dictionary, TKey key, TValue defaultValue)
-        {
-            ArgumentNullException.ThrowIfNull(dictionary);
-            return dictionary.TryGetValue(key, out TValue value) ? value : defaultValue;
-        }
-
-        public static void AddRange<T>(List<T> list, ReadOnlySpan<T> source)
-        {
-            if (list == null) throw new ArgumentNullException("list");
-            if (source.Length == 0) return;
-            list.EnsureCapacity(list.Count + source.Length);
-            for (int i = 0; i < source.Length; i++) list.Add(source[i]);
-        }
-
-        public static bool TryAdd<TKey, TValue>(IDictionary<TKey, TValue> dictionary, TKey key, TValue value)
-        {
-            ArgumentNullException.ThrowIfNull(dictionary);
-            if (dictionary.ContainsKey(key)) return false;
-            dictionary.Add(key, value);
-            return true;
-        }
-
-        public static bool Remove<TKey, TValue>(IDictionary<TKey, TValue> dictionary, TKey key, out TValue value)
-        {
-            ArgumentNullException.ThrowIfNull(dictionary);
-            if (dictionary.TryGetValue(key, out value))
-            {
-                dictionary.Remove(key);
-                return true;
-            }
-            value = default(TValue);
-            return false;
-        }
-    }
-
-    /// <summary>ICollection.CopyTo(Array, int)'s argument checks, with .NET's exceptions (Dictionary.cs).</summary>
+    /// <summary>ICollection.CopyTo(Array, int)'s argument checks, with .NET's exceptions (ExceptionData.cs).</summary>
     internal static class CollectionCopyChecks
     {
         internal static void Check(Array array, int index, int count)
