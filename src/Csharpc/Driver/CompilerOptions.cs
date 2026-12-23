@@ -475,10 +475,12 @@ public sealed record CompilerOptions
 
     private bool TargetsWindows => Target is { } t ? Csharpc.Llvm.TargetMachine.IsWindowsTriple(t) : OperatingSystem.IsWindows();
     private bool TargetsDarwin => Target is { } t ? Csharpc.Llvm.TargetMachine.IsDarwinTriple(t) : OperatingSystem.IsMacOS();
+    private bool TargetsWasm => Target is { } t && Csharpc.Llvm.TargetMachine.IsWasmTriple(t);
 
-    /// <summary>A NativeLib's file name, as NativeAOT's targets choose it: lib&lt;name&gt;.so / .dylib / .a, &lt;name&gt;.dll / .lib on Windows.</summary>
+    /// <summary>A NativeLib's file name, as NativeAOT's targets choose it: lib&lt;name&gt;.so / .dylib / .a, &lt;name&gt;.dll / .lib on Windows, &lt;name&gt;.wasm on WebAssembly.</summary>
     private string NativeLibFile(string name) => NativeLib == NativeLibKind.Static
         ? (TargetsWindows ? name + ".lib" : "lib" + name + ".a")
+        : TargetsWasm ? name + ".wasm"
         : TargetsWindows ? name + ".dll" : "lib" + name + (TargetsDarwin ? ".dylib" : ".so");
 
     private string? Extension => Emit switch

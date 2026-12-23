@@ -249,7 +249,8 @@ public sealed class Compiler(CompilerOptions options)
                 Csharpc.Wasm.RootSpilling.Run(module, llvm);
                 if (VerifyOrDump(module, "after GC root spilling") is { } code) return code;
                 // wasi-libc's start code calls main(argc, argv) under this name (clang renames it the same way).
-                module.GetFunction("main").SetName("__main_argc_argv");
+                // Reactor modules (--nativelib on wasm32) have no main.
+                if (module.GetFunction("main") is { IsNull: false } mainFn) mainFn.SetName("__main_argc_argv");
                 Phase("spill GC roots to the stack (wasm)");
             }
 
@@ -259,7 +260,7 @@ public sealed class Compiler(CompilerOptions options)
             // with one, so that nothing but its exports is in its dynamic symbol table.
             var explicitDynamicExports = options.NativeLib != NativeLibKind.Static ? options.ExportDynamicSymbols : [];
             var exportDynamic = options.ExportUnmanagedEntryPoints ?? (options.NativeLib == NativeLibKind.Shared && options.ExportsFile is null);
-            var exportsFile = options.ExportsFile ?? ((options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true || explicitDynamicExports.Count > 0 || (darwin && (nativeExports.Count > 0 || hostEntrySymbols.Count > 0))) && options.Emit == EmitKind.Exe
+            var exportsFile = options.ExportsFile ?? (!wasm && (options.NativeLib == NativeLibKind.Shared || options.ExportUnmanagedEntryPoints == true || explicitDynamicExports.Count > 0 || (darwin && (nativeExports.Count > 0 || hostEntrySymbols.Count > 0))) && options.Emit == EmitKind.Exe
                 ? Path.Combine(tempDir!, windows ? "program.def" : "program.exports") : null);
             var dynamicExports = (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
                 .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : [])
@@ -270,14 +271,15 @@ public sealed class Compiler(CompilerOptions options)
                 // (A shared library's __managed__Main is exported too, as NativeAOT's targets add it for CustomNativeMain.)
                 toolchain.WriteExportsFile(exportsFile, dynamicExports, options.ExportDynamicDataSymbols);
             // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
-            // PublishAot project, and an executable without exports needs none (on wasm, where exports are refused, an exports
-            // file is not even a linker input; on Linux/Windows an executable without dynamic exports needs no --export-dynamic).
+            // PublishAot project, and an executable without exports needs none (on wasm, exports pass via --export= linker flags;
+            // on Linux/Windows an executable without dynamic exports needs no --export-dynamic).
             var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || explicitDynamicExports.Count > 0 || options.NativeLib != NativeLibKind.None;
             var linkExportsFile = wasm || (options.NativeLib != NativeLibKind.Shared && dynamicExports.Count == 0 && !darwin) ? null : exportsFile;
             var hosting = !exports ? null
                 : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared,
                     [.. nativeExports.Select(e => e.Name).Concat(hostEntrySymbols).Concat(explicitDynamicExports).Distinct(StringComparer.Ordinal)],
-                    linkExportsFile);
+                    linkExportsFile,
+                    WasmExports: wasm ? dynamicExports : null);
             switch (options.Emit)
             {
                 case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
@@ -526,7 +528,7 @@ public sealed class Compiler(CompilerOptions options)
         if (options.NativeLib == NativeLibKind.Shared && options.Output is { } named
             && (named.EndsWith(".a", StringComparison.OrdinalIgnoreCase) || named.EndsWith(".lib", StringComparison.OrdinalIgnoreCase)))
             options.NativeLib = NativeLibKind.Static;
-        if (options.NativeLib != NativeLibKind.None && wasm)
+        if (options.NativeLib == NativeLibKind.Static && wasm)
         {
             exitCode = Fail($"NativeLib={options.NativeLib} for '{triple}' is not supported by csharpc yet");
             return null;
@@ -881,10 +883,7 @@ public sealed class Compiler(CompilerOptions options)
                     + "the program may throw NotSupportedException at run time", isError: false);
             }
             // --generateunmanagedentrypoints itself is harmless everywhere (NativeAOT's targets pass System.Private.CoreLib,HIDDEN for
-            // every PublishAot project); an export it actually produces is not supported on WebAssembly yet.
-            if (codegen.NativeExports.Count > 0 && wasm)
-                codegen.Errors.Add(new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{codegen.NativeExports[0].Name}\")] exports for '{triple}' are not supported by csharpc yet",
-                    codegen.NativeExports[0].Method.Locations.FirstOrDefault()));
+            // every PublishAot project); on wasm32 non-hidden exports become WASI reactor/component exports (#1063).
             if (codegen.Errors.Count > 0)
             {
                 var distinct = codegen.Errors.DistinctBy(e => e.Format()).ToList();
