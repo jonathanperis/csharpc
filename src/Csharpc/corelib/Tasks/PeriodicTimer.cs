@@ -14,11 +14,28 @@ namespace CsharpcCoreLib
     [Shadows("System.Threading.PeriodicTimer")]
     public sealed class PeriodicTimerImpl : IDisposable
     {
+        private sealed class Waiter : TaskCompletionSource<bool>
+        {
+            internal readonly PeriodicTimerImpl Owner;
+            internal readonly CancellationToken Token;
+            internal Waiter(PeriodicTimerImpl owner, CancellationToken token) : base(TaskCreationOptions.RunContinuationsAsynchronously)
+            {
+                Owner = owner;
+                Token = token;
+            }
+        }
+
+        private static readonly Action<object> s_cancelWaiter = static s =>
+        {
+            var waiter = (Waiter)s;
+            waiter.Owner.Complete(waiter, canceled: true, waiter.Token);
+        };
+
         private readonly object _lock = new object();
         private readonly Timer _timer;
         private TimeSpan _period;
         private bool _stopped, _signaled;
-        private TaskCompletionSource<bool> _waiter;
+        private Waiter _waiter;
         private CancellationTokenRegistration _registration;
 
         public PeriodicTimerImpl(TimeSpan period)
@@ -64,7 +81,7 @@ namespace CsharpcCoreLib
 
         public ValueTask<bool> WaitForNextTickAsync(CancellationToken cancellationToken = default)
         {
-            TaskCompletionSource<bool> waiter;
+            Waiter waiter;
             lock (_lock)
             {
                 // One consumer at a time.
@@ -75,9 +92,9 @@ namespace CsharpcCoreLib
                     if (!_stopped) _signaled = false;
                     return new ValueTask<bool>(!_stopped);
                 }
-                waiter = _waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                waiter = _waiter = new Waiter(this, cancellationToken);
                 if (cancellationToken.CanBeCanceled)
-                    _registration = cancellationToken.Register(() => Complete(waiter, canceled: true, cancellationToken));
+                    _registration = cancellationToken.Register(s_cancelWaiter, waiter);
             }
             return new ValueTask<bool>(waiter.Task);
         }

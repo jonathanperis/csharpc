@@ -25,6 +25,7 @@ namespace CsharpcCoreLib
         private readonly int _maxConcurrencyLevel;
         private readonly int _maxItemsPerTask;
         private readonly PairScheduler _concurrent, _exclusive;
+        private readonly Action _processExclusive, _processConcurrent;
         // > 0: concurrent workers running; -1: the exclusive worker; 0: none.
         private int _processingCount;
         private bool _completionRequested;
@@ -52,6 +53,8 @@ namespace CsharpcCoreLib
             _maxItemsPerTask = maxItemsPerTask == -1 ? int.MaxValue : maxItemsPerTask;
             _concurrent = new PairScheduler(this, _maxConcurrencyLevel);
             _exclusive = new PairScheduler(this, 1);
+            _processExclusive = ProcessExclusive;
+            _processConcurrent = ProcessConcurrent;
         }
 
         public TaskScheduler ConcurrentScheduler => (TaskScheduler)(object)_concurrent;
@@ -126,7 +129,7 @@ namespace CsharpcCoreLib
         {
             try
             {
-                Task.Factory.StartNew(exclusive ? (Action)ProcessExclusive : ProcessConcurrent, CancellationToken.None, TaskCreationOptions.DenyChildAttach, _target);
+                Task.Factory.StartNew(exclusive ? _processExclusive : _processConcurrent, CancellationToken.None, TaskCreationOptions.DenyChildAttach, _target);
                 return true;
             }
             catch (Exception e)

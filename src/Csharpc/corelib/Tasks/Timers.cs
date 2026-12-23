@@ -72,7 +72,8 @@ namespace CsharpcCoreLib
             _callback = callback;
             _state = state;
             if (check) Check(dueTime, period);
-            Schedule(dueTime, period);
+            if (dueTime != -1) Schedule(dueTime, period);
+            else _period = (int)period;
             Interlocked.Increment(ref s_active);
         }
 
@@ -204,16 +205,18 @@ namespace CsharpcCoreLib
 
         public void Dispose()
         {
+            CancellationTokenSource toDispose;
             lock (_lock)
             {
                 if (_disposed) return;
                 _disposed = true;
                 _generation++;
                 Interlocked.Decrement(ref s_active);
-                _schedule?.Dispose();
+                toDispose = _schedule;
                 _schedule = null;
                 _flow = null;
             }
+            toDispose?.Dispose();
         }
 
         public ValueTask DisposeAsync()

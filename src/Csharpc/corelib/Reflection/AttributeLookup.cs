@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -88,15 +89,30 @@ namespace CsharpcCoreLib
                     seen.Add(attrType);
                 }
             }
+            if (list.Count == 0 && attributeType == typeof(Attribute)) return Array.Empty<Attribute>();
             Array typed = Array.CreateInstance(attributeType, list.Count);
             for (int i = 0; i < list.Count; i++) typed.SetValue(list[i], i);
             return CoreIntrinsics.ReinterpretAs<Attribute[]>(typed);
         }
 
+        private static readonly AttributeUsageAttribute s_defaultUsage = new AttributeUsageAttribute(AttributeTargets.All);
+        private static readonly object s_usageLock = new object();
+        private static Dictionary<Type, AttributeUsageAttribute> s_usageCache;
+
         private static AttributeUsageAttribute GetAttributeUsage(Type attributeType)
         {
+            var cache = Volatile.Read(ref s_usageCache);
+            if (cache != null && cache.TryGetValue(attributeType, out var cached)) return cached;
             object[] usages = attributeType.GetCustomAttributes(typeof(AttributeUsageAttribute), true);
-            return usages.Length > 0 ? (AttributeUsageAttribute)usages[0] : new AttributeUsageAttribute(AttributeTargets.All);
+            AttributeUsageAttribute usage = usages.Length > 0 ? (AttributeUsageAttribute)usages[0] : s_defaultUsage;
+            lock (s_usageLock)
+            {
+                if (s_usageCache != null && s_usageCache.TryGetValue(attributeType, out var existing)) return existing;
+                var grown = s_usageCache == null ? new Dictionary<Type, AttributeUsageAttribute>() : new Dictionary<Type, AttributeUsageAttribute>(s_usageCache);
+                grown[attributeType] = usage;
+                Volatile.Write(ref s_usageCache, grown);
+            }
+            return usage;
         }
 
         private static PropertyInfo GetParentProperty(PropertyInfo property)

@@ -281,7 +281,7 @@ namespace CsharpcCoreLib
         private static void AppendQuoted(StringBuilder sb, string s)
         {
             // Double quotes when the name has surrounding white space or quotes (.NET's choice).
-            bool needsQuoting = s.Length != s.Trim().Length || s.IndexOf('"') >= 0 || s.IndexOf('\'') >= 0;
+            bool needsQuoting = (s.Length > 0 && (char.IsWhiteSpace(s[0]) || char.IsWhiteSpace(s[s.Length - 1]))) || s.IndexOf('"') >= 0 || s.IndexOf('\'') >= 0;
             if (needsQuoting) sb.Append('"');
             for (int i = 0; i < s.Length; i++)
             {
@@ -302,7 +302,7 @@ namespace CsharpcCoreLib
         private static byte[] ComputePublicKeyToken(byte[] publicKey)
         {
             if (publicKey == null) return null;
-            if (publicKey.Length == 0) return new byte[0];
+            if (publicKey.Length == 0) return Array.Empty<byte>();
             if (!IsValidPublicKey(publicKey)) throw new SecurityException("Invalid assembly public key.");
             byte[] hash = Sha1ForNonSecretPurposes.HashData(publicKey);
             byte[] token = new byte[8];
@@ -442,14 +442,16 @@ namespace CsharpcCoreLib
 
         private static bool TryParseVersion(string attributeValue, ref Version version)
         {
-            string[] parts = attributeValue.Split('.');
-            if (parts.Length < 2 || parts.Length > 4) return false;
+            ReadOnlySpan<char> s = attributeValue.AsSpan();
             // ushort.MaxValue marks a missing component, so a component of 65535 counts as missing (as in .NET).
-            int[] numbers = { ushort.MaxValue, ushort.MaxValue, ushort.MaxValue, ushort.MaxValue };
-            for (int i = 0; i < parts.Length; i++)
+            Span<int> numbers = stackalloc int[4] { ushort.MaxValue, ushort.MaxValue, ushort.MaxValue, ushort.MaxValue };
+            int partCount = 0;
+            int start = 0;
+            while (true)
             {
-                // NumberStyles.None: decimal digits only, in ushort's range.
-                string part = parts[i];
+                if (partCount == 4) return false;
+                int dot = s.Slice(start).IndexOf('.');
+                ReadOnlySpan<char> part = dot < 0 ? s.Slice(start) : s.Slice(start, dot);
                 if (part.Length == 0) return false;
                 int value = 0;
                 for (int k = 0; k < part.Length; k++)
@@ -459,9 +461,11 @@ namespace CsharpcCoreLib
                     value = value * 10 + (c - '0');
                     if (value > ushort.MaxValue) return false;
                 }
-                numbers[i] = value;
+                numbers[partCount++] = value;
+                if (dot < 0) break;
+                start += dot + 1;
             }
-            if (numbers[0] == ushort.MaxValue || numbers[1] == ushort.MaxValue) return false;
+            if (partCount < 2 || numbers[0] == ushort.MaxValue || numbers[1] == ushort.MaxValue) return false;
             version = numbers[2] == ushort.MaxValue ? new Version(numbers[0], numbers[1])
                 : numbers[3] == ushort.MaxValue ? new Version(numbers[0], numbers[1], numbers[2])
                 : new Version(numbers[0], numbers[1], numbers[2], numbers[3]);
@@ -474,7 +478,7 @@ namespace CsharpcCoreLib
         {
             if (attributeValue.Equals("null", StringComparison.OrdinalIgnoreCase) || attributeValue == string.Empty)
             {
-                result = new byte[0];
+                result = Array.Empty<byte>();
                 return true;
             }
             result = null;
@@ -529,7 +533,9 @@ namespace CsharpcCoreLib
                 }
                 if (!IsWhiteSpace(c)) break;
             }
-            var sb = new StringBuilder();
+            Span<char> buf = stackalloc char[128];
+            int pos = 0;
+            StringBuilder sb = null;
             char quoteChar = '\0';
             if (c == '\'' || c == '"')
             {
@@ -546,24 +552,36 @@ namespace CsharpcCoreLib
                 if (quoteChar != 0 && c == quoteChar) break;
                 if (quoteChar == 0 && (c == ',' || c == '=')) { _index--; break; }
                 if (quoteChar == 0 && (c == '\'' || c == '"')) { token = default; return false; }
+                char ch;
                 if (c == '\\')
                 {
                     if (!TryGetNextChar(out c)) { token = default; return false; }
                     switch (c)
                     {
-                        case '\\': case ',': case '=': case '\'': case '"': sb.Append(c); break;
-                        case 't': sb.Append('\t'); break;
-                        case 'r': sb.Append('\r'); break;
-                        case 'n': sb.Append('\n'); break;
+                        case '\\': case ',': case '=': case '\'': case '"': ch = c; break;
+                        case 't': ch = '\t'; break;
+                        case 'r': ch = '\r'; break;
+                        case 'n': ch = '\n'; break;
                         default: token = default; return false;
                     }
                 }
-                else sb.Append(c);
+                else ch = c;
+                if (sb != null) sb.Append(ch);
+                else if (pos < buf.Length) buf[pos++] = ch;
+                else { sb = new StringBuilder(buf.Length * 2); sb.Append(buf); sb.Append(ch); }
                 if (!TryGetNextChar(out c)) { token = default; return false; }
             }
-            int length = sb.Length;
-            if (quoteChar == 0) while (length > 0 && IsWhiteSpace(sb[length - 1])) length--;
-            tokenString = sb.ToString(0, length);
+            if (sb != null)
+            {
+                int length = sb.Length;
+                if (quoteChar == 0) while (length > 0 && IsWhiteSpace(sb[length - 1])) length--;
+                tokenString = sb.ToString(0, length);
+            }
+            else
+            {
+                if (quoteChar == 0) while (pos > 0 && IsWhiteSpace(buf[pos - 1])) pos--;
+                tokenString = pos == 0 ? string.Empty : new string(buf.Slice(0, pos));
+            }
             token = Token.String;
             return true;
         }

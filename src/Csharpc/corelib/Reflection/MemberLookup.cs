@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -31,18 +32,25 @@ namespace CsharpcCoreLib
             return GetMemberAll(type, name);
         }
 
+        private static Dictionary<nint, string> s_defaultMemberNames;
+
         private static unsafe string FindDefaultMemberName(Type type)
         {
             byte* table = (byte*)CoreIntrinsics.DefaultMemberTableAddress();
             long count = *(long*)table;
-            byte* entries = (byte*)*(nint*)(table + 8);
-            nint mt = CoreIntrinsics.csrt_type_handle(type);
-            int p = ReflectionRecords.P;
-            int stride = 2 * p;
-            for (long i = 0; i < count; i++)
-                if (*(nint*)(entries + i * stride) == mt)
-                    return Utf8.FromNative(*(byte**)(entries + i * stride + p));
-            return null;
+            if (count == 0) return null;
+            var map = Volatile.Read(ref s_defaultMemberNames);
+            if (map == null)
+            {
+                byte* entries = (byte*)*(nint*)(table + 8);
+                int p = ReflectionRecords.P;
+                int stride = 2 * p;
+                map = new Dictionary<nint, string>((int)count);
+                for (long i = 0; i < count; i++)
+                    map.TryAdd(*(nint*)(entries + i * stride), Utf8.FromNative(*(byte**)(entries + i * stride + p)));
+                map = Interlocked.CompareExchange(ref s_defaultMemberNames, map, null) ?? map;
+            }
+            return map.TryGetValue(CoreIntrinsics.csrt_type_handle(type), out var name) ? name : null;
         }
 
         public static MemberInfo[] GetMemberTypesFlags(Type type, string name, MemberTypes memberTypes, BindingFlags flags)
@@ -67,33 +75,21 @@ namespace CsharpcCoreLib
             var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             bool Matches(string candidate) => filter == null || (prefix ? candidate.StartsWith(filter, comparison) : string.Equals(candidate, filter, comparison));
 
-            var methods = new List<MethodInfo>();
-            var constructors = new List<ConstructorInfo>();
-            var properties = new List<PropertyInfo>();
-            var events = new List<EventInfo>();
-            var fields = new List<FieldInfo>();
-            if ((types & MemberTypes.Method) != 0)
-                foreach (var m in type.GetMethods(flags)) if (Matches(m.Name)) methods.Add(m);
-            if ((types & MemberTypes.Constructor) != 0)
-                foreach (var c in type.GetConstructors(flags)) if (Matches(c.Name)) constructors.Add(c);
-            if ((types & MemberTypes.Property) != 0)
-                foreach (var p in type.GetProperties(flags)) if (Matches(p.Name)) properties.Add(p);
-            if ((types & MemberTypes.Event) != 0)
-                foreach (var e in type.GetEvents(flags)) if (Matches(e.Name)) events.Add(e);
-            if ((types & MemberTypes.Field) != 0)
-                foreach (var f in type.GetFields(flags)) if (Matches(f.Name)) fields.Add(f);
-
             // RuntimeType hands back an array of the one kind asked for (a MethodInfo[] for Method). csharpc's arrays carry their
             // element type and a MethodInfo[] is not an IEnumerable<MemberInfo> there (docs/12-corelib.md, "Arrays and strings as
             // interfaces"), which would break `members.Where(...)`: the result is always a MemberInfo[].
-            var all = new MemberInfo[methods.Count + constructors.Count + properties.Count + events.Count + fields.Count];
-            int at = 0;
-            foreach (var m in methods) all[at++] = m;
-            foreach (var c in constructors) all[at++] = c;
-            foreach (var p in properties) all[at++] = p;
-            foreach (var e in events) all[at++] = e;
-            foreach (var f in fields) all[at++] = f;
-            return all;
+            var all = new List<MemberInfo>();
+            if ((types & MemberTypes.Method) != 0)
+                foreach (var m in type.GetMethods(flags)) if (Matches(m.Name)) all.Add(m);
+            if ((types & MemberTypes.Constructor) != 0)
+                foreach (var c in type.GetConstructors(flags)) if (Matches(c.Name)) all.Add(c);
+            if ((types & MemberTypes.Property) != 0)
+                foreach (var p in type.GetProperties(flags)) if (Matches(p.Name)) all.Add(p);
+            if ((types & MemberTypes.Event) != 0)
+                foreach (var e in type.GetEvents(flags)) if (Matches(e.Name)) all.Add(e);
+            if ((types & MemberTypes.Field) != 0)
+                foreach (var f in type.GetFields(flags)) if (Matches(f.Name)) all.Add(f);
+            return all.Count == 0 ? Array.Empty<MemberInfo>() : all.ToArray();
         }
 
         // ---- TypeInfo ----

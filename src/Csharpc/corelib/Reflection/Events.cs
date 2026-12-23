@@ -109,7 +109,7 @@ namespace CsharpcCoreLib
         {
             if ((ReflectionRecords.EventFlags(_record) & 8) != 0)
                 throw new NotSupportedException("EventInfo.GetOtherMethods of the event '" + Name + "' (it has `.other` accessors) is not supported by csharpc yet.");
-            return new MethodInfo[0];
+            return Array.Empty<MethodInfo>();
         }
 
         private void RequireAttributes()
@@ -181,7 +181,7 @@ namespace CsharpcCoreLib
         internal static EventInfo[] GetEvents(Type type, BindingFlags flags)
         {
             byte* info = ReflectionRuntime.Info(type, "events");
-            if (!ReflectionRuntime.Require(info, type, flags, 1024, 2048, "events")) return new EventInfo[0];
+            if (!ReflectionRuntime.Require(info, type, flags, 1024, 2048, "events")) return Array.Empty<EventInfo>();
             var list = new List<EventInfo>();
             var names = new HashSet<string>();
             byte* records = ReflectionRecords.InfoEvents(info);

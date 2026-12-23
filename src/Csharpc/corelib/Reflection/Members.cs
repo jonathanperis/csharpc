@@ -216,7 +216,7 @@ namespace CsharpcCoreLib
 
         protected ConstructorInfoImpl() { }
         public override MemberTypes MemberType => MemberTypes.Constructor;
-        public override Type[] GetGenericArguments() => new Type[0];
+        public override Type[] GetGenericArguments() => Array.Empty<Type>();
         public object Invoke(object[] parameters) => Invoke(BindingFlags.Default, null, parameters, null);
         public abstract object Invoke(BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture);
         public override bool Equals(object obj) => base.Equals(obj);
@@ -290,14 +290,14 @@ namespace CsharpcCoreLib
         }
         public virtual IEnumerable<CustomAttributeData> CustomAttributes => GetCustomAttributesData();
         public virtual IList<CustomAttributeData> GetCustomAttributesData() => throw new NotImplementedException();
-        public virtual object[] GetCustomAttributes(bool inherit) => new object[0];
+        public virtual object[] GetCustomAttributes(bool inherit) => Array.Empty<object>();
         public virtual object[] GetCustomAttributes(Type attributeType, bool inherit)
         {
             ArgumentNullException.ThrowIfNull(attributeType);
-            return new object[0];
+            return Array.Empty<object>();
         }
-        public virtual Type[] GetOptionalCustomModifiers() => new Type[0];
-        public virtual Type[] GetRequiredCustomModifiers() => new Type[0];
+        public virtual Type[] GetOptionalCustomModifiers() => Array.Empty<Type>();
+        public virtual Type[] GetRequiredCustomModifiers() => Array.Empty<Type>();
         public virtual int MetadataToken => 0x08000000;
         public override string ToString()
         {
@@ -883,7 +883,7 @@ namespace CsharpcCoreLib
         public override bool ContainsGenericParameters => IsGenericDefinition || DeclaringType.ContainsGenericParameters;
         public override Type[] GetGenericArguments()
         {
-            if (!IsGenericMethod) return new Type[0];
+            if (!IsGenericMethod) return Array.Empty<Type>();
             return ReflectionRuntime.GetGenericMethodArguments(_record, CoreIntrinsics.GenericMethodTableAddress())
                 ?? throw new NotSupportedException("MethodInfo.GetGenericArguments of '" + Name + "' is not supported by csharpc yet.");
         }
@@ -1025,10 +1025,10 @@ namespace CsharpcCoreLib
         public override Type[] GetRequiredCustomModifiers()
         {
             if (_record != null)
-                return (ReflectionRecords.ParameterFlags(_record) & (1 << 18)) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+                return (ReflectionRecords.ParameterFlags(_record) & (1 << 18)) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : Array.Empty<Type>();
             int flags = _methodRecord == null ? 0 : ReflectionRecords.MethodExtraFlags(_methodRecord);
             return (flags & 16) != 0 ? new Type[] { typeof(IsExternalInit) }
-                : (flags & 32) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : new Type[0];
+                : (flags & 32) != 0 ? new Type[] { typeof(System.Runtime.InteropServices.InAttribute) } : Array.Empty<Type>();
         }
 
         private bool HasConstant => _record != null && (ReflectionRecords.ParameterFlags(_record) & (1 << 16)) != 0;
@@ -1090,9 +1090,8 @@ namespace CsharpcCoreLib
 
         internal static Type TypeOf(nint mt) => CoreIntrinsics.csrt_type_from_mt((void*)mt);
 
-        private static Type[] s_emptyTypes;
         /// <summary>Type.EmptyTypes (a static readonly field in .NET, read through BclValueTypes' field table).</summary>
-        public static Type[] EmptyTypes() => s_emptyTypes ??= new Type[0];
+        public static Type[] EmptyTypes() => Array.Empty<Type>();
 
         private static Binder s_defaultBinder;
         /// <summary>Type.DefaultBinder singleton, accepted wherever null means the default binder.</summary>
@@ -1223,8 +1222,8 @@ namespace CsharpcCoreLib
             byte* info = InfoOf(type, "constructors");
             // Primitives, enums and interfaces have no instance constructors in metadata (IntPtr and UIntPtr do), whether or not the type is described.
             if (info == null && (flags & BindingFlags.Static) == 0 && (type.IsEnum || type.IsInterface || (type.IsPrimitive && type != typeof(IntPtr) && type != typeof(UIntPtr))))
-                return new ConstructorInfo[0];
-            if (!RequireDescribed(info, type, flags, 1, 2, "constructors")) return new ConstructorInfo[0];
+                return Array.Empty<ConstructorInfo>();
+            if (!RequireDescribed(info, type, flags, 1, 2, "constructors")) return Array.Empty<ConstructorInfo>();
             var list = new List<ConstructorInfo>();
             byte* records = ReflectionRecords.InfoConstructors(info);
             int count = ReflectionRecords.InfoConstructorCount(info);
@@ -1298,7 +1297,7 @@ namespace CsharpcCoreLib
                 }
                 return synthList.ToArray();
             }
-            if (!RequireDescribed(info, type, flags, 4, 8, "methods")) return new MethodInfo[0];
+            if (!RequireDescribed(info, type, flags, 4, 8, "methods")) return Array.Empty<MethodInfo>();
             var list = new List<MethodInfo>();
             byte* records = ReflectionRecords.InfoMethods(info);
             int count = ReflectionRecords.InfoMethodCount(info);
@@ -1437,6 +1436,14 @@ namespace CsharpcCoreLib
                 if (count != _parameters.Length) throw new TargetParameterCountException("Parameter count mismatch.");
                 if (_kind == 2) throw new NotSupportedException("Invoking 'Address' through reflection is not supported by csharpc yet.");
                 Array arr = (Array)obj;
+                if (_rank == 1)
+                {
+                    if (!(parameters[0] is int idx0))
+                        throw new ArgumentException("Object of type '" + (parameters[0]?.GetType().ToString() ?? "null") + "' cannot be converted to type 'System.Int32'.");
+                    if (_kind == 0) return arr.GetValue(idx0);
+                    arr.SetValue(parameters[1], idx0);
+                    return null;
+                }
                 int[] indices = new int[_rank];
                 for (int i = 0; i < _rank; i++)
                 {
@@ -1444,9 +1451,8 @@ namespace CsharpcCoreLib
                         throw new ArgumentException("Object of type '" + (parameters[i]?.GetType().ToString() ?? "null") + "' cannot be converted to type 'System.Int32'.");
                     indices[i] = idx;
                 }
-                if (_kind == 0) return _rank == 1 ? arr.GetValue(indices[0]) : arr.GetValue(indices);
-                if (_rank == 1) arr.SetValue(parameters[_rank], indices[0]);
-                else arr.SetValue(parameters[_rank], indices);
+                if (_kind == 0) return arr.GetValue(indices);
+                arr.SetValue(parameters[_rank], indices);
                 return null;
             }
         }
@@ -1518,6 +1524,12 @@ namespace CsharpcCoreLib
             var parameters = Volatile.Read(ref cache);
             if (parameters != null) return parameters;
             int count = ReflectionRecords.MethodParameterCount(record);
+            if (count == 0)
+            {
+                parameters = Array.Empty<ParameterInfo>();
+                Interlocked.CompareExchange(ref cache, parameters, null);
+                return Volatile.Read(ref cache);
+            }
             byte* records = ReflectionRecords.MethodParameters(record);
             parameters = new ParameterInfo[count];
             for (int i = 0; i < count; i++)
@@ -1754,10 +1766,13 @@ namespace CsharpcCoreLib
         /// [CompilerGenerated], [ParamArray], state machines, [IsReadOnly], ...): those are System attributes, and
         /// an untyped query (object, Attribute, an interface) asks for all of them.
         /// </summary>
-        private static bool MaybeSynthesized(Type attributeType) =>
-            attributeType == typeof(object) || attributeType == typeof(Attribute) || attributeType.IsInterface
-            || attributeType.Namespace == "System.Runtime.CompilerServices" || attributeType.Namespace == "System.Diagnostics"
-            || attributeType == typeof(ParamArrayAttribute);
+        private static bool MaybeSynthesized(Type attributeType)
+        {
+            if (attributeType == typeof(object) || attributeType == typeof(Attribute) || attributeType.IsInterface || attributeType == typeof(ParamArrayAttribute))
+                return true;
+            string ns = attributeType.Namespace;
+            return ns == "System.Runtime.CompilerServices" || ns == "System.Diagnostics";
+        }
 
         private static NotSupportedException UnknownAttributes() =>
             new NotSupportedException("The custom attributes of this member are not supported by csharpc yet: it can't reproduce the attributes " +
@@ -1771,12 +1786,18 @@ namespace CsharpcCoreLib
             if (!all && attributeType != typeof(Attribute) && !attributeType.IsSubclassOf(typeof(Attribute)) && !attributeType.IsInterface)
                 throw new ArgumentException("Type passed in must be derived from System.Attribute or System.Attribute itself.");
             if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType)) throw UnknownAttributes();
-            var list = new List<object>();
+            List<object> list = null;
             for (int i = 0; i < count; i++)
             {
                 byte* a = records + i * ReflectionRecords.AttributeSize;
                 if (!all && !attributeType.IsAssignableFrom(TypeOf(ReflectionRecords.AttributeType(a)))) continue;
-                list.Add(CallFactory(ReflectionRecords.AttributeCreate(a)));
+                (list ??= new List<object>()).Add(CallFactory(ReflectionRecords.AttributeCreate(a)));
+            }
+            if (list == null)
+            {
+                return all ? Array.Empty<object>()
+                    : attributeType == typeof(Attribute) ? CoreIntrinsics.ReinterpretAs<object[]>(Array.Empty<Attribute>())
+                    : CoreIntrinsics.ReinterpretAs<object[]>(Array.CreateInstance(attributeType, 0));
             }
             // CoreCLR returns an array of the requested type (object[] / Attribute[] / TagAttribute[]).
             // CreateInstance only for a concrete Attribute subclass: those already have T[] from
@@ -2184,9 +2205,12 @@ namespace CsharpcCoreLib
                 if (nonPublic) return ctor.Invoke(null);
                 lock (s_defaultConstructorsLock)
                 {
-                    var grown = new Dictionary<Type, ConstructorInfo>(s_defaultConstructors);
-                    grown[type] = ctor;
-                    Volatile.Write(ref s_defaultConstructors, grown);
+                    if (!s_defaultConstructors.ContainsKey(type))
+                    {
+                        var grown = new Dictionary<Type, ConstructorInfo>(s_defaultConstructors);
+                        grown[type] = ctor;
+                        Volatile.Write(ref s_defaultConstructors, grown);
+                    }
                 }
                 return ctor.Invoke(null);
             }
@@ -2224,13 +2248,15 @@ namespace CsharpcCoreLib
         /// Assembly.Load), then the type from typeResolver(assembly, name, ignoreCase) (else the assembly's GetType, or the usual lookup
         /// without an assembly). Other names with a resolver are not supported yet (explicit error).
         /// </summary>
+        private static readonly char[] s_resolverSpecialChars = { '[', '+', '*', '&' };
+
         public static Type GetTypeWithResolvers(string typeName, Func<AssemblyName, Assembly> assemblyResolver, Func<Assembly, string, bool, Type> typeResolver,
             bool throwOnError, bool ignoreCase)
         {
             ArgumentNullException.ThrowIfNull(typeName);
             if (assemblyResolver == null && typeResolver == null) return GetTypeByName(typeName, throwOnError, ignoreCase);
             string name = StripAssembly(typeName);
-            if (name.IndexOfAny(new[] { '[', '+', '*', '&' }) >= 0)
+            if (name.IndexOfAny(s_resolverSpecialChars) >= 0)
                 throw new NotSupportedException("Type.GetType with resolvers for a generic, nested, pointer or by-ref type name is not supported by csharpc yet.");
             Assembly assembly = null;
             int comma = typeName.IndexOf(',');
@@ -2257,9 +2283,12 @@ namespace CsharpcCoreLib
         /// that fit the arguments need .NET's DefaultBinder to choose: not supported yet (explicit error), as is CreateInstance.
         /// </summary>
         /// <summary>Whether each argument can be passed to its parameter (null to a reference or Nullable&lt;T&gt; parameter).</summary>
-        private static bool ArgumentsFit(ParameterInfo[] parameters, object[] args)
+        private static bool ArgumentsFit(ParameterInfo[] parameters, object[] args) =>
+            ArgumentsFit(parameters, args, parameters.Length < args.Length ? parameters.Length : args.Length);
+
+        private static bool ArgumentsFit(ParameterInfo[] parameters, object[] args, int count)
         {
-            for (int i = 0; i < parameters.Length && i < args.Length; i++)
+            for (int i = 0; i < count; i++)
             {
                 Type parameterType = WithoutByRef(parameters[i].ParameterType);
                 bool fits = args[i] == null ? !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) != null : parameterType.IsInstanceOfType(args[i]);
@@ -2300,7 +2329,7 @@ namespace CsharpcCoreLib
                 if ((invokeAttr & (BindingFlags.InvokeMethod | BindingFlags.GetProperty | BindingFlags.SetProperty)) == 0)
                     throw new MissingFieldException("Field '" + type.FullName + "." + name + "' not found.");
             }
-            args ??= new object[0];
+            args ??= Array.Empty<object>();
             if ((invokeAttr & (BindingFlags.GetProperty | BindingFlags.SetProperty)) != 0 && (invokeAttr & BindingFlags.InvokeMethod) == 0)
             {
                 // A property's accessor takes the index arguments (an indexer is "Item"), and a setter the value last.
@@ -2329,7 +2358,9 @@ namespace CsharpcCoreLib
             foreach (MethodInfo method in type.GetMethods(lookup))
             {
                 if (!string.Equals(method.Name, name, (lookup & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
-                ParameterInfo[] parameters = method.GetParameters();
+                ParameterInfo[] parameters = method is RuntimeMethodInfoImpl rmi ? rmi.ParametersNoCopy
+                    : method is ArrayAccessorMethodInfo aai ? aai.ParametersNoCopy
+                    : method.GetParameters();
                 object[] callArgs = args;
                 if (parameters.Length != args.Length || !ArgumentsFit(parameters, args))
                 {
@@ -2353,11 +2384,7 @@ namespace CsharpcCoreLib
             Type elementType = parameters[last].ParameterType.GetElementType();
             if (elementType == null) return null;
             int extra = args.Length - last;
-            var fixedArgs = new object[last];
-            Array.Copy(args, fixedArgs, last);
-            var fixedParameters = new ParameterInfo[last];
-            Array.Copy(parameters, fixedParameters, last);
-            if (!ArgumentsFit(fixedParameters, fixedArgs)) return null;
+            if (!ArgumentsFit(parameters, args, last)) return null;
             for (int i = 0; i < extra; i++)
             {
                 object arg = args[last + i];
@@ -2366,7 +2393,7 @@ namespace CsharpcCoreLib
             Array packed = Array.CreateInstance(elementType, extra);
             for (int i = 0; i < extra; i++) packed.SetValue(args[last + i], i);
             var result = new object[parameters.Length];
-            Array.Copy(fixedArgs, result, last);
+            if (last > 0) Array.Copy(args, result, last);
             result[last] = packed;
             return result;
         }
@@ -2496,7 +2523,7 @@ namespace CsharpcCoreLib
             bool sameArity = false;
             foreach (ConstructorInfo ctor in GetConstructors(type, bindingAttr))
             {
-                ParameterInfo[] parameters = ctor.GetParameters();
+                ParameterInfo[] parameters = ctor is RuntimeConstructorInfoImpl rci ? rci.ParametersNoCopy : ctor.GetParameters();
                 if (parameters.Length != args.Length) continue;
                 sameArity = true;
                 bool fits = true;
@@ -2541,17 +2568,37 @@ namespace CsharpcCoreLib
 
         // ---- Delegates ---------------------------------------------------------------------------
 
+        private sealed class DelegateSignatureIndex
+        {
+            internal readonly nint TableAddr;
+            internal readonly Dictionary<nint, nint> ByMethodTable;
+            internal DelegateSignatureIndex(nint tableAddr, Dictionary<nint, nint> byMethodTable) { TableAddr = tableAddr; ByMethodTable = byMethodTable; }
+        }
+
+        private static DelegateSignatureIndex s_delegateSignatures;
+
         /// <summary>The csrt_DelegateSignature of a delegate type, or null when the program never names it.</summary>
         internal static byte* DelegateSignature(Type delegateType)
         {
-            byte* table = (byte*)CoreIntrinsics.DelegateSignatureTableAddress();
+            nint addr = CoreIntrinsics.DelegateSignatureTableAddress();
+            byte* table = (byte*)addr;
             long count = *(long*)table;
-            byte* entries = (byte*)*(nint*)(table + 8);
-            nint mt = CoreIntrinsics.csrt_type_handle(delegateType);
-            int size = 3 * ReflectionRecords.P + 8;
-            for (long i = 0; i < count; i++)
-                if (*(nint*)(entries + i * size) == mt) return entries + i * size;
-            return null;
+            if (count == 0) return null;
+            var index = Volatile.Read(ref s_delegateSignatures);
+            if (index == null || index.TableAddr != addr)
+            {
+                byte* entries = (byte*)*(nint*)(table + 8);
+                int size = 3 * ReflectionRecords.P + 8;
+                var map = new Dictionary<nint, nint>((int)count);
+                for (long i = 0; i < count; i++)
+                {
+                    byte* e = entries + i * size;
+                    map.TryAdd(*(nint*)e, (nint)e);
+                }
+                index = new DelegateSignatureIndex(addr, map);
+                Volatile.Write(ref s_delegateSignatures, index);
+            }
+            return index.ByMethodTable.TryGetValue(CoreIntrinsics.csrt_type_handle(delegateType), out nint found) ? (byte*)found : null;
         }
 
         public static MethodInfo DelegateMethod(Delegate d)
@@ -2581,6 +2628,15 @@ namespace CsharpcCoreLib
             return CoreIntrinsics.DelegateTargetObject(d);
         }
 
+        private sealed class InterfaceMapIndex
+        {
+            internal readonly nint TableAddr;
+            internal readonly Dictionary<(nint, nint), nint> Entries;
+            internal InterfaceMapIndex(nint tableAddr, Dictionary<(nint, nint), nint> entries) { TableAddr = tableAddr; Entries = entries; }
+        }
+
+        private static InterfaceMapIndex s_interfaceMaps;
+
         public static InterfaceMappingImpl GetInterfaceMap(Type targetType, Type interfaceType, nint tableAddress)
         {
             if (targetType == null) throw new NullReferenceException();
@@ -2600,18 +2656,30 @@ namespace CsharpcCoreLib
             if (isSzArray && interfaceType.IsGenericType)
                 throw new ArgumentException(useKeys ? "Argument_ArrayGetInterfaceMap" : "Interface maps for generic interfaces on arrays cannot be retrieved.");
 
-            nint targetMt = CoreIntrinsics.csrt_type_handle(targetType);
-            nint ifaceMt = CoreIntrinsics.csrt_type_handle(interfaceType);
             byte* table = (byte*)tableAddress;
             long count = *(long*)table;
-            byte* entries = (byte*)*(nint*)(table + 8);
-            int p = ReflectionRecords.P;
-            int stride = 4 * p + 8;
-            for (long i = 0; i < count; i++)
+            if (count > 0)
             {
-                byte* e = entries + i * stride;
-                if (*(nint*)e == targetMt && *(nint*)(e + p) == ifaceMt)
+                int p = ReflectionRecords.P;
+                var index = Volatile.Read(ref s_interfaceMaps);
+                if (index == null || index.TableAddr != tableAddress)
                 {
+                    byte* entries = (byte*)*(nint*)(table + 8);
+                    int stride = 4 * p + 8;
+                    var map = new Dictionary<(nint, nint), nint>((int)count);
+                    for (long i = 0; i < count; i++)
+                    {
+                        byte* e = entries + i * stride;
+                        map.TryAdd((*(nint*)e, *(nint*)(e + p)), (nint)e);
+                    }
+                    index = new InterfaceMapIndex(tableAddress, map);
+                    Volatile.Write(ref s_interfaceMaps, index);
+                }
+                nint targetMt = CoreIntrinsics.csrt_type_handle(targetType);
+                nint ifaceMt = CoreIntrinsics.csrt_type_handle(interfaceType);
+                if (index.Entries.TryGetValue((targetMt, ifaceMt), out nint found))
+                {
+                    byte* e = (byte*)found;
                     int methodCount = *(int*)(e + 4 * p);
                     byte** ifaceRecords = (byte**)*(nint*)(e + 2 * p);
                     byte** targetRecords = (byte**)*(nint*)(e + 3 * p);
@@ -2634,22 +2702,61 @@ namespace CsharpcCoreLib
             throw new NotSupportedException("Type.GetInterfaceMap('" + targetType + "', '" + interfaceType + "') is not supported by csharpc yet.");
         }
 
-        internal static nint s_genericMethodTable;
+        private sealed class GenericMethodIndex
+        {
+            internal readonly nint TableAddr;
+            internal readonly Dictionary<nint, List<nint>> ByDef;
+            internal readonly Dictionary<nint, nint> ByClosed;
+            internal GenericMethodIndex(nint tableAddr, Dictionary<nint, List<nint>> byDef, Dictionary<nint, nint> byClosed)
+            {
+                TableAddr = tableAddr;
+                ByDef = byDef;
+                ByClosed = byClosed;
+            }
+        }
 
-        internal static MethodInfo FindGenericMethod(byte* defRecord, Type[] typeArguments, nint tableAddress)
+        internal static nint s_genericMethodTable;
+        private static GenericMethodIndex s_genericMethodIndex;
+
+        private static GenericMethodIndex GetGenericMethodIndex(nint tableAddress)
         {
             nint addr = tableAddress != 0 ? tableAddress : s_genericMethodTable;
             if (addr == 0) return null;
             byte* table = (byte*)addr;
             long count = *(long*)table;
+            if (count == 0) return null;
+            var index = Volatile.Read(ref s_genericMethodIndex);
+            if (index != null && index.TableAddr == addr) return index;
             byte* entries = (byte*)*(nint*)(table + 8);
-            nint defId = ReflectionRecords.MethodIdentity(defRecord);
             int p = ReflectionRecords.P;
             int stride = 5 * p + 8;
+            var byDef = new Dictionary<nint, List<nint>>();
+            var byClosed = new Dictionary<nint, nint>();
             for (long i = 0; i < count; i++)
             {
                 byte* e = entries + i * stride;
-                if (*(nint*)e != defId) continue;
+                nint defId = *(nint*)e;
+                if (!byDef.TryGetValue(defId, out var list))
+                    byDef[defId] = list = new List<nint>();
+                list.Add((nint)e);
+                if ((*(int*)(e + 5 * p + 4) & 1) == 0)
+                    byClosed.TryAdd(*(nint*)(e + 3 * p), (nint)e);
+            }
+            index = new GenericMethodIndex(addr, byDef, byClosed);
+            Volatile.Write(ref s_genericMethodIndex, index);
+            return index;
+        }
+
+        internal static MethodInfo FindGenericMethod(byte* defRecord, Type[] typeArguments, nint tableAddress)
+        {
+            var index = GetGenericMethodIndex(tableAddress);
+            if (index == null) return null;
+            nint defId = ReflectionRecords.MethodIdentity(defRecord);
+            if (!index.ByDef.TryGetValue(defId, out var candidates)) return null;
+            int p = ReflectionRecords.P;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                byte* e = (byte*)candidates[i];
                 int argCount = *(int*)(e + 5 * p);
                 if (argCount != typeArguments.Length) continue;
                 nint* argMts = (nint*)*(nint*)(e + 2 * p);
@@ -2662,9 +2769,9 @@ namespace CsharpcCoreLib
                     int flags = *(int*)(e + 5 * p + 4);
                     if ((flags & 1) != 0)
                     {
-                        int index = flags >> 8;
+                        int argIndex = flags >> 8;
                         MethodInfo definition = (MethodInfo)Member(defRecord, false);
-                        throw new ArgumentException("GenericArguments[" + index + "], '" + typeArguments[index] + "', on '" + definition
+                        throw new ArgumentException("GenericArguments[" + argIndex + "], '" + typeArguments[argIndex] + "', on '" + definition
                             + "' violates the constraint of type '" + Utf8.FromNative((byte*)*(nint*)(e + 3 * p)) + "'.");
                     }
                     return (MethodInfo)Member((byte*)*(nint*)(e + 4 * p), false);
@@ -2675,21 +2782,10 @@ namespace CsharpcCoreLib
 
         private static byte* FindGenericEntryByClosedId(byte* closedRecord, nint tableAddress)
         {
-            nint addr = tableAddress != 0 ? tableAddress : s_genericMethodTable;
-            if (addr == 0) return null;
-            byte* table = (byte*)addr;
-            long count = *(long*)table;
-            byte* entries = (byte*)*(nint*)(table + 8);
+            var index = GetGenericMethodIndex(tableAddress);
+            if (index == null) return null;
             nint closedId = ReflectionRecords.MethodIdentity(closedRecord);
-            int p = ReflectionRecords.P;
-            int stride = 5 * p + 8;
-            for (long i = 0; i < count; i++)
-            {
-                byte* e = entries + i * stride;
-                if ((*(int*)(e + 5 * p + 4) & 1) != 0) continue;
-                if (*(nint*)(e + 3 * p) == closedId) return e;
-            }
-            return null;
+            return index.ByClosed.TryGetValue(closedId, out nint found) ? (byte*)found : null;
         }
 
         internal static Type[] GetGenericMethodArguments(byte* closedRecord, nint tableAddress)

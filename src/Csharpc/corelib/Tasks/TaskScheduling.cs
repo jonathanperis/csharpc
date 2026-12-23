@@ -890,13 +890,21 @@ namespace CsharpcCoreLib
         public static Task Unwrap(Task<Task> task)
         {
             if (task == null) throw new ArgumentNullException("task");
-            if (task.IsCompletedSuccessfully) return task.Result ?? Canceled<object>();
+            if (task.IsCompleted)
+            {
+                if (task.IsCompletedSuccessfully) return task.Result ?? Canceled<object>();
+                if (task.IsCanceled) return Canceled<object>();
+                var faulted = new TaskCompletionSource<object>();
+                faulted.SetException(task.Exception.InnerExceptions);
+                return faulted.Task;
+            }
             var proxy = new TaskCompletionSource<object>();
             task.ContinueWith(outer =>
             {
                 if (Forward(outer, proxy)) return;
                 Task inner = outer.Result;
                 if (inner == null) { proxy.TrySetCanceled(); return; }
+                if (inner.IsCompleted) { if (!Forward(inner, proxy)) proxy.TrySetResult(null); return; }
                 inner.ContinueWith(i => { if (!Forward(i, proxy)) proxy.TrySetResult(null); },
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -906,13 +914,21 @@ namespace CsharpcCoreLib
         public static Task<TResult> Unwrap<TResult>(Task<Task<TResult>> task)
         {
             if (task == null) throw new ArgumentNullException("task");
-            if (task.IsCompletedSuccessfully) return task.Result ?? Canceled<TResult>();
+            if (task.IsCompleted)
+            {
+                if (task.IsCompletedSuccessfully) return task.Result ?? Canceled<TResult>();
+                if (task.IsCanceled) return Canceled<TResult>();
+                var faulted = new TaskCompletionSource<TResult>();
+                faulted.SetException(task.Exception.InnerExceptions);
+                return faulted.Task;
+            }
             var proxy = new TaskCompletionSource<TResult>();
             task.ContinueWith(outer =>
             {
                 if (Forward(outer, proxy)) return;
                 Task<TResult> inner = outer.Result;
                 if (inner == null) { proxy.TrySetCanceled(); return; }
+                if (inner.IsCompleted) { if (!Forward(inner, proxy)) proxy.TrySetResult(inner.Result); return; }
                 inner.ContinueWith(i => { if (!Forward(i, proxy)) proxy.TrySetResult(i.Result); },
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -927,12 +943,18 @@ namespace CsharpcCoreLib
             return false;
         }
 
-        private static Task<T> Canceled<T>()
+        private static class CanceledCache<T>
         {
-            var tcs = new TaskCompletionSource<T>();
-            tcs.SetCanceled();
-            return tcs.Task;
+            internal static readonly Task<T> Task = Create();
+            private static Task<T> Create()
+            {
+                var tcs = new TaskCompletionSource<T>();
+                tcs.SetCanceled();
+                return tcs.Task;
+            }
         }
+
+        private static Task<T> Canceled<T>() => CanceledCache<T>.Task;
     }
 
     /// <summary>ValueTask factories beyond the intrinsics (a ValueTask is its task: Intrinsics.cs).</summary>
@@ -1042,15 +1064,28 @@ namespace CsharpcCoreLib
             return tcs.Task;
         }
 
+        private static readonly Task s_neverCompletes = new TaskCompletionSource().Task;
+
         // Task.WaitAll / WaitAny (Task.cs): validate, wait (for all tasks, or the first), then WaitAll throws one
         // AggregateException of every faulted task's exceptions and a TaskCanceledException per canceled task,
         // in task order.
         public static void WaitAll(params Task[] tasks) => WaitAllCore(tasks, -1, default);
-        public static void WaitAll(ReadOnlySpan<Task> tasks) => WaitAllCore(tasks.ToArray(), -1, default);
+        public static void WaitAll(ReadOnlySpan<Task> tasks)
+        {
+            bool allSucceeded = true;
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                Task t = tasks[i];
+                if (t == null) throw new ArgumentException("The tasks array included at least one null element.", "tasks");
+                if (!t.IsCompletedSuccessfully) allSucceeded = false;
+            }
+            if (allSucceeded) return;
+            WaitAllCore(tasks.ToArray(), -1, default);
+        }
         public static void WaitAll(IEnumerable<Task> tasks, CancellationToken cancellationToken = default)
         {
             if (tasks == null) throw new ArgumentNullException("tasks");
-            WaitAllCore(new List<Task>(tasks).ToArray(), -1, cancellationToken);
+            WaitAllCore(tasks is Task[] arr ? arr : new List<Task>(tasks).ToArray(), -1, cancellationToken);
         }
         public static bool WaitAll(Task[] tasks, int millisecondsTimeout) => WaitAllCore(tasks, millisecondsTimeout, default);
         public static bool WaitAll(Task[] tasks, TimeSpan timeout) => WaitAllCore(tasks, TimeoutMilliseconds(timeout), default);
@@ -1075,9 +1110,18 @@ namespace CsharpcCoreLib
         {
             CheckTasks(tasks);
             if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
-            // A gate that completes (never faults) once every task has: the wait itself doesn't throw.
-            Task gate = Task.WhenAll(tasks).ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            if (!Wait(gate, millisecondsTimeout, cancellationToken)) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (tasks.Length == 0) return true;
+            bool allCompleted = true;
+            for (int i = 0; i < tasks.Length; i++)
+                if (!tasks[i].IsCompleted) { allCompleted = false; break; }
+            if (!allCompleted)
+            {
+                if (millisecondsTimeout == 0) return false;
+                // A gate that completes (never faults) once every task has: the wait itself doesn't throw.
+                Task gate = Task.WhenAll(tasks).ContinueWith(_ => { }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                if (!Wait(gate, millisecondsTimeout, cancellationToken)) return false;
+            }
             List<Exception> exceptions = null;
             foreach (Task task in tasks)
             {
@@ -1098,9 +1142,11 @@ namespace CsharpcCoreLib
         {
             CheckTasks(tasks);
             if (millisecondsTimeout < -1) throw new ArgumentOutOfRangeException("millisecondsTimeout");
+            cancellationToken.ThrowIfCancellationRequested();
             for (int i = 0; i < tasks.Length; i++) if (tasks[i].IsCompleted) return i; // the first already done, in order
+            if (millisecondsTimeout == 0) return -1;
             // No tasks: nothing can complete, so the wait runs into the timeout (or the token).
-            if (tasks.Length == 0) { Wait(new TaskCompletionSource().Task, millisecondsTimeout, cancellationToken); return -1; }
+            if (tasks.Length == 0) { Wait(s_neverCompletes, millisecondsTimeout, cancellationToken); return -1; }
             Task<Task> any = Task.WhenAny(tasks);
             if (!Wait(any, millisecondsTimeout, cancellationToken)) return -1;
             return Array.IndexOf(tasks, any.Result);
@@ -1139,7 +1185,7 @@ namespace CsharpcCoreLib
         {
             if (ms != uint.MaxValue && ms > int.MaxValue)
                 throw new NotSupportedException("WaitAsync timeout beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
-            CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            CancellationTokenSource linked = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new CancellationTokenSource();
             Task delay = Task.Delay(ms == uint.MaxValue ? -1 : (int)ms, linked.Token);
             ((Task)Task.WhenAny(task, delay)).ContinueWith(_ =>
             {
@@ -1184,7 +1230,7 @@ namespace CsharpcCoreLib
                 if (millisecondsTimeout == 0) return false;
                 if (millisecondsTimeout != -1 || cancellationToken.CanBeCanceled)
                 {
-                    using (CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                    using (CancellationTokenSource linked = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new CancellationTokenSource())
                     {
                         Task.WhenAny(task, Task.Delay(millisecondsTimeout, linked.Token)).Wait();
                         linked.Cancel();

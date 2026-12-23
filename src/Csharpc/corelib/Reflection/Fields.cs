@@ -41,8 +41,8 @@ namespace CsharpcCoreLib
         public abstract void SetValue(object obj, object value, BindingFlags invokeAttr, Binder binder, CultureInfo culture);
         public virtual object GetRawConstantValue() => throw new NotSupportedException("This non-CLS method is not implemented.");
         public virtual Type GetModifiedFieldType() => throw new NotSupportedException("FieldInfo.GetModifiedFieldType is not supported by csharpc yet.");
-        public virtual Type[] GetOptionalCustomModifiers() => new Type[0];
-        public virtual Type[] GetRequiredCustomModifiers() => new Type[0];
+        public virtual Type[] GetOptionalCustomModifiers() => Array.Empty<Type>();
+        public virtual Type[] GetRequiredCustomModifiers() => Array.Empty<Type>();
 
         public static bool operator ==(FieldInfoImpl left, FieldInfoImpl right) => ReferenceEquals(left, right) || (left is not null && left.Equals((object)right));
         public static bool operator !=(FieldInfoImpl left, FieldInfoImpl right) => !(left == right);
@@ -67,7 +67,7 @@ namespace CsharpcCoreLib
         public override Type ReflectedType => _reflected ?? DeclaringType;
         public override FieldAttributes Attributes => (FieldAttributes)(ReflectionRecords.FieldFlags(_record) & ~(AttributesUnknown | Volatile));
         public override Type[] GetRequiredCustomModifiers() =>
-            (ReflectionRecords.FieldFlags(_record) & Volatile) != 0 ? new Type[] { typeof(System.Runtime.CompilerServices.IsVolatile) } : new Type[0];
+            (ReflectionRecords.FieldFlags(_record) & Volatile) != 0 ? new Type[] { typeof(System.Runtime.CompilerServices.IsVolatile) } : Array.Empty<Type>();
 
         // CSRT_FIELD_ATTRIBUTES_UNKNOWN: csc synthesizes attributes csharpc can't reproduce exactly (the [Nullable] of an event's backing field).
         private const int AttributesUnknown = 1 << 30;
@@ -202,7 +202,7 @@ namespace CsharpcCoreLib
         internal static FieldInfo[] GetFields(Type type, BindingFlags flags)
         {
             byte* info = ReflectionRuntime.Info(type, "fields");
-            if (!ReflectionRuntime.Require(info, type, flags, 256, 512, "fields")) return new FieldInfo[0];
+            if (!ReflectionRuntime.Require(info, type, flags, 256, 512, "fields")) return Array.Empty<FieldInfo>();
             return ListedFields(type, info, flags);
         }
 

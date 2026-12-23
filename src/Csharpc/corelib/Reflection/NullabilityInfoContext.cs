@@ -46,7 +46,8 @@ namespace CsharpcCoreLib
     {
         private const string CompilerServicesNameSpace = "System.Runtime.CompilerServices";
         private readonly Dictionary<Module, NotAnnotatedStatus> _publicOnlyModules = new();
-        private readonly Dictionary<object, NullabilityState> _context = new();
+        private const byte NoContext = 0xFF;
+        private readonly Dictionary<object, byte> _context = new();
 
         [Flags]
         private enum NotAnnotatedStatus
@@ -85,30 +86,40 @@ namespace CsharpcCoreLib
         // in csharpc, hence the object-typed walk.
         private NullabilityState? GetNullableContext(object memberInfo)
         {
+            List<object> misses = null;
+            byte resolved = NoContext;
             while (memberInfo != null)
             {
-                if (_context.TryGetValue(memberInfo, out NullabilityState state))
+                if (_context.TryGetValue(memberInfo, out byte cached))
                 {
-                    return state;
+                    resolved = cached;
+                    break;
                 }
 
                 IList<CustomAttributeData> data = memberInfo is Type t ? DataOf(t) : DataOf((MemberInfo)memberInfo);
-                foreach (CustomAttributeData attribute in data)
+                bool found = false;
+                for (int i = 0; i < data.Count; i++)
                 {
+                    CustomAttributeData attribute = data[i];
                     if (attribute.AttributeType.Name == "NullableContextAttribute" &&
                         attribute.AttributeType.Namespace == CompilerServicesNameSpace &&
                         attribute.ConstructorArguments.Count == 1)
                     {
-                        state = TranslateByte(attribute.ConstructorArguments[0].Value);
-                        _context.Add(memberInfo, state);
-                        return state;
+                        resolved = (byte)TranslateByte(attribute.ConstructorArguments[0].Value);
+                        _context.Add(memberInfo, resolved);
+                        found = true;
+                        break;
                     }
                 }
+                if (found) break;
 
+                (misses ??= new List<object>()).Add(memberInfo);
                 memberInfo = memberInfo is Type type ? type.DeclaringType : ((MemberInfo)memberInfo).DeclaringType;
             }
 
-            return null;
+            if (misses != null)
+                for (int i = 0; i < misses.Count; i++) _context[misses[i]] = resolved;
+            return resolved == NoContext ? null : (NullabilityState)resolved;
         }
 
         public NullabilityInfo Create(ParameterInfo parameterInfo)
@@ -365,7 +376,7 @@ namespace CsharpcCoreLib
         {
             NullabilityState state = NullabilityState.Unknown;
             NullabilityInfo elementState = null;
-            NullabilityInfo[] genericArgumentsState = new NullabilityInfo[0];
+            NullabilityInfo[] genericArgumentsState = Array.Empty<NullabilityInfo>();
             Type underlyingType = type;
 
             if (underlyingType.IsByRef || underlyingType.IsPointer)
@@ -420,8 +431,9 @@ namespace CsharpcCoreLib
 
         private static NullableAttributeStateParser CreateParser(IList<CustomAttributeData> customAttributes)
         {
-            foreach (CustomAttributeData attribute in customAttributes)
+            for (int i = 0; i < customAttributes.Count; i++)
             {
+                CustomAttributeData attribute = customAttributes[i];
                 if (attribute.AttributeType.Name == "NullableAttribute" &&
                     attribute.AttributeType.Namespace == CompilerServicesNameSpace &&
                     attribute.ConstructorArguments.Count == 1)
