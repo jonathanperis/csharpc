@@ -27,6 +27,7 @@ public sealed class Compiler(CompilerOptions options)
         var darwin = TargetMachine.IsDarwinTriple(triple);
         var windows = TargetMachine.IsWindowsTriple(triple);
         var wasm = TargetMachine.IsWasmTriple(triple);
+        var browserWasm = triple == "browser-wasm";
         var android = TargetMachine.IsAndroidTriple(triple);
         if (android) options.Target = triple = TargetMachine.NormalizeAndroidTriple(triple);
         NativeTls.On = NativeTls.Enabled(windows, darwin, linux: !windows && !darwin && !wasm && !android);
@@ -145,7 +146,7 @@ public sealed class Compiler(CompilerOptions options)
         if (runtimeLto)
         {
             RuntimeLto.LinkInto(module, llvm, toolchain.RuntimeBitcode(target.Triple),
-                [.. nativeExports.Select(e => e.Name).Concat(hostEntrySymbols).Concat(options.NativeLib != NativeLibKind.Static ? options.ExportDynamicSymbols : []).Distinct(StringComparer.Ordinal)]);
+                [.. nativeExports.Select(e => e.Name).Concat(hostEntrySymbols).Concat(options.NativeLib != NativeLibKind.Static ? options.ExportDynamicSymbols : []).Concat(wasm ? JsInteropExports(module) : []).Distinct(StringComparer.Ordinal)]);
             if (wasmExnRef)
             {
                 Csharpc.Wasm.ExnRefLowering.PrepareForOpt(module, llvm);
@@ -282,6 +283,7 @@ public sealed class Compiler(CompilerOptions options)
             var dynamicExports = (exportDynamic ? nativeExports.Where(e => !e.Hidden).Select(e => e.Name) : [])
                 .Concat(options.NativeLib == NativeLibKind.Shared ? hostEntrySymbols : [])
                 .Concat(explicitDynamicExports)
+                .Concat(wasm ? JsInteropExports(module) : [])
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             if (exportsFile is not null)
@@ -290,7 +292,7 @@ public sealed class Compiler(CompilerOptions options)
             // The link uses the exports file only when something is exported: NativeAOT's targets pass an ExportsFile for every
             // PublishAot project, and an executable without exports needs none (on wasm, exports pass via --export= linker flags;
             // on Linux/Windows an executable without dynamic exports needs no --export-dynamic).
-            var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || explicitDynamicExports.Count > 0 || options.NativeLib != NativeLibKind.None;
+            var exports = nativeExports.Count > 0 || hostEntrySymbols.Count > 0 || explicitDynamicExports.Count > 0 || options.NativeLib != NativeLibKind.None || (wasm && dynamicExports.Count > 0);
             var linkExportsFile = wasm || (options.NativeLib != NativeLibKind.Shared && dynamicExports.Count == 0 && !darwin) ? null : exportsFile;
             var hosting = !exports ? null
                 : new NativeLinkOptions(options.NativeLib == NativeLibKind.Shared,
@@ -353,6 +355,13 @@ public sealed class Compiler(CompilerOptions options)
                         Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
                         if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
                         else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir);
+                        if (browserWasm)
+                        {
+                            var wasmPath = Path.GetExtension(output).Length == 0 ? output + ".wasm" : output;
+                            var mjsPath = Path.ChangeExtension(wasmPath, ".mjs");
+                            BrowserWasmHost.WriteModule(mjsPath, Path.GetFileName(wasmPath));
+                            if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {mjsPath}");
+                        }
                         Phase("link");
                     }
                     finally
@@ -1052,6 +1061,17 @@ public sealed class Compiler(CompilerOptions options)
     /// csharpc's WebAssembly targets are WASI preview 1 (wasm32-wasip1 / wasm32-wasi) and native
     /// WASI preview 2 components (wasm32-wasip2).
     /// </summary>
+    private static readonly string[] s_jsInteropExports = ["csharpc_js_init", "csharpc_js_alloc", "csharpc_js_free", "csharpc_js_call_export"];
+
+    private static IEnumerable<string> JsInteropExports(LlvmModule module)
+    {
+        foreach (var name in s_jsInteropExports)
+        {
+            var fn = module.GetFunction(name);
+            if (!fn.IsNull && Native.LLVMIsDeclaration(fn) == 0) yield return name;
+        }
+    }
+
     private static string NormalizeWasmTriple(string triple) => triple switch
     {
         "wasm32-wasip2" or "wasm32-unknown-wasip2" => "wasm32-unknown-wasip2",
@@ -1061,7 +1081,7 @@ public sealed class Compiler(CompilerOptions options)
     private static string? WasmTargetError(string triple) => triple switch
     {
         "wasm32-wasip1" or "wasm32-wasi" or "wasm32-unknown-wasi" or "wasm32-unknown-wasip1"
-            or "wasm32-wasip2" or "wasm32-unknown-wasip2" => null,
+            or "wasm32-wasip2" or "wasm32-unknown-wasip2" or "browser-wasm" => null,
         _ when triple.StartsWith("wasm64", StringComparison.Ordinal) =>
             $"target '{triple}': wasm64 (memory64) is not supported by csharpc yet; use wasm32-wasip1 or wasm32-wasip2",
         _ when triple.Contains("threads", StringComparison.Ordinal) =>

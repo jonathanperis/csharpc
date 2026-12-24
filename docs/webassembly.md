@@ -1,6 +1,6 @@
 # WebAssembly (WASI)
 
-`csharpc` compiles C# source files, `.csproj` projects, and `.dll` assemblies to single-threaded WebAssembly modules targeting **WASI Preview 1** (`wasm32-wasip1` command modules and `--nativelib` reactors) and native **WASI Preview 2 components** (`wasm32-wasip2`). See [ADR 0011](adr/0011-wasm32.md) and [Runtime (`csrt`)](runtime.md#webassembly-wasm32-wasip1-wasm32-wasip2) for design internals.
+`csharpc` compiles C# source files, `.csproj` projects, and `.dll` assemblies to single-threaded WebAssembly modules targeting **WASI Preview 1** (`wasm32-wasip1` command modules and `--nativelib` reactors), native **WASI Preview 2 components** (`wasm32-wasip2`), and **browser hosts** (`browser-wasm`). See [ADR 0011](adr/0011-wasm32.md) and [Runtime (`csrt`)](runtime.md#webassembly-wasm32-wasip1-wasm32-wasip2) for design internals.
 
 ## Prerequisites
 
@@ -59,6 +59,27 @@ wasmtime run --invoke 'add(19, 23)' component.wasm
 
 Use `--generateunmanagedentrypoints:<assembly>,HIDDEN` to keep helper exports unexported while still linking them internally.
 
+## Browser (`browser-wasm`) and JS interop
+
+Passing `--target browser-wasm` compiles a `wasm32-wasip1` core module alongside a zero-dependency ES module host (`<output>.mjs`) that implements the 14 `wasi_snapshot_preview1` imports used by `csharpc`'s runtime plus the `[JSImport]` / `[JSExport]` bridge for Node.js and browsers (`WebAssembly.instantiateStreaming` with `BufferSource` fallback):
+
+```bash
+csharpc --target browser-wasm app.csproj -O2 -o app.wasm
+```
+
+```js
+import { instantiate } from "./app.mjs";
+const app = await instantiate(fetch("./app.wasm"), {
+  imports: { calc: { add: (a, b) => a + b } },
+});
+console.log(app.exports.Mul(6, 7));
+```
+
+- **Zero overhead on plain modules:** `csharpc_js_*` bridge exports are emitted only when the program uses `[JSImport]` or `[JSExport]`.
+- **Supported marshaling types:** `void`, `bool`, `byte`, `char`, `short`, `int`, `long` (`Int52` and `BigInt64`), `float`, `double`, `nint`, `void*`, UTF-16 `string`, `Exception` (propagated both ways as `JSException` / `Error`), and nullable primitives.
+- **Explicit `PlatformNotSupportedException` boundaries:** `Task` / `Task<T>`, arrays, `ArraySegment<T>`, `Span<T>`, and dynamic `JSHost.ImportAsync` (pass imported modules via `instantiate(..., { imports })` instead).
+- **Verified in CI:** `tests/browser-wasm.sh` checks payload size (`< 100 KiB` `.wasm` + `.mjs`), source and IL (`.dll`) `[JSImport]`/`[JSExport]` round-trips in Node.js, and `instantiateStreaming` in headless Chromium.
+
 ## Exceptions, GC, and native shims
 
 - **Exception handling:** LLVM 20+ defaults to finalized `exnref` Wasm EH (`try_table` + `throw`, `CSRT_WASM_EXNREF`), leaving non-throwing paths branch-free. Older LLVM 18–19 builds — or `CSHARPC_WASM_EH=polling` — fall back to explicit `csrt_pending_exception` polling.
@@ -70,17 +91,17 @@ Use `--generateunmanagedentrypoints:<assembly>,HIDDEN` to keep helper exports un
 
 - **Native shims:** Pass `--framework-native-path <dir>` to link `.NET` native shim archives built for `wasm32-wasip1` (`tests/framework-native.sh`).
 
-## Footprint & runtime (`b1a0f9e3`)
+## Footprint & runtime (`ab6f01f9`)
 
-Measured at `-O2` (stripped) with WASI SDK 27 and `wasmtime 48.0.12` (`benchmarks/wasm/RESULTS.md`, 3-run cold median wall time, all 5/5 matching `.NET`):
+Measured at `-O2` (stripped) with WASI SDK 27 and `wasmtime 48.0.12` (`benchmarks/wasm/RESULTS.md`, 3-run cold median wall time, all 5/5 byte-identical to `.NET`). Component-to-component compares `csharpc wasm32-wasip2 -O2` against `NativeAOT-LLVM` `10.0.0-rc.1.26357.1` (`.NET 10.0.402`, default Release; no `11.0.*` `ILCompiler.LLVM` package exists yet, and `<OptimizationPreference>Speed</OptimizationPreference>` fails inside `ILCompiler.LLVM` on both WASI SDK 27 and 29):
 
-| Workload | Stripped `.wasm` | Build (s) | Cold `wasmtime run` (ms) |
-|---|---:|---:|---:|
-| `hello` | `49,810 B` (`48.6 KiB`) | `2.63` | `71.7` |
-| `fib` | `194,943 B` (`190.4 KiB`) | `4.40` | `96.2` |
-| `nbody` | `218,208 B` (`213.1 KiB`) | `4.89` | `482.4` |
-| `binarytrees` | `197,671 B` (`193.0 KiB`) | `6.50` | `332.5` |
-| `sieve` | `195,181 B` (`190.6 KiB`) | `6.50` | `171.3` |
+| Workload | `csharpc wasip2` | `NativeAOT-LLVM` | Size ratio | `csharpc` run (ms) | `NativeAOT-LLVM` run (ms) | Speed ratio | `csharpc wasip1` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `hello` | `81,836 B` | `2,611,618 B` | `31.9×` smaller | `29.1` | `95.2` | `3.27×` faster | `49,810 B` (`51.3 ms`) |
+| `fib` | `227,249 B` | `2,615,029 B` | `11.5×` smaller | `98.8` | `284.5` | `2.88×` faster | `195,223 B` (`95.7 ms`) |
+| `nbody` | `250,526 B` | `2,663,908 B` | `10.6×` smaller | `495.1` | `643.7` | `1.30×` faster | `218,504 B` (`524.6 ms`) |
+| `binarytrees` | `230,066 B` | `2,615,961 B` | `11.4×` smaller | `235.0` | `395.8` | `1.68×` faster | `198,039 B` (`254.6 ms`) |
+| `sieve` | `227,487 B` | `2,614,169 B` | `11.5×` smaller | `123.9` | `270.6` | `2.18×` faster | `195,462 B` (`181.3 ms`) |
 
 ## Current boundaries
 
