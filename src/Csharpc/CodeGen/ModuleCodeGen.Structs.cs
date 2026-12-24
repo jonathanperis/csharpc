@@ -443,13 +443,14 @@ public sealed partial class ModuleCodeGen
 
     /// <summary>
     /// Layouts of reference-free structs that LLVM struct types can't express — explicit fields that overlap
-    /// partially (Roslyn's DiaSymReader VariantStructure: a decimal at 0 over a long at 8), Pack below a
-    /// field's alignment (ImageDebugDirectory, Pack = 1), explicit offsets with a Pack (CodePages'
+    /// partially (Roslyn's DiaSymReader VariantStructure: a decimal at 0 over a long at 8), explicit fields
+    /// placed at misaligned offsets (Avalonia's ExpressionVariant: a double or vector at offset 4), Pack below
+    /// a field's alignment (ImageDebugDirectory, Pack = 1), explicit offsets with a Pack (CodePages'
     /// CodePageIndex) — placed exactly as the CLR places them: the body
     /// is the struct's size in bytes behind an integer that carries its alignment, and every field is read
     /// and written at its byte offset (FunctionCodeGen.FieldAddressOn). Null when the ordinary paths fit
-    /// (sequential, unions at offset 0, non-overlapping explicit offsets) or the layout needs references
-    /// or misaligned fields, which stay refused.
+    /// (sequential, unions at offset 0, aligned non-overlapping explicit offsets) or the layout needs
+    /// references or an explicit Size smaller than the aligned payload, which stay refused.
     /// </summary>
     private StructLayout? ByteOffsetLayout(INamedTypeSymbol type, CustomLayout custom)
     {
@@ -465,19 +466,25 @@ public sealed partial class ModuleCodeGen
             if (!fields.All(custom.Offsets.ContainsKey)) return null;
             var ordered = fields.OrderBy(f => custom.Offsets[f]).ToList();
             bool overlaps = false;
-            for (int i = 1; i < ordered.Count; i++)
-                if ((ulong)custom.Offsets[ordered[i]] < CheckedAdd((ulong)custom.Offsets[ordered[i - 1]], target.SizeOf(storage[ordered[i - 1]]), custom.Rejection)) overlaps = true;
-            // Without Pack, disjoint fields take the explicit path; offset-0 unions take the path above unless
+            bool misaligned = false;
+            for (int i = 0; i < ordered.Count; i++)
+            {
+                var off = (ulong)custom.Offsets[ordered[i]];
+                if (off % Align(ordered[i]) != 0) misaligned = true;
+                if (i > 0 && off < CheckedAdd((ulong)custom.Offsets[ordered[i - 1]], target.SizeOf(storage[ordered[i - 1]]), custom.Rejection)) overlaps = true;
+            }
+            // Without Pack, aligned disjoint fields take the explicit path; offset-0 unions take the path above unless
             // a smaller field aligns more strictly than the largest field, in which case byte offsets carry max alignment.
-            if (custom.Pack == 0 && !overlaps) return null;
+            if (custom.Pack == 0 && !overlaps && !misaligned) return null;
             foreach (var f in fields)
             {
                 var offset = (ulong)custom.Offsets[f];
-                if (offset % Align(f) != 0) return null; // a misaligned field: refused
                 offsets[f] = CheckedUInt(offset, custom.Rejection);
                 end = Math.Max(end, CheckedAdd(offset, target.SizeOf(storage[f]), custom.Rejection));
                 align = Math.Max(align, custom.Pack == 0 ? Align(f) : Math.Min(Align(f), (ulong)custom.Pack));
             }
+            if (custom.Size > 0 && (ulong)custom.Size >= end && (ulong)custom.Size < CheckedAlignUp(end, align, custom.Rejection))
+                return null; // .NET honors explicit Size between raw end and aligned end; keep diagnostic rather than rounding up.
         }
         else
         {

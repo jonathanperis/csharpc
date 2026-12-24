@@ -1070,20 +1070,21 @@ public sealed partial class FunctionCodeGen
         _m.NoteReflectionDataAllField(field);
         if (field.ContainingType.IsValueType)
         {
+            var parentUnaligned = _unalignedAddresses.Contains(instance.Handle);
             if (!field.ContainingType.IsTupleType)
             {
                 var structLayout = _m.GetStructLayout(field.ContainingType);
-                // Overlapping or packed fields (ModuleCodeGen.ByteOffsetLayout): the CLR's byte offset into the struct.
+                // Overlapping, packed, or unaligned explicit fields (ModuleCodeGen.ByteOffsetLayout): the CLR's byte offset into the struct.
                 if (structLayout.ByteOffset is { } offsets && offsets.TryGetValue(field.OriginalDefinition, out var byteOffset))
                 {
                     var fieldStorage = field is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bp } ? T.Storage(S(bp.PointedAtType)) : T.Storage(S(field.Type));
-                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any, unaligned: byteOffset % T.Target.AlignOf(fieldStorage) != 0);
+                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any, unaligned: parentUnaligned || byteOffset % T.Target.AlignOf(fieldStorage) != 0);
                 }
                 if (structLayout.FieldIndex.TryGetValue(field.OriginalDefinition, out var fieldIndex))
-                    return DataAddress(_b.StructGep(structLayout.LlvmType, instance, fieldIndex, field.Name), DataKind.Any);
+                    return DataAddress(_b.StructGep(structLayout.LlvmType, instance, fieldIndex, field.Name), DataKind.Any, unaligned: parentUnaligned);
             }
             var (structType, index) = _m.ValueTypeField(field);
-            return DataAddress(_b.StructGep(structType, instance, index, field.Name), DataKind.Any); // the struct may be an array element
+            return DataAddress(_b.StructGep(structType, instance, index, field.Name), DataKind.Any, unaligned: parentUnaligned); // the struct may be an array element
         }
         var layout = _m.GetLayout(field.ContainingType);
         if (layout.ByteOffset is { } classOffsets && (classOffsets.TryGetValue(field, out var classByteOffset) || classOffsets.TryGetValue(field.OriginalDefinition, out classByteOffset)))

@@ -559,6 +559,7 @@ public sealed partial class FunctionCodeGen
         foreach (var field in layout.Fields)
         {
             var managedField = FieldAddressOn(managed, field.Field);
+            var fieldUnaligned = managedUnaligned || _unalignedAddresses.Contains(managedField.Handle);
             var nativeField = field.Offset == 0 ? native : _b.Gep(L.I8, native, [L.ConstInt(L.I64, field.Offset)]);
             if (field.Nested is { } nested)
             {
@@ -567,7 +568,7 @@ public sealed partial class FunctionCodeGen
                 {
                     if (toNative)
                     {
-                        var clsObj = LoadRawManaged(L.Ptr, managedField, managedUnaligned);
+                        var clsObj = LoadRawManaged(L.Ptr, managedField, fieldUnaligned);
                         var nonNull = NewBlock("cls.nonnull");
                         var isNull = NewBlock("cls.null");
                         var done = NewBlock("cls.done");
@@ -582,7 +583,7 @@ public sealed partial class FunctionCodeGen
                     }
                     else
                     {
-                        var existing = LoadRawManaged(L.Ptr, managedField, managedUnaligned);
+                        var existing = LoadRawManaged(L.Ptr, managedField, fieldUnaligned);
                         var targetSlot = NewTemp(L.Ptr, "cls.target");
                         _b.Store(existing, targetSlot);
                         var allocBlock = NewBlock("cls.alloc");
@@ -591,7 +592,7 @@ public sealed partial class FunctionCodeGen
                         _b.PositionAtEnd(allocBlock);
                         var cl = _m.GetLayout((INamedTypeSymbol)nested.Type);
                         var created = Allocate(cl.MethodTable, L.ConstInt(L.I64, (long)cl.InstanceSize));
-                        StoreRawManaged(created, managedField, managedUnaligned);
+                        StoreRawManaged(created, managedField, fieldUnaligned);
                         _b.Store(created, targetSlot);
                         _b.Br(fillBlock);
                         _b.PositionAtEnd(fillBlock);
@@ -600,14 +601,14 @@ public sealed partial class FunctionCodeGen
                 }
                 else
                 {
-                    CopyNativeFields(nested, nativeField, managedField, toNative, childOrig, releaseStrings, managedUnaligned);
+                    CopyNativeFields(nested, nativeField, managedField, toNative, childOrig, releaseStrings, fieldUnaligned);
                 }
             }
             else
             {
                 var fieldType = S(field.Field.Type);
                 CopyNativeScalar(field.Kind, field.Size, field.BoolSize, field.StringEncoding, field.ArraySizeConst, field.ElementLayout,
-                    fieldType, fieldType, nativeField, managedField, toNative, origStrings, field.StringSlotBase, releaseStrings, managedUnaligned);
+                    fieldType, fieldType, nativeField, managedField, toNative, origStrings, field.StringSlotBase, releaseStrings, fieldUnaligned);
             }
         }
     }
