@@ -254,9 +254,11 @@ public static class ClassInitElision
             var op = LLVMGetInstructionOpcode(user);
             if (op is not (LLVMOpcode.Call or LLVMOpcode.Invoke)) return false;
             if (LLVMGetCalledValue(user).Handle != fn.Handle) return false;
-            var numArgs = LLVMGetNumArgOperands(user);
-            for (uint a = 0; a < numArgs; a++)
-                if (LLVMGetOperand(user, a).Handle == fn.Handle) return false;
+            var operands = LLVMGetNumOperands(user);
+            var fnUses = 0;
+            for (uint a = 0; a < operands; a++)
+                if (LLVMGetOperand(user, a).Handle == fn.Handle) fnUses++;
+            if (fnUses != 1) return false;
             var parentFn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(user));
             if (parentFn.IsNull || !infos.ContainsKey(parentFn.Handle)) return false;
             callCount++;

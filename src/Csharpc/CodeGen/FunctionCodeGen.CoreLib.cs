@@ -59,7 +59,11 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef CallAccessorDirect(IMethodSymbol accessor, LLVMValueRef[] args)
     {
-        if (accessor.ContainingType.TypeKind == TypeKind.Interface) return InterfaceDispatch(accessor, args[0], args);
+        if (accessor.ContainingType.TypeKind == TypeKind.Interface)
+        {
+            if (ModuleCodeGen.HasThis(accessor)) NullCheck(args[0]);
+            return InterfaceDispatch(accessor, args[0], args);
+        }
         if (!_m.IsUserMethod(accessor)) throw CompileError.Unsupported($"captured library property accessor '{accessor}'", accessor);
         if (ModuleCodeGen.HasThis(accessor) && !accessor.ContainingType.IsValueType) NullCheck(args[0]);
         return CallMethod(accessor, args);

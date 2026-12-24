@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
@@ -71,6 +72,34 @@ for (int i = 0; i < 2; i++)
     }
 }
 
+// 8. Exhaustive single-implementer interface called on null (direct and captured property compound assign).
+Console.WriteLine($"live-direct: {CallNoField(new NoFieldImpl())}");
+try { _ = CallNoField(null!); Console.WriteLine("null-direct: bad"); }
+catch (NullReferenceException) { Console.WriteLine("null-direct: nre"); }
+try { ISingletonProp spNull = null!; spNull.Prop += 1; Console.WriteLine("null-prop: bad"); }
+catch (NullReferenceException) { Console.WriteLine("null-prop: nre"); }
+ISingletonProp spLive = new SingletonPropImpl();
+spLive.Prop += 5;
+Console.WriteLine($"prop-live: {spLive.Prop}");
+
+// 9. Array non-generic System.Array interfaces alongside a single user implementer.
+ICloneable userClone = new UserCloneable();
+ICloneable arrClone = new[] { 1, 2 };
+IList userList = new UserList();
+IList mdList = (IList)(object)new int[2, 2] { { 5, 6 }, { 7, 8 } };
+Console.WriteLine($"clone: {CallClone(userClone) is UserCloneable} {CallClone(arrClone) is int[]}");
+Console.WriteLine($"md-col: {CallCount(userList)} {CallCount(mdList)}");
+int mdSum = 0;
+foreach (int n in CallEnum(mdList)) mdSum += n;
+int userSum = 0;
+foreach (int n in CallEnum(userList)) userSum += n;
+Console.WriteLine($"md-enum: {userSum} {mdSum}");
+
+// 10. Virtual/interface method called both indirectly (first) and directly (second) must keep entry .cctor checks.
+IIndirectCaller ic = new IndirectCallerImpl();
+Console.WriteLine($"ind-1: {InvokeIndirect(ic)}");
+Console.WriteLine($"ind-2: {((IndirectCallerImpl)ic).Read()}");
+
 [MethodImpl(MethodImplOptions.NoInlining)]
 static int CallSingle(ISingle s, int x) => s.Compute(x);
 
@@ -121,6 +150,21 @@ static int ReadOrdered()
 
 [MethodImpl(MethodImplOptions.NoInlining)]
 static int OrderedHelper() => Ordered.A + Ordered.B;
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static int CallNoField(INoField x) => x.Ping();
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static object CallClone(ICloneable c) => c.Clone();
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static int CallCount(ICollection c) => c.Count;
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static IEnumerable CallEnum(IEnumerable e) => e;
+
+[MethodImpl(MethodImplOptions.NoInlining)]
+static int InvokeIndirect(IIndirectCaller c) => c.Read();
 
 interface ISingle { int Compute(int x); }
 sealed class SingleImpl : ISingle { public int Compute(int x) => x * 3 + 1; }
@@ -174,5 +218,47 @@ static class Broken
     {
         Console.WriteLine("broken-init");
         throw new InvalidOperationException("boom");
+    }
+}
+
+interface INoField { int Ping(); }
+sealed class NoFieldImpl : INoField { public int Ping() => 99; }
+
+interface ISingletonProp { int Prop { get; set; } }
+sealed class SingletonPropImpl : ISingletonProp { public int Prop { get; set; } = 10; }
+
+sealed class UserCloneable : ICloneable { public object Clone() => this; }
+sealed class UserList : IList
+{
+    public object? this[int index] { get => null; set { } }
+    public bool IsFixedSize => false;
+    public bool IsReadOnly => false;
+    public int Count => 0;
+    public bool IsSynchronized => false;
+    public object SyncRoot => this;
+    public int Add(object? value) => 0;
+    public void Clear() { }
+    public bool Contains(object? value) => false;
+    public void CopyTo(Array array, int index) { }
+    public IEnumerator GetEnumerator() => Array.Empty<object>().GetEnumerator();
+    public int IndexOf(object? value) => -1;
+    public void Insert(int index, object? value) { }
+    public void Remove(object? value) { }
+    public void RemoveAt(int index) { }
+}
+
+interface IIndirectCaller { int Read(); }
+sealed class IndirectCallerImpl : IIndirectCaller
+{
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public int Read() => IndirectInitTarget.Value;
+}
+static class IndirectInitTarget
+{
+    public static int Value;
+    static IndirectInitTarget()
+    {
+        Console.WriteLine("indirect-target-init");
+        Value = 77;
     }
 }

@@ -83,8 +83,9 @@ public sealed partial class ModuleCodeGen
         foreach (var t in _builtinSlotTables) MarkNonExhaustive(t.Interface);
         foreach (var arr in _taggedArrays)
             foreach (var i in arr.Implemented) MarkNonExhaustive(i);
-        if (_mdArrays.Any(m => m.HasMap) && Compilation.GetTypeByMetadataName("System.Collections.IEnumerable") is { } enumerable)
-            MarkNonExhaustive(enumerable);
+        if (_mdArrays.Count > 0 || _taggedArrays.Count > 0 || _arrayInterfaces.Count > 0 || _arraySlotTables.Count > 0)
+            foreach (var i in Compilation.GetSpecialType(SpecialType.System_Array).AllInterfaces)
+                if (!i.IsGenericType) MarkNonExhaustive(i);
         if (Compilation.GetTypeByMetadataName("System.IDisposable") is { } disposable)
             MarkNonExhaustive(disposable);
 

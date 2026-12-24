@@ -18,3 +18,13 @@ cycle: 42 1
 broken-init
 broken-0: boom
 broken-1: boom
+live-direct: 99
+null-direct: nre
+null-prop: nre
+prop-live: 15
+clone: True True
+md-col: 0 4
+md-enum: 0 26
+indirect-target-init
+ind-1: 77
+ind-2: 77

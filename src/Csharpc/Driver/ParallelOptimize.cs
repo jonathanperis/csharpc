@@ -953,8 +953,8 @@ public static class ParallelOptimize
                 var h2sMs = clock.ElapsedMilliseconds;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
-                if (isHot) Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: true);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
+                if (isHot) Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: true);
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
