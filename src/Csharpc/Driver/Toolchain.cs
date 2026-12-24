@@ -123,6 +123,14 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// </summary>
     public bool SupportsRuntimeLto => !IsAppleClang && (CcLlvmMajorVersion is not { } major || major <= Csharpc.Llvm.Native.LlvmVersion.Major);
 
+    /// <summary>
+    /// Whether the target's linker supports relocatable partial linking (<c>clang -r -nostdlib</c>) to combine
+    /// a program object and the cached runtime objects into a single <c>.o</c> file when runtime bitcode LTO is
+    /// unavailable (e.g. Android NDK clang newer than libLLVM, Apple clang, or <c>--no-runtime-lto</c>).
+    /// ELF (Linux, Android) and Mach-O (macOS) support <c>-r</c>; Windows COFF does not.
+    /// </summary>
+    public bool SupportsRelocatableLink => !target.IsWindows && !target.IsWasm;
+
     private static string ProbeCcVersion(string cc)
     {
         try
@@ -580,6 +588,26 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             Console.Error.WriteLine($"csharpc: note: the host's link must also include: {string.Join(' ', otherInputs)}");
     }
 
+    /// <summary>
+    /// Relocatable partial link (<c>ld -r</c> via <see cref="CC"/>): merges the program object(s) and the cached
+    /// runtime objects into a single relocatable <c>.o</c> when runtime bitcode LTO is unavailable or disabled.
+    /// </summary>
+    public void CombineObjects(string triple, IReadOnlyList<string> programObjects, string output)
+    {
+        string[] runtime = RuntimeObjects(triple);
+        string[] ldFlags = target.IsDarwin
+            ? (Environment.GetEnvironmentVariable("CSHARPC_LD") == "lld" ? ["-fuse-ld=lld"] : [])
+            : (HasLld ? ["-fuse-ld=lld"] : []);
+        try
+        {
+            Run(CC, [$"--target={triple}", .. SysrootFlags, "-r", "-nostdlib", .. ldFlags, .. programObjects, .. runtime, "-o", output]);
+        }
+        catch (InvalidOperationException e)
+        {
+            throw MaybeAddLinuxCrossSysrootHint(e, triple, nativeInputs: null);
+        }
+    }
+
     private string? FindTool(string toolName)
     {
         if (Path.GetDirectoryName(CC) is { Length: > 0 } dir)
@@ -775,15 +803,17 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     /// <summary>
     /// Additional linker inputs and flags that a standalone native object (<c>--emit obj</c> / <c>ilc -o:app.o</c>)
-    /// needs when linked downstream outside csharpc (runtime bitcode is already linked in; .NET native shims are not).
+    /// needs when linked downstream outside csharpc (the runtime is already embedded via bitcode LTO or relocatable
+    /// link; .NET native shims are not).
     /// </summary>
-    public IReadOnlyList<string> ObjectLinkRequirements(string triple, IReadOnlyList<string> shimArchives, IReadOnlyList<string> nativeLinkArguments) =>
+    public IReadOnlyList<string> ObjectLinkRequirements(string triple, IReadOnlyList<string> shimArchives, IReadOnlyList<string> nativeLinkArguments, bool runtimeEmbedded = false) =>
     [
         .. shimArchives,
         .. (target.IsDarwin ? AppleShimLinkFlags(shimArchives) : Array.Empty<string>()),
         .. (target.IsWindows && shimArchives.Count > 0
             ? [WindowsShimSupport(triple), "-Wl,--Xlink=-nodefaultlib:LIBCMT", "-Wl,--Xlink=-nodefaultlib:OLDNAMES", "-Wl,--Xlink=-nodefaultlib:uuid"]
             : Array.Empty<string>()),
+        .. (runtimeEmbedded && options.Sanitize is { } sanitize ? [$"-fsanitize={sanitize}"] : Array.Empty<string>()),
         .. nativeLinkArguments,
     ];
 

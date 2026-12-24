@@ -100,7 +100,12 @@ else
   fail=$((fail+1))
 fi
 
-# 5. ilc object emission with a newer clang refuses to silently omit the runtime.
+# 5. ilc object emission with a newer clang (and --no-runtime-lto) combines runtime objects via ld -r (#1177).
+if [[ "$(uname -s)" == Darwin ]]; then
+  obj_link_flags=(-isysroot "${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}" -lm -pthread)
+else
+  obj_link_flags=(-lm -pthread -ldl)
+fi
 mkdir -p "$WORK/ilcapp"
 cat > "$WORK/ilcapp/IlcHello.csproj" <<'PROJ'
 <Project Sdk="Microsoft.NET.Sdk">
@@ -112,15 +117,36 @@ cat > "$WORK/ilcapp/IlcHello.csproj" <<'PROJ'
 PROJ
 echo 'System.Console.WriteLine("hi");' > "$WORK/ilcapp/Program.cs"
 "$DOTNET" build "$WORK/ilcapp/IlcHello.csproj" -c Release -v quiet -nologo > "$WORK/log" 2>&1 || { echo "FAIL ilc test app build"; sed 's/^/     /' "$WORK/log" | head; exit 1; }
-if env XDG_CACHE_HOME="$WORK/cache4" CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4.o" > "$WORK/log" 2>&1; then
-  echo "FAIL ilc object emission with newer clang should fail rather than drop runtime"
-  fail=$((fail+1))
-elif grep -q "cannot embed runtime bitcode into an object file" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
-  echo "PASS ilc object emission with newer clang reports clear runtime bitcode diagnostic"
+if env XDG_CACHE_HOME="$WORK/cache4" CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4.o" > "$WORK/log" 2>&1 \
+   && file "$WORK/hello4.o" | grep -qiE "ELF.*relocatable|Mach-O.*object" \
+   && "$real_clang" "$WORK/hello4.o" -o "$WORK/hello4_linked" "${obj_link_flags[@]}" >> "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello4_linked")" == "hi" ]]; then
+  echo "PASS ilc object emission with newer clang combines runtime objects via ld -r"
   pass=$((pass+1))
 else
-  echo "FAIL ilc object emission with newer clang diagnostic"
-  sed 's/^/     /' "$WORK/log" | head
+  echo "FAIL ilc object emission with newer clang"
+  sed 's/^/     /' "$WORK/log" | head -30
+  fail=$((fail+1))
+fi
+if env XDG_CACHE_HOME="$WORK/cache4" CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc --no-runtime-lto "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4_nolto.o" > "$WORK/log" 2>&1 \
+   && file "$WORK/hello4_nolto.o" | grep -qiE "ELF.*relocatable|Mach-O.*object" \
+   && "$real_clang" "$WORK/hello4_nolto.o" -o "$WORK/hello4_nolto_linked" "${obj_link_flags[@]}" >> "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello4_nolto_linked")" == "hi" ]]; then
+  echo "PASS ilc object emission with --no-runtime-lto combines runtime objects via ld -r"
+  pass=$((pass+1))
+else
+  echo "FAIL ilc object emission with --no-runtime-lto"
+  sed 's/^/     /' "$WORK/log" | head -30
+  fail=$((fail+1))
+fi
+if env XDG_CACHE_HOME="$WORK/cache4_ubsan" CSHARPC_SANITIZE=undefined CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4_ubsan.o" > "$WORK/log" 2>&1 \
+   && file "$WORK/hello4_ubsan.o" | grep -qiE "ELF.*relocatable|Mach-O.*object" \
+   && grep -qE "native link also requires:.*-fsanitize=undefined" "$WORK/log"; then
+  echo "PASS ilc object emission with CSHARPC_SANITIZE=undefined reports -fsanitize=undefined link requirement"
+  pass=$((pass+1))
+else
+  echo "FAIL ilc object emission with CSHARPC_SANITIZE=undefined"
+  sed 's/^/     /' "$WORK/log" | head -30
   fail=$((fail+1))
 fi
 
@@ -191,15 +217,15 @@ else
   sed 's/^/     /' "$WORK/log" | head
   fail=$((fail+1))
 fi
-if env XDG_CACHE_HOME="$WORK/cache8_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello8.o" > "$WORK/log" 2>&1; then
-  echo "FAIL ilc object emission with Apple clang should fail rather than drop runtime"
-  fail=$((fail+1))
-elif grep -q "cannot embed runtime bitcode into an object file when .* is Apple clang" "$WORK/log" && ! grep -q "Unhandled exception" "$WORK/log"; then
-  echo "PASS ilc object emission with Apple clang reports clear runtime bitcode diagnostic"
+if env XDG_CACHE_HOME="$WORK/cache8_apple" CSHARPC_CC="$WORK/appleclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello8.o" > "$WORK/log" 2>&1 \
+   && file "$WORK/hello8.o" | grep -qiE "ELF.*relocatable|Mach-O.*object" \
+   && "$real_clang" "$WORK/hello8.o" -o "$WORK/hello8_linked" "${obj_link_flags[@]}" >> "$WORK/log" 2>&1 \
+   && [[ "$("$WORK/hello8_linked")" == "hi" ]]; then
+  echo "PASS ilc object emission with Apple clang combines runtime objects via ld -r"
   pass=$((pass+1))
 else
-  echo "FAIL ilc object emission with Apple clang diagnostic"
-  sed 's/^/     /' "$WORK/log" | head
+  echo "FAIL ilc object emission with Apple clang"
+  sed 's/^/     /' "$WORK/log" | head -30
   fail=$((fail+1))
 fi
 
