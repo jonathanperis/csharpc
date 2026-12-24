@@ -318,7 +318,7 @@ public sealed partial class ModuleCodeGen
         NoteConstructedSZArray(elementType);
         var mt = ArrayMethodTable(elementType);
         var init = Llvm.ConstStruct(mt, Llvm.ConstInt(Llvm.I64, 0));
-        var global = Module.AddGlobal("csharpc.empty_array." + key, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
+        var global = Module.AddGlobal($"csharpc.empty_array.{_emptyArrays.Count}", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(global, 8);
         // Do NOT set unnamed_addr: ReferenceEquals(Array.Empty<T>(), Array.Empty<U>()) must stay distinct across types.
         return _emptyArrays[key] = global;
