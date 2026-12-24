@@ -42,8 +42,8 @@ public sealed partial class FunctionCodeGen
         if (method.ContainingType.Name is not ("OperatingSystem" or "OperatingSystemImpl" or "Environment" or "EnvironmentImpl"))
             return null;
         var target = types.Target;
-        var owner = method.ContainingType.ToDisplayString();
-        if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
+        var owner = method.ContainingType;
+        if (ModuleCodeGen.IsType(owner, "System", "OperatingSystem") || ModuleCodeGen.IsType(owner, "CsharpcCoreLib", "OperatingSystemImpl"))
             return method.Name switch
             {
                 "IsWindows" => target.IsWindows,
@@ -54,7 +54,7 @@ public sealed partial class FunctionCodeGen
                 "IsBrowser" or "IsFreeBSD" or "IsIOS" or "IsMacCatalyst" or "IsTvOS" or "IsWatchOS" => false,
                 _ => null,
             };
-        if (owner is "System.Environment" or "CsharpcCoreLib.EnvironmentImpl" && method.Name == "get_Is64BitProcess")
+        if ((ModuleCodeGen.IsType(owner, "System", "Environment") || ModuleCodeGen.IsType(owner, "CsharpcCoreLib", "EnvironmentImpl")) && method.Name == "get_Is64BitProcess")
             return types.PointerSize == 8;
         return null;
     }
@@ -66,16 +66,17 @@ public sealed partial class FunctionCodeGen
         if (method.Name is not ("get_Size" or "get_ProcessArchitecture")) return null;
         if (method.ContainingType.Name is not ("IntPtr" or "UIntPtr" or "RuntimeInformation" or "RuntimeInformationMembers")) return null;
         var target = types.Target;
-        return (method.ContainingType.ToDisplayString(), method.Name) switch
-        {
-            ("System.IntPtr" or "System.UIntPtr" or "nint" or "nuint", "get_Size") => (int)types.PointerSize,
-            ("System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers", "get_ProcessArchitecture") =>
-                target.IsX86_64 ? (int)System.Runtime.InteropServices.Architecture.X64
+        var owner = method.ContainingType;
+        if (method.Name == "get_Size" && (owner.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr
+            || ModuleCodeGen.IsType(owner, "System", "IntPtr") || ModuleCodeGen.IsType(owner, "System", "UIntPtr")))
+            return (int)types.PointerSize;
+        if (method.Name == "get_ProcessArchitecture" && (ModuleCodeGen.IsType(owner, "System.Runtime.InteropServices", "RuntimeInformation")
+            || ModuleCodeGen.IsType(owner, "CsharpcCoreLib", "RuntimeInformationMembers")))
+            return target.IsX86_64 ? (int)System.Runtime.InteropServices.Architecture.X64
                 : target.IsWasm ? (int)System.Runtime.InteropServices.Architecture.Wasm
                 : target.IsAArch64 ? (int)System.Runtime.InteropServices.Architecture.Arm64
-                : null,
-            _ => null,
-        };
+                : null;
+        return null;
     }
 
     /// <summary>Target-constant answer for RuntimeInformation.IsOSPlatform(OSPlatform.X).</summary>
@@ -84,7 +85,8 @@ public sealed partial class FunctionCodeGen
         if (!platformGetter.IsStatic || !platformGetter.Parameters.IsEmpty
             || platformGetter.Name is not ("get_Windows" or "get_Linux" or "get_OSX" or "get_FreeBSD")
             || platformGetter.ContainingType.Name is not ("OSPlatform" or "OSPlatformImpl")
-            || platformGetter.ContainingType.ToDisplayString() is not ("System.Runtime.InteropServices.OSPlatform" or "CsharpcCoreLib.OSPlatformImpl"))
+            || (!ModuleCodeGen.IsType(platformGetter.ContainingType, "System.Runtime.InteropServices", "OSPlatform")
+                && !ModuleCodeGen.IsType(platformGetter.ContainingType, "CsharpcCoreLib", "OSPlatformImpl")))
             return null;
         return platformGetter.Name switch
         {
@@ -114,9 +116,9 @@ public sealed partial class FunctionCodeGen
     /// is still evaluated; the call, which reads two fields, is not made.)
     /// </summary>
     private bool? DisabledEventSourceIsEnabled(IMethodSymbol method) =>
-        method is { Name: "IsEnabled", IsStatic: false, ContainingType: { Name: "EventSource" } owner }
-        && Frontend.UpstreamSlice.RealNamespace(owner.ContainingNamespace?.ToDisplayString() ?? "") == "System.Diagnostics.Tracing"
-        && _m.RuntimeConfig.Any(c => c.Key == "System.Diagnostics.Tracing.EventSource.IsSupported" && c.Value == "false")
+        _m.IsEventSourceDisabled
+        && method is { Name: "IsEnabled", IsStatic: false, Parameters.Length: 0 or 2 or 3, ContainingType: { } owner }
+        && ModuleCodeGen.IsUpstreamTracingType(owner, "EventSource")
             ? false : null;
 
     /// <summary>
@@ -142,29 +144,30 @@ public sealed partial class FunctionCodeGen
     {
         if (method.Name is not ("get_IsDynamicCodeSupported" or "get_IsDynamicCodeCompiled" or "get_CanEmitObjectArrayDelegate" or "get_IsSupported" or "get_IsHardwareAccelerated"))
             return null;
-        return (method.ContainingType.ToDisplayString(), method.Name) switch
+        var owner = method.ContainingType;
+        return method.Name switch
         {
             // No code is generated at run time (as under NativeAOT): corelib/RuntimeServices.cs answers the same.
-            ("System.Runtime.CompilerServices.RuntimeFeature", "get_IsDynamicCodeSupported" or "get_IsDynamicCodeCompiled") => false,
+            "get_IsDynamicCodeSupported" or "get_IsDynamicCodeCompiled" when ModuleCodeGen.IsType(owner, "System.Runtime.CompilerServices", "RuntimeFeature") => false,
             // [FeatureSwitchDefinition("System.Linq.Expressions.CanEmitObjectArrayDelegate")], which NativeAOT's
             // targets set to false: the interpreter's delegates come from DynamicDelegateAugments
             // (corelib/Reflection/ObjectArrayDelegates.cs), not Reflection.Emit.
-            ("System.Dynamic.Utils.DelegateHelpers", "get_CanEmitObjectArrayDelegate") => false,
+            "get_CanEmitObjectArrayDelegate" when ModuleCodeGen.IsType(owner, "System.Dynamic.Utils", "DelegateHelpers") => false,
             // No hot reload (no edits are applied to a native program): [FeatureSwitchDefinition
             // ("System.Reflection.Metadata.MetadataUpdater.IsSupported")], false under NativeAOT and in the
             // runtimeconfig PublishAot writes. RazorSlices' HotReloadService and others guard their handlers with it.
-            ("System.Reflection.Metadata.MetadataUpdater", "get_IsSupported") => false,
+            "get_IsSupported" when ModuleCodeGen.IsType(owner, "System.Reflection.Metadata", "MetadataUpdater") => false,
             // csharpc has no QUIC: false, as .NET answers without MsQuic; the getter itself still runs and stops
             // the program where MsQuic is installed (IsCheckedFeatureGuard). Kestrel's UseQuic tests it on start.
-            ("System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection", "get_IsSupported") => false,
+            "get_IsSupported" when ModuleCodeGen.IsType(owner, "System.Net.Quic", "QuicListener") || ModuleCodeGen.IsType(owner, "System.Net.Quic", "QuicConnection") => false,
             // Sse2.IsSupported, AdvSimd.Arm64.IsSupported...: what NativeAOT compiles for the target (FunctionCodeGen.X86Isa.cs); null for
             // the classes it tests at run time (Aes, Gfni...), whose getter is then lowered to that test.
-            (_, "get_IsSupported") when IsHardwareIntrinsicClass(method.ContainingType) => IsaSupportedConstant(method.ContainingType),
+            "get_IsSupported" when IsHardwareIntrinsicClass(owner) => IsaSupportedConstant(owner),
             // Vector128 and Vector<T> (16 bytes, NativeAOT's default) are on LLVM vectors where the target has a 128-bit unit
             // (FunctionCodeGen.Simd.cs), and Vector64 on arm64; Vector256/512 are not.
-            ("System.Runtime.Intrinsics.Vector128" or "System.Numerics.Vector", "get_IsHardwareAccelerated") => Vector128Accelerated,
-            ("System.Runtime.Intrinsics.Vector64", "get_IsHardwareAccelerated") => Vector64Accelerated,
-            ("System.Runtime.Intrinsics.Vector256" or "System.Runtime.Intrinsics.Vector512", "get_IsHardwareAccelerated") => false,
+            "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector128") || ModuleCodeGen.IsType(owner, "System.Numerics", "Vector") => Vector128Accelerated,
+            "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector64") => Vector64Accelerated,
+            "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector256") || ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector512") => false,
             _ => null,
         };
     }
@@ -172,7 +175,8 @@ public sealed partial class FunctionCodeGen
     /// <summary>A known feature switch whose getter must still be called for its checks (it may throw).</summary>
     internal static bool IsCheckedFeatureGuard(IMethodSymbol method) =>
         method.Name == "get_IsSupported" && method.ContainingType.Name is "QuicListener" or "QuicConnection"
-        && method.ContainingType.ToDisplayString() is "System.Net.Quic.QuicListener" or "System.Net.Quic.QuicConnection";
+        && (ModuleCodeGen.IsType(method.ContainingType, "System.Net.Quic", "QuicListener")
+            || ModuleCodeGen.IsType(method.ContainingType, "System.Net.Quic", "QuicConnection"));
 
     private static bool IsHardwareIntrinsicClass(INamedTypeSymbol type)
     {
@@ -366,13 +370,14 @@ public sealed partial class FunctionCodeGen
         if (!method.IsStatic) return null;
         if (method.ContainingType.Name is not ("RuntimeInformation" or "RuntimeInformationMembers" or "OperatingSystem" or "OperatingSystemImpl")) return null;
         var instructions = IlBody.Instructions;
-        var owner = method.ContainingType.ToDisplayString();
-        if (owner is "System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers"
+        var owner = method.ContainingType;
+        if ((ModuleCodeGen.IsType(owner, "System.Runtime.InteropServices", "RuntimeInformation")
+            || ModuleCodeGen.IsType(owner, "CsharpcCoreLib", "RuntimeInformationMembers"))
             && method.Name == "IsOSPlatform" && method.Parameters.Length == 1 && callIndex - 1 >= block.First
             && instructions[callIndex - 1].OpCode == ILOpCode.Call
             && IlAssembly.ResolveMember(instructions[callIndex - 1].Token, IlBody.Context) is IMethodSymbol getter)
             return TargetOSPlatformValue(getter, _m.Types.Target);
-        if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
+        if (ModuleCodeGen.IsType(owner, "System", "OperatingSystem") || ModuleCodeGen.IsType(owner, "CsharpcCoreLib", "OperatingSystemImpl"))
         {
             if (method.Name == "IsOSPlatform" && method.Parameters.Length == 1 && callIndex - 1 >= block.First
                 && instructions[callIndex - 1].OpCode == ILOpCode.Ldstr)
@@ -974,7 +979,7 @@ public sealed partial class FunctionCodeGen
                 {
                     var jumpsWhenTrue = last.OpCode is ILOpCode.Brtrue or ILOpCode.Brtrue_s;
                     var only = (cv != 0) == jumpsWhenTrue ? last.Target : last.Next;
-                    il.FoldedBranches[block.Start] = only;
+                    (il.FoldedBranches ??= [])[block.Start] = only;
                     Reach(only, OutStack());
                     continue;
                 }
@@ -1011,7 +1016,7 @@ public sealed partial class FunctionCodeGen
                 else folded = IlFoldedBranch(block, block.Last, entryLocals, blockLocals);
                 if (folded is { } only)
                 {
-                    il.FoldedBranches[block.Start] = only;
+                    (il.FoldedBranches ??= [])[block.Start] = only;
                     Reach(only, OutStack());
                     continue;
                 }
@@ -1034,7 +1039,7 @@ public sealed partial class FunctionCodeGen
                         || ((last.Targets is null || last.Targets.All(t => t > block.Start)) && block.End > block.Start)))
                 {
                     var only = last.Targets is { } targets && (uint)idx < (uint)targets.Length ? targets[idx] : block.End;
-                    il.FoldedBranches[block.Start] = only;
+                    (il.FoldedBranches ??= [])[block.Start] = only;
                     Reach(only, outStack);
                     continue;
                 }
@@ -1098,8 +1103,8 @@ public sealed partial class FunctionCodeGen
         if (method.ContainingType.Name is not ("RuntimeInformation" or "RuntimeInformationMembers" or "OperatingSystem" or "OperatingSystemImpl")) return null;
         if (_il?.CurrentBlock is { } block && IlTargetPlatformCondition(block, _ilIndex, method) is { } byPattern)
             return byPattern;
-        var owner = method.ContainingType.ToDisplayString();
-        if (owner is "System.OperatingSystem" or "CsharpcCoreLib.OperatingSystemImpl")
+        var owner = method.ContainingType;
+        if (ModuleCodeGen.IsType(owner, "System", "OperatingSystem") || ModuleCodeGen.IsType(owner, "CsharpcCoreLib", "OperatingSystemImpl"))
         {
             if (method.Name == "IsOSPlatform" && args is [{ Constant: string plat }])
                 return TargetOSPlatformName(plat, _m.Types.Target);

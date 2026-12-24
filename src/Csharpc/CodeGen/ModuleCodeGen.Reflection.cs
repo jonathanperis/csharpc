@@ -1018,17 +1018,28 @@ public sealed partial class ModuleCodeGen
         var mc = mapped as INamedTypeSymbol ?? nc;
         if (mc.TypeKind == TypeKind.Class && mc.SpecialType == SpecialType.None && !IsUserType(mc) && !IsLibraryException(mc))
         {
-            var ns = mc.ContainingNamespace?.ToDisplayString() ?? "";
-            return ns switch
-            {
-                "System" => mc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute" or "DBNull",
-                "System.Reflection" => true,
-                "System.Threading" => mc.MetadataName is "Thread" or "Lock" or "WaitHandle" or "EventWaitHandle" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "CancellationTokenSource",
-                "System.Threading.Tasks" => mc.MetadataName is "Task" or "Task`1",
-                _ => false,
-            };
+            return IsSystemTypeOrCoreLib(mc);
         }
         return true;
+    }
+
+    private static bool IsSystemTypeOrCoreLib(INamedTypeSymbol mc) =>
+        (IsInNamespace(mc, "System") && mc.MetadataName is "Type" or "RuntimeType" or "Delegate" or "MulticastDelegate" or "Array" or "ValueType" or "Enum" or "Exception" or "Attribute" or "DBNull")
+        || IsInNamespace(mc, "System.Reflection")
+        || (IsInNamespace(mc, "System.Threading") && mc.MetadataName is "Thread" or "Lock" or "WaitHandle" or "EventWaitHandle" or "ManualResetEvent" or "AutoResetEvent" or "Mutex" or "Semaphore" or "CancellationTokenSource")
+        || (IsInNamespace(mc, "System.Threading.Tasks") && mc.MetadataName is "Task" or "Task`1");
+
+    private static bool IsInUpstreamSliceNamespace(INamedTypeSymbol named)
+    {
+        var ns = named.ContainingNamespace;
+        if (ns is null || ns.IsGlobalNamespace) return false;
+        while (!ns.ContainingNamespace.IsGlobalNamespace)
+        {
+            if (ns.Name == "Upstream" && ns.ContainingNamespace is { Name: "CsharpcCoreLib", ContainingNamespace.IsGlobalNamespace: true })
+                return true;
+            ns = ns.ContainingNamespace;
+        }
+        return false;
     }
 
     private bool IsEligibleSpeculativeArgument(ITypeSymbol candidate, ITypeSymbol rawCandidate)
@@ -1409,7 +1420,7 @@ public sealed partial class ModuleCodeGen
             }
             // A type of the CoreLib slice (the framework's IL, CsharpcUpstream.dll) carries the attributes the slicer keeps ([EventData] on the event
             // counters' payloads, which TraceLogging asks for): a partial list, so only the framework's own queries read it.
-            var slice = (named.ContainingNamespace?.ToDisplayString() ?? "").StartsWith(Frontend.UpstreamSlice.Prefix + ".", StringComparison.Ordinal);
+            var slice = IsInUpstreamSliceNamespace(named);
             if (!DescribesOwnAttributes(named) || CoreLib.IsCoreLib(named) && !slice) continue;
             var unknownSynthesized = false;
             var list = Decoded(() => { var l = TypeAttributeInstances(named.OriginalDefinition, out var unknown); unknownSynthesized = unknown; return l; });
@@ -2279,7 +2290,7 @@ public sealed partial class ModuleCodeGen
     private static bool IsInheritedAttribute(INamedTypeSymbol attribute)
     {
         for (var t = attribute; t is not null; t = t.BaseType)
-            if (t.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.AttributeUsageAttribute") is { } usage)
+            if (t.GetAttributes().FirstOrDefault(a => IsType(a.AttributeClass, "System", "AttributeUsageAttribute")) is { } usage)
                 return usage.NamedArguments.FirstOrDefault(n => n.Key == "Inherited").Value.Value as bool? ?? true;
         return true;
     }
@@ -2288,7 +2299,7 @@ public sealed partial class ModuleCodeGen
     private static bool IsAllowMultipleAttribute(INamedTypeSymbol attribute)
     {
         for (var t = attribute; t is not null; t = t.BaseType)
-            if (t.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "System.AttributeUsageAttribute") is { } usage)
+            if (t.GetAttributes().FirstOrDefault(a => IsType(a.AttributeClass, "System", "AttributeUsageAttribute")) is { } usage)
                 return usage.NamedArguments.FirstOrDefault(n => n.Key == "AllowMultiple").Value.Value as bool? ?? false;
         return false;
     }
@@ -2571,7 +2582,7 @@ public sealed partial class ModuleCodeGen
             SpecialType.System_Int64 => PrimitiveTypeCode.Int64, SpecialType.System_UInt64 => PrimitiveTypeCode.UInt64,
             _ => throw new NotSupportedException($"enum '{type}' with underlying type {((INamedTypeSymbol)type).EnumUnderlyingType}"),
         };
-        public bool IsSystemType(ITypeSymbol type) => type.ToDisplayString() == "System.Type";
+        public bool IsSystemType(ITypeSymbol type) => IsType(type, "System", "Type");
 
         // CLR type names: "Ns.Type, Assembly, ...", "Ns.Outer+Inner", "Ns.Generic`1[[System.String, System.Runtime, ...]]"
         // (type arguments are bracketed assembly-qualified names, themselves possibly generic) and "T[]" / "T[,]".

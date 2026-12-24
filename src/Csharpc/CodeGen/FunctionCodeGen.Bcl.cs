@@ -220,7 +220,7 @@ public sealed partial class FunctionCodeGen
     // System.Type
     // ======================================================================================
 
-    private readonly Dictionary<nint, ITypeSymbol> _typeObjectSymbols = [];
+    private Dictionary<nint, ITypeSymbol>? _typeObjectSymbols;
 
     /// <summary>
     /// The canonical Type object for a statically known type. What reflection over the type needs (its metadata, its
@@ -233,13 +233,13 @@ public sealed partial class FunctionCodeGen
     {
         var shared = SharedHandleOf(SharedHandle.TypeTest, type);
         var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], shared ?? _m.TypeMethodTableForLookup(type, at));
-        _typeObjectSymbols[typeObject.Handle] = type;
+        (_typeObjectSymbols ??= [])[typeObject.Handle] = type;
         _eraseIfUnused.Add(typeObject);
-        _pendingTypeObjects[typeObject.Handle] = (type, at, shared is not null);
+        (_pendingTypeObjects ??= [])[typeObject.Handle] = (type, at, shared is not null);
         return typeObject;
     }
 
-    private readonly Dictionary<nint, (ITypeSymbol Type, IOperation At, bool IsShared)> _pendingTypeObjects = [];
+    private Dictionary<nint, (ITypeSymbol Type, IOperation At, bool IsShared)>? _pendingTypeObjects;
 
     private void NoteTypeObjectUse(ITypeSymbol type, IOperation at, bool isShared)
     {
@@ -261,16 +261,16 @@ public sealed partial class FunctionCodeGen
     private void EraseTypeObjectLookup(LLVMValueRef lookup)
     {
         _eraseIfUnused.Remove(lookup);
-        _pendingTypeObjects.Remove(lookup.Handle);
+        _pendingTypeObjects?.Remove(lookup.Handle);
         Native.LLVMInstructionEraseFromParent(lookup);
     }
 
     /// <summary>The typeof lookups still used once the function is lowered: what reflection over their types needs.</summary>
     private void NoteSurvivingTypeObjects()
     {
-        if (_pendingTypeObjects.Count == 0) return;
-        var surviving = _pendingTypeObjects.Values.ToList();
-        _pendingTypeObjects.Clear();
+        if (_pendingTypeObjects is not { Count: > 0 } pending) return;
+        var surviving = pending.Values.ToList();
+        pending.Clear();
         foreach (var (type, at, isShared) in surviving) NoteTypeObjectUse(type, at, isShared);
     }
 
@@ -280,7 +280,7 @@ public sealed partial class FunctionCodeGen
         NoteTypeObject(_m, type);
         _m.NoteReflectionVisibleType(type);
         var typeObject = CallRuntime("csrt_type_from_mt", L.Ptr, [L.Ptr], _m.MetadataMethodTable(type));
-        _typeObjectSymbols[typeObject.Handle] = type;
+        (_typeObjectSymbols ??= [])[typeObject.Handle] = type;
         _eraseIfUnused.Add(typeObject);
         return typeObject;
     }
@@ -333,7 +333,7 @@ public sealed partial class FunctionCodeGen
     {
         if (TypeObjectSource(type) is not { IsNull: false } mt) return null;
         bool? known = _m.KnownTypeFlags(mt) is { } flags ? (flags & mask) != 0
-            : _typeObjectSymbols.TryGetValue(type.Handle, out var sym) ? _m.KnownCanonicalTypeFlag(sym, mask)
+            : _typeObjectSymbols is not null && _typeObjectSymbols.TryGetValue(type.Handle, out var sym) ? _m.KnownCanonicalTypeFlag(sym, mask)
             : null;
         if (known is null) return null;
         if (Native.LLVMGetFirstUse(type) == 0) EraseTypeObjectLookup(type);

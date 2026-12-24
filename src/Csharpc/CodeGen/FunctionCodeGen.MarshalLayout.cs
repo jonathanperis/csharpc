@@ -559,7 +559,7 @@ public sealed partial class FunctionCodeGen
         foreach (var field in layout.Fields)
         {
             var managedField = FieldAddressOn(managed, field.Field);
-            var fieldUnaligned = managedUnaligned || _unalignedAddresses.Contains(managedField.Handle);
+            var fieldUnaligned = managedUnaligned || (_unalignedAddresses is not null && _unalignedAddresses.Contains(managedField.Handle));
             var nativeField = field.Offset == 0 ? native : _b.Gep(L.I8, native, [L.ConstInt(L.I64, field.Offset)]);
             if (field.Nested is { } nested)
             {
