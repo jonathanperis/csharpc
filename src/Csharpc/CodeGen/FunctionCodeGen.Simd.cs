@@ -488,7 +488,11 @@ public sealed partial class FunctionCodeGen
             case "GetHashCode" when a.Length == 0 && instance.Handle != IntPtr.Zero:
                 return SimdHash(e, instance, at);
             case "get_Alignment": return L.ConstInt(L.I32, e.Width / 8); // ISimdVector<Vector128/256<T>, T>.Alignment: the vector's size
+            case "Create" when a.Length == 1 && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[0]); // Create(Vector64<T> value): broadcast to both halves
             case "Create" when a.Length == 2 && a[0].Type == RawVector64 && e.Width == 128: return ArmConcat(a[0], a[1]); // Create(Vector64<T> lower, Vector64<T> upper)
+            case "Create" when a.Length == 1 && a[0].Type == RawVector && e.Width == 256:
+                return ShuffleConst(a[0], a[0], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                                   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]); // Create(Vector128<T> value): broadcast to both halves
             case "Create" when a.Length == 2 && a[0].Type == RawVector && a[1].Type == RawVector && e.Width == 256:
                 return ShuffleConst(a[0], a[1], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
                                                    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
@@ -687,8 +691,27 @@ public sealed partial class FunctionCodeGen
                 }
                 return Raw(result);
             }
+            case "IndexOfFirstMatch":
+            {
+                var bits = MaskBits(a[0], e);
+                var none = _b.ICmp(LLVMIntPredicate.EQ, bits, LlvmContext.Null(bits.Type));
+                return _b.Select(none, L.ConstInt(L.I32, -1), BitCount("cttz", bits, true));
+            }
+            case "IndexOfLastMatch":
+            {
+                var bits = MaskBits(a[0], e);
+                var none = _b.ICmp(LLVMIntPredicate.EQ, bits, LlvmContext.Null(bits.Type));
+                return _b.Select(none, L.ConstInt(L.I32, -1), _b.BinOp(LLVMOpcode.Sub, L.ConstInt(L.I32, e.Count - 1), BitCount("ctlz", bits, true)));
+            }
             case "ToScalar": return _b.ExtractElement(View(a[0], e), L.ConstInt(L.I32, 0));
             case "GetElementUnsafe": return _b.ExtractElement(View(LoadRaw(a[0], raw), e), a[1]);
+            case "SetElementUnsafe":
+            {
+                var vec = _b.InsertElement(View(LoadRaw(a[0], raw), e), a[2], a[1]);
+                var store = _b.Store(Raw(vec), a[0]);
+                Native.LLVMSetAlignment(store, 1);
+                return default;
+            }
             default:
                 if (TrySimdFloat(name, target, e, a, at) is { } floatResult) return floatResult;
                 if (target.IsStatic && HostedBuiltinMember(target, (at as IInvocationOperation)?.ConstrainedToType) is { } hosted) return DirectCall(hosted, origArgs);
@@ -741,6 +764,14 @@ public sealed partial class FunctionCodeGen
 
         switch (target.Name)
         {
+            case "Create" when a.Length == 1 && a[0].Type == RawVector:
+            {
+                if (T.Target.IsX86_64)
+                    return ShuffleConst(a[0], a[0], [.. Enumerable.Range(0, widthBits / 8).Select(i => i % 16)]);
+                var result = Native.LLVMGetPoison(LlvmContext.Array(RawVector, (uint)numChunks));
+                for (var k = 0; k < numChunks; k++) result = _b.InsertValue(result, a[0], (uint)k);
+                return result;
+            }
             case "Create" when a.Length == 1 && a[0].Type == e.Llvm:
             {
                 if (Native.LLVMIsConstant(a[0]) != 0)
@@ -773,6 +804,10 @@ public sealed partial class FunctionCodeGen
                 }
                 return result;
             }
+            case "LoadUnsafe" when a.Length is 1 or 2:
+                return LoadRaw(a.Length == 2 ? Offset(a[0], a[1], e) : a[0], T.Target.IsX86_64 ? rawWide : LlvmContext.Array(RawVector, (uint)numChunks));
+            case "GetElementUnsafe" when a.Length == 2:
+                return _b.ExtractElement(_b.Cast(LLVMOpcode.BitCast, LoadRaw(a[0], rawWide), VectorOf(e)), a[1]);
             default:
                 if (HostedBuiltinMember(target, null) is { } hosted) return DirectCall(hosted, a);
                 throw CompileError.Unsupported($"'{target}' ({vecName} is lowered for splat and full lane-list Create overloads only; {vecName}.IsHardwareAccelerated is false)", at);
@@ -813,6 +848,14 @@ public sealed partial class FunctionCodeGen
             {
                 var lanes = Native.LLVMGetPoison(Native.LLVMVectorType(e.Llvm, (uint)(64 / e.Bits)));
                 for (var i = 0; i < 64 / e.Bits; i++) lanes = _b.InsertElement(lanes, a[0], L.ConstInt(L.I32, i));
+                return FromLanes(lanes);
+            }
+            case "Create" when a.Length == 64 / e.Bits && a.All(v => v.Type == e.Llvm):
+            {
+                if (a.All(v => Native.LLVMIsConstant(v) != 0))
+                    return Native.LLVMConstBitCast(Native.LLVMConstVector(a, (uint)a.Length), RawVector64);
+                var lanes = Native.LLVMGetPoison(Native.LLVMVectorType(e.Llvm, (uint)a.Length));
+                for (var i = 0; i < a.Length; i++) lanes = _b.InsertElement(lanes, a[i], L.ConstInt(L.I32, i));
                 return FromLanes(lanes);
             }
             case "GetElement" when a.Length == 2:

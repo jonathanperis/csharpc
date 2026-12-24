@@ -326,6 +326,11 @@ public sealed partial class FunctionCodeGen
                 result = method.Name == "op_Equality" ? same : _b.Not(same);
                 return true;
             }
+            if (inv.Instance is null && method.Name == "CastUp" && inv.Arguments.Length == 1)
+            {
+                result = EmitValue(inv.Arguments[0].Value);
+                return true;
+            }
             // Static members reach here from IL (an operator called as a method) when nothing lowered them.
             if (inv.Instance is null) throw CompileError.Unsupported($"'{inv.TargetMethod}' (a static member of a span type)", inv);
             result = SpanInstanceMethod(inv, owner);

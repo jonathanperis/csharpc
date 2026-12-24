@@ -153,6 +153,11 @@ namespace CsharpcCoreLib
             return result;
         }
 
+        public static uint FlipBit(uint value, int index) => value ^ (1u << index);
+        public static ulong FlipBit(ulong value, int index) => value ^ (1ul << index);
+        public static uint ResetLowestSetBit(uint value) => value & (value - 1);
+        public static ulong ResetLowestSetBit(ulong value) => value & (value - 1);
+
         public static uint RoundUpToPowerOf2(uint value)
         {
             --value;

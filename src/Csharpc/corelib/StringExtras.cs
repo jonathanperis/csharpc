@@ -68,6 +68,12 @@ namespace CsharpcCoreLib
         public static System.Globalization.CompareOptions GetCaseCompareOfComparisonCulture(StringComparison comparisonType) => CultureStrings.OptionsFor(comparisonType);
         [ShadowInstance]
         public static ref char GetRawStringData(string s) => ref System.Runtime.CompilerServices.Unsafe.AsRef(in System.Runtime.InteropServices.MemoryMarshal.GetReference(CoreIntrinsics.StringChars(s)));
+        [ShadowInstance]
+        public static ref ushort GetRawStringDataAsUInt16(string s) => ref System.Runtime.CompilerServices.Unsafe.As<char, ushort>(ref GetRawStringData(s));
+        [ShadowInstance]
+        public static ref byte GetRawStringDataAsUInt8(string s) => ref System.Runtime.CompilerServices.Unsafe.As<char, byte>(ref GetRawStringData(s));
+        [ShadowInstance]
+        public static string ToUpperOrdinal(string s) => OrdinalCasing.ToUpperOrdinal(s);
 
         /// <summary>string.GetHashCodeOrdinalIgnoreCase (CompareInfo.GetHashCode with OrdinalIgnoreCase, #426): StringComparer.OrdinalIgnoreCase's hash of the same text.</summary>
         public static int GetHashCodeOrdinalIgnoreCase(ReadOnlySpan<char> value) => OrdinalCasing.GetHashCodeOrdinalIgnoreCase(value);

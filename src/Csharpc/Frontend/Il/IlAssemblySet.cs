@@ -735,12 +735,12 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     }
 
     /// <summary>
-    /// Vector128&lt;T&gt;'s private halves (_lower, _upper), which CoreLib's Vector128 math IL reads when Vector128.IsHardwareAccelerated is false
-    /// (wasm32): csharpc represents Vector128&lt;T&gt; as &lt;16 x i8&gt; and Vector64&lt;T&gt; as &lt;8 x i8&gt;, so the halves are bytes 0..7 and 8..15.
+    /// Vector128/256/512&lt;T&gt;'s private halves (_lower, _upper), which CoreLib's vector IL reads when hardware acceleration is false:
+    /// csharpc keeps Vector128 as 16 bytes, Vector256 as 32 bytes (&lt;32 x i8&gt; on x64, [2 x &lt;16 x i8&gt;] elsewhere), and Vector512 as 64 bytes.
     /// </summary>
-    public bool IsVector128PrivateField(int token, IlGenericContext context, out INamedTypeSymbol? vector128, out bool isUpper)
+    public bool IsVectorPrivateField(int token, IlGenericContext context, out INamedTypeSymbol? vector, out int vectorBits, out bool isUpper)
     {
-        (vector128, isUpper) = (null, false);
+        (vector, vectorBits, isUpper) = (null, 0, false);
         var handle = MetadataTokens.EntityHandle(token);
         if (handle.Kind != HandleKind.MemberReference) return false;
         var reference = Reader.GetMemberReference((MemberReferenceHandle)handle);
@@ -748,10 +748,12 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         var cmp = Reader.StringComparer;
         var upper = cmp.Equals(reference.Name, "_upper");
         if (!upper && !cmp.Equals(reference.Name, "_lower")) return false;
-        if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { MetadataName: "Vector128`1", ContainingType: null } owner
+        if (ResolveType(reference.Parent, context).Type is not INamedTypeSymbol { ContainingType: null } owner
             || owner.ContainingNamespace?.ToDisplayString() != "System.Runtime.Intrinsics")
             return false;
-        (vector128, isUpper) = (owner, upper);
+        var bits = owner.MetadataName switch { "Vector128`1" => 128, "Vector256`1" => 256, "Vector512`1" => 512, _ => 0 };
+        if (bits == 0) return false;
+        (vector, vectorBits, isUpper) = (owner, bits, upper);
         return true;
     }
 
