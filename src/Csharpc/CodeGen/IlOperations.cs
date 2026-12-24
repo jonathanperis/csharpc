@@ -107,7 +107,7 @@ internal sealed class IlFieldReferenceOperation(SyntaxNode syntax, IFieldSymbol 
 }
 
 internal sealed class IlPropertyReferenceOperation(SyntaxNode syntax, IPropertySymbol property, IOperation? instance,
-    ImmutableArray<IArgumentOperation> arguments, ITypeSymbol? constrainedTo)
+    ImmutableArray<IArgumentOperation> arguments, ITypeSymbol? constrainedTo, bool isNonVirtual = false)
     : IlOperation(syntax, property.Type), IPropertyReferenceOperation
 {
     public override OperationKind Kind => OperationKind.PropertyReference;
@@ -116,6 +116,7 @@ internal sealed class IlPropertyReferenceOperation(SyntaxNode syntax, IPropertyS
     public IOperation? Instance { get; } = instance;
     public ISymbol Member => Property;
     public ITypeSymbol? ConstrainedToType { get; } = constrainedTo;
+    public bool IsNonVirtual { get; } = isNonVirtual;
 }
 
 internal sealed class IlArrayElementReferenceOperation(SyntaxNode syntax, ITypeSymbol elementType, IOperation array, IOperation index)

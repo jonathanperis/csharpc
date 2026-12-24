@@ -36,9 +36,11 @@ namespace CsharpcCoreLib
 
         public static GCLatencyMode LatencyMode
         {
-            get => s_latency;
+            get => GCMembers.IsNoGCRegionActive() ? GCLatencyMode.NoGCRegion : s_latency;
             set
             {
+                if (GCMembers.IsNoGCRegionActive())
+                    throw new InvalidOperationException("The NoGCRegion mode is in progress.End it and then set a different mode.");
                 // NoGCRegion is entered with GC.TryStartNoGCRegion, never set.
                 if (value < GCLatencyMode.Batch || value > GCLatencyMode.SustainedLowLatency)
                     throw new ArgumentOutOfRangeException("value", "Enum value was out of legal range.");

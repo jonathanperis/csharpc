@@ -945,6 +945,7 @@ public sealed partial class ModuleCodeGen
         "csrt_console_newline", "csrt_console_flush", "csrt_object_to_string_default", "csrt_object_equals_default",
         "csrt_object_get_hash_code_default", "csrt_exception_init", "csrt_environment_tick_count64",
         "csrt_environment_exit", "csrt_trace_frame", "csrt_trace_init", "csrt_exception_get_stack_trace",
+        "csrt_exception_default_stack_trace",
         "csrt_exception_capture_trace", "csrt_trace_finally", "csrt_trace_new_stack", "csrt_trace_preset", "csrt_trace_append_library",
         "csrt_eh_push", "csrt_eh_enter", "csrt_eh_pop", "csrt_eh_selected", "csrt_x86_cpuid", "csrt_x86_isa", "csrt_arm64_isa",
         "csrt_type_from_mt", "csrt_type_is_mt", "csrt_type_has_handle",
@@ -1551,7 +1552,7 @@ public sealed partial class ModuleCodeGen
         "System.Threading.SemaphoreFullException", "System.Threading.WaitHandleCannotBeOpenedException", "System.TypeLoadException", "System.DllNotFoundException", "System.EntryPointNotFoundException",
     ];
 
-    public const int ExceptionMessageSlot = 3;
+    public const int ExceptionMessageSlot = 3, ExceptionStackTraceSlot = 4;
     public const uint ExceptionInnerField = 2, ExceptionParamNameField = 3;
 
     public bool IsLibraryException(ITypeSymbol? type)
@@ -1585,13 +1586,17 @@ public sealed partial class ModuleCodeGen
         layout.InstanceSize = Types.Target.SizeOf(structType);
         AddObjectSlots(layout);
         layout.VTable.Add(null);
+        layout.VTable.Add(null);
         layout.RuntimeSlots[ClassLayout.ToStringSlot] = "csrt_exception_to_string";
         layout.RuntimeSlots[ClassLayout.EqualsSlot] = "csrt_object_equals_default";
         layout.RuntimeSlots[ClassLayout.GetHashCodeSlot] = "csrt_object_get_hash_code_default";
         layout.RuntimeSlots[ExceptionMessageSlot] = "csrt_exception_get_message";
+        layout.RuntimeSlots[ExceptionStackTraceSlot] = "csrt_exception_default_stack_trace";
         var exception = Compilation.GetTypeByMetadataName("System.Exception")!;
         var getMessage = exception.GetMembers("Message").OfType<IPropertySymbol>().First().GetMethod!;
         layout.SlotOf[getMessage.OriginalDefinition] = ExceptionMessageSlot;
+        var getStackTrace = exception.GetMembers("StackTrace").OfType<IPropertySymbol>().First().GetMethod!;
+        layout.SlotOf[getStackTrace.OriginalDefinition] = ExceptionStackTraceSlot;
         _layouts[type] = layout;
 
         if (s_runtimeExceptionTypes.Contains(name))

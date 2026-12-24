@@ -243,7 +243,7 @@ public sealed partial class FunctionCodeGen
         {
             if (method.MethodKind == MethodKind.PropertyGet)
             {
-                var reference = new IlPropertyReferenceOperation(il.Syntax, property, instance, IlArguments(property.Parameters, args), constrained);
+                var reference = new IlPropertyReferenceOperation(il.Syntax, property, instance, IlArguments(property.Parameters, args), constrained, isNonVirtual: !isVirtual || baseCall);
                 if (property.RefKind != RefKind.None) return new IlEntry(IlKind.ByRef, RefPropertyAddress(reference), property.Type);
                 var read = EmitValue(reference);
                 if (!IsDefaultComparerGetter(method)) return IlPush(read, property.Type);
@@ -252,7 +252,7 @@ public sealed partial class FunctionCodeGen
             }
             if (method.MethodKind == MethodKind.PropertySet)
             {
-                var reference = new IlPropertyReferenceOperation(il.Syntax, property, instance, IlArguments(property.Parameters, args), constrained);
+                var reference = new IlPropertyReferenceOperation(il.Syntax, property, instance, IlArguments(property.Parameters, args), constrained, isNonVirtual: !isVirtual || baseCall);
                 var value = IlOperand(args[^1], property.Type);
                 EmitPropertySet(reference, () => EmitValue(value), TypeOf(value));
                 return null;

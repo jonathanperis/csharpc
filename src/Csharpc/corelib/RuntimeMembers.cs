@@ -642,6 +642,50 @@ namespace CsharpcCoreLib
                 if (System.Threading.Interlocked.CompareExchange(ref s_memoryPressure, next, current) == current) return;
             }
         }
+
+        [DllImport("__Internal", EntryPoint = "csrt_gc_start_no_gc_region")] private static extern int StartNoGCRegion(long totalSize, int disallowFullBlocking);
+        [DllImport("__Internal", EntryPoint = "csrt_gc_end_no_gc_region")] private static extern int EndNoGCRegionNative();
+        [DllImport("__Internal", EntryPoint = "csrt_gc_no_gc_region_state")] private static extern int NoGCRegionState();
+
+        private static Action s_noGCRegionCallback;
+
+        internal static bool IsNoGCRegionActive() => NoGCRegionState() == 1;
+
+        public static bool TryStartNoGCRegion(long totalSize) => TryStartNoGCRegion(totalSize, 0, false);
+        public static bool TryStartNoGCRegion(long totalSize, long lohSize) => TryStartNoGCRegion(totalSize, lohSize, false);
+        public static bool TryStartNoGCRegion(long totalSize, bool disallowFullBlockingGC) => TryStartNoGCRegion(totalSize, 0, disallowFullBlockingGC);
+
+        public static bool TryStartNoGCRegion(long totalSize, long lohSize, bool disallowFullBlockingGC)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalSize, "totalSize");
+            // .NET 11's GC.TryStartNoGCRegion reports the non-negative and non-zero message for negative lohSize.
+            if (lohSize < 0) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lohSize, "lohSize");
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(lohSize, totalSize, "lohSize");
+            int status = StartNoGCRegion(totalSize, disallowFullBlockingGC ? 1 : 0);
+            if (status == -1)
+            {
+                System.Threading.Volatile.Write(ref s_noGCRegionCallback, null);
+                throw new InvalidOperationException("The NoGCRegion mode was already in progress.");
+            }
+            return status == 1;
+        }
+
+        public static void EndNoGCRegion()
+        {
+            int status = EndNoGCRegionNative();
+            Action callback = System.Threading.Interlocked.Exchange(ref s_noGCRegionCallback, null);
+            if (status == 0) throw new InvalidOperationException("NoGCRegion mode must be set.");
+            if (status == 2) throw new InvalidOperationException("Garbage collector could not guarantee that no GC occurred during the no GC region");
+            callback?.Invoke();
+        }
+
+        public static void RegisterNoGCRegionCallback(long totalSize, Action callback)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalSize, "totalSize");
+            ArgumentNullException.ThrowIfNull(callback, "callback");
+            if (!IsNoGCRegionActive()) throw new InvalidOperationException("NoGCRegion mode must be set.");
+            System.Threading.Volatile.Write(ref s_noGCRegionCallback, callback);
+        }
     }
 
     /// <summary>Exception.GetExceptionCount, the System.Runtime counter exception-count (#455): the exceptions thrown so far, counted by the runtime's throw.</summary>

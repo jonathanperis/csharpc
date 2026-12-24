@@ -880,6 +880,8 @@ public sealed class Compiler(CompilerOptions options)
                 ProgramResources = [.. settings.EmbeddedResources.Select(r => new ProgramResourceData(r.Assembly, r.Name, File.ReadAllBytes(r.Path)))],
                 ProgramAssemblies = mainIl is null ? ProgramAssembly.From(settings, codegenCompilation.AssemblyName ?? "program") : [],
                 DescriptorFiles = [.. descriptors],
+                RootAssemblies = [.. options.RootAssemblies],
+                TypeMapEntryAssembly = options.TypeMapEntryAssembly,
                 RdXmlFiles = [.. rdXmlFiles.Distinct(StringComparer.Ordinal)],
                 SubstitutionFiles = [.. options.Substitutions],
                 LinkedShims = linkedShims,

@@ -47,10 +47,13 @@ void* csrt_gc_alloc(size_t size);
 // initializes and the collector never scans (strings, primitive arrays it then fills).
 void* csrt_gc_alloc_noclear(size_t size);
 
-// System.GC.Collect() / System.GC.Collect(int) / System.GC.GetTotalMemory(bool).
+// System.GC.Collect() / System.GC.Collect(int) / System.GC.GetTotalMemory(bool) / NoGCRegion.
 void csrt_gc_collect(void);
 void csrt_gc_collect_gen(int32_t generation);
 int64_t csrt_gc_total_memory(void);
+int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disallow_full_blocking);
+int32_t csrt_gc_end_no_gc_region(void);
+int32_t csrt_gc_no_gc_region_state(void);
 
 // The timer thread's periodic call (async.c): free heap pages back to the OS once allocation is quiet.
 void csrt_gc_idle_trim(void);

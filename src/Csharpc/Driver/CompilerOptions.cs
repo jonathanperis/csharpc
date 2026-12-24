@@ -69,6 +69,10 @@ public sealed record CompilerOptions
     public string? OrderFile { get; set; }
     /// <summary>--descriptor (MSBuild TrimmerRootDescriptor): ILLink descriptor XML paths.</summary>
     public List<string> Descriptors { get; } = [];
+    /// <summary>--root (MSBuild TrimmerRootAssembly): assembly simple names whose types are rooted for reflection.</summary>
+    public List<string> RootAssemblies { get; } = [];
+    /// <summary>--typemap-entry-assembly (MSBuild TypeMapEntryAssembly): assembly name supplying root [TypeMap] attributes.</summary>
+    public string? TypeMapEntryAssembly { get; set; }
     /// <summary>--rdxml (MSBuild RdXmlFile): NativeAOT runtime directives (rd.xml) paths.</summary>
     public List<string> RdXmlFiles { get; } = [];
     /// <summary>--substitution: standalone ILLink substitution XML paths.</summary>

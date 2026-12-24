@@ -21,6 +21,9 @@ public sealed partial class ModuleCodeGen
     /// <summary>Standalone ILLink XML descriptor paths (--descriptor / MSBuild TrimmerRootDescriptor).</summary>
     public IReadOnlyList<string> DescriptorFiles { get; init; } = [];
 
+    /// <summary>Assemblies whose types are rooted for reflection (--root / MSBuild TrimmerRootAssembly).</summary>
+    public IReadOnlyList<string> RootAssemblies { get; init; } = [];
+
     private readonly HashSet<INamedTypeSymbol> _descriptorPartialTypes = new(SymbolEqualityComparer.Default);
     private readonly List<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)> _descriptorNestedTypes = [];
     private readonly HashSet<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)> _descriptorNestedTypeSet = new(NestedTypePairComparer.Instance);
@@ -76,6 +79,10 @@ public sealed partial class ModuleCodeGen
                 ?? TryReadManifestResource(assembly, $"{assembly.Name}.ILLink.Descriptors.xml");
             if (xml is not null) ApplyEmbeddedDescriptor(xml, assembly.Name);
         }
+
+        foreach (var rootAssembly in RootAssemblies)
+            foreach (var asm in ResolveDescriptorAssemblies(rootAssembly))
+                RootAssemblyAllTypes(asm, "all", rootAssembly);
     }
 
     private void ApplyEmbeddedDescriptor(byte[] bytes, string assemblyName)

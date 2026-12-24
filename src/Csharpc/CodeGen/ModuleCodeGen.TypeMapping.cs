@@ -43,6 +43,9 @@ public sealed partial class ModuleCodeGen
 
     private const string BadImageFormatGenericMessage = "The format of a DLL or executable being loaded is invalid.";
 
+    /// <summary>Custom entry assembly name (--typemap-entry-assembly / MSBuild TypeMapEntryAssembly).</summary>
+    public string? TypeMapEntryAssembly { get; init; }
+
     private readonly Dictionary<INamedTypeSymbol, TypeMapGroupState> _typeMapGroups = new(SymbolEqualityComparer.Default);
     /// <summary>Each described method table's type and, for arrays and pointers, its element types (keys of <see cref="TypeMapKey"/>).</summary>
     private readonly Dictionary<string, List<nint>> _typeMapMtsByKey = new(StringComparer.Ordinal);
@@ -89,7 +92,9 @@ public sealed partial class ModuleCodeGen
     {
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var sources = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
-        var entryName = MainIl?.Symbol.Identity.Name ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot)?.Name ?? Compilation.AssemblyName ?? "";
+        var entryName = !string.IsNullOrEmpty(TypeMapEntryAssembly)
+            ? TypeMapEntryAssembly
+            : MainIl?.Symbol.Identity.Name ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot)?.Name ?? Compilation.AssemblyName ?? "";
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entryName };
         var queue = new Queue<IEnumerable<AttributeData>>();
         if (TypeMapAttributesOf(entryName) is { } entryAttributes) queue.Enqueue(entryAttributes);

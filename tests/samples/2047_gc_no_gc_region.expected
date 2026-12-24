@@ -1,0 +1,26 @@
+initial=Interactive
+end-before-start: InvalidOperationException: NoGCRegion mode must be set.
+zero-size: ArgumentOutOfRangeException: totalSize ('0') must be a non-negative and non-zero value. (Parameter 'totalSize')
+Actual value was 0.
+neg-size: ArgumentOutOfRangeException: totalSize ('-1') must be a non-negative and non-zero value. (Parameter 'totalSize')
+Actual value was -1.
+neg-loh: ArgumentOutOfRangeException: lohSize ('-1') must be a non-negative and non-zero value. (Parameter 'lohSize')
+Actual value was -1.
+loh-gt-total: ArgumentOutOfRangeException: lohSize ('2048') must be less than or equal to '1024'. (Parameter 'lohSize')
+Actual value was 2048.
+started1=True mode=NoGCRegion
+alloc-in-region=7
+end1: OK
+after-end1=Interactive
+started2=True mode=NoGCRegion
+double-start: InvalidOperationException: The NoGCRegion mode was already in progress.
+after-double-start=Interactive
+end2: InvalidOperationException: NoGCRegion mode must be set.
+started3=True mode=NoGCRegion
+after-collect=Interactive
+end-after-collect: InvalidOperationException: NoGCRegion mode must be set.
+started4=True
+set-mode-during: InvalidOperationException: The NoGCRegion mode is in progress.End it and then set a different mode.
+mode-after-set=NoGCRegion
+end4: OK
+mode-after-end4=Interactive
