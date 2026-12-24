@@ -1027,8 +1027,9 @@ static bool mdarray_assignable(const csrt_MethodTable* from, const csrt_MethodTa
 
 /// A one-dimensional array type's method table (generated, synthesized or untagged: all have `element`).
 static inline bool is_szarray_mt(const csrt_MethodTable* mt) {
-    return (mt->base == &csrt_Array_MT.header && !(mt->flags & CSRT_MT_MDARRAY))
-        || mt == &csrt_Array_MT.header || mt == &csrt_PrimitiveArray_MT.header;
+    return !(mt->flags & CSRT_MT_INTERFACE)
+        && ((mt->base == &csrt_Array_MT.header && !(mt->flags & CSRT_MT_MDARRAY))
+            || mt == &csrt_Array_MT.header || mt == &csrt_PrimitiveArray_MT.header);
 }
 
 static inline const csrt_MethodTable* array_element(const csrt_MethodTable* mt) { return ((const csrt_ArrayMethodTable*)mt)->element; }
@@ -1045,7 +1046,7 @@ static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTa
         return (src->flags & CSRT_MT_DELEGATE) != 0;
     if ((dst->flags & CSRT_MT_DELEGATE) && (src->flags & CSRT_MT_DELEGATE))
         return variant_compatible(src, dst, depth + 1);
-    if (dst->base == &csrt_Array_MT.header)
+    if (!(dst->flags & CSRT_MT_INTERFACE) && dst->base == &csrt_Array_MT.header)
         return (dst->flags & CSRT_MT_MDARRAY) ? mdarray_assignable(src, dst, depth) : array_assignable(src, dst, depth);
     if (dst->flags & CSRT_MT_INTERFACE) {
         if (src->flags & CSRT_MT_INTERFACE) {
@@ -1065,6 +1066,9 @@ static bool argument_assignable(const csrt_MethodTable* src, const csrt_MethodTa
             if (variant_compatible(src->interfaces[i].interface_type, dst, depth + 1)) return true;
         return false;
     }
+    // Interface MTs repurpose `base` for string's slot table (builtin_interface_slots) and are never
+    // assignable to non-interface types other than System.Object (already handled above).
+    if (src->flags & CSRT_MT_INTERFACE) return false;
     for (const csrt_MethodTable* mt = src; mt; mt = mt->base) if (mt == dst) return true;
     return false;
 }
