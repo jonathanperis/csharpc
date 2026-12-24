@@ -355,11 +355,97 @@ static unsafe class Program
         return new List<WeakReference> { new WeakReference(a), new WeakReference(b), new WeakReference(c) };
     }
 
+    static volatile nint s_scrubSink;
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void ScrubStack()
     {
-        Span<nint> z = stackalloc nint[64];
+        Span<nint> z = stackalloc nint[256];
         z.Clear();
+        nint sum = 0;
+        for (int i = 0; i < z.Length; i++) sum += z[i];
+        s_scrubSink = sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void AssertWeaks(List<WeakReference> wrs, bool expectAlive, string label)
+    {
+        foreach (var wr in wrs) Assert(wr.IsAlive == expectAlive, label);
+    }
+
+    class FinalizablePeer : Peer
+    {
+        public static int FinalizedCount;
+        public FinalizablePeer() : base(out _, out _) { }
+        ~FinalizablePeer() { Interlocked.Increment(ref FinalizedCount); }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void AttachPeerToCwt(ConditionalWeakTable<object, object> cwt, object key, out GCHandle h, out IntPtr* ctx)
+    {
+        var p = new Peer(out h, out ctx);
+        cwt.Add(key, p);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void CreateFinalizablePeer()
+    {
+        _ = new FinalizablePeer();
+    }
+
+    static void TestEphemeronReachability(object rooted)
+    {
+        s_calls = 0;
+        s_release = false;
+        s_done.Reset();
+        var key = new object();
+        var cwt = new ConditionalWeakTable<object, object>();
+        AttachPeerToCwt(cwt, key, out var h, out var ctx);
+        ScrubStack();
+        GC.Collect();
+        Thread.Sleep(50);
+        Assert(s_calls == 0, "ephemeron peer unexpectedly bridged calls=" + s_calls);
+        GC.KeepAlive(key);
+        GC.KeepAlive(cwt);
+        GC.KeepAlive(rooted);
+        h.Free();
+        NativeMemory.Free(ctx);
+        Console.WriteLine("OK EphemeronReachability");
+    }
+
+    static void TestFinalizablePeer(object rooted)
+    {
+        FinalizablePeer.FinalizedCount = 0;
+        s_calls = 0;
+        s_release = false;
+        s_done.Reset();
+        CreateFinalizablePeer();
+        ScrubStack();
+        GC.Collect();
+        Assert(s_done.Wait(10000), "finalizable round1 timeout");
+        Assert(s_calls == 1 && s_lastSccs == 1 && s_lastCcrs == 0, $"finalizable round1 got calls={s_calls} ({s_lastSccs},{s_lastCcrs})");
+        GC.WaitForPendingFinalizers();
+        Assert(FinalizablePeer.FinalizedCount == 0, "finalizable peer finalized prematurely");
+
+        s_release = true;
+        s_done.Reset();
+        ScrubStack();
+        GC.Collect();
+        Assert(s_done.Wait(10000), "finalizable round2 timeout");
+        Assert(s_calls == 2 && s_lastSccs == 1 && s_lastCcrs == 0, $"finalizable round2 got calls={s_calls} ({s_lastSccs},{s_lastCcrs})");
+
+        ScrubStack();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Assert(FinalizablePeer.FinalizedCount == 1, "finalizable peer count=" + FinalizablePeer.FinalizedCount);
+        Assert(s_calls == 2, "finalizable round3 unexpected callback calls=" + s_calls);
+        lock (s_freedCtx)
+        {
+            foreach (var p in s_freedCtx) NativeMemory.Free((void*)p);
+            s_freedCtx.Clear();
+        }
+        GC.KeepAlive(rooted);
+        Console.WriteLine("OK FinalizablePeer");
     }
 
     static void RunTopology(string name, Func<List<WeakReference>> build, nuint wantSccs, nuint wantCcrs, nuint wantFirstCount, object rooted)
@@ -374,13 +460,13 @@ static unsafe class Program
         Assert(s_calls == 1, name + " round1 calls=" + s_calls);
         Assert(s_lastSccs == wantSccs && s_lastCcrs == wantCcrs, name + $" round1 got ({s_lastSccs},{s_lastCcrs}) want ({wantSccs},{wantCcrs})");
         if (wantFirstCount != 0) Assert(s_lastFirstCount == wantFirstCount, name + $" round1 firstCount={s_lastFirstCount} want {wantFirstCount}");
-        foreach (var wr in wrs) Assert(wr.Target != null, name + " round1 target dropped");
+        AssertWeaks(wrs, true, name + " round1 target dropped");
 
         s_release = true;
         s_done.Reset();
         ScrubStack();
         GC.Collect();
-        foreach (var wr in wrs) Assert(wr.Target == null, name + " round2 target survived");
+        AssertWeaks(wrs, false, name + " round2 target survived");
         Assert(s_done.Wait(10000), name + " round2 timeout");
         Assert(s_calls == 2, name + " round2 calls=" + s_calls);
         Assert(s_lastSccs == wantSccs && s_lastCcrs == wantCcrs, name + $" round2 got ({s_lastSccs},{s_lastCcrs})");
@@ -432,6 +518,8 @@ static unsafe class Program
         RunTopology("BridgeCycle", BuildBridgeCycle, 1, 0, 2, rooted);
         RunTopology("Diamond", BuildDiamond, 2, 1, 0, rooted);
         RunTopology("Spider", BuildSpider, 3, 2, 0, rooted);
+        TestEphemeronReachability(rooted);
+        TestFinalizablePeer(rooted);
 
         rootedHandle.Free();
         NativeMemory.Free(rootedCtx);
@@ -439,7 +527,7 @@ static unsafe class Program
     }
 }
 CS
-printf 'OK SimpleTest (2,1)\nOK NestedCycles (2,1)\nOK BridgeCycle (1,0)\nOK Diamond (2,1)\nOK Spider (3,2)\nALL JAVA MARSHAL CHECKS PASSED\n' > "$WORK/java_marshal.expected"
+printf 'OK SimpleTest (2,1)\nOK NestedCycles (2,1)\nOK BridgeCycle (1,0)\nOK Diamond (2,1)\nOK Spider (3,2)\nOK EphemeronReachability\nOK FinalizablePeer\nALL JAVA MARSHAL CHECKS PASSED\n' > "$WORK/java_marshal.expected"
 "$NDK_CLANG" -O2 -fPIE -c "$WORK/java_bridge.c" -o "$WORK/java_bridge.o"
 env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/java_marshal_test.cs" --target x86_64-linux-android --native-library "$WORK/java_bridge.o" -O2 -o "$WORK/java_marshal_x64"
 run_android "x86_64-linux-android JavaMarshal Tarjan SCC GC bridge executes" "$WORK/java_marshal_x64" "$WORK/java_marshal.expected"

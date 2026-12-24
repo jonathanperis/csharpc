@@ -3793,26 +3793,29 @@ static void weak_release(size_t i) {
     weak.free_head = (int32_t)i;
 }
 
-/// Runs with the world stopped, after the roots are drained and before the sweep.
-static void weak_process(void) {
-    if (!weak.any) return;
-    // Ephemerons: mark the values of entries whose key (and owning table) are reachable, to a fixed
-    // point — walking only the active ephemeron list avoids rescanning non-ephemeron weak slots.
-    if (weak.ephem_head >= 0) {
-        for (bool again = true; again;) {
-            again = false;
-            for (int32_t idx = weak.ephem_head; idx >= 0; idx = weak.slots[idx].ephem_next) {
-                WeakSlot* s = &weak.slots[idx];
-                if (!s->target || !s->value) continue;
-                if (s->owner && !weak_is_marked(s->owner)) continue;
-                if (weak_is_marked(s->target) && !weak_is_marked(s->value)) {
-                    mark_candidate(s->value);
-                    drain();
-                    again = true;
-                }
+/// Marks ephemeron values whose key (and owning table) are reachable, to a fixed point.
+/// Walking only the active ephemeron list avoids rescanning non-ephemeron weak slots.
+static void weak_mark_ephemerons(void) {
+    if (!weak.any || weak.ephem_head < 0) return;
+    for (bool again = true; again;) {
+        again = false;
+        for (int32_t idx = weak.ephem_head; idx >= 0; idx = weak.slots[idx].ephem_next) {
+            WeakSlot* s = &weak.slots[idx];
+            if (!s->target || !s->value) continue;
+            if (s->owner && !weak_is_marked(s->owner)) continue;
+            if (weak_is_marked(s->target) && !weak_is_marked(s->value)) {
+                mark_candidate(s->value);
+                drain();
+                again = true;
             }
         }
     }
+}
+
+/// Runs with the world stopped, after the roots are drained and before the sweep.
+static void weak_process(void) {
+    if (!weak.any) return;
+    weak_mark_ephemerons();
     for (size_t i = 0; i < weak.count; i++) {
         WeakSlot* s = &weak.slots[i];
         if (s->kind == 0) continue;
@@ -4248,20 +4251,21 @@ static void java_pending_insert(uintptr_t obj) {
 
 bool csrt_java_initialize(void (*mark_cross_references)(csrt_JavaMarkCrossRefArgs*)) {
     if (!g.initialized) csrt_gc_init();
-    gc_lock();
+    gc_lock_non_gc();
+    if (!s_multithreaded) { install_signal_handlers(); s_multithreaded = true; }
     bool first = !java.initialized;
     if (first) {
         java.mark_cross_references = mark_cross_references;
         java.initialized = true;
         java_active = true;
     }
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
     return first;
 }
 
 intptr_t csrt_java_alloc_handle(void* obj, void* context) {
     if (!g.initialized) csrt_gc_init();
-    gc_lock();
+    gc_lock_non_gc();
     size_t idx;
     if (java.free_head >= 0) {
         idx = (size_t)java.free_head;
@@ -4290,56 +4294,58 @@ intptr_t csrt_java_alloc_handle(void* obj, void* context) {
     java.live_count++;
     java_active = true;
     uint64_t encoded = ((uint64_t)gen << JAVA_GEN_SHIFT) | (((uint64_t)idx + 1ULL) << 3) | JAVA_HANDLE_TAG;
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
     return (intptr_t)(uintptr_t)encoded;
 }
 
 void* csrt_java_handle_target(intptr_t handle) {
-    gc_lock();
+    gc_lock_non_gc();
     JavaHandleSlot* s = java_decode_slot(handle, NULL);
     void* target = s ? (void*)s->obj : NULL;
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
     return target;
 }
 
 void csrt_java_handle_set(intptr_t handle, void* obj) {
-    gc_lock();
+    gc_lock_non_gc();
     JavaHandleSlot* s = java_decode_slot(handle, NULL);
     if (s) s->obj = (uintptr_t)obj;
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
 }
 
 void csrt_java_handle_free(intptr_t handle) {
-    gc_lock();
+    gc_lock_non_gc();
     size_t idx = 0;
     if (java_decode_slot(handle, &idx)) java_release_slot_locked(idx);
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
 }
 
 bool csrt_java_get_context(intptr_t handle, void** out_context) {
-    gc_lock();
+    gc_lock_non_gc();
     JavaHandleSlot* s = java_decode_slot(handle, NULL);
     bool ok = s != NULL;
     if (ok && out_context) *out_context = s->context;
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
     return ok;
 }
 
 void* csrt_weak_target_bridge_wait(intptr_t handle) {
-    gc_lock();
+    bool locked = s_multithreaded;
+    if (locked) gc_lock_non_gc();
     void* target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
     if (__builtin_expect(java_active, 0) && target && java.bridge_active && java_pending_contains((uintptr_t)target)) {
+        if (!locked) { gc_lock_non_gc(); locked = true; }
         while (java.bridge_active) pthread_cond_wait(&java_bridge_cv, &g.lock);
         target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
     }
-    gc_unlock();
+    if (locked) pthread_mutex_unlock(&g.lock);
     return target;
 }
 
 void csrt_java_finish_cross_references(csrt_JavaMarkCrossRefArgs* args, size_t count, const intptr_t* unreachable_handles) {
     csrt_JavaMarkCrossRefArgs* free_args = NULL;
     size_t free_args_bytes = 0;
-    gc_lock();
+    gc_lock_non_gc();
     if (count > 0 && unreachable_handles) {
         size_t ht_cap = 64;
         while (ht_cap < count * 2) ht_cap *= 2;
@@ -4378,7 +4384,7 @@ void csrt_java_finish_cross_references(csrt_JavaMarkCrossRefArgs* args, size_t c
     }
     java.bridge_active = false;
     pthread_cond_broadcast(&java_bridge_cv);
-    gc_unlock();
+    pthread_mutex_unlock(&g.lock);
     if (free_args) mmap_free(free_args, free_args_bytes);
 }
 
@@ -5003,6 +5009,16 @@ static void fin_sort(FinEntry* a, size_t n) {
             for (; j >= gap && a[j - gap].seq > t.seq; j -= gap) a[j] = a[j - gap];
             a[j] = t;
         }
+}
+
+/// Marks objects already waiting in the finalizer queue from earlier collections (CoreCLR
+/// FinalizeQueue::GcScanRoots) before ephemeron and Java bridge processing.
+static void fin_mark_queued(void) {
+    if (!fin_active || !fin.q_len) return;
+    for (size_t i = 0; i < fin.q_len; i++) {
+        mark_candidate(fin.queue[fin.q_head + i].obj);
+        drain();
+    }
 }
 
 /// Runs with the world stopped, after weak references were cleared and before the sweep.
@@ -6061,10 +6077,13 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     // No sort here: the sweep keeps the order, so the survivors of the sorted part stay sorted, and
     // what was allocated during the cycle is sorted (and merged) at the next initial mark.
     __atomic_store_n(&csrt_gc_marking, 0, __ATOMIC_SEQ_CST);
+    fin_mark_queued();
     objc_process();
+    weak_mark_ephemerons();
     java_process();
     weak_process();
     finalize_process();
+    weak_mark_ephemerons();
     weak_process_long();
     csrt_monitors_prune();  // monitor entries of objects that died become reusable (threads.c)
     objc_sweep_entries();
@@ -6360,10 +6379,13 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     else
 #endif
     drain();
+    fin_mark_queued();
     objc_process();
+    weak_mark_ephemerons();
     java_process();
     weak_process();
     finalize_process();
+    weak_mark_ephemerons();
     weak_process_long();
     csrt_monitors_prune();  // monitor entries of objects that died become reusable (threads.c)
     objc_sweep_entries();
