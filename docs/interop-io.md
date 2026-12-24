@@ -34,7 +34,7 @@ Return marshalling supports primitives, `bool`, structs, and `string` (freed wit
 
 `Frontend/SourceGenerators.cs` executes Roslyn source generators identically to `csc`. Set `CSHARPC_DUMP_GENERATED=<dir>` to inspect generated files, or `CSHARPC_NO_GENERATORS=1` to disable them.
 
-Project builds forward `/analyzer`, `/additionalfile`, `/analyzerconfig`, and `/features` (`Driver/ProjectLoader.cs`). Standalone `csharpc` invocations also run the built-in `[JsonSerializable]`, `[LibraryImport]`, and `[GeneratedRegex]` generators (`Utf8StringMarshaller` and `SpanMarshaller` live in corelib).
+Project builds forward `/analyzer`, `/additionalfile`, `/analyzerconfig`, and `/features` (`Driver/ProjectLoader.cs`). Standalone `csharpc` invocations also run the built-in `[JsonSerializable]`, `[LibraryImport]`, and `[GeneratedRegex]` generators (`Utf8StringMarshaller` and `SpanMarshaller` live in corelib). The standalone NativeAOT `csharpc` binary cannot dynamically load third-party NuGet source generator assemblies and emits `CS8034` when one is present; build through `Csharpc.Sdk` (`dotnet publish -p:PublishCsharpc=true` / `UseCsharpcPublishAot=true`) or compile `csc`'s output IL instead (`dotnet build App.csproj -c Release && csharpc bin/Release/net11.0/App.dll -o app`).
 
 ## System.IO
 
