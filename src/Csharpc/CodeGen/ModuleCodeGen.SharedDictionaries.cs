@@ -471,7 +471,9 @@ public sealed partial class ModuleCodeGen
     {
         var exact = SharedGenericsInfo.Instantiate(type, instance.Arguments);
         if (GenericDepth(exact) - 1 > MaxGenericDepth) return;
-        if (exact is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && IsUserType(named)
+        if (exact is INamedTypeSymbol { IsAnonymousType: true } anon && !TypeSubstitution.IsOpen(anon))
+            NoteConstructed(GetAnonymousLayout(anon).MethodTable);
+        else if (exact is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && IsUserType(named)
             && !TypeSubstitution.IsOpen(named))
             NoteConstructed(GetLayout(named).MethodTable);
         else

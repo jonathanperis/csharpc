@@ -85,6 +85,7 @@ dotnet/docs	docs/standard/asynchronous-programming-patterns/snippets/cancel-non-
 dotnet/docs	docs/standard/asynchronous-programming-patterns/snippets/component-that-supports-the-event-based-asynchronous-pattern/csharp/projectcs.csproj	SDK Microsoft.NET.Sdk.WindowsDesktop
 dotnet/docs	docs/standard/asynchronous-programming-patterns/snippets/consuming-the-task-based-asynchronous-pattern/csharp/consuming-the-task-based-asynchronous-pattern.csproj	NuGet package reference
 dotnet/docs	docs/standard/asynchronous-programming-patterns/snippets/implementing-the-task-based-asynchronous-pattern/csharp/implementing-the-task-based-asynchronous-pattern.csproj	NuGet package reference
+dotnet/docs	docs/standard/asynchronous-programming-patterns/snippets/keeping-async-methods-alive/csharp/KeepingAsyncMethodsAlive.csproj	output depends on thread scheduling
 dotnet/docs	docs/standard/base-types/snippets/regex/csharp/Project.csproj	network
 dotnet/docs	docs/standard/commandline/snippets/configuration/csharp/scl.csproj	NuGet package reference
 dotnet/docs	docs/standard/commandline/snippets/customize-help/csharp/scl.csproj	NuGet package reference
