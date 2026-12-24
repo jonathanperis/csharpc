@@ -280,9 +280,9 @@ public sealed partial class FunctionCodeGen
     private List<LLVMValueRef> ActiveEhRecords()
     {
         List<LLVMValueRef> records = [];
-        if (_il is { CurrentBlock: { } ilBlock })
+        if (_il is { CurrentBlock: { } ilBlock, Trys: { } ilTrys })
         {
-            foreach (var t in _il.Trys.Where(t => t.Contains(ilBlock.Start) && IlNeedsEhFrame(t)).OrderByDescending(t => t.End - t.Start))
+            foreach (var t in ilTrys.Where(t => t.Contains(ilBlock.Start) && IlNeedsEhFrame(t)).OrderByDescending(t => t.End - t.Start))
                 records.Add(IlEhTryOf(t).Record);
         }
         else if (_currentBlock is not null && _cfg is not null)
@@ -499,7 +499,7 @@ public sealed partial class FunctionCodeGen
                 {
                     var clause = (IlClause)handler;
                     var child = new FunctionCodeGen(_m, _method, f, _nested, _subst, _initializingType, filterParent: this, filterTry: eh);
-                    if (clause.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter) child.EmitIlFilter(body, _il!.Clauses.IndexOf(clause));
+                    if (clause.Kind == System.Reflection.Metadata.ExceptionRegionKind.Filter) child.EmitIlFilter(body, _il!.Clauses!.IndexOf(clause));
                     else { PreventInliningForSharedCatch(); child.EmitSharedCatchFilter(S(clause.CatchType!)); }
                 }
             FinishEhTry(eh);
@@ -518,12 +518,12 @@ public sealed partial class FunctionCodeGen
             BuildIlRegions(il);
         }
         catch (IlException e) { throw IlError(e.Message); }
-        il.Locals = new LLVMValueRef[body.Locals.Length]; // the parent's, on first use (IlLocalSlot)
+        il.Locals = body.Locals.Length > 0 ? new LLVMValueRef[body.Locals.Length] : []; // the parent's, on first use (IlLocalSlot)
         il.LocalErrors = parent._il!.LocalErrors;
         if (parent._this.Handle != 0) _this = ParentValue(parent._this);
         EnsurePersonality();
 
-        var clause = il.Clauses[clauseIndex];
+        var clause = il.Clauses![clauseIndex];
         var blocks = il.Blocks.Where(b => b.Start >= clause.Region.FilterOffset && b.Start < clause.HandlerStart).ToList();
         foreach (var block in blocks) block.Llvm = NewBlock($"IL_{block.Start:X4}");
         var first = il.BlockAt[clause.Region.FilterOffset];

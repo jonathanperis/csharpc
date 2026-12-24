@@ -26,6 +26,18 @@ public sealed partial class ModuleCodeGen
     private readonly HashSet<string> _wildcardRemovedResources = new(StringComparer.Ordinal);
     private Dictionary<string, string>? _runtimeConfigMap;
     private bool _substitutionsApplied;
+    private bool? _isEventSourceDisabled;
+
+    internal bool IsEventSourceDisabled => _isEventSourceDisabled ??=
+        RuntimeConfigLookup().TryGetValue("System.Diagnostics.Tracing.EventSource.IsSupported", out var v)
+        && string.Equals(v, "false", StringComparison.OrdinalIgnoreCase);
+
+    private const string TracingNamespace = "System.Diagnostics.Tracing";
+    private const string UpstreamTracingNamespace = Frontend.UpstreamSlice.Prefix + ".System.Diagnostics.Tracing";
+
+    internal static bool IsUpstreamTracingType(ITypeSymbol? type, string name) =>
+        type is INamedTypeSymbol { ContainingType: null } named && named.Name == name
+        && (IsInNamespace(named, TracingNamespace) || IsInNamespace(named, UpstreamTracingNamespace));
 
     private Dictionary<string, string> RuntimeConfigLookup()
     {
@@ -210,11 +222,37 @@ public sealed partial class ModuleCodeGen
         value = null;
         hasValue = false;
         if (method.ReturnsByRef || method.ReturnsByRefReadonly) return false;
-        if (FindMethodStubRule(method) is not { } rule) return false;
-        var retType = method.ReturnType is INamedTypeSymbol rn ? CoreLib.TryMap(rn) ?? rn : method.ReturnType;
-        if (!TryParseSubstitutionValue(retType, rule.RawValue, rule.HasValue, out value, out hasValue))
-            return false;
-        return true;
+        if (FindMethodStubRule(method) is { } rule)
+        {
+            var retType = method.ReturnType is INamedTypeSymbol rn ? CoreLib.TryMap(rn) ?? rn : method.ReturnType;
+            return TryParseSubstitutionValue(retType, rule.RawValue, rule.HasValue, out value, out hasValue);
+        }
+        return TryGetBuiltinEventSourceStub(method, out value, out hasValue);
+    }
+
+    // CsharpcUpstream.dll is sliced from CoreLib without its embedded ILLink.Substitutions.xml.
+    // Mirror CoreLib's EventSource.IsSupported=false stubs (Finalize and IsEnabled overloads) plus
+    // command-callback registration (EventSource.SendCommand/DoCommand return early when !IsSupported,
+    // so EventCommandExecuted can never fire; stubbing RegisterCommandCallback breaks CounterGroup's
+    // reachability edge to OnEventSourceCommand -> ReportOutOfBandMessage -> ManifestBuilder/TraceLogging).
+    private bool TryGetBuiltinEventSourceStub(IMethodSymbol method, out object? value, out bool hasValue)
+    {
+        value = null;
+        hasValue = false;
+        if (!IsEventSourceDisabled || method.IsStatic || method.ContainingType is not { } owner) return false;
+        switch (method.Name)
+        {
+            case "Finalize" when method.Parameters.IsEmpty && method.ReturnsVoid && IsUpstreamTracingType(owner, "EventSource"):
+            case "add_EventCommandExecuted" or "remove_EventCommandExecuted" when method.Parameters.Length == 1 && method.ReturnsVoid && IsUpstreamTracingType(owner, "EventSource"):
+            case "RegisterCommandCallback" when method.Parameters.IsEmpty && method.ReturnsVoid && IsUpstreamTracingType(owner, "CounterGroup"):
+                return true;
+            case "IsEnabled" when method.ReturnType.SpecialType == SpecialType.System_Boolean && method.Parameters.Length is 0 or 2 or 3 && IsUpstreamTracingType(owner, "EventSource"):
+                value = false;
+                hasValue = true;
+                return true;
+            default:
+                return false;
+        }
     }
 
     internal bool TryGetSubstitutedFieldValue(IFieldSymbol field, out object? value)

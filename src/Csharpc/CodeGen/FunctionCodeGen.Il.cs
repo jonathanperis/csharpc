@@ -253,17 +253,17 @@ public sealed partial class FunctionCodeGen
         public SyntaxNode BaseSyntax { get; } = baseSyntax;
         public List<IlBlock> Blocks { get; } = [];
         public Dictionary<int, IlBlock> BlockAt { get; } = [];
-        public List<IlTry> Trys { get; } = [];
-        public Dictionary<int, List<IlTry>> TrysByStart { get; } = [];
+        public List<IlTry>? Trys { get; set; }
+        public Dictionary<int, List<IlTry>>? TrysByStart { get; set; }
         /// <summary>The block being lowered (stack traces: which finally an exception would leave).</summary>
         public IlBlock? CurrentBlock { get; set; }
-        public List<IlClause> Clauses { get; } = [];
+        public List<IlClause>? Clauses { get; set; }
         public LLVMValueRef[] Locals { get; set; } = [];
         /// <summary>Blocks whose terminal conditional branch was folded by <see cref="IlReachableBlocks"/> (block start → only taken target).</summary>
-        public Dictionary<int, int> FoldedBranches { get; } = [];
+        public Dictionary<int, int>? FoldedBranches { get; set; }
         /// <summary>Why a local has no slot: its type can't be laid out (reported only if an instruction uses it).</summary>
         public CompileError?[] LocalErrors { get; set; } = [];
-        public List<(LLVMBasicBlockRef Block, IlClause Clause)> FinallyEnds { get; } = [];
+        public List<(LLVMBasicBlockRef Block, IlClause Clause)>? FinallyEnds { get; set; }
         public Stack<IlEntry> EvalStack { get; } = new(8);
         public List<IlEntry> TransferValues { get; } = new(8);
         public IlInstruction Current { get; set; }
@@ -292,8 +292,11 @@ public sealed partial class FunctionCodeGen
         catch (IlException e) { throw IlError(e.Message); }
 
         // Locals: zero-initialized (also without `localsinit`: the conservative GC scans them).
-        il.Locals = new LLVMValueRef[body.Locals.Length];
-        il.LocalErrors = new CompileError?[body.Locals.Length];
+        if (body.Locals.Length > 0)
+        {
+            il.Locals = new LLVMValueRef[body.Locals.Length];
+            il.LocalErrors = new CompileError?[body.Locals.Length];
+        }
         for (var i = 0; i < body.Locals.Length; i++)
         {
             var local = body.Locals[i];
@@ -317,7 +320,7 @@ public sealed partial class FunctionCodeGen
         foreach (var block in il.Blocks) block.Llvm = NewBlock(L.DiscardValueNames ? "" : $"IL_{block.Start:X4}");
         il.Blocks[0].Entry = s_emptyEntry;
         _b.Br(il.Blocks[0].Llvm);
-        if (il.Blocks.Count == 1 && body.Instructions[^1].Targets is null && il.Trys.Count == 0)
+        if (il.Blocks.Count == 1 && body.Instructions[^1].Targets is null && il.Trys is not { Count: > 0 })
         {
             EmitIlBlock(il.Blocks[0]);
         }
@@ -326,9 +329,10 @@ public sealed partial class FunctionCodeGen
             var reachable = IlReachableBlocks(il);
             // Landing pads and dispatch chains for reachable try regions up front: a filter's "rejected" edge
             // and the handlers' entry values must exist whatever the order of the regions in the body.
-            foreach (var t in il.Trys)
-                if (reachable.Any(o => o >= t.Start && o < t.End))
-                    IlLandingPad(t);
+            if (il.Trys is { } ilTrys)
+                foreach (var t in ilTrys)
+                    if (reachable.Any(o => o >= t.Start && o < t.End))
+                        IlLandingPad(t);
             foreach (var block in il.Blocks)
             {
                 // A filter's code is a function of its own (FunctionCodeGen.Filters.cs).
@@ -345,7 +349,8 @@ public sealed partial class FunctionCodeGen
 
         // End of each finally: resume wherever the code that entered it continues.
         (_b.UnwindDest, _b.UnwindHook) = (default, null);
-        foreach (var (end, clause) in il.FinallyEnds)
+        if (il.FinallyEnds is { } finallyEnds)
+        foreach (var (end, clause) in finallyEnds)
         {
             _b.PositionAtEnd(end);
             switch (clause.Continuations.Count)
@@ -448,6 +453,9 @@ public sealed partial class FunctionCodeGen
     private void BuildIlRegions(IlState il)
     {
         if (il.Body.Regions.IsEmpty) return;
+        var trys = il.Trys = [];
+        var trysByStart = il.TrysByStart = [];
+        var clauses = il.Clauses = [];
         var tryByRange = new Dictionary<(int Start, int End), IlTry>();
         foreach (var region in il.Body.Regions)
         {
@@ -457,16 +465,16 @@ public sealed partial class FunctionCodeGen
             {
                 owner = new IlTry(region.TryOffset, end);
                 tryByRange[key] = owner;
-                il.Trys.Add(owner);
-                if (!il.TrysByStart.TryGetValue(owner.Start, out var bucket))
-                    il.TrysByStart[owner.Start] = bucket = [];
+                trys.Add(owner);
+                if (!trysByStart.TryGetValue(owner.Start, out var bucket))
+                    trysByStart[owner.Start] = bucket = [];
                 bucket.Add(owner);
             }
             var clause = new IlClause(region, owner);
             if (region.Kind == ExceptionRegionKind.Catch)
                 clause.CatchType = IlAssembly.ResolveType(region.CatchType, IlBody.Context).Type;
             owner.Clauses.Add(clause);
-            il.Clauses.Add(clause);
+            clauses.Add(clause);
         }
         // Sort outermost-first per start offset so EmitIlBlock pushes EH frames in outer-to-inner order.
         il.Trys.Sort(static (a, b) => a.Start != b.Start ? a.Start.CompareTo(b.Start) : b.End.CompareTo(a.End));
@@ -609,7 +617,7 @@ public sealed partial class FunctionCodeGen
         EnableTraceHook();
         // Entering a try whose record the first pass reads (outermost first; csrt_eh_enter ignores a
         // record that is linked in already: a branch back to the try's first instruction).
-        if (il.TrysByStart.TryGetValue(block.Start, out var startingTrys))
+        if (il.TrysByStart is not null && il.TrysByStart.TryGetValue(block.Start, out var startingTrys))
             foreach (var t in startingTrys)
             {
                 if (!IlNeedsEhFrame(t)) continue;
@@ -974,7 +982,7 @@ public sealed partial class FunctionCodeGen
         var destination = IlTarget(target);
         IlTransfer(destination, new Stack<IlEntry>());
         var dest = destination.Llvm;
-        var exited = _il!.Trys.Where(t => t.Contains(from) && !t.Contains(target)).OrderByDescending(t => t.End - t.Start).ToList();
+        var exited = _il!.Trys is { } ilTrys ? ilTrys.Where(t => t.Contains(from) && !t.Contains(target)).OrderByDescending(t => t.End - t.Start).ToList() : [];
         foreach (var t in exited) // outermost first: each finally continues to the next outer one
         {
             foreach (var clause in Enumerable.Reverse(t.Clauses).Where(c => c.Kind == ExceptionRegionKind.Finally))

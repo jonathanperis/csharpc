@@ -731,10 +731,20 @@ public sealed partial class FunctionCodeGen
             or "FieldInfo" or "RuntimeHelpers" or "<PrivateImplementationDetails>" or "MemoryMarshal" or "Nullable")
         {
             var handled = new IlEntry(IlKind.Token, default, null);
-            switch (owner.ToDisplayString(), method.Name)
+            var ownerNs = owner.ContainingType is null ? ownerShortName switch
+            {
+                "Enum" or "Type" or "Delegate" or "Nullable" when ModuleCodeGen.IsInNamespace(owner, "System") => "System",
+                "IntrospectionExtensions" or "MethodBase" or "FieldInfo" when ModuleCodeGen.IsInNamespace(owner, "System.Reflection") => "System.Reflection",
+                "RuntimeHelpers" when ModuleCodeGen.IsInNamespace(owner, "System.Runtime.CompilerServices") => "System.Runtime.CompilerServices",
+                "MemoryMarshal" when ModuleCodeGen.IsInNamespace(owner, "System.Runtime.InteropServices") => "System.Runtime.InteropServices",
+                "<PrivateImplementationDetails>" when owner.ContainingNamespace.IsGlobalNamespace => "",
+                _ => null,
+            } : null;
+            if (ownerNs is not null)
+            switch (ownerShortName, method.Name)
         {
             // `x.HasFlag(y)` compiles to two boxes: test the enum values (the JIT doesn't allocate either).
-            case ("System.Enum", "HasFlag") when receiver is { Unboxed: { Type: INamedTypeSymbol { TypeKind: TypeKind.Enum } e } value }
+            case ("Enum", "HasFlag") when receiver is { Unboxed: { Type: INamedTypeSymbol { TypeKind: TypeKind.Enum } e } value }
                 && args is [{ Unboxed: { Type: { } flagType } flag }] && SymbolEqualityComparer.Default.Equals(e, flagType):
             {
                 var (v, f) = (IlTyped(value, e), IlTyped(flag, e));
@@ -742,15 +752,15 @@ public sealed partial class FunctionCodeGen
             }
             // `typeof(A) == typeof(B)` guarding a branch folded at compile time (IlTypeEqualityConstant): neither Type object is
             // materialized, so a struct named only there does not get the method table (and the slots) its boxes would carry (#420).
-            case ("System.Type", "GetTypeFromHandle") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol }] && IlTypeofFoldedAt(_ilIndex):
+            case ("Type", "GetTypeFromHandle") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol }] && IlTypeofFoldedAt(_ilIndex):
                 return new IlEntry(IlKind.Ref, LlvmContext.Null(L.Ptr), method.ReturnType);
-            case ("System.Type", "op_Equality" or "op_Inequality") when _il?.CurrentBlock is { } current && IlTypeEqualityConstant(current, _ilIndex, method) is { } equal
+            case ("Type", "op_Equality" or "op_Inequality") when _il?.CurrentBlock is { } current && IlTypeEqualityConstant(current, _ilIndex, method) is { } equal
                 && IlTypeofFoldedAt(_ilIndex - 1):
                 return I4(equal ? 1 : 0);
-            case ("System.Type", "get_IsValueType" or "get_IsEnum") when _il?.CurrentBlock is { } current && IlTypeQueryConstant(current, _ilIndex, method) is { } queryResult
+            case ("Type", "get_IsValueType" or "get_IsEnum") when _il?.CurrentBlock is { } current && IlTypeQueryConstant(current, _ilIndex, method) is { } queryResult
                 && IlTypeofFoldedAt(_ilIndex - 1):
                 return I4(queryResult ? 1 : 0);
-            case ("System.Type", "GetTypeFromHandle") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol type }]:
+            case ("Type", "GetTypeFromHandle") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol type }]:
             {
                 var st = S(type);
                 var canon = _m.IsCanonDependent(st);
@@ -765,7 +775,7 @@ public sealed partial class FunctionCodeGen
                 };
             }
             // typeof(X).GetTypeInfo() is the Type object itself: X stays known for the reflection that follows.
-            case ("System.Reflection.IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true } typeObject]
+            case ("IntrospectionExtensions", "GetTypeInfo") when args is [{ Kind: IlKind.Ref, NonNull: true } typeObject]
                 && (typeObject.Symbol is ITypeSymbol || typeObject.FromLocal is not null || typeObject.CandidateTypes is not null || typeObject.TypeSources is not null):
                 return new IlEntry(IlKind.Ref, IlRef(typeObject), method.ReturnType)
                 {
@@ -779,14 +789,14 @@ public sealed partial class FunctionCodeGen
             // `d.Target as SomeDelegate` (System.Linq.Expressions' CallInstruction.TryGetLightLambdaTarget): csharpc's
             // closure objects aren't .NET's display classes (Delegate.Target refuses them), but neither is a
             // delegate, so a test for a delegate type answers the same with the raw target.
-            case ("System.Delegate", "get_Target") when receiver is { } delRec && _ilIndex + 1 < IlBody.Instructions.Length
+            case ("Delegate", "get_Target") when receiver is { } delRec && _ilIndex + 1 < IlBody.Instructions.Length
                 && IlBody.Instructions[_ilIndex + 1] is { OpCode: ILOpCode.Isinst } next
                 && S(ResolveIlType(next.Token)) is INamedTypeSymbol { TypeKind: TypeKind.Delegate }:
                 return new IlEntry(IlKind.Ref, LastDelegateField(IlRef(delRec), 1), method.ReturnType);
             // methodof / fieldof (expression trees compiled by csc): the member's standalone reflection record
             // (ModuleCodeGen.MemberRecords.cs). The RuntimeTypeHandle overloads name the declaring generic
             // instantiation, which substitution has already applied.
-            case ("System.Reflection.MethodBase", "GetMethodFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IMethodSymbol tokenMethod }, ..]:
+            case ("MethodBase", "GetMethodFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IMethodSymbol tokenMethod }, ..]:
             {
                 var subTokenMethod = Substitution.Apply(tokenMethod);
                 if (subTokenMethod.MethodKind is MethodKind.PropertyGet or MethodKind.PropertySet
@@ -799,7 +809,7 @@ public sealed partial class FunctionCodeGen
                 }
                 return new IlEntry(IlKind.Ref, EmitMethodRecordBase(subTokenMethod), method.ReturnType) { NonNull = true };
             }
-            case ("System.Reflection.FieldInfo", "GetFieldFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IFieldSymbol tokenField }, ..]:
+            case ("FieldInfo", "GetFieldFromHandle") when args is [{ Kind: IlKind.Token, Symbol: IFieldSymbol tokenField }, ..]:
             {
                 var field = Substitution.Apply(tokenField);
                 var record = _b.Cast(LLVMOpcode.PtrToInt, _m.FieldRecordGlobal(field), T.NativeInt);
@@ -807,31 +817,31 @@ public sealed partial class FunctionCodeGen
             }
             // typeof(T).IsValueType after monomorphization (ImmutableExtensions.IsValueType<T>(), generic fast paths).
             // typeof(X).TypeHandle: the handle keeps X known, for RuntimeHelpers.RunClassConstructor next.
-            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, Symbol: ITypeSymbol handled0 } recH0 && handled0 is not ITypeParameterSymbol && !_m.IsCanonDependent(S(handled0)):
+            case ("Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, Symbol: ITypeSymbol handled0 } recH0 && handled0 is not ITypeParameterSymbol && !_m.IsCanonDependent(S(handled0)):
                 return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(recH0)), method.ReturnType) with { Symbol = S(handled0) };
-            case ("System.Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, CanonClassInitType: INamedTypeSymbol canonHandled } recCanon:
+            case ("Type", "get_TypeHandle") when receiver is { Kind: IlKind.Ref, CanonClassInitType: INamedTypeSymbol canonHandled } recCanon:
                 return IlPush(CallCoreLib("TypeHandles", "HandleOf", IlRef(recCanon)), method.ReturnType) with { CanonClassInitType = canonHandled };
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, Symbol: INamedTypeSymbol cctorOfHandle }] && !_m.IsCanonDependent(S(cctorOfHandle)):
+            case ("RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, Symbol: INamedTypeSymbol cctorOfHandle }] && !_m.IsCanonDependent(S(cctorOfHandle)):
                 EnsureClassInitialized(cctorOfHandle);
                 return handled;
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, CanonClassInitType: INamedTypeSymbol canonCctor }]:
+            case ("RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Value, CanonClassInitType: INamedTypeSymbol canonCctor }]:
                 EnsureClassInitialized(canonCctor);
                 return handled;
-            case ("System.Type", "get_IsValueType") when receiver is { Symbol: ITypeSymbol known } && known is not ITypeParameterSymbol && !_m.IsCanonDependent(S(known)):
+            case ("Type", "get_IsValueType") when receiver is { Symbol: ITypeSymbol known } && known is not ITypeParameterSymbol && !_m.IsCanonDependent(S(known)):
                 return I4(known.IsValueType ? 1 : 0);
             // RuntimeHelpers.RunClassConstructor(typeof(X).TypeHandle): X's static initialization, now.
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol cctorType }]
+            case ("RuntimeHelpers", "RunClassConstructor") when args is [{ Kind: IlKind.Token, Symbol: ITypeSymbol cctorType }]
                 && S(cctorType) is var cctorSub && !_m.SharedGenericsInfo.IsMarker(cctorSub):
                 if (cctorSub is INamedTypeSymbol cctorNamed) EnsureClassInitialized(cctorNamed);
                 return handled;
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "RunClassConstructor") when args.Length == 1:
+            case ("RuntimeHelpers", "RunClassConstructor") when args.Length == 1:
                 EmitRunClassConstructorHandle(IlTyped(args[0], method.Parameters[0].Type));
                 return handled;
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "Box") when args is [_, { Symbol: ITypeSymbol boxedSymbol }]:
+            case ("RuntimeHelpers", "Box") when args is [_, { Symbol: ITypeSymbol boxedSymbol }]:
                 if (S(boxedSymbol) is { } boxedSub && !_m.IsCanonDependent(boxedSub))
                     _m.NoteStructBoxed(boxedSub);
                 break;
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "InitializeArray") when args is [var array, { Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
+            case ("RuntimeHelpers", "InitializeArray") when args is [var array, { Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
             {
                 var data = IlRvaData(field) ?? throw new IlException($"InitializeArray from field '{field}' without RVA data");
                 var target = IlRef(array);
@@ -844,7 +854,7 @@ public sealed partial class FunctionCodeGen
                 _b.Call(copy.Type, copy.Fn, [elements, data.Global, L.ConstInt(L.I64, data.Size), L.False]);
                 return handled;
             }
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "CreateSpan") when args is [{ Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
+            case ("RuntimeHelpers", "CreateSpan") when args is [{ Kind: IlKind.Token, Symbol: IFieldSymbol field }]:
             {
                 var data = IlRvaData(field) ?? throw new IlException($"CreateSpan from field '{field}' without RVA data");
                 var element = S(method.TypeArguments[0]);
@@ -877,34 +887,34 @@ public sealed partial class FunctionCodeGen
                 }
                 break;
             }
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "EnsureSufficientExecutionStack") when args.Length == 0:
+            case ("RuntimeHelpers", "EnsureSufficientExecutionStack") when args.Length == 0:
                 return handled;
             // `fixed (char* p = s)` as older compilers emit it: the string's address plus this offset
             // (csrt_String: { mt, int32 length, chars }, the same layout as .NET's string).
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "get_OffsetToStringData") when args.Length == 0:
+            case ("RuntimeHelpers", "get_OffsetToStringData") when args.Length == 0:
                 return I4((int)T.PointerSize + 4);
             // A reference to a span's first element (or where it would be: the span's pointer, as in .NET).
-            case ("System.Runtime.InteropServices.MemoryMarshal", "GetReference") when args.Length == 1 && method.TypeArguments.Length == 1:
+            case ("MemoryMarshal", "GetReference") when args.Length == 1 && method.TypeArguments.Length == 1:
                 return new IlEntry(IlKind.ByRef, SpanPointer(IlTyped(args[0], method.Parameters[0].Type)), method.TypeArguments[0]);
-            case ("System.Nullable", "GetValueRefOrDefaultRef") when args.Length == 1 && method.TypeArguments.Length == 1:
+            case ("Nullable", "GetValueRefOrDefaultRef") when args.Length == 1 && method.TypeArguments.Length == 1:
             {
                 var nullableType = S(method.Parameters[0].Type);
                 return new IlEntry(IlKind.ByRef, _b.StructGep(T.Value(nullableType), IlRef(args[0]), 1), method.TypeArguments[0]);
             }
-            case ("System.Runtime.InteropServices.MemoryMarshal", "GetArrayDataReference")
+            case ("MemoryMarshal", "GetArrayDataReference")
                 when args.Length == 1 && method.TypeArguments.Length == 1 && method.Parameters[0].Type is IArrayTypeSymbol:
             {
                 var array = IlRef(args[0]);
                 NullCheck(array);
                 return new IlEntry(IlKind.ByRef, _b.InBoundsGep(L.I8, array, [L.ConstInt(L.I64, (long)T.Target.OffsetOf(T.ArrayHeader(L.I8), 2))]), method.TypeArguments[0]); // { mt, i64 length, data }
             }
-            case ("System.Runtime.InteropServices.MemoryMarshal", "GetArrayDataReference") when args.Length == 1 && method.TypeArguments.Length == 0: // Array of any rank
+            case ("MemoryMarshal", "GetArrayDataReference") when args.Length == 1 && method.TypeArguments.Length == 0: // Array of any rank
             {
                 var array = IlRef(args[0]);
                 NullCheck(array);
                 return new IlEntry(IlKind.ByRef, CallRuntime("csrt_array_data", L.Ptr, [L.Ptr], array), Special(SpecialType.System_Byte));
             }
-            case ("System.Runtime.CompilerServices.RuntimeHelpers", "IsReferenceOrContainsReferences") when method.TypeArguments.Length == 1:
+            case ("RuntimeHelpers", "IsReferenceOrContainsReferences") when method.TypeArguments.Length == 1:
                 return I4(Optimizations.IsReferenceOrContainsReferences(S(method.TypeArguments[0])) ? 1 : 0);
             }
         }

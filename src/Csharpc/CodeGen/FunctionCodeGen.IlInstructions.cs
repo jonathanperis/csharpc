@@ -167,7 +167,7 @@ public sealed partial class FunctionCodeGen
             }
             case ILOpCode.Brtrue or ILOpCode.Brtrue_s or ILOpCode.Brfalse or ILOpCode.Brfalse_s:
             {
-                if (_ilIndex == block.Last && il.FoldedBranches.TryGetValue(block.Start, out var only)) // a feature switch or target constant: the other way is never lowered
+                if (_ilIndex == block.Last && il.FoldedBranches is not null && il.FoldedBranches.TryGetValue(block.Start, out var only)) // a feature switch or target constant: the other way is never lowered
                 {
                     Pop();
                     var target = IlTarget(only);
@@ -185,7 +185,7 @@ public sealed partial class FunctionCodeGen
                 or ILOpCode.Ble or ILOpCode.Ble_s or ILOpCode.Ble_un or ILOpCode.Ble_un_s or ILOpCode.Blt or ILOpCode.Blt_s
                 or ILOpCode.Blt_un or ILOpCode.Blt_un_s:
             {
-                if (_ilIndex == block.Last && il.FoldedBranches.TryGetValue(block.Start, out var only))
+                if (_ilIndex == block.Last && il.FoldedBranches is not null && il.FoldedBranches.TryGetValue(block.Start, out var only))
                 {
                     Pop();
                     Pop();
@@ -244,7 +244,7 @@ public sealed partial class FunctionCodeGen
                 var clause = IlHandlerOf(block);
                 if (clause.Kind is not (ExceptionRegionKind.Finally or ExceptionRegionKind.Fault)) throw new IlException("endfinally outside a finally/fault handler");
                 stack.Clear();
-                il.FinallyEnds.Add((_b.InsertBlock, clause)); // terminated once every entry is known
+                (il.FinallyEnds ??= []).Add((_b.InsertBlock, clause)); // terminated once every entry is known
                 return true;
             }
             case ILOpCode.Endfilter:

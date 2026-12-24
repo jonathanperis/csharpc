@@ -64,7 +64,8 @@ public sealed partial class ModuleCodeGen
                 else if (noPreciseCctor && il is [0x28, var a0, var a1, var a2, var a3, 0x28, var b0, var b1, var b2, var b3, 0x2A]
                     && owner.ResolveMember(a0 | a1 << 8 | a2 << 16 | a3 << 24, ctx) is IMethodSymbol getter
                     && owner.ResolveMember(b0 | b1 << 8 | b2 << 16 | b3 << 24, ctx) is IMethodSymbol { IsStatic: true, Name: "IsOSPlatform", Parameters.Length: 1 } isOs
-                    && isOs.ContainingType.ToDisplayString() is "System.Runtime.InteropServices.RuntimeInformation" or "CsharpcCoreLib.RuntimeInformationMembers")
+                    && (IsType(isOs.ContainingType, "System.Runtime.InteropServices", "RuntimeInformation")
+                        || IsType(isOs.ContainingType, "CsharpcCoreLib", "RuntimeInformationMembers")))
                     value = FunctionCodeGen.TargetOSPlatformValue(getter, Types.Target);
             }
         }
@@ -421,16 +422,13 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private static string? IlBoundary(IMethodSymbol method) =>
         method.ContainingType.Name is not ("XmlDownloadManager" or "SymUnmanagedFactory") ? null
-        : (method.ContainingType.ToDisplayString(), method.Name) switch
-        {
-            ("System.Xml.XmlDownloadManager", "GetNonFileStreamAsync") =>
-                "not supported by csharpc yet: System.Xml reading a resource that isn't a file (an http(s) URI needs System.Net.Http)",
-            // Roslyn's Windows-PDB writer and reader: Microsoft.DiaSymReader.Native's COM objects, loaded with
-            // LoadLibrary and activated by CLSID. Portable PDBs and embedded PDBs don't go through it.
-            ("Microsoft.DiaSymReader.SymUnmanagedFactory", _) =>
-                "not supported by csharpc yet: Windows PDBs (Microsoft.DiaSymReader's COM writer and reader; portable and embedded PDBs work)",
-            _ => null,
-        };
+        : method.Name == "GetNonFileStreamAsync" && IsType(method.ContainingType, "System.Xml", "XmlDownloadManager") ?
+            "not supported by csharpc yet: System.Xml reading a resource that isn't a file (an http(s) URI needs System.Net.Http)"
+        // Roslyn's Windows-PDB writer and reader: Microsoft.DiaSymReader.Native's COM objects, loaded with
+        // LoadLibrary and activated by CLSID. Portable PDBs and embedded PDBs don't go through it.
+        : IsType(method.ContainingType, "Microsoft.DiaSymReader", "SymUnmanagedFactory") ?
+            "not supported by csharpc yet: Windows PDBs (Microsoft.DiaSymReader's COM writer and reader; portable and embedded PDBs work)"
+        : null;
 
     private readonly List<(IMethodSymbol Method, string Message)> _ilBoundaries = [];
 

@@ -1071,7 +1071,7 @@ public sealed partial class FunctionCodeGen
         _m.NoteReflectionDataAllField(field);
         if (field.ContainingType.IsValueType)
         {
-            var parentUnaligned = _unalignedAddresses.Contains(instance.Handle);
+            var parentUnaligned = _unalignedAddresses is not null && _unalignedAddresses.Contains(instance.Handle);
             if (!field.ContainingType.IsTupleType)
             {
                 var structLayout = _m.GetStructLayout(field.ContainingType);

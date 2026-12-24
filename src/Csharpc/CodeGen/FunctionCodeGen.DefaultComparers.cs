@@ -163,7 +163,7 @@ public sealed partial class FunctionCodeGen
         foreach (var call in _eraseIfUnused)
             if (Native.LLVMGetFirstUse(call) == 0 && Native.LLVMIsAInstruction(call).Handle != 0 && Native.LLVMGetInstructionOpcode(call) == LLVMOpcode.Call)
             {
-                _pendingTypeObjects.Remove(call.Handle);
+                _pendingTypeObjects?.Remove(call.Handle);
                 Native.LLVMInstructionEraseFromParent(call);
             }
         _eraseIfUnused.Clear();
