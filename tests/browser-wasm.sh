@@ -37,10 +37,8 @@ else
 fi
 
 cat > "$WORK/run_hello.mjs" <<'JS'
-import { readFile } from "node:fs/promises";
 import { instantiate } from "./hello.mjs";
-const bytes = await readFile(new URL("./hello.wasm", import.meta.url));
-const app = await instantiate(bytes);
+const app = await instantiate();
 if (app.exitCode !== 0 || app.stdout !== "Hello, Browser Wasm!\n") {
   console.error("BAD:", JSON.stringify({ exitCode: app.exitCode, stdout: app.stdout, stderr: app.stderr }));
   process.exit(1);
@@ -95,6 +93,42 @@ public static partial class Exports
 
     [JSExport]
     public static void Fail(string msg) => throw new InvalidOperationException(msg);
+
+    [JSExport]
+    public static int Over(int x) => x + 1;
+
+    [JSExport]
+    public static string Over(string s) => "s:" + s;
+}
+
+namespace Ns1
+{
+    public static partial class A
+    {
+        [JSExport]
+        public static int SameSig(int a, int b) => a + b;
+
+        [JSExport]
+        public static int OtherSameSig(int a, int b) => a - b;
+    }
+
+    public static partial class Outer
+    {
+        public static partial class Inner
+        {
+            [JSExport]
+            public static int Twice(int x) => x * 2;
+        }
+    }
+}
+
+namespace Ns2
+{
+    public static partial class B
+    {
+        [JSExport]
+        public static int SameSig(int a, int b) => a * b;
+    }
 }
 CS
 
@@ -120,6 +154,20 @@ if (app.exitCode !== 0 || app.stdout !== wantOut) {
 }
 if (app.exports.Mul(6, 7) !== 42) throw new Error("Mul failed");
 if (app.exports.Echo("café 🚀") !== "echo:café 🚀") throw new Error("Echo failed");
+if (app.exports.SameSig !== undefined) throw new Error("Colliding shortName SameSig should not be exposed flat");
+if (app.exports.Ns1.A.SameSig(10, 3) !== 13) throw new Error("Ns1.A.SameSig failed");
+if (app.exports.Ns1.A.OtherSameSig(10, 3) !== 7) throw new Error("Ns1.A.OtherSameSig failed");
+if (app.exports.Ns2.B.SameSig(10, 3) !== 30) throw new Error("Ns2.B.SameSig failed");
+if (app.exports.Ns1.Outer.Inner.Twice(21) !== 42) throw new Error("Ns1.Outer.Inner.Twice failed");
+if (app.exports.Over !== undefined || app.exports.Exports.Over !== undefined) throw new Error("Overloaded Over should not expose ambiguous shortcut");
+const overKeys = Object.keys(app.exports).filter((k) => k.startsWith("[jsapp]Exports:Over#"));
+if (overKeys.length !== 2) throw new Error("Expected 2 Over overload keys, got " + JSON.stringify(overKeys));
+const overResults = overKeys.map((k) => {
+  try { const r = app.exports[k](10); if (r === 11) return r; } catch {}
+  try { const r = app.exports[k]("ok"); if (r === "s:ok") return r; } catch {}
+  return undefined;
+});
+if (!overResults.includes(11) || !overResults.includes("s:ok")) throw new Error("Over results mismatch: " + JSON.stringify(overResults));
 let caught = "";
 try { app.exports.Fail("cs-boom"); } catch (e) { caught = e.message; }
 if (caught !== "cs-boom") throw new Error("Fail caught: " + caught);

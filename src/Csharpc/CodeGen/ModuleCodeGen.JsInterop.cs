@@ -50,8 +50,8 @@ public sealed partial class ModuleCodeGen
             Llvm.AddFunctionAttribute(initFn, "uwtable", 2);
 
             List<LoweredFunction> registerFns = [];
-            List<(int Hash, LoweredFunction Wrapper)> wrappers = [];
-            HashSet<int> seenHashes = [];
+            List<(string Fqn, int Hash, LoweredFunction Wrapper)> wrappers = [];
+            HashSet<(string Fqn, int Hash)> seenExports = [];
             foreach (var registerMethod in registerMethods)
             {
                 var registerFn = GetFunction(registerMethod);
@@ -63,13 +63,19 @@ public sealed partial class ModuleCodeGen
                     if (attr.ConstructorArguments is not [{ Value: string memberName }, { Value: string typeName }, ..]) continue;
                     if (!memberName.StartsWith("__Wrapper_", StringComparison.Ordinal)) continue;
                     var sep = memberName.LastIndexOf('_');
-                    if (sep < 0 || !int.TryParse(memberName.AsSpan(sep + 1), out var hash) || !seenHashes.Add(hash)) continue;
-                    var owner = initAsm?.GetTypeByMetadataName(typeName)
-                        ?? Compilation.GetTypeByMetadataName(typeName);
+                    if (sep <= "__Wrapper_".Length || !int.TryParse(memberName.AsSpan(sep + 1), out var hash)) continue;
+                    var owner = ResolveJsExportType(initAsm, typeName)
+                        ?? ResolveJsExportType(Compilation.Assembly, typeName);
                     var wrapper = owner?.GetMembers(memberName).OfType<IMethodSymbol>().FirstOrDefault(m => m.IsStatic && m.Parameters.Length == 1);
-                    if (wrapper is null) continue;
+                    if (owner is null || wrapper is null) continue;
+                    var asmName = attr.ConstructorArguments.Length > 2 && attr.ConstructorArguments[2].Value is string explicitAsm && explicitAsm.Length > 0
+                        ? explicitAsm
+                        : initAsm?.Name ?? owner.ContainingAssembly?.Name ?? "";
+                    var methodName = memberName.Substring("__Wrapper_".Length, sep - "__Wrapper_".Length);
+                    var fqn = FormatJsExportFqn(owner, asmName, methodName);
+                    if (!seenExports.Add((fqn, hash))) continue;
                     var wrapperFn = GetFunction(wrapper);
-                    wrappers.Add((hash, wrapperFn));
+                    wrappers.Add((fqn, hash, wrapperFn));
                 }
             }
 
@@ -82,6 +88,46 @@ public sealed partial class ModuleCodeGen
                 b.RetVoid();
             }
 
+            var findTy = Llvm.FunctionType(Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.I32);
+            var findFn = Module.AddFunction("csharpc_js_find_export", findTy);
+            Native.LLVMSetLinkage(findFn, LLVMLinkage.External);
+            var memcmpTy = Llvm.FunctionType(Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.I32);
+            var memcmpFn = Module.GetOrDeclare("memcmp", memcmpTy);
+            using (var b = new IrBuilder(Llvm))
+            {
+                var entry = b.AppendBlock(findFn, "entry");
+                b.PositionAtEnd(entry);
+                var namePtr = Native.LLVMGetParam(findFn, 0);
+                var nameLen = Native.LLVMGetParam(findFn, 1);
+                var hashParam = Native.LLVMGetParam(findFn, 2);
+                for (var id = 0; id < wrappers.Count; id++)
+                {
+                    var (fqn, hash, _) = wrappers[id];
+                    var chars = new LLVMValueRef[fqn.Length];
+                    for (var i = 0; i < fqn.Length; i++) chars[i] = Llvm.ConstInt(Llvm.I16, fqn[i]);
+                    var arrTy = Native.LLVMArrayType2(Llvm.I16, (ulong)fqn.Length);
+                    var fqnGlobal = Module.AddGlobal($"__cs_jsexp_{id}", arrTy,
+                        Native.LLVMConstArray2(Llvm.I16, chars, (ulong)chars.Length),
+                        constant: true, linkage: LLVMLinkage.Private);
+                    var cmpMeta = b.AppendBlock(findFn, $"meta.{id}");
+                    var cmpStr = b.AppendBlock(findFn, $"str.{id}");
+                    var hit = b.AppendBlock(findFn, $"hit.{id}");
+                    var next = b.AppendBlock(findFn, $"next.{id}");
+                    b.Br(cmpMeta);
+                    b.PositionAtEnd(cmpMeta);
+                    var lenEq = b.ICmp(LLVMIntPredicate.EQ, nameLen, Llvm.ConstInt(Llvm.I32, fqn.Length));
+                    var hashEq = b.ICmp(LLVMIntPredicate.EQ, hashParam, Llvm.ConstInt(Llvm.I32, hash));
+                    b.CondBr(b.BinOp(LLVMOpcode.And, lenEq, hashEq, "meta"), cmpStr, next);
+                    b.PositionAtEnd(cmpStr);
+                    var cmp = b.Call(memcmpTy, memcmpFn, [namePtr, fqnGlobal, Llvm.ConstInt(Llvm.I32, fqn.Length * 2)]);
+                    b.CondBr(b.ICmp(LLVMIntPredicate.EQ, cmp, Llvm.ConstInt(Llvm.I32, 0)), hit, next);
+                    b.PositionAtEnd(hit);
+                    b.Ret(Llvm.ConstInt(Llvm.I32, id));
+                    b.PositionAtEnd(next);
+                }
+                b.Ret(Llvm.ConstInt(Llvm.I32, -1));
+            }
+
             var callTy = Llvm.FunctionType(Llvm.Void, Llvm.I32, Llvm.Ptr);
             var callFn = Module.AddFunction("csharpc_js_call_export", callTy);
             Native.LLVMSetLinkage(callFn, LLVMLinkage.External);
@@ -91,13 +137,14 @@ public sealed partial class ModuleCodeGen
                 var entry = b.AppendBlock(callFn, "entry");
                 var miss = b.AppendBlock(callFn, "miss");
                 b.PositionAtEnd(entry);
-                var hashParam = Native.LLVMGetParam(callFn, 0);
+                var idParam = Native.LLVMGetParam(callFn, 0);
                 var argsParam = Native.LLVMGetParam(callFn, 1);
-                var sw = Native.LLVMBuildSwitch(b.Ref, hashParam, miss, (uint)wrappers.Count);
-                foreach (var (hash, wrapper) in wrappers)
+                var sw = Native.LLVMBuildSwitch(b.Ref, idParam, miss, (uint)wrappers.Count);
+                for (var id = 0; id < wrappers.Count; id++)
                 {
-                    var bb = b.AppendBlock(callFn, $"exp.{hash}");
-                    Native.LLVMAddCase(sw, Llvm.ConstInt(Llvm.I32, hash), bb);
+                    var (_, _, wrapper) = wrappers[id];
+                    var bb = b.AppendBlock(callFn, $"exp.{id}");
+                    Native.LLVMAddCase(sw, Llvm.ConstInt(Llvm.I32, id), bb);
                     b.PositionAtEnd(bb);
                     b.Call(wrapper.Type, wrapper.Fn, [argsParam]);
                     b.RetVoid();
@@ -107,6 +154,42 @@ public sealed partial class ModuleCodeGen
             }
         }
         return true;
+    }
+
+    private static INamedTypeSymbol? ResolveJsExportType(IAssemblySymbol? asm, string dottedTypeName)
+    {
+        if (asm is null) return null;
+        if (asm.GetTypeByMetadataName(dottedTypeName) is { } direct) return direct;
+        // JSImportGenerator writes nested types with dots in DynamicDependencyAttribute (e.g. "Ns.Outer.Inner").
+        var parts = dottedTypeName.Split('.');
+        INamespaceSymbol ns = asm.GlobalNamespace;
+        var i = 0;
+        while (i < parts.Length)
+        {
+            var nextNs = ns.GetNamespaceMembers().FirstOrDefault(n => n.Name == parts[i]);
+            if (nextNs is null) break;
+            ns = nextNs;
+            i++;
+        }
+        if (i >= parts.Length) return null;
+        var type = ns.GetTypeMembers(parts[i]).FirstOrDefault();
+        i++;
+        while (type is not null && i < parts.Length)
+        {
+            type = type.GetTypeMembers(parts[i]).FirstOrDefault();
+            i++;
+        }
+        return type;
+    }
+
+    private static string FormatJsExportFqn(INamedTypeSymbol owner, string asmName, string methodName)
+    {
+        // JSImportGenerator encodes nested types with '/' in BindManagedFunction (e.g. "[asm]Ns.Outer/Inner:Method").
+        Stack<string> types = [];
+        for (var t = owner; t is not null; t = t.ContainingType)
+            types.Push(t.MetadataName);
+        var ns = owner.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() + "." : "";
+        return $"[{asmName}]{ns}{string.Join("/", types)}:{methodName}";
     }
 
     private void EmitJsAllocFree()

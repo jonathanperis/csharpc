@@ -123,7 +123,25 @@ export async function instantiate(source = new URL("./{{escaped}}", import.meta.
   };
 
   const boundImports = [];
-  const jsExports = {};
+  const jsExports = Object.create(null);
+  const slotCounts = new WeakMap();
+  const flatShortcuts = new Set();
+  const getCounts = (obj) => {
+    let counts = slotCounts.get(obj);
+    if (!counts) { counts = new Map(); slotCounts.set(obj, counts); }
+    return counts;
+  };
+  const setUnique = (obj, key, fn) => {
+    const counts = getCounts(obj);
+    const prev = counts.get(key) ?? 0;
+    counts.set(key, prev + 1);
+    if (prev === 0) {
+      if (!Object.hasOwn(obj, key)) { obj[key] = fn; return true; }
+    } else if (prev === 1 && typeof obj[key] === "function") {
+      delete obj[key];
+    }
+    return false;
+  };
   const encEntries = (list) => list.map((s) => encUtf8.encode(s + "\0"));
   const argBytes = encEntries(args);
   const envBytes = encEntries(Object.entries(env).map(([k, v]) => `${k}=${v}`));
@@ -210,11 +228,14 @@ export async function instantiate(source = new URL("./{{escaped}}", import.meta.
       },
       csharpc_js_bind_export: (namePtr, nameLen, hash, sigPtr, sigLen) => {
         const fqn = readUtf16(namePtr, nameLen);
-        const shortName = fqn.slice(fqn.lastIndexOf(":") + 1);
+        const exportId = wasmExports.csharpc_js_find_export(namePtr, nameLen, hash);
+        if (exportId < 0) throw new Error(`JSExport '${fqn}' (hash ${hash}) not found in module`);
+        const colon = fqn.lastIndexOf(":");
+        const shortName = fqn.slice(colon + 1);
         const sig = Array.from(u8().subarray(sigPtr, sigPtr + sigLen));
         const retTag = sig[0] ?? TAG_VOID;
         const argTags = sig.slice(1);
-        jsExports[shortName] = (...callArgs) => {
+        const fn = (...callArgs) => {
           const total = 2 + argTags.length;
           const buf = wasmExports.csharpc_js_alloc(total * SLOT_BYTES);
           try {
@@ -222,7 +243,7 @@ export async function instantiate(source = new URL("./{{escaped}}", import.meta.
             writeSlot(buf + SLOT_BYTES, TAG_VOID, undefined);
             for (let i = 0; i < argTags.length; i++)
               writeSlot(buf + (2 + i) * SLOT_BYTES, argTags[i], callArgs[i]);
-            wasmExports.csharpc_js_call_export(hash, buf);
+            wasmExports.csharpc_js_call_export(exportId, buf);
             const ex = readSlot(buf);
             if (ex !== undefined) throw new Error(String(ex));
             return retTag === TAG_VOID ? undefined : readSlot(buf + SLOT_BYTES);
@@ -238,12 +259,36 @@ export async function instantiate(source = new URL("./{{escaped}}", import.meta.
             wasmExports.csharpc_js_free(buf);
           }
         };
+        jsExports[`${fqn}#${hash}`] = fn;
+        setUnique(jsExports, fqn, fn);
+        const bracket = fqn.indexOf("]");
+        if (colon > bracket + 1) {
+          const parts = fqn.slice(bracket + 1, colon).split(/[./+]/).filter(Boolean);
+          let cur = jsExports;
+          for (const part of parts) {
+            if (cur === jsExports && flatShortcuts.has(part)) {
+              delete jsExports[part];
+              flatShortcuts.delete(part);
+              const rootCounts = getCounts(jsExports);
+              rootCounts.set(part, Math.max(rootCounts.get(part) ?? 0, 2));
+            }
+            if (typeof cur[part] === "function") { cur = null; break; }
+            cur[part] ??= Object.create(null);
+            cur = cur[part];
+          }
+          if (cur) setUnique(cur, shortName, fn);
+        }
+        if (setUnique(jsExports, shortName, fn)) flatShortcuts.add(shortName);
+        else flatShortcuts.delete(shortName);
       },
     },
   };
 
   let instance;
-  if (typeof source === "string" || source instanceof URL) {
+  if ((source instanceof URL && source.protocol === "file:") || (typeof source === "string" && /^file:/i.test(source))) {
+    const { readFile } = await import("node:fs/promises");
+    ({ instance } = await WebAssembly.instantiate(await readFile(source instanceof URL ? source : new URL(source)), imports));
+  } else if (typeof source === "string" || source instanceof URL) {
     const resp = await fetch(source);
     if (WebAssembly.instantiateStreaming) {
       ({ instance } = await WebAssembly.instantiateStreaming(resp, imports));

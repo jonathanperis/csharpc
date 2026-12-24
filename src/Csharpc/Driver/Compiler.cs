@@ -1061,7 +1061,7 @@ public sealed class Compiler(CompilerOptions options)
     /// csharpc's WebAssembly targets are WASI preview 1 (wasm32-wasip1 / wasm32-wasi) and native
     /// WASI preview 2 components (wasm32-wasip2).
     /// </summary>
-    private static readonly string[] s_jsInteropExports = ["csharpc_js_init", "csharpc_js_alloc", "csharpc_js_free", "csharpc_js_call_export"];
+    private static readonly string[] s_jsInteropExports = ["csharpc_js_init", "csharpc_js_alloc", "csharpc_js_free", "csharpc_js_find_export", "csharpc_js_call_export"];
 
     private static IEnumerable<string> JsInteropExports(LlvmModule module)
     {
