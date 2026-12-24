@@ -19,7 +19,7 @@ public sealed partial class FunctionCodeGen
     {
         if (System.Reflection.Metadata.Ecma335.MetadataTokens.EntityHandle(token).Kind != System.Reflection.Metadata.HandleKind.MemberReference) return false;
         if (IlAssembly.IsSpanPrivateField(token, IlBody.Context, out var span, out var isReference)) return EmitIlSpanField(op, (INamedTypeSymbol)S(span!), isReference, stack);
-        if (IlAssembly.IsVector128PrivateField(token, IlBody.Context, out var vec128, out var isUpper)) return EmitIlVector128Field(op, (INamedTypeSymbol)S(vec128!), isUpper, stack);
+        if (IlAssembly.IsVectorPrivateField(token, IlBody.Context, out var vec, out var vecBits, out var isUpper)) return EmitIlVectorHalfField(op, (INamedTypeSymbol)S(vec!), vecBits, isUpper, stack);
         if (!IlAssembly.IsBuiltinPrivateField(token, IlBody.Context, out var fieldOffset, out var special, out var afterHeader)) return false;
         long offset = fieldOffset + (afterHeader ? (long)T.PointerSize : 0);
         var fieldType = Special(special);
@@ -86,17 +86,46 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>
-    /// Vector128&lt;T&gt;'s _lower (bytes 0..7) and _upper (bytes 8..15) halves as Vector64&lt;T&gt;.
+    /// Vector128/256/512&lt;T&gt;'s _lower and _upper halves as Vector64/128/256&lt;T&gt;.
     /// </summary>
-    private bool EmitIlVector128Field(System.Reflection.Metadata.ILOpCode op, INamedTypeSymbol vec128, bool isUpper, Stack<IlEntry> stack)
+    private bool EmitIlVectorHalfField(System.Reflection.Metadata.ILOpCode op, INamedTypeSymbol vec, int vecBits, bool isUpper, Stack<IlEntry> stack)
     {
-        var halfType = _m.Compilation.GetTypeByMetadataName("System.Runtime.Intrinsics.Vector64`1")!.Construct(vec128.TypeArguments[0]);
+        var (halfMeta, halfBytes) = vecBits switch
+        {
+            128 => ("System.Runtime.Intrinsics.Vector64`1", 8),
+            256 => ("System.Runtime.Intrinsics.Vector128`1", 16),
+            _ => ("System.Runtime.Intrinsics.Vector256`1", 32),
+        };
+        var halfType = _m.Compilation.GetTypeByMetadataName(halfMeta)!.Construct(vec.TypeArguments[0]);
+        var halfLlvm = T.Storage(halfType);
         IlEntry value = op == System.Reflection.Metadata.ILOpCode.Stfld ? stack.Pop() : default;
         var instance = stack.Pop();
         if (op == System.Reflection.Metadata.ILOpCode.Ldfld && instance.Kind == IlKind.Value)
         {
-            ReadOnlySpan<int> mask = isUpper ? [8, 9, 10, 11, 12, 13, 14, 15] : [0, 1, 2, 3, 4, 5, 6, 7];
-            var half = ShuffleConst(instance.Value, Native.LLVMGetPoison(RawVector), mask);
+            LLVMValueRef half;
+            if (vecBits == 128)
+            {
+                ReadOnlySpan<int> mask = isUpper ? [8, 9, 10, 11, 12, 13, 14, 15] : [0, 1, 2, 3, 4, 5, 6, 7];
+                half = ShuffleConst(instance.Value, Native.LLVMGetPoison(RawVector), mask);
+            }
+            else if (T.Target.IsX86_64)
+            {
+                var start = isUpper ? halfBytes : 0;
+                int[] mask = [.. Enumerable.Range(start, halfBytes)];
+                half = ShuffleConst(instance.Value, Native.LLVMGetPoison(vecBits == 256 ? RawVector256 : RawVector512), mask);
+            }
+            else if (vecBits == 256)
+            {
+                half = _b.ExtractValue(instance.Value, isUpper ? 1u : 0u);
+            }
+            else
+            {
+                var lo = _b.ExtractValue(instance.Value, isUpper ? 2u : 0u);
+                var hi = _b.ExtractValue(instance.Value, isUpper ? 3u : 1u);
+                half = Native.LLVMGetPoison(halfLlvm);
+                half = _b.InsertValue(half, lo, 0);
+                half = _b.InsertValue(half, hi, 1);
+            }
             stack.Push(IlPush(half, halfType));
             return true;
         }
@@ -104,9 +133,9 @@ public sealed partial class FunctionCodeGen
         {
             IlKind.Value => Spill(instance.Value),
             IlKind.ByRef or IlKind.Pointer or IlKind.NativeInt => IlAddress(instance),
-            _ => throw new IlException($"a Vector128's field accessed through a {instance.Kind} value"),
+            _ => throw new IlException($"a Vector{vecBits}'s field accessed through a {instance.Kind} value"),
         };
-        var address = isUpper ? _b.InBoundsGep(L.I8, baseAddress, [L.ConstInt(L.I64, 8)]) : baseAddress;
+        var address = isUpper ? _b.InBoundsGep(L.I8, baseAddress, [L.ConstInt(L.I64, halfBytes)]) : baseAddress;
         switch (op)
         {
             case System.Reflection.Metadata.ILOpCode.Ldflda:
@@ -115,12 +144,12 @@ public sealed partial class FunctionCodeGen
             case System.Reflection.Metadata.ILOpCode.Stfld:
             {
                 var stored = ToStorage(IlTyped(value, halfType), halfType);
-                if (stored.Type.Handle != RawVector64.Handle) stored = _b.Cast(LLVMOpcode.BitCast, stored, RawVector64);
+                if (stored.Type.Handle != halfLlvm.Handle) stored = _b.Cast(LLVMOpcode.BitCast, stored, halfLlvm);
                 Native.LLVMSetAlignment(_b.Store(stored, address), 1);
                 break;
             }
             default:
-                stack.Push(IlPush(LoadRaw(address, RawVector64), halfType));
+                stack.Push(IlPush(LoadRaw(address, halfLlvm), halfType));
                 break;
         }
         return true;

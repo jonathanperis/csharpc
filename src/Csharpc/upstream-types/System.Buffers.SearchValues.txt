@@ -1,0 +1,4 @@
+# System.Buffers.SearchValues and its MemoryExtensions overloads from CoreLib's own IL (ADR 0023).
+System.Buffers.SearchValues
+System.Buffers.SearchValues`1
+host:System.MemoryExtensions::IndexOfAny,IndexOfAnyExcept,LastIndexOfAny,LastIndexOfAnyExcept,ContainsAny,ContainsAnyExcept,LastIndexOfAnyInRange,LastIndexOfAnyExceptInRange
