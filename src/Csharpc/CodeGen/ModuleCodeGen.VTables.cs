@@ -673,7 +673,7 @@ public sealed partial class ModuleCodeGen
         {
             if (layout.VTable[i] is null) continue;
             // The runtime calls the System.Object slots (and Exception.Message) itself.
-            if (i < ClassLayout.ObjectSlotCount || (i == ExceptionMessageSlot && keepMessage) || (i == CancellationDisposeBoolSlot && keepDispose))
+            if (i < ClassLayout.ObjectSlotCount || ((i is ExceptionMessageSlot or ExceptionStackTraceSlot) && keepMessage) || (i == CancellationDisposeBoolSlot && keepDispose))
             { _slotRequests.Enqueue((table, i, -1)); continue; }
             if (rootsBySlot is null || !rootsBySlot.TryGetValue(i, out var roots)) continue;
             foreach (var root in roots)

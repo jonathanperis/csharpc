@@ -701,12 +701,16 @@ public sealed partial class FunctionCodeGen
             result = CallCoreLib("AggregateExceptionSupport", "InnerExceptions", self);
             return true;
         }
+        var isBaseCall = p.Instance?.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.BaseExpressionSyntax
+            || p is IlPropertyReferenceOperation { IsNonVirtual: true };
         if (property.Name == "StackTrace")
         {
             // Exceptions only carry frames when the program records them (ModuleCodeGen.StackTraces),
             // which reading StackTrace anywhere turns on.
             _m.WarnStackTraceFrames(p);
-            result = CallRuntime("csrt_exception_get_stack_trace", L.Ptr, [L.Ptr], self);
+            result = isBaseCall
+                ? CallRuntime("csrt_exception_default_stack_trace", L.Ptr, [L.Ptr], self) // base.StackTrace: non-virtual
+                : VirtualCall(property.GetMethod!, self, [self]);
             return true;
         }
         if (field is { } index)
@@ -714,7 +718,7 @@ public sealed partial class FunctionCodeGen
             var layout = _m.GetLayout(property.ContainingType);
             result = _b.Load(L.Ptr, _b.StructGep(layout.InstanceType, self, index), property.Name);
         }
-        else if (p.Instance?.Syntax is Microsoft.CodeAnalysis.CSharp.Syntax.BaseExpressionSyntax)
+        else if (isBaseCall)
             result = CallRuntime("csrt_exception_get_message", L.Ptr, [L.Ptr], self); // base.Message: non-virtual
         else result = VirtualCall(property.GetMethod!, self, [self]); // Message is virtual
         return true;

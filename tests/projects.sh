@@ -172,14 +172,14 @@ else echo "FAIL --generateunmanagedentrypoints without exports"; sed 's/^/     /
 
 # An export in a program whose main fails to compile: the error is reported, exit code 1. Every export calls the runtime init that
 # main's emission creates, and calling the missing one crashed LLVM (SIGSEGV) before any diagnostic was printed. Here main fails while
-# it registers the variance descriptor of IEnumerable<Bad>: Bad overrides Exception.StackTrace, which csharpc doesn't support yet,
+# it registers the variance descriptor of IEnumerable<Bad>: Bad overrides Exception.HelpLink, which csharpc doesn't support yet,
 # so Bad's layout fails.
 cat > "$WORK/exportfail.cs" <<'CS'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
-class Bad : Exception { public override string StackTrace => ""; }
+class Bad : Exception { public override string HelpLink { get => ""; set { } } }
 
 static class Program
 {
@@ -190,7 +190,7 @@ static class Program
 }
 CS
 "$DOTNET" "$CSHARPC_DLL" "$WORK/exportfail.cs" --generateunmanagedentrypoints:exportfail -o "$WORK/exportfail$EXE_SUFFIX" > "$WORK/log" 2>&1; code=$?
-if [[ $code == 1 ]] && grep -q "error CSLLVM0001: not supported by csharpc yet: overriding library member 'System.Exception.StackTrace.get'" "$WORK/log"; then
+if [[ $code == 1 ]] && grep -q "error CSLLVM0001: not supported by csharpc yet: overriding library member 'System.Exception.HelpLink.get'" "$WORK/log"; then
   echo "PASS export with a failing main: the diagnostic, exit code 1"; pass=$((pass+1))
 else echo "FAIL export with a failing main: exit code $code, expected 1 with the diagnostic"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 

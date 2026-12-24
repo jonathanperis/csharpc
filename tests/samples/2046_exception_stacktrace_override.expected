@@ -1,0 +1,14 @@
+unthrown-custom=CUSTOM_TRACE:NO_BASE
+unthrown-custom-tostring=CustomTraceException: u1
+CUSTOM_TRACE:NO_BASE
+thrown-custom=CUSTOM_TRACE:HAS_BASE
+thrown-custom-tostring=CustomTraceException: t1
+CUSTOM_TRACE:HAS_BASE
+child=CHILD_TRACE
+child-tostring=ChildEx: c
+CHILD_TRACE
+grand=CHILD_TRACE+GRAND
+grand-tostring=GrandChildEx: g
+CHILD_TRACE+GRAND
+plain-unthrown=True
+plain-thrown-has-throwit=True

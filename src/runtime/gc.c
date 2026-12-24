@@ -74,6 +74,7 @@
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <sys/sysctl.h>
 #elif defined(__wasi__)
 #include <unistd.h>
 #else
@@ -386,6 +387,12 @@ static struct {
     double total_gc_seconds;
     int32_t last_gc_percent;          // the last collection's share of the time since the one before it (csrt_gc_last_percent_time_in_gc)
     bool trigger_pinned;              // CSRT_GC_TRIGGER_MB was explicitly set: cap budget_floor at min_trigger
+    int32_t no_gc_region;             // 0: off, 1: active, 2: exited because a non-induced GC occurred
+    bool no_gc_induced;
+    size_t no_gc_saved_trigger;
+#if CSRT_HAS_NURSERY
+    size_t no_gc_saved_nursery_trigger;
+#endif
 } g;
 
 // Kept outside `g` (whose address escapes) so LTO folds it to false in single-threaded programs
@@ -3051,7 +3058,7 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
     // Decay any burst-elevated budget back to baseline once allocation goes quiet, so a low-load
     // phase after a warm-up or spike starts compact instead of keeping the burst trigger.
     // Only lower g.trigger (never raise it above a concurrent cycle's discounted trigger).
-    if (!g.trigger_pinned) {
+    if (!g.trigger_pinned && g.no_gc_region != 1) {
         if (g.budget_floor > g.min_trigger) g.budget_floor = g.min_trigger;
         if (g.growth_pct > 100) g.growth_pct = 100;
         size_t grown = g.live_bytes / 100 * g.growth_pct;
@@ -3064,7 +3071,7 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
         }
     }
 #if CSRT_HAS_NURSERY
-    if (!g.nursery_trigger_pinned && g.nursery_trigger > g.nursery_trigger_min)
+    if (!g.nursery_trigger_pinned && g.no_gc_region != 1 && g.nursery_trigger > g.nursery_trigger_min)
         g.nursery_trigger = g.nursery_trigger_min;
 #endif
     gc_unlock();
@@ -5489,6 +5496,13 @@ static void gc_events_write(void) {
 /// stack is scanned from this frame up (scan_own_stack).
 CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_collect_now(void) {
     if (g.collecting) return;
+    if (g.no_gc_region == 1) {
+        g.no_gc_region = g.no_gc_induced ? 0 : 2;
+        g.trigger = g.no_gc_saved_trigger;
+#if CSRT_HAS_NURSERY
+        g.nursery_trigger = g.no_gc_saved_nursery_trigger;
+#endif
+    }
 #if CSRT_HAS_CONCURRENT
     // Before taking the stack's top: waiting releases the lock, and the cycle's initial mark (another
     // thread) sets g.own_stack_top for its own stack meanwhile.
@@ -5761,7 +5775,7 @@ CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only
 #else
     gc_lock();
 #endif
-    if (only_if_first && g.collections != 0) {
+    if (only_if_first && (g.collections != 0 || g.no_gc_region == 1)) {
 #if !defined(__wasi__)
         if (locked) pthread_mutex_unlock(&g.lock);
 #else
@@ -5779,8 +5793,10 @@ CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only
 #else
     (void)induced;
 #endif
+    g.no_gc_induced = induced;
     gc_scrub_below_sp();
     collect();
+    g.no_gc_induced = false;
 #if !defined(__wasi__)
     if (locked) pthread_mutex_unlock(&g.lock);
 #else
@@ -5791,6 +5807,110 @@ CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only
 CSRT_MINSIZE void csrt_gc_collect(void) { gc_collect_ex(true, true, false); }
 
 CSRT_MINSIZE void csrt_gc_collect_gen(int32_t generation) { gc_collect_ex(generation > 0, true, false); }
+
+CSRT_MINSIZE static size_t no_gc_max_budget(void) {
+#if defined(_WIN32)
+    MEMORYSTATUSEX st;
+    st.dwLength = sizeof(st);
+    if (GlobalMemoryStatusEx(&st) && st.ullTotalPhys > 0)
+        return st.ullTotalPhys > (unsigned long long)SIZE_MAX ? SIZE_MAX : (size_t)st.ullTotalPhys;
+#elif defined(__APPLE__)
+    uint64_t mem = 0;
+    size_t len = sizeof(mem);
+    if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0 && mem > 0)
+        return mem > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)mem;
+#elif !defined(__wasi__)
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && page_size > 0) {
+        uint64_t p = (uint64_t)pages, ps = (uint64_t)page_size;
+        return p > (uint64_t)SIZE_MAX / ps ? SIZE_MAX : (size_t)(p * ps);
+    }
+#endif
+    return SIZE_MAX / 2;
+}
+
+CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disallow_full_blocking) {
+    if (!g.initialized) csrt_gc_init();
+    gc_lock();
+    if (g.no_gc_region == 1) {
+        g.no_gc_region = 0;
+        g.trigger = g.no_gc_saved_trigger;
+#if CSRT_HAS_NURSERY
+        g.nursery_trigger = g.no_gc_saved_nursery_trigger;
+#endif
+        gc_unlock();
+        return -1;
+    }
+    size_t max_budget = no_gc_max_budget();
+    if ((uint64_t)total_size > (uint64_t)max_budget) {
+        gc_unlock();
+        return 0;
+    }
+    size_t req = (size_t)total_size;
+    if (!disallow_full_blocking) {
+        gc_unlock();
+        gc_collect_ex(true, true, false);
+        gc_lock();
+        if (g.no_gc_region == 1) {
+            g.no_gc_region = 0;
+            g.trigger = g.no_gc_saved_trigger;
+#if CSRT_HAS_NURSERY
+            g.nursery_trigger = g.no_gc_saved_nursery_trigger;
+#endif
+            gc_unlock();
+            return -1;
+        }
+    }
+    size_t used = g.live_bytes + g.allocated_since_gc;
+    if (req > max_budget || used > max_budget - req) {
+        gc_unlock();
+        return 0;
+    }
+    size_t limit = (SIZE_MAX - g.allocated_since_gc < req) ? SIZE_MAX : g.allocated_since_gc + req;
+    g.no_gc_saved_trigger = g.trigger;
+    if (limit > g.trigger) g.trigger = limit;
+#if CSRT_HAS_NURSERY
+    g.no_gc_saved_nursery_trigger = g.nursery_trigger;
+    if (limit > g.nursery_trigger) g.nursery_trigger = limit;
+#endif
+#if CSRT_HAS_CONCURRENT
+    cm_start_at = 0;
+#endif
+    g.no_gc_region = 1;
+    gc_unlock();
+    return 1;
+}
+
+CSRT_MINSIZE int32_t csrt_gc_end_no_gc_region(void) {
+    if (!g.initialized) return 0;
+    gc_lock();
+    int32_t state = g.no_gc_region;
+    if (state == 1) {
+        g.no_gc_region = 0;
+        g.trigger = g.no_gc_saved_trigger;
+#if CSRT_HAS_NURSERY
+        g.nursery_trigger = g.no_gc_saved_nursery_trigger;
+#endif
+        gc_unlock();
+        return 1;
+    }
+    if (state == 2) {
+        g.no_gc_region = 0;
+        gc_unlock();
+        return 2;
+    }
+    gc_unlock();
+    return 0;
+}
+
+CSRT_MINSIZE int32_t csrt_gc_no_gc_region_state(void) {
+    if (!g.initialized) return 0;
+    gc_lock();
+    int32_t state = g.no_gc_region;
+    gc_unlock();
+    return state;
+}
 
 CSRT_MINSIZE void csrt_gc_shutdown(void) {
 #if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)

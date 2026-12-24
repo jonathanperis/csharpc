@@ -978,6 +978,90 @@ if [[ -n "${CLANG_BIN:-}" && -n "$AR_BIN" && -f "$WORK/eds/obj/Release/net11.0/E
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# --typemap-entry-assembly and --root (#1176)
+# ---------------------------------------------------------------------------
+mkdir -p "$WORK/tm/CustomMapAsm" "$WORK/tm/RootedLib" "$WORK/tm/TmApp"
+cat > "$WORK/tm/CustomMapAsm/CustomMapAsm.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+cat > "$WORK/tm/CustomMapAsm/Map.cs" <<'CS'
+using System.Runtime.InteropServices;
+[assembly: TypeMap<CustomMapAsm.Group>("custom-key", typeof(CustomMapAsm.TargetType))]
+namespace CustomMapAsm;
+public class Group { }
+public class TargetType { }
+CS
+cat > "$WORK/tm/RootedLib/RootedLib.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+cat > "$WORK/tm/RootedLib/Hidden.cs" <<'CS'
+namespace RootedLib;
+public class HiddenType
+{
+    public static string Greet() => "rooted-ok";
+}
+CS
+cat > "$WORK/tm/TmApp/TmApp.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../CustomMapAsm/CustomMapAsm.csproj" />
+    <ProjectReference Include="../RootedLib/RootedLib.csproj" />
+  </ItemGroup>
+</Project>
+PROJ
+cat > "$WORK/tm/TmApp/Program.cs" <<'CS'
+using System;
+using System.Runtime.InteropServices;
+using CustomMapAsm;
+
+var map = TypeMapping.GetOrCreateExternalTypeMapping<Group>();
+Console.WriteLine(map.TryGetValue("custom-key", out var t) ? t.FullName : "MISSING");
+var rooted = Type.GetType("RootedLib.HiddenType, RootedLib");
+Console.WriteLine(rooted?.FullName ?? "UNROOTED");
+CS
+printf 'CustomMapAsm.TargetType\nRootedLib.HiddenType\n' > "$WORK/tm/expected.out"
+if "$DOTNET" build "$WORK/tm/TmApp/TmApp.csproj" -c Release -v quiet -nologo > "$WORK/tm.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tm/TmApp/bin/Release/net11.0/TmApp.dll" \
+        -r:"$WORK/tm/TmApp/bin/Release/net11.0/CustomMapAsm.dll" \
+        -r:"$WORK/tm/TmApp/bin/Release/net11.0/RootedLib.dll" \
+        --typemap-entry-assembly:CustomMapAsm \
+        --root:RootedLib \
+        -o:"$WORK/tm/TmApp.out$EXE_SUFFIX" > "$WORK/tm-compile.log" 2>&1 \
+   && ! grep -qE "typemap-entry-assembly is not supported|--root is not supported" "$WORK/tm-compile.log" \
+   && "$WORK/tm/TmApp.out$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/tm-actual.out"; then
+  check "ilc --typemap-entry-assembly and --root resolve external map and keep rooted type" "$WORK/tm/expected.out" "$WORK/tm-actual.out"
+else
+  echo "FAIL ilc --typemap-entry-assembly and --root"
+  sed 's/^/     /' "$WORK/tm.log" "$WORK/tm-compile.log" 2>/dev/null | head -30
+  fail=$((fail + 1))
+fi
+cp "$WORK/tm/TmApp/bin/Release/net11.0/RootedLib.dll" "$WORK/tm/RenamedRootFile.dll"
+if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tm/TmApp/bin/Release/net11.0/TmApp.dll" \
+     -r:"$WORK/tm/TmApp/bin/Release/net11.0/CustomMapAsm.dll" \
+     --typemap-entry-assembly:CustomMapAsm \
+     --root:"$WORK/tm/RenamedRootFile.dll" \
+     -o:"$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" > "$WORK/tm-renamed.log" 2>&1 \
+   && "$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/tm-renamed-actual.out"; then
+  check "ilc --root:<path> roots by assembly identity even when filename differs" "$WORK/tm/expected.out" "$WORK/tm-renamed-actual.out"
+else
+  echo "FAIL ilc --root:<path> with renamed file"
+  sed 's/^/     /' "$WORK/tm-renamed.log" 2>/dev/null | head -30
+  fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

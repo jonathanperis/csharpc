@@ -762,13 +762,35 @@ public static class IlcCompat
                     WarnUnsupported(name, "--defaultrooting is not supported by csharpc yet; default whole-assembly rooting is ignored");
                     break;
                 case "--typemap-entry-assembly":
-                    _ = TakeValue();
-                    WarnUnsupported(name, "--typemap-entry-assembly is not supported by csharpc yet; custom type-map entry assemblies are ignored");
+                {
+                    var entryAsm = TakeValue().Split(',')[0].Trim();
+                    if (entryAsm.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || entryAsm.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                        entryAsm = entryAsm[..^4];
+                    if (entryAsm.Length > 0) o.TypeMapEntryAssembly = entryAsm;
                     break;
+                }
                 case "--root":
-                    _ = TakeValue();
-                    WarnUnsupported(name, "--root is not supported by csharpc yet; whole-assembly rooting is ignored");
+                {
+                    var rawRoot = TakeValue().Trim();
+                    if (File.Exists(rawRoot))
+                    {
+                        var fullRoot = Path.GetFullPath(rawRoot);
+                        if (!rawReferences.Contains(fullRoot, StringComparer.Ordinal))
+                            rawReferences.Add(fullRoot);
+                        var asmName = ReadAssemblySimpleName(fullRoot);
+                        if (asmName.Length > 0 && !o.RootAssemblies.Contains(asmName, StringComparer.OrdinalIgnoreCase))
+                            o.RootAssemblies.Add(asmName);
+                    }
+                    else
+                    {
+                        var asmName = rawRoot.Split(',')[0].Trim();
+                        if (asmName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || asmName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            asmName = asmName[..^4];
+                        if (asmName.Length > 0 && !o.RootAssemblies.Contains(asmName, StringComparer.OrdinalIgnoreCase))
+                            o.RootAssemblies.Add(asmName);
+                    }
                     break;
+                }
                 case "--satellite":
                     _ = TakeValue();
                     WarnUnsupported(name, "--satellite is not supported by csharpc yet; satellite resource assemblies are not loaded and neutral resources are used");
@@ -1059,6 +1081,25 @@ public static class IlcCompat
                 names.Add(Path.GetFileNameWithoutExtension(dll));
         return names;
     });
+
+    private static string ReadAssemblySimpleName(string path)
+    {
+        try
+        {
+            using var pe = new PEReader(File.OpenRead(path));
+            if (pe.HasMetadata)
+            {
+                var md = pe.GetMetadataReader();
+                if (md.IsAssembly)
+                {
+                    var name = md.GetString(md.GetAssemblyDefinition().Name);
+                    if (!string.IsNullOrEmpty(name)) return name;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException) { }
+        return Path.GetFileNameWithoutExtension(path);
+    }
 
     private static bool IsReferenceOrCoreLibFacade(string path)
     {

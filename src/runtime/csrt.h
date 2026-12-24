@@ -159,6 +159,9 @@ char* csrt_itoa_i64(int64_t value, char* end);
 void csrt_gc_collect(void);                    // System.GC.Collect()
 void csrt_gc_collect_gen(int32_t generation);  // System.GC.Collect(int)
 int64_t csrt_gc_total_memory(void);  // System.GC.GetTotalMemory(bool)
+int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disallow_full_blocking);
+int32_t csrt_gc_end_no_gc_region(void);
+int32_t csrt_gc_no_gc_region_state(void);
 #if defined(__clang__) && (defined(__x86_64__) || defined(__aarch64__))
 #define CSRT_PRESERVE_MOST __attribute__((preserve_most))
 #else
@@ -237,8 +240,8 @@ typedef struct csrt_Exception {
     void* data;                 // TaskCanceledException.Task (the canceled task); null otherwise
     csrt_String* remote_trace;  // ExceptionDispatchInfo.SetRemoteStackTrace's text, which StackTrace starts with; null: none
 } csrt_Exception;
-typedef struct { csrt_MethodTable header; void* vtable[4]; } csrt_ExceptionMethodTable;
-enum { CSRT_SLOT_GET_MESSAGE = 3 };
+typedef struct { csrt_MethodTable header; void* vtable[5]; } csrt_ExceptionMethodTable;
+enum { CSRT_SLOT_GET_MESSAGE = 3, CSRT_SLOT_GET_STACK_TRACE = 4 };
 
 CSRT_THROWS void csrt_throw_object(void* exception);
 int32_t csrt_exception_get_hresult(void* exception);
@@ -266,6 +269,7 @@ int32_t csrt_trace_depth(void* exception);
 void csrt_trace_preset(void* exception, const void* const* sites, int32_t count);
 void csrt_trace_append_library(void* exception, const void* const* sites, int32_t count);
 csrt_String* csrt_exception_get_stack_trace(void* exception);
+csrt_String* csrt_exception_default_stack_trace(void* exception);
 void* csrt_exception_capture_trace(void* exception);
 CSRT_THROWS void csrt_exception_throw_captured(void* exception, void* captured);
 CSRT_THROWS void csrt_throw(const csrt_MethodTable* exception_type, csrt_String* message);  // by type name

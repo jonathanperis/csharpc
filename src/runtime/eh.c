@@ -42,10 +42,11 @@
 // ---------------------------------------------------------------------------------------------
 // The BCL exception hierarchy csharpc knows about. User exception classes derive from these;
 // csharpc references them by symbol name ("csrt_MT_" + full name with '.' -> '_').
-// vtable: [ToString, Equals, GetHashCode, get_Message]
+// vtable: [ToString, Equals, GetHashCode, get_Message, get_StackTrace]
 // ---------------------------------------------------------------------------------------------
 #define EXC_VTABLE { (void*)csrt_exception_to_string, (void*)csrt_object_equals_default, \
-                     (void*)csrt_object_get_hash_code_default, (void*)csrt_exception_get_message }
+                     (void*)csrt_object_get_hash_code_default, (void*)csrt_exception_get_message, \
+                     (void*)csrt_exception_default_stack_trace }
 #define DEF_EXC(sym, name, base) \
     const csrt_ExceptionMethodTable csrt_MT_##sym = { { base, name, sizeof(csrt_Exception), 0 }, EXC_VTABLE };
 
@@ -288,6 +289,16 @@ static csrt_String* (*s_trace_text)(void* exception);
 
 static csrt_String* (*s_aggregate_text)(csrt_Exception* e, csrt_String* s);
 
+csrt_String* csrt_exception_default_stack_trace(void* exception) {
+    csrt_Exception* e = exception;
+    return s_trace_text ? s_trace_text(exception) : e->remote_trace;
+}
+
+static csrt_String* virtual_stack_trace(void* exception) {
+    const void* const* vtable = (const void* const*)(((csrt_Object*)exception)->mt + 1);
+    return ((csrt_MessageFn)vtable[CSRT_SLOT_GET_STACK_TRACE])(exception);
+}
+
 csrt_String* csrt_exception_to_string(void* exception) {
     csrt_Exception* e = exception;
     const char* name = csrt_mt_name(e->mt);
@@ -305,7 +316,7 @@ csrt_String* csrt_exception_to_string(void* exception) {
         s = csrt_string_concat(concat_utf8(s, CSRT_NEWLINE " ---> "), csrt_object_to_string(e->inner));
         s = concat_utf8(s, CSRT_NEWLINE "   --- End of inner exception stack trace ---");
     }
-    csrt_String* trace = s_trace_text ? s_trace_text(exception) : e->remote_trace;
+    csrt_String* trace = virtual_stack_trace(exception);
     if (trace) s = csrt_string_concat(concat_utf8(s, CSRT_NEWLINE), trace);
     if (e->inners && s_aggregate_text) s = s_aggregate_text(e, s);
     return s;
