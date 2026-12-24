@@ -1,0 +1,18 @@
+obs:String:err1
+obs:Object:err2
+md:0,0,0,0
+untyped:10,0,0,40
+untyped-all:0,0
+clear-null:array
+clear-neg:IndexOutOfRangeException
+iso:2020-53-53
+iso2:2026-1-2020-12-31
+gc-add0:bytesAllocated
+gc-remneg:bytesAllocated
+tls:main-val|42|null|null|worker-val
+tls-dup:An item with the same key has already been added. Key: avalonia-slot-test
+tls-getnull:slot
+tls-setnull:slot
+pam:2|11|22
+pam-in:True|True|11|22
+pam-buf:64

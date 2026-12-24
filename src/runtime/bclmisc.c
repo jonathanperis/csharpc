@@ -97,6 +97,26 @@ void csrt_array_clear(csrt_Array* a, int64_t index, int64_t length, int64_t elem
     memset(a->data + index * elem, 0, (size_t)(length * elem));
 }
 
+void csrt_array_clear_untyped(csrt_Array* a, int64_t index, int64_t length) {
+    need_array(a, "array");
+    if (!a) return;
+    int64_t elem;
+    uint8_t* data;
+    if (a->mt->flags & CSRT_MT_MDARRAY) {
+        elem = (int64_t)a->mt->instance_size;
+        data = (uint8_t*)a + CSRT_MDARRAY_HEADER(a->mt);
+    } else {
+        elem = (int64_t)a->mt->reserved;
+        data = a->data;
+    }
+    if (length == INT64_MIN) length = a->length;
+    if (index < 0 || length < 0 || length > a->length - index) {
+        csrt_throw(&mt_index, ascii("Index was outside the bounds of the array."));
+        return;
+    }
+    if (length > 0 && elem > 0) memset(data + index * elem, 0, (size_t)(length * elem));
+}
+
 void csrt_array_copy(csrt_Array* src, int64_t si, csrt_Array* dst, int64_t di, int64_t length, int64_t elem) {
     need_array(src, "sourceArray");
     if (!src) return;

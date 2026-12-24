@@ -1108,6 +1108,89 @@ namespace CsharpcCoreLib
             }
         }
     }
+
+    [Shadows("System.Runtime.InteropServices.Marshalling.PointerArrayMarshaller`2")]
+    internal static unsafe class PointerArrayMarshallerImpl<T, TUnmanagedElement>
+        where T : unmanaged
+        where TUnmanagedElement : unmanaged
+    {
+        public static TUnmanagedElement* AllocateContainerForUnmanagedElements(T*[] managed, out int numElements)
+        {
+            if (managed == null) { numElements = 0; return null; }
+            numElements = managed.Length;
+            int spaceToAllocate = Math.Max(checked(numElements * sizeof(TUnmanagedElement)), 1);
+            return (TUnmanagedElement*)Libc.Alloc((nuint)spaceToAllocate);
+        }
+
+        public static ReadOnlySpan<IntPtr> GetManagedValuesSource(T*[] managed) =>
+            managed == null
+                ? default
+                : MemoryMarshal.CreateReadOnlySpan(ref System.Runtime.CompilerServices.Unsafe.As<byte, IntPtr>(ref MemoryMarshal.GetArrayDataReference((Array)managed)), managed.Length);
+
+        public static Span<TUnmanagedElement> GetUnmanagedValuesDestination(TUnmanagedElement* unmanaged, int numElements) =>
+            unmanaged == null ? default : new Span<TUnmanagedElement>(unmanaged, numElements);
+
+        public static T*[] AllocateContainerForManagedElements(TUnmanagedElement* unmanaged, int numElements) =>
+            unmanaged == null ? null : new T*[numElements];
+
+        public static Span<IntPtr> GetManagedValuesDestination(T*[] managed) =>
+            managed == null
+                ? default
+                : MemoryMarshal.CreateSpan(ref System.Runtime.CompilerServices.Unsafe.As<byte, IntPtr>(ref MemoryMarshal.GetArrayDataReference((Array)managed)), managed.Length);
+
+        public static ReadOnlySpan<TUnmanagedElement> GetUnmanagedValuesSource(TUnmanagedElement* unmanagedValue, int numElements) =>
+            unmanagedValue == null ? default : new ReadOnlySpan<TUnmanagedElement>(unmanagedValue, numElements);
+
+        public static void Free(TUnmanagedElement* unmanaged) => Libc.free(unmanaged);
+
+        [Shadows("System.Runtime.InteropServices.Marshalling.PointerArrayMarshaller`2+ManagedToUnmanagedIn")]
+        internal ref struct ManagedToUnmanagedIn
+        {
+            public static int BufferSize => 0x200 / sizeof(TUnmanagedElement);
+
+            private T*[] _managedArray;
+            private TUnmanagedElement* _allocatedMemory;
+            private Span<TUnmanagedElement> _span;
+
+            public void FromManaged(T*[] array, Span<TUnmanagedElement> buffer)
+            {
+                _managedArray = array;
+                if (array == null) return;
+                int spaceToAllocate = Math.Max(checked(array.Length * sizeof(TUnmanagedElement)), 1);
+                if (spaceToAllocate <= buffer.Length * sizeof(TUnmanagedElement))
+                {
+                    _span = buffer.Slice(0, array.Length);
+                }
+                else
+                {
+                    _allocatedMemory = (TUnmanagedElement*)Libc.Alloc((nuint)spaceToAllocate);
+                    _span = new Span<TUnmanagedElement>(_allocatedMemory, array.Length);
+                }
+            }
+
+            public ReadOnlySpan<IntPtr> GetManagedValuesSource() =>
+                _managedArray == null
+                    ? default
+                    : MemoryMarshal.CreateReadOnlySpan(ref System.Runtime.CompilerServices.Unsafe.As<byte, IntPtr>(ref MemoryMarshal.GetArrayDataReference((Array)_managedArray)), _managedArray.Length);
+
+            public Span<TUnmanagedElement> GetUnmanagedValuesDestination() => _span;
+
+            public ref TUnmanagedElement GetPinnableReference()
+            {
+                if (_span.Length == 0) return ref *(TUnmanagedElement*)null;
+                return ref _span[0];
+            }
+
+            public TUnmanagedElement* ToUnmanaged() => (TUnmanagedElement*)CoreIntrinsics.SpanAddress<TUnmanagedElement>(_span);
+            public void Free() => Libc.free(_allocatedMemory);
+
+            public static ref byte GetPinnableReference(T*[] array)
+            {
+                if (array == null) return ref *(byte*)null;
+                return ref MemoryMarshal.GetArrayDataReference((Array)array);
+            }
+        }
+    }
 #pragma warning restore CS8500
 
 #if CSHARPC_TARGET_WINDOWS

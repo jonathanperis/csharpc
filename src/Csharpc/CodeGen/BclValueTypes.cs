@@ -1047,14 +1047,18 @@ internal static partial class BclValueTypes
         };
         t[$"{A}.Clear({A})"] = (g, m, _, a, at) =>
         {
-            var e = ElementOrThrow(g, m, at, 0);
-            Rt(g, "csrt_array_clear", g.Llvm.Void, (a[0], g.Llvm.Ptr), (I64(g, 0), g.Llvm.I64), (I64(g, -1), g.Llvm.I64), (size(g, e), g.Llvm.I64));
+            if (ArrayElementOf(g, at, 0) is { } e)
+                Rt(g, "csrt_array_clear", g.Llvm.Void, (a[0], g.Llvm.Ptr), (I64(g, 0), g.Llvm.I64), (I64(g, -1), g.Llvm.I64), (size(g, e), g.Llvm.I64));
+            else
+                Rt(g, "csrt_array_clear_untyped", g.Llvm.Void, (a[0], g.Llvm.Ptr), (I64(g, 0), g.Llvm.I64), (I64(g, long.MinValue), g.Llvm.I64));
             return default;
         };
         t[$"{A}.Clear({A}, int, int)"] = (g, m, _, a, at) =>
         {
-            var e = ElementOrThrow(g, m, at, 0);
-            Rt(g, "csrt_array_clear", g.Llvm.Void, (a[0], g.Llvm.Ptr), (ToI64(g, a[1]), g.Llvm.I64), (ToI64(g, a[2]), g.Llvm.I64), (size(g, e), g.Llvm.I64));
+            if (ArrayElementOf(g, at, 0) is { } e)
+                Rt(g, "csrt_array_clear", g.Llvm.Void, (a[0], g.Llvm.Ptr), (ToI64(g, a[1]), g.Llvm.I64), (ToI64(g, a[2]), g.Llvm.I64), (size(g, e), g.Llvm.I64));
+            else
+                Rt(g, "csrt_array_clear_untyped", g.Llvm.Void, (a[0], g.Llvm.Ptr), (ToI64(g, a[1]), g.Llvm.I64), (ToI64(g, a[2]), g.Llvm.I64));
             return default;
         };
         // Arguments are validated in C# (corelib ArrayChecks, .NET's order and messages); the copy is

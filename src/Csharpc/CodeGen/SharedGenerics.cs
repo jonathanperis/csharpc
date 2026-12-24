@@ -1599,7 +1599,9 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     private bool VirtualDelegateTargetShares(IMethodSymbol method)
     {
         if (method.IsStatic || method.IsGenericMethod || method.ContainingType is not { } owner) return false;
-        if (owner.TypeKind == TypeKind.Interface) return HasCanonicalFormOverParameters(owner);
+        if (owner.TypeKind == TypeKind.Interface)
+            return isUserMethod is not null && isUserMethod(Redirected(method)) && isUserMethod(method)
+                && HasCanonicalFormOverParameters(owner);
         var mapped = Redirected(method);
         if (mapped.ContainingType?.TypeKind != TypeKind.Class || !HasCanonicalFormOverParameters(mapped.ContainingType)) return false;
         if (isUserMethod is null || !isUserMethod(mapped) || !isUserMethod(method)) return false;
