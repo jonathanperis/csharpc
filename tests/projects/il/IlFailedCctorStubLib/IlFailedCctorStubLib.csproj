@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Prebuilt DLL whose static constructor fails IL lowering while referenced by multiple callers;
+       consumed only as IL by IlFailedCctorStubApp via tests/il.sh (regression for #1141). -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>

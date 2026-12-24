@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- References IlFailedCctorStubLib only as a prebuilt DLL so BrokenInit..cctor fails IL lowering
+       and gets replaced by a stub while Callers.ReadFirst/ReadSecond reference its ClassInit.Body. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IlFailedCctorStubLibDll Condition="'$(IlFailedCctorStubLibDll)' == ''">../IlFailedCctorStubLib/bin/Release/net11.0/IlFailedCctorStubLib.dll</IlFailedCctorStubLibDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="IlFailedCctorStubLib">
+      <HintPath>$(IlFailedCctorStubLibDll)</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

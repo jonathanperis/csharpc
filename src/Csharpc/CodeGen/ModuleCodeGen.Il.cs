@@ -659,6 +659,7 @@ public sealed partial class ModuleCodeGen
         var name = Native.TakeName(old.Fn);
         var stub = UnsupportedStub(name + "$unsupported", old.Type, message);
         Native.LLVMReplaceAllUsesWith(old.Fn, stub);
+        OnFunctionReplaced(old.Fn, stub);
         Native.LLVMDeleteFunction(old.Fn);
         Native.LLVMSetValueName2(stub, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
         ReplaceFunction(method, new LoweredFunction(stub, old.Type));
