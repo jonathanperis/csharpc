@@ -687,8 +687,11 @@ public sealed partial class ModuleCodeGen
             Global = global,
             Size = size,
         };
+        HashSet<INamedTypeSymbol> seenIfaces = new(SymbolEqualityComparer.Default);
         foreach (var itf in layout.Type.AllInterfaces)
         {
+            var canonical = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
+            if (!seenIfaces.Add(canonical)) continue;
             // Register each interface's MT before EmitTypeMetadata so Type.GetInterfaces() finds its TypeInfo.
             MapInterfaceMethodTable(itf);
             table.Interfaces.Add((itf, InterfaceSlots(itf)));

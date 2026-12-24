@@ -99,7 +99,33 @@ static class Verify
         // 4. CustomAttribute System.Type rewriting & full-slice spot checks via Cecil.
         using var mod = Mono.Cecil.ModuleDefinition.ReadModule(path);
         var localTypes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var t in mod.GetTypes()) localTypes.Add(t.FullName.Replace('/', '+'));
+        var localPublicTypes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in mod.GetTypes())
+        {
+            var full = t.FullName.Replace('/', '+');
+            localTypes.Add(full);
+            if (t.IsPublic || t.IsNestedPublic) localPublicTypes.Add(full);
+        }
+
+        const string upstreamPrefix = "CsharpcCoreLib.Upstream.";
+        static string NormalizeIfaceName(Mono.Cecil.TypeReference tr)
+        {
+            if (tr is GenericInstanceType git)
+                return $"{NormalizeIfaceName(git.ElementType)}<{string.Join(",", git.GenericArguments.Select(NormalizeIfaceName))}>";
+            if (tr is Mono.Cecil.TypeSpecification spec) return tr.GetType().Name + "(" + NormalizeIfaceName(spec.ElementType) + ")";
+            var name = tr.FullName.Replace('/', '+');
+            return name.StartsWith(upstreamPrefix, StringComparison.Ordinal) ? name[upstreamPrefix.Length..] : name;
+        }
+        bool MentionsLocalPublicType(Mono.Cecil.TypeReference tr) => tr switch
+        {
+            null or Mono.Cecil.GenericParameter => false,
+            GenericInstanceType git => MentionsLocalPublicType(git.ElementType) || git.GenericArguments.Any(MentionsLocalPublicType),
+            FunctionPointerType fp => MentionsLocalPublicType(fp.ReturnType) || fp.Parameters.Any(p => MentionsLocalPublicType(p.ParameterType)),
+            RequiredModifierType rm => MentionsLocalPublicType(rm.ModifierType) || MentionsLocalPublicType(rm.ElementType),
+            OptionalModifierType om => MentionsLocalPublicType(om.ModifierType) || MentionsLocalPublicType(om.ElementType),
+            Mono.Cecil.TypeSpecification spec => MentionsLocalPublicType(spec.ElementType),
+            _ => tr.Scope == mod && localPublicTypes.Contains(tr.FullName.Replace('/', '+')),
+        };
 
         bool sawDynamicDependencyCounterPayload = false;
         bool sawHostedStackTraceHidden = false;
@@ -149,11 +175,24 @@ static class Verify
 
         foreach (var t in mod.GetTypes())
         {
+            var seenIfaces = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var iface in t.Interfaces)
+            {
+                var norm = NormalizeIfaceName(iface.InterfaceType);
+                if (!seenIfaces.Add(norm))
+                    errors.Add($"duplicate normalized interface '{norm}' on {t.FullName}");
+            }
             CheckProvider(t, t.FullName);
             foreach (var f in t.Fields) CheckProvider(f, $"{t.FullName}::{f.Name}");
             foreach (var p in t.Properties) CheckProvider(p, $"{t.FullName}::{p.Name}");
             foreach (var m in t.Methods)
             {
+                foreach (var ov in m.Overrides)
+                {
+                    if (ov.DeclaringType.GetElementType().Scope == mod) continue;
+                    if (MentionsLocalPublicType(ov.DeclaringType) || MentionsLocalPublicType(ov.ReturnType) || ov.Parameters.Any(p => MentionsLocalPublicType(p.ParameterType)))
+                        errors.Add($"external override '{ov.FullName}' on {t.FullName}::{m.Name} references a local public slice type");
+                }
                 CheckProvider(m, $"{t.FullName}::{m.Name}");
                 CheckProvider(m.MethodReturnType, $"{t.FullName}::{m.Name}(return)");
                 foreach (var prm in m.Parameters) CheckProvider(prm, $"{t.FullName}::{m.Name}({prm.Name})");

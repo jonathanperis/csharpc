@@ -15,6 +15,7 @@ sealed class Emitter
     readonly Dictionary<MethodDefinition, MethodDefinition> _methods = new();
     readonly Dictionary<FieldDefinition, FieldDefinition> _fields = new();
     readonly Dictionary<string, AssemblyNameReference> _asmRefs = new(StringComparer.Ordinal);
+    readonly HashSet<MethodDefinition> _externalSigMethods = new();
     int _skippedMembers;
     int _nullCheckedGetterCount;
 
@@ -193,10 +194,10 @@ sealed class Emitter
         if (src.HasMarshalInfo) dst.MarshalInfo = CopyMarshalInfo(src.MarshalInfo);
     }
 
-    ParameterDefinition CopyParameter(ParameterDefinition p)
+    ParameterDefinition CopyParameter(ParameterDefinition p, bool externalTypes = false)
     {
         var attrs = p.HasMarshalInfo ? p.Attributes : p.Attributes & ~ParameterAttributes.HasFieldMarshal;
-        var np = new ParameterDefinition(p.Name, attrs, Type(p.ParameterType));
+        var np = new ParameterDefinition(p.Name, attrs, externalTypes ? ExternalSigType(p.ParameterType) : Type(p.ParameterType));
         if (p.HasConstant) np.Constant = p.Constant;
         if (p.HasMarshalInfo) np.MarshalInfo = CopyMarshalInfo(p.MarshalInfo);
         return np;
@@ -243,6 +244,7 @@ sealed class Emitter
         foreach (var t in order.Where(t => t.DeclaringType is not null && !Hoisted(t)).OrderBy(t => Depth(t))) Shell(t);
         foreach (var t in order) DeclareShells(t);
         var hosted = DeclareHostedShells();
+        ComputeExternalSigMethods();
         foreach (var t in order) DeclareDetails(t);
         DeclareHostedDetails(hosted);
         if (_cli.SrFormat is { } srFormat)
@@ -396,7 +398,9 @@ sealed class Emitter
             CopyAttributes(g, n.GenericParameters[i], $"{t.FullName}<{g.Name}>");
         }
         if (t.BaseType is not null) n.BaseType = Type(t.BaseType);
-        if (Environment.GetEnvironmentVariable("SLICER_NOIFACE") is null) foreach (var i in t.Interfaces) n.Interfaces.Add(new InterfaceImplementation(Type(i.InterfaceType)));
+        if (Environment.GetEnvironmentVariable("SLICER_NOIFACE") is null)
+            foreach (var i in t.Interfaces)
+                n.Interfaces.Add(new InterfaceImplementation(IsSlicedType(i.InterfaceType) ? Type(i.InterfaceType) : ExternalSigType(i.InterfaceType)));
         CopyAttributes(t, n, t.FullName);
 
         foreach (var f in t.Fields.Where(_fields.ContainsKey))
@@ -405,9 +409,10 @@ sealed class Emitter
         foreach (var m in t.Methods.Where(_methods.ContainsKey))
         {
             var nm = _methods[m];
-            nm.ReturnType = Type(m.ReturnType);
+            var externalTypes = _externalSigMethods.Contains(m);
+            nm.ReturnType = externalTypes ? ExternalSigType(m.ReturnType) : Type(m.ReturnType);
             CopyReturnMetadata(m, nm);
-            foreach (var p in m.Parameters) nm.Parameters.Add(CopyParameter(p));
+            foreach (var p in m.Parameters) nm.Parameters.Add(CopyParameter(p, externalTypes));
             foreach (var (g, i) in m.GenericParameters.Select((g, i) => (g, i)))
             {
                 foreach (var c in g.Constraints) nm.GenericParameters[i].Constraints.Add(new GenericParameterConstraint(Type(c.ConstraintType)));
@@ -423,12 +428,16 @@ sealed class Emitter
             CopyAttributes(m.MethodReturnType, nm.MethodReturnType, $"{t.FullName}::{m.Name}(return)");
         }
         foreach (var m in t.Methods.Where(_methods.ContainsKey))
-            if (Environment.GetEnvironmentVariable("SLICER_NOOVR") is null) foreach (var o in m.Overrides) _methods[m].Overrides.Add(MethodRef(o));
+            if (Environment.GetEnvironmentVariable("SLICER_NOOVR") is null)
+                foreach (var o in m.Overrides)
+                    _methods[m].Overrides.Add(IsSlicedType(o.DeclaringType) ? MethodRef(o) : ExternalMethodRef(o));
 
         foreach (var p in t.Properties)
         {
             if (!(p.GetMethod is not null && _methods.ContainsKey(p.GetMethod)) && !(p.SetMethod is not null && _methods.ContainsKey(p.SetMethod))) continue;
-            var np = new PropertyDefinition(p.Name, p.Attributes, Type(p.PropertyType));
+            var externalProp = (p.GetMethod is not null && _externalSigMethods.Contains(p.GetMethod))
+                || (p.SetMethod is not null && _externalSigMethods.Contains(p.SetMethod));
+            var np = new PropertyDefinition(p.Name, p.Attributes, externalProp ? ExternalSigType(p.PropertyType) : Type(p.PropertyType));
             if (p.GetMethod is not null && _methods.TryGetValue(p.GetMethod, out var g)) np.GetMethod = g;
             if (p.SetMethod is not null && _methods.TryGetValue(p.SetMethod, out var s)) np.SetMethod = s;
             CopyAttributes(p, np, $"{t.FullName}::{p.Name}");
@@ -891,6 +900,172 @@ sealed class Emitter
     // References
     // ---------------------------------------------------------------------------------------------------------------
 
+    bool IsSlicedType(TypeReference t)
+    {
+        if (t is null) return false;
+        var e = t.GetElementType();
+        return (e as TypeDefinition ?? SafeResolveType(e)) is { } td && _types.ContainsKey(td);
+    }
+
+    bool IsPublicRefType(TypeDefinition d) => _s.RefAssemblyOf.ContainsKey(d.FullName);
+
+    bool MentionsSlicedPublicType(TypeReference t) => t switch
+    {
+        null or GenericParameter => false,
+        GenericInstanceType g => MentionsSlicedPublicType(g.ElementType) || g.GenericArguments.Any(MentionsSlicedPublicType),
+        ArrayType a => MentionsSlicedPublicType(a.ElementType),
+        ByReferenceType b => MentionsSlicedPublicType(b.ElementType),
+        PointerType p => MentionsSlicedPublicType(p.ElementType),
+        PinnedType p => MentionsSlicedPublicType(p.ElementType),
+        SentinelType s => MentionsSlicedPublicType(s.ElementType),
+        RequiredModifierType rm => MentionsSlicedPublicType(rm.ModifierType) || MentionsSlicedPublicType(rm.ElementType),
+        OptionalModifierType om => MentionsSlicedPublicType(om.ModifierType) || MentionsSlicedPublicType(om.ElementType),
+        FunctionPointerType fp => MentionsSlicedPublicType(fp.ReturnType) || fp.Parameters.Any(p => MentionsSlicedPublicType(p.ParameterType)),
+        TypeDefinition d => _types.ContainsKey(d) && IsPublicRefType(d),
+        _ => SafeResolveType(t) is { } td && _types.ContainsKey(td) && IsPublicRefType(td),
+    };
+
+    bool MethodMentionsSlicedPublicType(MethodDefinition m) =>
+        MentionsSlicedPublicType(m.ReturnType) || m.Parameters.Any(p => MentionsSlicedPublicType(p.ParameterType));
+
+    // Methods whose signatures cross into un-sliced reference-pack types (external overrides, overrides of virtuals
+    // introduced on external base classes, or public virtuals implementing external interface members) keep
+    // reference-pack StopType identities so interface maps, vtables, and overrides match across the boundary
+    // instead of splitting into duplicate Upstream entries.
+    void ComputeExternalSigMethods()
+    {
+        static bool SameParamShape(TypeReference a, TypeReference b)
+        {
+            if (a is GenericParameter || b is GenericParameter) return true;
+            if (a.MetadataType != b.MetadataType) return false;
+            if (a is ByReferenceType ba && b is ByReferenceType bb) return SameParamShape(ba.ElementType, bb.ElementType);
+            if (a is PointerType pa && b is PointerType pb) return SameParamShape(pa.ElementType, pb.ElementType);
+            if (a is ArrayType aa && b is ArrayType ab) return aa.Rank == ab.Rank && SameParamShape(aa.ElementType, ab.ElementType);
+            if (a is GenericInstanceType ga && b is GenericInstanceType gb)
+                return ga.ElementType.FullName == gb.ElementType.FullName && ga.GenericArguments.Count == gb.GenericArguments.Count;
+            return a.FullName == b.FullName;
+        }
+        static bool MatchesShape(MethodDefinition cand, MethodDefinition target)
+        {
+            if (cand.Name != target.Name || cand.HasThis != target.HasThis
+                || cand.GenericParameters.Count != target.GenericParameters.Count
+                || cand.Parameters.Count != target.Parameters.Count)
+                return false;
+            for (var i = 0; i < cand.Parameters.Count; i++)
+                if (!SameParamShape(cand.Parameters[i].ParameterType, target.Parameters[i].ParameterType))
+                    return false;
+            return true;
+        }
+        bool OverridesExternalVirtual(MethodDefinition m)
+        {
+            if (!m.IsVirtual || m.IsNewSlot || m.DeclaringType is null) return false;
+            for (var b = m.DeclaringType.BaseType; b is not null;)
+            {
+                var bt = SafeResolveType(b.GetElementType());
+                if (bt is null) return false;
+                var sliced = _types.ContainsKey(bt);
+                foreach (var bm in bt.Methods)
+                {
+                    if (!bm.IsVirtual || !MatchesShape(bm, m)) continue;
+                    if (!sliced) return true;
+                    if (bm.IsNewSlot) return false;
+                    break;
+                }
+                b = bt.BaseType;
+            }
+            return false;
+        }
+        bool ImplementsExternalInterface(MethodDefinition m)
+        {
+            if (!m.IsVirtual || !m.IsPublic || m.DeclaringType is null) return false;
+            var seen = new HashSet<TypeDefinition>();
+            var stack = new Stack<TypeDefinition>();
+            for (var cur = m.DeclaringType; cur is not null; cur = cur.BaseType is { } b ? SafeResolveType(b.GetElementType()) : null)
+            {
+                foreach (var i in cur.Interfaces)
+                {
+                    if (IsSlicedType(i.InterfaceType)) continue;
+                    if (SafeResolveType(i.InterfaceType.GetElementType()) is { } id && seen.Add(id)) stack.Push(id);
+                }
+            }
+            while (stack.TryPop(out var iface))
+            {
+                if (iface.Methods.Any(im => MatchesShape(im, m))) return true;
+                foreach (var bi in iface.Interfaces)
+                    if (SafeResolveType(bi.InterfaceType.GetElementType()) is { } bid && seen.Add(bid)) stack.Push(bid);
+            }
+            return false;
+        }
+        foreach (var m in _methods.Keys)
+        {
+            if (!MethodMentionsSlicedPublicType(m)) continue;
+            var externalOverride = m.HasOverrides && m.Overrides.Any(o => !IsSlicedType(o.DeclaringType));
+            if (externalOverride || OverridesExternalVirtual(m) || ImplementsExternalInterface(m))
+                _externalSigMethods.Add(m);
+        }
+    }
+
+    TypeReference ExternalSigType(TypeReference t)
+    {
+        switch (t)
+        {
+            case null: return null;
+            case GenericParameter gp when _hostedTypeArity > 0:
+                return Positional(gp.Type == GenericParameterType.Type ? gp.Position : gp.Position + _hostedTypeArity, GenericParameterType.Method);
+            case GenericParameter gp: return Positional(gp.Position, gp.Type);
+            case GenericInstanceType g:
+            {
+                var n = new GenericInstanceType(ExternalSigType(g.ElementType));
+                foreach (var a in g.GenericArguments) n.GenericArguments.Add(ExternalSigType(a));
+                return n;
+            }
+            case ArrayType a:
+            {
+                var n = new ArrayType(ExternalSigType(a.ElementType), a.Rank);
+                for (int i = 0; i < a.Rank; i++) n.Dimensions[i] = a.Dimensions[i];
+                return n;
+            }
+            case ByReferenceType b: return new ByReferenceType(ExternalSigType(b.ElementType));
+            case PointerType p: return new PointerType(ExternalSigType(p.ElementType));
+            case PinnedType p: return new PinnedType(ExternalSigType(p.ElementType));
+            case SentinelType s: return new SentinelType(ExternalSigType(s.ElementType));
+            case RequiredModifierType rm: return new RequiredModifierType(ExternalSigType(rm.ModifierType), ExternalSigType(rm.ElementType));
+            case OptionalModifierType om: return new OptionalModifierType(ExternalSigType(om.ModifierType), ExternalSigType(om.ElementType));
+            case FunctionPointerType fp:
+            {
+                var n = new FunctionPointerType { ReturnType = ExternalSigType(fp.ReturnType), CallingConvention = fp.CallingConvention, HasThis = fp.HasThis, ExplicitThis = fp.ExplicitThis };
+                foreach (var p in fp.Parameters) n.Parameters.Add(new ParameterDefinition(ExternalSigType(p.ParameterType)));
+                return n;
+            }
+            case TypeDefinition d:
+                if (_types.TryGetValue(d, out var copied) && !IsPublicRefType(d)) return copied;
+                return StopType(d);
+            default:
+                throw new InvalidOperationException("type reference outside CoreLib: " + t.FullName);
+        }
+    }
+
+    TypeReference ExternalSignature(TypeReference t)
+    {
+        var saved = _hostedTypeArity;
+        _hostedTypeArity = 0;
+        try { return ExternalSigType(t); } finally { _hostedTypeArity = saved; }
+    }
+
+    MethodReference ExternalMethodRef(MethodReference mr)
+    {
+        if (mr is GenericInstanceMethod gim)
+        {
+            var n = new GenericInstanceMethod(ExternalMethodRef(gim.ElementMethod));
+            foreach (var a in gim.GenericArguments) n.GenericArguments.Add(ExternalSigType(a));
+            return n;
+        }
+        var r = new MethodReference(mr.Name, ExternalSignature(mr.ReturnType), ExternalSigType(mr.DeclaringType)) { HasThis = mr.HasThis, ExplicitThis = mr.ExplicitThis, CallingConvention = mr.CallingConvention };
+        foreach (var p in mr.Parameters) r.Parameters.Add(new ParameterDefinition(ExternalSignature(p.ParameterType)));
+        for (int i = 0; i < mr.GenericParameters.Count; i++) r.GenericParameters.Add(new GenericParameter("M" + i, r));
+        return r;
+    }
+
     TypeReference Type(TypeReference t)
     {
         switch (t)
@@ -967,12 +1142,12 @@ sealed class Emitter
         }
         if (d.DeclaringType is not null)
         {
-            // A nested type only dead (folded) code names, whose declaring type is copied (EventSource's delegate cache <>O, used by the folded-out
-            // metrics branch): a type reference may not nest in a type definition of its own module (the writer then gives a later type's
-            // property map the wrong parent), so it names CoreLib's own declaring type instead; the reference is never resolved.
+            // A nested type whose declaring type may be copied (EventSource's delegate cache <>O, or a sliced public nested type
+            // such as TimeZoneInfo.TransitionTime crossing an external boundary): keep the reference-pack declaring type when
+            // public so Roslyn resolves the exact System.Runtime type, and CoreLib only when internal.
             r = new TypeReference(string.Empty, d.Name, _m, null, d.IsValueType)
             {
-                DeclaringType = _types.ContainsKey(d.DeclaringType) ? CoreLibReference(d.DeclaringType) : Type(d.DeclaringType),
+                DeclaringType = StopType(d.DeclaringType),
             };
         }
         else
@@ -1044,11 +1219,6 @@ sealed class Emitter
         il.Emit(OpCodes.Newobj, funcCtor);
     }
 
-    /// <summary>A reference to CoreLib's own (uncopied) definition of a type, nested ones through their declaring types.</summary>
-    TypeReference CoreLibReference(TypeDefinition t) => t.DeclaringType is { } outer
-        ? new TypeReference(string.Empty, t.Name, _m, null, t.IsValueType) { DeclaringType = CoreLibReference(outer) }
-        : new TypeReference(t.Namespace, t.Name, _m, CoreRef(), t.IsValueType);
-
     /// <summary>
     /// Non-zero while copying a member hosted from a generic built-in type (DeclareHosted): its <c>!n</c> becomes <c>!!n</c> and its own
     /// <c>!!n</c> becomes <c>!!(n + arity)</c>. Only in its own context (body types, declaring types, generic arguments): the signature of a
@@ -1102,6 +1272,14 @@ sealed class Emitter
                     ? _m.TypeSystem.Object : Signature(p.ParameterType)));
             return call;
         }
+        if (!IsSlicedType(mr.DeclaringType)) return ExternalMethodRef(mr);
+        if (mr.DeclaringType is GenericInstanceType && (mr as MethodDefinition ?? SafeResolve(mr)) is { } md2 && _externalSigMethods.Contains(md2))
+        {
+            var er = new MethodReference(mr.Name, ExternalSignature(mr.ReturnType), Type(mr.DeclaringType)) { HasThis = mr.HasThis, ExplicitThis = mr.ExplicitThis, CallingConvention = mr.CallingConvention };
+            foreach (var p in mr.Parameters) er.Parameters.Add(new ParameterDefinition(ExternalSignature(p.ParameterType)));
+            for (int i = 0; i < mr.GenericParameters.Count; i++) er.GenericParameters.Add(new GenericParameter("M" + i, er));
+            return er;
+        }
         var r = new MethodReference(mr.Name, Signature(mr.ReturnType), Type(mr.DeclaringType)) { HasThis = mr.HasThis, ExplicitThis = mr.ExplicitThis, CallingConvention = mr.CallingConvention };
         foreach (var p in mr.Parameters) r.Parameters.Add(new ParameterDefinition(Signature(p.ParameterType)));
         for (int i = 0; i < mr.GenericParameters.Count; i++) r.GenericParameters.Add(new GenericParameter("M" + i, r));
@@ -1127,6 +1305,8 @@ sealed class Emitter
     {
         if (fr.DeclaringType is not GenericInstanceType && (fr as FieldDefinition ?? SafeResolveField(fr)) is { } fd && _fields.TryGetValue(fd, out var copied))
             return copied;
+        if (!IsSlicedType(fr.DeclaringType))
+            return new FieldReference(fr.Name, ExternalSignature(fr.FieldType), ExternalSigType(fr.DeclaringType));
         return new FieldReference(fr.Name, Signature(fr.FieldType), Type(fr.DeclaringType));
     }
 }
