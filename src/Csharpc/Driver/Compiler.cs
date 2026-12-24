@@ -239,14 +239,16 @@ public sealed class Compiler(CompilerOptions options)
                 }
                 if (prebuiltObjects is null)
                 {
+                    Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: false);
                     var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
                     module.RunPasses(pipeline, target);
                     var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                     if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                     if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
+                    var cctorElided = Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: true);
                     TypeDataDetach.Reattach(module, detached, target);
                     module.RunPasses("mergefunc,constmerge,globaldce", target);
-                    Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}");
+                    Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
                 }
                 else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
             }

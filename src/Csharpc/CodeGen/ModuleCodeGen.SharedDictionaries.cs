@@ -16,6 +16,8 @@ internal enum SharedHandle
     TypeTest,
     /// <summary>The method table of the array type whose element is the slot's type (new T[], ldelema's exact-type check).</summary>
     Array,
+    /// <summary>The process-wide singleton zero-length T[] in constant storage (Array.Empty&lt;T&gt;()).</summary>
+    EmptyArray,
     /// <summary>The method table a `new` of the class allocates with.</summary>
     Alloc,
     /// <summary>The identity of an interface over T that shared code dispatches through (csrt_interface_slots_cached).</summary>
@@ -952,6 +954,8 @@ public sealed partial class ModuleCodeGen
                 return TypeMethodTableForLookup(exact, null!);
             case SharedHandle.Array:
                 return ArrayMethodTable(exact);
+            case SharedHandle.EmptyArray:
+                return EmptyArrayGlobal(exact);
             case SharedHandle.Interface:
                 return InterfaceMethodTable((INamedTypeSymbol)exact);
             case SharedHandle.DelegateType:

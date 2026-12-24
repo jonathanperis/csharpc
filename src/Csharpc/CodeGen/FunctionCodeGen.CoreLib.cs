@@ -106,6 +106,7 @@ public sealed partial class FunctionCodeGen
             "CastOrThrow" => CastOrThrow(t!, args[0], inv),
             "FastAllocateString" => FastAllocateString(args[0]),
             "NewPrimitiveArrayNoClear" => NewArray(S(t!), _b.Cast(LLVMOpcode.SExt, args[0], L.I64), clear: false),
+            "EmptyArray" => EmitEmptyArray(S(t!)),
             "ClearTaggedArray" => ClearTaggedArray(args[0]),
             "CloneTaggedArray" => CloneTaggedArray(args[0]),
             "ObjectAddress" => args[0],
@@ -205,6 +206,9 @@ public sealed partial class FunctionCodeGen
             _ => throw CompileError.Unsupported($"corelib intrinsic '{target.Name}'", inv),
         };
     }
+
+    private LLVMValueRef EmitEmptyArray(ITypeSymbol elementType) =>
+        SharedHandleOf(SharedHandle.EmptyArray, elementType) ?? _m.EmptyArrayGlobal(elementType);
 
     /// <summary>CoreIntrinsics.ArrayAcceptsValueType&lt;T&gt;: whether a reference-element array can store boxed T values.</summary>
     private LLVMValueRef EmitArrayAcceptsValueType(ITypeSymbol type, LLVMValueRef array, IOperation inv)

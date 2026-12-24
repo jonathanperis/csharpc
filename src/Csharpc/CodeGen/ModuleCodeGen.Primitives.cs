@@ -51,6 +51,7 @@ public sealed partial class ModuleCodeGen
             var register = Runtime("csrt_register_builtin_interface", Llvm.Void, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
             var slots = DeferredPrimitiveInterfaceSlots(type, itf, mt);
             GuardUnsupportedBuiltinSlots(type, itf, slots);
+            _externalInterfaceReceivers.Add(InterfaceMethodTable(itf).Handle);
             b.Call(register.Type, register.Fn, [table, InterfaceMethodTable(itf), slots]);
             any = true;
         }

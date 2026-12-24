@@ -163,12 +163,14 @@ public sealed partial class ModuleCodeGen
             var slotsInit = LlvmContext.ConstArray(Llvm.Ptr, slot);
             var slotTable = Module.AddGlobal(Mangler.TypeSymbol(enumType, suffix), Native.LLVMTypeOf(slotsInit), slotsInit, constant: true, linkage: LLVMLinkage.Internal);
             Native.LLVMSetUnnamedAddress(slotTable, 2);
+            _externalInterfaceReceivers.Add(InterfaceMethodTable(itf).Handle);
             return LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(itf), slotTable);
         }
         // IConvertible, as System.Enum's (Convert.ToX of the underlying value; System.Data's connection string
         // builders convert enum values with it): corelib's BoxedConvertible, each slot filled only once the program
         // dispatches that member (a builtin slot table, ModuleCodeGen.CoreLib.cs).
         var convertible = Compilation.GetTypeByMetadataName("System.IConvertible")!;
+        _externalInterfaceReceivers.Add(InterfaceMethodTable(convertible).Handle);
         var convertibleSlots = BuiltinSlotTable(convertible, Mangler.TypeSymbol(enumType, "BoxICNV"), LLVMLinkage.Internal, BoxedConvertibleMember);
         var baseEntries = new[] { Entry(formattable, formatThunk, "BoxITBL"), Entry(comparable, compareThunk, "BoxICMP"),
             LlvmContext.ConstNamedStruct(entryType, InterfaceMethodTable(convertible), convertibleSlots) };
@@ -194,6 +196,7 @@ public sealed partial class ModuleCodeGen
         void AddSpanFormattable()
         {
             var spanFormattable = Compilation.GetTypeByMetadataName("System.ISpanFormattable")!;
+            _externalInterfaceReceivers.Add(InterfaceMethodTable(spanFormattable).Handle);
             var slots = BuiltinSlotTable(spanFormattable, Mangler.TypeSymbol(enumType, "BoxISPF"), LLVMLinkage.Internal, member =>
                 Compilation.GetTypeByMetadataName(CoreLib.Namespace + ".BoxedEnumSpanFormattable")?.GetMembers(member.Name).OfType<IMethodSymbol>()
                     .SingleOrDefault(m => m.Parameters.Length == member.Parameters.Length + 1));
@@ -303,6 +306,22 @@ public sealed partial class ModuleCodeGen
         tagged.Element = ArrayElementMethodTable(elementType);
         if (!tagged.Element.IsNull) Native.LLVMSetInitializer(global, ArrayMethodTableInit(tagged, LlvmContext.Null(Llvm.Ptr), 0));
         return global;
+    }
+
+    private readonly Dictionary<string, LLVMValueRef> _emptyArrays = new(StringComparer.Ordinal);
+
+    /// <summary>The process-wide singleton zero-length T[] in constant storage ({ ptr @T_Array_MT, i64 0 }, align 8).</summary>
+    public LLVMValueRef EmptyArrayGlobal(ITypeSymbol elementType)
+    {
+        var key = IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(elementType, Compilation)));
+        if (_emptyArrays.TryGetValue(key, out var existing)) return existing;
+        NoteConstructedSZArray(elementType);
+        var mt = ArrayMethodTable(elementType);
+        var init = Llvm.ConstStruct(mt, Llvm.ConstInt(Llvm.I64, 0));
+        var global = Module.AddGlobal("csharpc.empty_array." + key, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetAlignment(global, 8);
+        // Do NOT set unnamed_addr: ReferenceEquals(Array.Empty<T>(), Array.Empty<U>()) must stay distinct across types.
+        return _emptyArrays[key] = global;
     }
 
     /// <summary>
