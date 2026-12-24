@@ -210,39 +210,27 @@ namespace CsharpcCoreLib
                 throw new NotSupportedException("Enum.GetValues of '" + enumType + "' (a Type known only at run time) is not supported by csharpc yet.");
             int p = IntPtr.Size;
             ulong* values = (ulong*)*(nint*)(entry + p);
-            int bits = *(int*)(entry + 3 * p + 4);
-            bool signed = *(int*)(entry + 3 * p + 8) != 0;
             Type underlying = Enum.GetUnderlyingType(enumType);
+            // EnumTable already stores values in unsigned binary order, matching .NET's Enum.GetValuesAsUnderlyingType.
             if (underlying == typeof(long))
             {
                 var longs = new long[count];
                 for (int i = 0; i < count; i++) longs[i] = (long)values[i];
-                Array.Sort(longs);
                 return longs;
             }
             if (underlying == typeof(ulong))
             {
                 var ulongs = new ulong[count];
                 for (int i = 0; i < count; i++) ulongs[i] = values[i];
-                Array.Sort(ulongs);
                 return ulongs;
             }
-            // Each value as a sign- or zero-extended 64-bit number, so that one ordering sorts them.
-            long[] raw = new long[count];
-            for (int i = 0; i < count; i++)
-            {
-                ulong v = bits >= 64 ? values[i] : values[i] & ((1UL << bits) - 1);
-                raw[i] = signed && bits < 64 && (v & (1UL << (bits - 1))) != 0 ? (long)(v | (ulong.MaxValue << bits)) : (long)v;
-            }
-            if (signed) Array.Sort(raw);
-            else { ulong[] unsignedValues = new ulong[count]; for (int i = 0; i < count; i++) unsignedValues[i] = (ulong)raw[i]; Array.Sort(unsignedValues); for (int i = 0; i < count; i++) raw[i] = (long)unsignedValues[i]; }
-            if (underlying == typeof(int)) { var a = new int[count]; for (int i = 0; i < count; i++) a[i] = (int)raw[i]; return a; }
-            if (underlying == typeof(uint)) { var a = new uint[count]; for (int i = 0; i < count; i++) a[i] = (uint)raw[i]; return a; }
-            if (underlying == typeof(short)) { var a = new short[count]; for (int i = 0; i < count; i++) a[i] = (short)raw[i]; return a; }
-            if (underlying == typeof(ushort)) { var a = new ushort[count]; for (int i = 0; i < count; i++) a[i] = (ushort)raw[i]; return a; }
-            if (underlying == typeof(sbyte)) { var a = new sbyte[count]; for (int i = 0; i < count; i++) a[i] = (sbyte)raw[i]; return a; }
+            if (underlying == typeof(int)) { var a = new int[count]; for (int i = 0; i < count; i++) a[i] = (int)values[i]; return a; }
+            if (underlying == typeof(uint)) { var a = new uint[count]; for (int i = 0; i < count; i++) a[i] = (uint)values[i]; return a; }
+            if (underlying == typeof(short)) { var a = new short[count]; for (int i = 0; i < count; i++) a[i] = (short)values[i]; return a; }
+            if (underlying == typeof(ushort)) { var a = new ushort[count]; for (int i = 0; i < count; i++) a[i] = (ushort)values[i]; return a; }
+            if (underlying == typeof(sbyte)) { var a = new sbyte[count]; for (int i = 0; i < count; i++) a[i] = (sbyte)values[i]; return a; }
             var bytes = new byte[count];
-            for (int i = 0; i < count; i++) bytes[i] = (byte)raw[i];
+            for (int i = 0; i < count; i++) bytes[i] = (byte)values[i];
             return bytes;
         }
 

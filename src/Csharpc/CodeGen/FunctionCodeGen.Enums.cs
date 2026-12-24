@@ -115,6 +115,8 @@ public sealed partial class FunctionCodeGen
                     return CallCoreLib("EnumRuntime", "IsDefined", EmitValue(args[0].Value), EmitValue(args[1].Value));
                 if (target.Name is "GetUnderlyingType" && args.Count == 1)
                     return CallCoreLib("TypeExtras", "EnumUnderlyingType", EmitValue(args[0].Value));
+                if (target.Name is "GetValuesAsUnderlyingType" && args.Count == 1)
+                    return CallCoreLib("EnumRuntime", "GetValuesAsUnderlyingType", EmitValue(args[0].Value));
                 if (target.Name is "GetValues" or "GetNames" or "IsDefined" or "Parse" or "GetUnderlyingType")
                     throw CompileError.Unsupported($"Enum.{target.Name} with a Type that is not typeof(an enum)", inv);
                 return null;
@@ -122,7 +124,7 @@ public sealed partial class FunctionCodeGen
             enumType = named;
             args.RemoveAt(0);
             if (TryEnumTypeOverload(inv, target, enumType, args) is { } handled) return handled;
-            if (target.Name is not ("GetValues" or "GetNames" or "Parse")) return null;  // GetName(Type, object): Intrinsics
+            if (target.Name is not ("GetValues" or "GetValuesAsUnderlyingType" or "GetNames" or "Parse")) return null;  // GetName(Type, object): Intrinsics
         }
         var underlying = enumType.EnumUnderlyingType!;
         var valueType = T.Value(underlying);
@@ -158,10 +160,10 @@ public sealed partial class FunctionCodeGen
                     return Box(Narrow(CallCoreLib("EnumRuntime", "ParseTable", [s, ignoreCase, .. Table()])), enumType, inv);
                 return Narrow(CallCoreLib("EnumRuntime", "ParseTable", [s, ignoreCase, .. Table()]));
             }
-            case ("GetValues", 0):
+            case ("GetValues" or "GetValuesAsUnderlyingType", 0):
             {
                 var members = _m.EnumMembers(enumType);
-                var array = NewArray(enumType, L.ConstInt(L.I64, members.Count));
+                var array = NewArray(target.Name == "GetValuesAsUnderlyingType" ? underlying : enumType, L.ConstInt(L.I64, members.Count));
                 for (var i = 0; i < members.Count; i++)
                     StoreValue(L.ConstUInt(valueType, members[i].Raw),
                         _b.InBoundsGep(T.ArrayHeader(valueType), array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), L.ConstInt(L.I64, i)]));
