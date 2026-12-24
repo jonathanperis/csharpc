@@ -40,14 +40,14 @@ public sealed partial class ModuleCodeGen
     /// <summary>Read-only struct layout lookup for debug info so `-g` never creates layouts or side effects.</summary>
     internal StructLayout? TryExistingStructLayout(INamedTypeSymbol type)
     {
-        type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
+        type = CanonicalLayoutType(type);
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
         return _structs.TryGetValue(type, out var existing) ? existing : null;
     }
 
     public StructLayout GetStructLayout(INamedTypeSymbol type)
     {
-        type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
+        type = CanonicalLayoutType(type);
         // Generic structs are laid out per instantiation (the constructed type's fields are substituted).
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
         if (_structs.TryGetValue(type, out var existing)) return existing;

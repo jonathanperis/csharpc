@@ -291,7 +291,7 @@ public sealed partial class ModuleCodeGen
         var name = ClrName(elementType) + "[]";
         // Keyed by the exact element type: List<int>[] and List<Edge>[] share a display name, but
         // not their interfaces (and a corelib shadow is the same type as what it shadows).
-        var key = "array:" + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(elementType, Compilation)));
+        var key = "array:" + IdentityKey(CoreLib.Map(CoreLib.Unmap(TypeSubstitution.EraseTupleNames(elementType, Compilation))));
         if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
         var tagged = new TaggedArray(name, elementType, default) { Element = LlvmContext.Null(Llvm.Ptr) };
         var init = ArrayMethodTableInit(tagged, LlvmContext.Null(Llvm.Ptr), 0);
@@ -313,7 +313,7 @@ public sealed partial class ModuleCodeGen
     /// <summary>The process-wide singleton zero-length T[] in constant storage ({ ptr @T_Array_MT, i64 0 }, align 8).</summary>
     public LLVMValueRef EmptyArrayGlobal(ITypeSymbol elementType)
     {
-        var key = IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(elementType, Compilation)));
+        var key = IdentityKey(CoreLib.Map(CoreLib.Unmap(TypeSubstitution.EraseTupleNames(elementType, Compilation))));
         if (_emptyArrays.TryGetValue(key, out var existing)) return existing;
         NoteConstructedSZArray(elementType);
         var mt = ArrayMethodTable(elementType);
@@ -367,7 +367,7 @@ public sealed partial class ModuleCodeGen
     {
         var none = LlvmContext.Null(Llvm.Ptr);
         if (!element.IsReferenceType || TypeSubstitution.IsOpen(element)) return none;
-        var mapped = CoreLib.Map(element);
+        var mapped = CoreLib.Map(CoreLib.Unmap(TypeSubstitution.EraseTupleNames(element, Compilation)));
         try
         {
             return mapped switch
@@ -398,7 +398,7 @@ public sealed partial class ModuleCodeGen
     public LLVMValueRef MdArrayMethodTable(IArrayTypeSymbol array)
     {
         if (IsCanonDependent(array)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
-        var key = "mdarray:" + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(array, Compilation)));
+        var key = "mdarray:" + IdentityKey(CoreLib.Map(CoreLib.Unmap(TypeSubstitution.EraseTupleNames(array, Compilation))));
         if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
         var slots = DefaultObjectSlots();
         var flags = 32 /* CSRT_MT_MDARRAY */ | (TypeHasNoReferences(array.ElementType) ? 8 /* CSRT_MT_NO_REFERENCES */ : 0)

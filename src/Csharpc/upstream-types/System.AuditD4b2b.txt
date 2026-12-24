@@ -9,3 +9,4 @@ System.Reflection.ParameterModifier
 System.Runtime.Serialization.SerializationInfo
 System.Runtime.Serialization.SerializationEntry
 System.Runtime.Serialization.SerializationInfoEnumerator
+System.Runtime.Serialization.DeserializationToken
