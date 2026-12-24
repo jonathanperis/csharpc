@@ -207,9 +207,19 @@ internal static class HeapToStack
                 || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, minsize).Handle != 0;
             var fence = !hasFastPath
                 ? !rewrittenFunctions.Contains(fn)
-                : !byFunction.ContainsKey(fn) || (isCold && !rewrittenFunctions.Contains(fn));
+                : !byFunction.TryGetValue(fn, out var fnCalls)
+                  || (!rewrittenFunctions.Contains(fn) && (isCold || IsOversizedForPostInline(fn, fnCalls.Count)));
             if (fence) AddFunctionAttribute(context, fn, "optnone");
             marked.Add((fn, hadNoinline, fence));
+        }
+        static bool IsOversizedForPostInline(LLVMValueRef fn, int allocCalls)
+        {
+            if (allocCalls > 24) return true;
+            var count = 0;
+            for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                    if (++count > 500) return true;
+            return false;
         }
         var postPass = hasFastPath
             ? "cgscc(inline),function(sroa,early-cse<memssa>,instcombine<no-verify-fixpoint>,simplifycfg,"
