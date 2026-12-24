@@ -37,7 +37,7 @@ public static class ParallelOptimize
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
     private const int ImportInstructions = 40;
     private const int ImportDepth = 2;
-    private const string ColdPipeline = "coro-early,cgscc(coro-split),coro-cleanup,elim-avail-extern,function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,dse,adce,simplifycfg),globaldce";
+    private const string ColdPipeline = "coro-early,cgscc(coro-split),coro-cleanup,elim-avail-extern,function(simplifycfg,sroa,early-cse,sccp,instcombine<no-verify-fixpoint>,simplifycfg,dse,adce,simplifycfg),globaldce";
 
     private enum PartitionTier { Hot, Cold }
 
@@ -218,9 +218,9 @@ public static class ParallelOptimize
             if (coldWeight < MinColdWeight) { hotFns.AddRange(coldFns); hotWeight += coldWeight; coldFns.Clear(); coldWeight = 0; }
 
             var hasCold = coldFns.Count > 0;
-            // Allocate partitions proportionally to estimated CPU cost (Cold compiles ~1.5x faster than Hot).
+            // Allocate partitions proportionally to measured (opt + llc) cost per weight unit; Cold runs lighter opt but heavier llc.
             long hotCost = hotWeight;
-            long coldCost = coldWeight * 65 / 100;
+            long coldCost = coldWeight * 85 / 100;
             long totalCost = Math.Max(1, hotCost + coldCost);
             int coldParts = hasCold ? Math.Clamp((int)Math.Round(count * (double)coldCost / totalCost), 1, Math.Max(1, count - 1)) : 0;
             int hotParts = Math.Max(1, count - coldParts);
@@ -389,7 +389,7 @@ public static class ParallelOptimize
                 plan.Imported.Add(functions[i]);
                 weight += size[i] + PerFunctionWeight;
             }
-            plan.Weight = tier == PartitionTier.Cold ? weight * 60 / 100 : weight;
+            plan.Weight = tier == PartitionTier.Cold ? weight * 55 / 100 : weight;
             foreach (var g in globalsByPartition[p]) plan.Owned.Add(g);
             foreach (var g in copies[p]) plan.Imported.Add(g);
         }
@@ -413,6 +413,9 @@ public static class ParallelOptimize
         if (def.IsEmpty) return false;
         if (!TrySplitAssemblyAndPath(def, out var assembly, out var path)) return false;
         if (path.EndsWith("5cctorE", StringComparison.Ordinal)) return true;
+        if (s_coldAssembliesLookup.Contains(assembly)) return true;
+        if (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib8Upstream"))
+            path = path["14CsharpcCoreLib8Upstream".Length..];
         if (assembly.IsEmpty || assembly.Equals("System", StringComparison.Ordinal) || assembly.StartsWith("System.", StringComparison.Ordinal))
         {
             foreach (var p in s_coldSystemPrefixes)
@@ -727,9 +730,57 @@ public static class ParallelOptimize
         "14LoggingBuilder", "13LoggerFactory",
     ];
 
+    private static readonly HashSet<string> s_coldAssemblies = new(StringComparer.Ordinal)
+    {
+        "System.ComponentModel.TypeConverter",
+        "System.Formats.Asn1",
+        "System.Diagnostics.Process",
+        "System.Diagnostics.FileVersionInfo",
+        "System.Diagnostics.EventLog",
+        "System.Diagnostics.TraceSource",
+        "System.Net.Http",
+        "System.Transactions.Local",
+        "System.Linq.Expressions",
+        "System.Private.Xml",
+        "System.Private.Xml.Linq",
+        "System.Xml.XmlSerializer",
+        "System.Xml.ReaderWriter",
+        "System.Xml.XDocument",
+        "System.Xml.XPath",
+        "System.Drawing.Primitives",
+        "System.Security.Cryptography.Pkcs",
+        "System.Security.Cryptography.Xml",
+        "Microsoft.Extensions.Hosting",
+        "Microsoft.Extensions.Configuration",
+        "Microsoft.Extensions.Configuration.Binder",
+        "Microsoft.Extensions.Configuration.CommandLine",
+        "Microsoft.Extensions.Configuration.EnvironmentVariables",
+        "Microsoft.Extensions.Configuration.FileExtensions",
+        "Microsoft.Extensions.Configuration.Json",
+        "Microsoft.Extensions.Configuration.UserSecrets",
+        "Microsoft.Extensions.FileProviders.Physical",
+        "Microsoft.Extensions.FileProviders.Composite",
+        "Microsoft.Extensions.FileSystemGlobbing",
+        "Microsoft.Extensions.Logging.Console",
+        "Microsoft.Extensions.Logging.Debug",
+        "Microsoft.Extensions.Logging.EventLog",
+        "Microsoft.Extensions.Logging.EventSource",
+        "Microsoft.Extensions.Logging.Configuration",
+        "Microsoft.AspNetCore.DataProtection",
+        "Microsoft.AspNetCore.DataProtection.Extensions",
+        "Microsoft.AspNetCore.Cryptography.Internal",
+        "Microsoft.AspNetCore.Server.IIS",
+        "Microsoft.AspNetCore.Server.IISIntegration",
+        "Microsoft.AspNetCore.Server.HttpSys",
+        "Microsoft.AspNetCore.Diagnostics",
+    };
+
+    private static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> s_coldAssembliesLookup =
+        s_coldAssemblies.GetAlternateLookup<ReadOnlySpan<char>>();
+
     private static readonly string[] s_coldHostingSegments =
     [
-        "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions",
+        "21GenericWebHostBuilder", "21GenericWebHostService", "14WebHostOptions", "21ErrorPageModelBuilder",
     ];
 
     private static readonly string[] s_coldKestrelSegments =
