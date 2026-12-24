@@ -151,7 +151,7 @@ flowchart LR
 
 | Workflow | Entry point | Scope & verified parity |
 |---|---|---|
-| **Standalone CLI** | `csharpc app.cs -o app`, `App.csproj`, or `app.dll` | Single-file, `.csproj`, and precompiled IL/NuGet compilation. **95.6 %** (212 better, 224 ties, 20 worse) on TechEmpower ASP.NET Core. |
+| **Standalone CLI** | `csharpc app.cs -o app`, `App.csproj`, or `app.dll` | Single-file, `.csproj` (built-in JSON, `LibraryImport`, and Regex generators; third-party NuGet generators emit `CS8034` — use `Csharpc.Sdk` or `dotnet build && csharpc App.dll`), and precompiled IL/NuGet compilation. **95.6 %** (212 better, 224 ties, 20 worse) on TechEmpower ASP.NET Core. |
 | **`Csharpc.Sdk` MSBuild** | `UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true` | Standard `.NET 11` SDK integration using NativeAOT MSBuild property names (`OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `StripSymbols`, and trimming switches). |
 | **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` then `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks). Passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.1 %** (243 better, 177 ties, 36 worse) on TechEmpower. |
 
