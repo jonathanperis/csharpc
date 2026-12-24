@@ -257,6 +257,8 @@ int32_t csrt_eh_selected(void* exception, csrt_EhFrame* frame, const void* claus
 // Stack traces (docs/adr/0012-stack-traces.md): compiler-emitted site tables, registered by main.
 void csrt_trace_init(const void* tables);
 void csrt_trace_frame(void* unwind_exception, const void* site);   // wasm32 only
+void csrt_trace_shadow_push(void* node, const void* site, const void* parent); // wasm32 only
+void csrt_trace_shadow_pop(void* node);                                        // wasm32 only
 void csrt_trace_finally(void* unwind_exception, const void* site, const void* parent);
 void csrt_trace_new_stack(void* exception);
 void csrt_trace_await(void* exception, int32_t depth);

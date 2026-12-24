@@ -40,6 +40,7 @@ public static class ExnRefLowering
         var m = module.Ref;
         WrapMainForUnhandled(module, llvm);
         ExceptionLowering.StripUnneededEhRecords(m);
+        TraceShadowStack.Run(module, llvm);
 
         var wasmThrow = LLVMGetNamedFunction(m, ThrowHelper);
         if (wasmThrow.IsNull) return;
