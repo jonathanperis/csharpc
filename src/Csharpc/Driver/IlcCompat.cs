@@ -777,7 +777,7 @@ public static class IlcCompat
                         var fullRoot = Path.GetFullPath(rawRoot);
                         if (!rawReferences.Contains(fullRoot, StringComparer.Ordinal))
                             rawReferences.Add(fullRoot);
-                        var asmName = Path.GetFileNameWithoutExtension(fullRoot);
+                        var asmName = ReadAssemblySimpleName(fullRoot);
                         if (asmName.Length > 0 && !o.RootAssemblies.Contains(asmName, StringComparer.OrdinalIgnoreCase))
                             o.RootAssemblies.Add(asmName);
                     }
@@ -1081,6 +1081,25 @@ public static class IlcCompat
                 names.Add(Path.GetFileNameWithoutExtension(dll));
         return names;
     });
+
+    private static string ReadAssemblySimpleName(string path)
+    {
+        try
+        {
+            using var pe = new PEReader(File.OpenRead(path));
+            if (pe.HasMetadata)
+            {
+                var md = pe.GetMetadataReader();
+                if (md.IsAssembly)
+                {
+                    var name = md.GetString(md.GetAssemblyDefinition().Name);
+                    if (!string.IsNullOrEmpty(name)) return name;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException) { }
+        return Path.GetFileNameWithoutExtension(path);
+    }
 
     private static bool IsReferenceOrCoreLibFacade(string path)
     {

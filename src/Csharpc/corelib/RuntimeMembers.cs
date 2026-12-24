@@ -647,8 +647,6 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_gc_end_no_gc_region")] private static extern int EndNoGCRegionNative();
         [DllImport("__Internal", EntryPoint = "csrt_gc_no_gc_region_state")] private static extern int NoGCRegionState();
 
-        private static Action s_noGCRegionCallback;
-
         internal static bool IsNoGCRegionActive() => NoGCRegionState() == 1;
 
         public static bool TryStartNoGCRegion(long totalSize) => TryStartNoGCRegion(totalSize, 0, false);
@@ -662,29 +660,15 @@ namespace CsharpcCoreLib
             if (lohSize < 0) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lohSize, "lohSize");
             ArgumentOutOfRangeException.ThrowIfGreaterThan(lohSize, totalSize, "lohSize");
             int status = StartNoGCRegion(totalSize, disallowFullBlockingGC ? 1 : 0);
-            if (status == -1)
-            {
-                System.Threading.Volatile.Write(ref s_noGCRegionCallback, null);
-                throw new InvalidOperationException("The NoGCRegion mode was already in progress.");
-            }
+            if (status == -1) throw new InvalidOperationException("The NoGCRegion mode was already in progress.");
             return status == 1;
         }
 
         public static void EndNoGCRegion()
         {
             int status = EndNoGCRegionNative();
-            Action callback = System.Threading.Interlocked.Exchange(ref s_noGCRegionCallback, null);
             if (status == 0) throw new InvalidOperationException("NoGCRegion mode must be set.");
             if (status == 2) throw new InvalidOperationException("Garbage collector could not guarantee that no GC occurred during the no GC region");
-            callback?.Invoke();
-        }
-
-        public static void RegisterNoGCRegionCallback(long totalSize, Action callback)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(totalSize, "totalSize");
-            ArgumentNullException.ThrowIfNull(callback, "callback");
-            if (!IsNoGCRegionActive()) throw new InvalidOperationException("NoGCRegion mode must be set.");
-            System.Threading.Volatile.Write(ref s_noGCRegionCallback, callback);
         }
     }
 

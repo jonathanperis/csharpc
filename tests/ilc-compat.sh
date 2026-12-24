@@ -1048,6 +1048,19 @@ else
   sed 's/^/     /' "$WORK/tm.log" "$WORK/tm-compile.log" 2>/dev/null | head -30
   fail=$((fail + 1))
 fi
+cp "$WORK/tm/TmApp/bin/Release/net11.0/RootedLib.dll" "$WORK/tm/RenamedRootFile.dll"
+if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tm/TmApp/bin/Release/net11.0/TmApp.dll" \
+     -r:"$WORK/tm/TmApp/bin/Release/net11.0/CustomMapAsm.dll" \
+     --typemap-entry-assembly:CustomMapAsm \
+     --root:"$WORK/tm/RenamedRootFile.dll" \
+     -o:"$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" > "$WORK/tm-renamed.log" 2>&1 \
+   && "$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" > "$WORK/tm-renamed-actual.out" 2>&1; then
+  check "ilc --root:<path> roots by assembly identity even when filename differs" "$WORK/tm/expected.out" "$WORK/tm-renamed-actual.out"
+else
+  echo "FAIL ilc --root:<path> with renamed file"
+  sed 's/^/     /' "$WORK/tm-renamed.log" 2>/dev/null | head -30
+  fail=$((fail + 1))
+fi
 
 echo
 echo "$pass passed, $fail failed"

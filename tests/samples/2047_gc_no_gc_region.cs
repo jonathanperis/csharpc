@@ -44,5 +44,8 @@ class Program
         Console.WriteLine("mode-after-set=" + GCSettings.LatencyMode);
         Show("end4", () => GC.EndNoGCRegion());
         Console.WriteLine("mode-after-end4=" + GCSettings.LatencyMode);
+
+        Console.WriteLine("huge=" + GC.TryStartNoGCRegion(long.MaxValue) + " mode=" + GCSettings.LatencyMode);
+        Console.WriteLine("huge-nofull=" + GC.TryStartNoGCRegion(long.MaxValue, true) + " mode=" + GCSettings.LatencyMode);
     }
 }

@@ -24,3 +24,5 @@ set-mode-during: InvalidOperationException: The NoGCRegion mode is in progress.E
 mode-after-set=NoGCRegion
 end4: OK
 mode-after-end4=Interactive
+huge=False mode=Interactive
+huge-nofull=False mode=Interactive

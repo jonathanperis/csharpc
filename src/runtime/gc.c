@@ -74,6 +74,7 @@
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <sys/sysctl.h>
 #elif defined(__wasi__)
 #include <unistd.h>
 #else
@@ -5807,6 +5808,28 @@ CSRT_MINSIZE void csrt_gc_collect(void) { gc_collect_ex(true, true, false); }
 
 CSRT_MINSIZE void csrt_gc_collect_gen(int32_t generation) { gc_collect_ex(generation > 0, true, false); }
 
+CSRT_MINSIZE static size_t no_gc_max_budget(void) {
+#if defined(_WIN32)
+    MEMORYSTATUSEX st;
+    st.dwLength = sizeof(st);
+    if (GlobalMemoryStatusEx(&st) && st.ullTotalPhys > 0)
+        return st.ullTotalPhys > (unsigned long long)SIZE_MAX ? SIZE_MAX : (size_t)st.ullTotalPhys;
+#elif defined(__APPLE__)
+    uint64_t mem = 0;
+    size_t len = sizeof(mem);
+    if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0 && mem > 0)
+        return mem > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)mem;
+#elif !defined(__wasi__)
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && page_size > 0) {
+        uint64_t p = (uint64_t)pages, ps = (uint64_t)page_size;
+        return p > (uint64_t)SIZE_MAX / ps ? SIZE_MAX : (size_t)(p * ps);
+    }
+#endif
+    return SIZE_MAX / 2;
+}
+
 CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disallow_full_blocking) {
     if (!g.initialized) csrt_gc_init();
     gc_lock();
@@ -5819,6 +5842,12 @@ CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disa
         gc_unlock();
         return -1;
     }
+    size_t max_budget = no_gc_max_budget();
+    if ((uint64_t)total_size > (uint64_t)max_budget) {
+        gc_unlock();
+        return 0;
+    }
+    size_t req = (size_t)total_size;
     if (!disallow_full_blocking) {
         gc_unlock();
         gc_collect_ex(true, true, false);
@@ -5833,7 +5862,11 @@ CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disa
             return -1;
         }
     }
-    size_t req = (uint64_t)total_size > (uint64_t)SIZE_MAX ? SIZE_MAX : (size_t)total_size;
+    size_t used = g.live_bytes + g.allocated_since_gc;
+    if (req > max_budget || used > max_budget - req) {
+        gc_unlock();
+        return 0;
+    }
     size_t limit = (SIZE_MAX - g.allocated_since_gc < req) ? SIZE_MAX : g.allocated_since_gc + req;
     g.no_gc_saved_trigger = g.trigger;
     if (limit > g.trigger) g.trigger = limit;
