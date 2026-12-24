@@ -983,14 +983,11 @@ sealed class Emitter
             for (var cur = m.DeclaringType; cur is not null; cur = cur.BaseType is { } b ? SafeResolveType(b.GetElementType()) : null)
             {
                 foreach (var i in cur.Interfaces)
-                {
-                    if (IsSlicedType(i.InterfaceType)) continue;
                     if (SafeResolveType(i.InterfaceType.GetElementType()) is { } id && seen.Add(id)) stack.Push(id);
-                }
             }
             while (stack.TryPop(out var iface))
             {
-                if (iface.Methods.Any(im => MatchesShape(im, m))) return true;
+                if (!_types.ContainsKey(iface) && iface.Methods.Any(im => MatchesShape(im, m))) return true;
                 foreach (var bi in iface.Interfaces)
                     if (SafeResolveType(bi.InterfaceType.GetElementType()) is { } bid && seen.Add(bid)) stack.Push(bid);
             }
