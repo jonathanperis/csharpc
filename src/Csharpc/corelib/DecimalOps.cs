@@ -214,11 +214,27 @@ namespace CsharpcCoreLib
         {
             int scale = Scale(a) + Scale(b);
             bool negative = IsNegative(a) != IsNegative(b);
-            if (scale <= 28 && CoreIntrinsics.DecimalHi(a) == 0 && CoreIntrinsics.DecimalHi(b) == 0)
+            ulong loA = CoreIntrinsics.DecimalLo(a), loB = CoreIntrinsics.DecimalLo(b);
+            uint hiA = CoreIntrinsics.DecimalHi(a), hiB = CoreIntrinsics.DecimalHi(b);
+            if ((hiA | hiB) == 0 && (loA >> 32) == 0 && (loB >> 32) == 0)
             {
-                UInt128 prod = (UInt128)CoreIntrinsics.DecimalLo(a) * CoreIntrinsics.DecimalLo(b);
-                if ((prod >> 96) == 0)
-                    return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)(prod >> 64), (ulong)prod);
+                // DecCalc.VarDecMul's 32x32 fast path: a 64-bit product with scale > 47 (>19 digits past
+                // scale 28) is strictly < 0.2e-28 and underflows to unsigned 0m (scale 0).
+                if (scale > 47) return 0m;
+                ulong prod64 = loA * loB;
+                if (scale <= 28)
+                    return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), 0, prod64);
+            }
+            else
+            {
+                // DecCalc.VarDecMul's general path: a zero product (iHiProd < 0) returns unsigned 0m (scale 0).
+                if ((hiA == 0 && loA == 0) || (hiB == 0 && loB == 0)) return 0m;
+                if (scale <= 28 && hiA == 0 && hiB == 0)
+                {
+                    UInt128 prod = (UInt128)loA * loB;
+                    if ((prod >> 96) == 0)
+                        return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)(prod >> 64), (ulong)prod);
+                }
             }
             Span<uint> sa = stackalloc uint[Limbs];
             Span<uint> sb = stackalloc uint[Limbs];
