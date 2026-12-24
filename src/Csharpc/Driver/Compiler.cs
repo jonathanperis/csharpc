@@ -123,13 +123,14 @@ public sealed class Compiler(CompilerOptions options)
         // links it in, at every optimization level and for every output kind: exceptions and GC roots
         // are lowered over the whole program (ExceptionLowering, RootSpilling). In ilc object-emission mode
         // (-o:app.o), runtime bitcode is linked in, while .NET native shims are linked downstream and reported below.
+        var embedRuntimeInObj = options.IlcMode && options.Emit == EmitKind.Obj && !wasm;
         var runtimeLto = wasm || (options.RuntimeLto && options.Sanitize is null
-            && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || (options.IlcMode && options.Emit == EmitKind.Obj)));
+            && ((options.Emit == EmitKind.Exe && options.OptLevel > 0) || embedRuntimeInObj));
         if (runtimeLto && !wasm && !toolchain.SupportsRuntimeLto)
         {
             var libMajor = Csharpc.Llvm.Native.LlvmVersion.Major;
             var ccDesc = toolchain.IsAppleClang ? "Apple clang" : $"C compiler LLVM {toolchain.CcLlvmMajorVersion}";
-            if (options.Emit == EmitKind.Exe)
+            if (options.Emit == EmitKind.Exe || toolchain.SupportsRelocatableLink)
             {
                 runtimeLto = false;
                 Phase($"skip runtime bitcode LTO ({ccDesc} incompatible with libLLVM {libMajor}; linking runtime objects)");
@@ -142,6 +143,10 @@ public sealed class Compiler(CompilerOptions options)
                     $"or link an executable/library directly instead of emitting a .o/.obj file");
             }
         }
+        var combineRuntimeObjects = embedRuntimeInObj && !runtimeLto;
+        if (combineRuntimeObjects && !toolchain.SupportsRelocatableLink)
+            throw new InvalidOperationException(
+                "cannot combine runtime objects into a COFF object file; omit --no-runtime-lto/--sanitize or link an executable/library directly instead");
         var wasmExnRef = wasm && Csharpc.Wasm.ExnRefLowering.IsEnabled;
         if (runtimeLto)
         {
@@ -210,7 +215,7 @@ public sealed class Compiler(CompilerOptions options)
             : [];
         var sectionPerFunction = orderedSymbols.Count > 0 && !darwin && !windows && !wasm;
         var output = options.OutputPath;
-        var tempDir = options.Emit == EmitKind.Exe ? Directory.CreateTempSubdirectory("csharpc-").FullName : null;
+        var tempDir = options.Emit == EmitKind.Exe || combineRuntimeObjects ? Directory.CreateTempSubdirectory("csharpc-").FullName : null;
         try
         {
             List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
@@ -310,7 +315,16 @@ public sealed class Compiler(CompilerOptions options)
                 case EmitKind.LlvmBc: module.WriteBitcode(output); break;
                 case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
                 case EmitKind.Obj:
-                    target.Emit(module, output, LLVMCodeGenFileType.Object);
+                    if (combineRuntimeObjects)
+                    {
+                        var programObj = Path.Combine(tempDir!, "program.o");
+                        target.Emit(module, programObj, LLVMCodeGenFileType.Object);
+                        toolchain.CombineObjects(target.Triple, [programObj], output);
+                    }
+                    else
+                    {
+                        target.Emit(module, output, LLVMCodeGenFileType.Object);
+                    }
                     var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
                     if (objLinkInputs.Count > 0)
                         Console.Error.WriteLine($"csharpc: note: native link also requires: {string.Join(' ', objLinkInputs)}");
