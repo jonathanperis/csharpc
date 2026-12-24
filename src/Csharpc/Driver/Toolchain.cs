@@ -806,13 +806,14 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// needs when linked downstream outside csharpc (the runtime is already embedded via bitcode LTO or relocatable
     /// link; .NET native shims are not).
     /// </summary>
-    public IReadOnlyList<string> ObjectLinkRequirements(string triple, IReadOnlyList<string> shimArchives, IReadOnlyList<string> nativeLinkArguments) =>
+    public IReadOnlyList<string> ObjectLinkRequirements(string triple, IReadOnlyList<string> shimArchives, IReadOnlyList<string> nativeLinkArguments, bool runtimeEmbedded = false) =>
     [
         .. shimArchives,
         .. (target.IsDarwin ? AppleShimLinkFlags(shimArchives) : Array.Empty<string>()),
         .. (target.IsWindows && shimArchives.Count > 0
             ? [WindowsShimSupport(triple), "-Wl,--Xlink=-nodefaultlib:LIBCMT", "-Wl,--Xlink=-nodefaultlib:OLDNAMES", "-Wl,--Xlink=-nodefaultlib:uuid"]
             : Array.Empty<string>()),
+        .. (runtimeEmbedded && options.Sanitize is { } sanitize ? [$"-fsanitize={sanitize}"] : Array.Empty<string>()),
         .. nativeLinkArguments,
     ];
 

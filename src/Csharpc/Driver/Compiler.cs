@@ -325,7 +325,7 @@ public sealed class Compiler(CompilerOptions options)
                     {
                         target.Emit(module, output, LLVMCodeGenFileType.Object);
                     }
-                    var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments);
+                    var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, runtimeEmbedded: runtimeLto || combineRuntimeObjects);
                     if (objLinkInputs.Count > 0)
                         Console.Error.WriteLine($"csharpc: note: native link also requires: {string.Join(' ', objLinkInputs)}");
                     break;

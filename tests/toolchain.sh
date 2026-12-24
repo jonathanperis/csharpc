@@ -139,6 +139,16 @@ else
   sed 's/^/     /' "$WORK/log" | head -30
   fail=$((fail+1))
 fi
+if env XDG_CACHE_HOME="$WORK/cache4_ubsan" CSHARPC_SANITIZE=undefined CSHARPC_CC="$WORK/newerclang" CSHARPC_LIBLLVM="$lib" "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/ilcapp/bin/Release/net11.0/IlcHello.dll" -o:"$WORK/hello4_ubsan.o" > "$WORK/log" 2>&1 \
+   && file "$WORK/hello4_ubsan.o" | grep -qiE "ELF.*relocatable|Mach-O.*object" \
+   && grep -qE "native link also requires:.*-fsanitize=undefined" "$WORK/log"; then
+  echo "PASS ilc object emission with CSHARPC_SANITIZE=undefined reports -fsanitize=undefined link requirement"
+  pass=$((pass+1))
+else
+  echo "FAIL ilc object emission with CSHARPC_SANITIZE=undefined"
+  sed 's/^/     /' "$WORK/log" | head -30
+  fail=$((fail+1))
+fi
 
 # 6. Threaded program links cleanly with GNU ld.bfd across parallel-codegen and parallel-opt partitions (#978).
 if [[ "$(uname -s)" == Linux ]] && command -v ld.bfd >/dev/null 2>&1; then
