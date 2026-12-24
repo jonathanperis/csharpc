@@ -6,7 +6,9 @@
     except for net10.0 -> net11.0 (the SDK global.json pins), NuGet.Config's package source mapping,
     and dependency updates including MySqlConnector 2.5.0 -> 3.0.0 (originally bumped past 2.6.1 for
     a security fix: MySqlConnector before 2.6.1 discloses the password to a man-in-the-middle in
-    zero-configuration TLS mode; the measured build uses Npgsql, not MySqlConnector).
+    zero-configuration TLS mode; the measured build uses Npgsql, not MySqlConnector) and Npgsql 11
+    (with its removed Multiplexing and Write Coalescing Buffer Threshold Bytes keywords dropped from
+    appsettings.postgresql.json).
     benchmarks/techempower/harness.py builds it the way the entry's dockerfiles do.
   -->
 
