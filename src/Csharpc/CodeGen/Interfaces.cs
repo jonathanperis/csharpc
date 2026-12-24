@@ -121,8 +121,11 @@ public sealed partial class ModuleCodeGen
         if (interfaces.Count == 0) return;
         // The runtime's interface cache keeps a map index in 16 bits (csrt_interface_slots).
         if (interfaces.Count >= 0x10000) throw CompileError.Unsupported($"type '{layout.Type}' implementing {interfaces.Count} interfaces", layout.Type);
+        HashSet<INamedTypeSymbol> seenIfaces = new(SymbolEqualityComparer.Default);
         foreach (var itf in interfaces)
         {
+            var canonical = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
+            if (!seenIfaces.Add(canonical)) continue;
             MapInterfaceMethodTable(itf);
             table.Interfaces.Add((itf, InterfaceSlots(itf)));
         }

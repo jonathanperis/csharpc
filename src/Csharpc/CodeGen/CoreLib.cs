@@ -224,7 +224,11 @@ public sealed class CoreLib
                 break;
             case INamedTypeSymbol named:
             {
-                if (named.ContainingType is not null) { result = named; break; }
+                if (named.ContainingType is not null)
+                {
+                    result = UnmapNested(named);
+                    break;
+                }
                 var definition = named.OriginalDefinition;
                 if (!_unmapDef.TryGetValue(definition, out var real))
                 {
@@ -234,7 +238,8 @@ public sealed class CoreLib
                         var rawName = definition.ContainingNamespace is { IsGlobalNamespace: false } ns
                             ? ns.ToDisplayString() + "." + definition.MetadataName : definition.MetadataName;
                         if (_realByShadowName.TryGetValue(rawName, out var realName)
-                            && _compilation.GetTypeByMetadataName(realName) is { } r && r.Arity == definition.Arity)
+                            && _compilation.GetTypeByMetadataName(realName) is { } r && r.Arity == definition.Arity
+                            && (IsEffectivelyPublic(r) || r.ContainingAssembly?.Name == "System.Private.CoreLib"))
                             real = r;
                     }
                     _unmapDef[definition] = real;
@@ -281,6 +286,82 @@ public sealed class CoreLib
                 break;
         }
         return _unmapRef[type] = result;
+    }
+
+    private INamedTypeSymbol UnmapNested(INamedTypeSymbol named)
+    {
+        if (named.IsUnboundGenericType)
+        {
+            var rawName = PlainMetadataName(named.OriginalDefinition);
+            return _realByShadowName.TryGetValue(rawName, out var realName)
+                && _compilation.GetTypeByMetadataName(realName) is { } real && real.Arity == named.Arity
+                && (IsEffectivelyPublic(real) || real.ContainingAssembly?.Name == "System.Private.CoreLib")
+                ? real.ConstructUnboundGenericType()
+                : named;
+        }
+        var outer = named.ContainingType!;
+        var unmappedOuter = (INamedTypeSymbol)Unmap(outer);
+        INamedTypeSymbol? target = null;
+        if (!ReferenceEquals(unmappedOuter, outer))
+            target = unmappedOuter.GetTypeMembers().FirstOrDefault(t => t.MetadataName == named.MetadataName && t.Arity == named.Arity);
+        if (target is null)
+        {
+            var sameDefOuter = UnmapTypeArgumentsOnly(outer);
+            if (!ReferenceEquals(sameDefOuter, outer))
+                target = sameDefOuter.GetTypeMembers().FirstOrDefault(t => t.MetadataName == named.MetadataName && t.Arity == named.Arity);
+        }
+        var outerChanged = target is not null;
+        var isUnconstructed = named.IsDefinition || named.Arity == 0 || SymbolEqualityComparer.Default.Equals(named, named.ConstructedFrom);
+        target ??= named.Arity > 0 && !isUnconstructed ? named.ConstructedFrom : named;
+        if (isUnconstructed)
+            return outerChanged ? target : named;
+        var typeArgs = named.TypeArguments;
+        ITypeSymbol[]? newArgs = null;
+        for (var i = 0; i < typeArgs.Length; i++)
+        {
+            var orig = typeArgs[i];
+            var unmapped = Unmap(orig);
+            if (newArgs is not null) newArgs[i] = unmapped;
+            else if (!ReferenceEquals(unmapped, orig))
+            {
+                newArgs = new ITypeSymbol[typeArgs.Length];
+                for (var j = 0; j < i; j++) newArgs[j] = typeArgs[j];
+                newArgs[i] = unmapped;
+            }
+        }
+        if (!outerChanged && newArgs is null) return named;
+        return target.Construct(newArgs ?? [.. typeArgs]);
+    }
+
+    private INamedTypeSymbol UnmapTypeArgumentsOnly(INamedTypeSymbol named)
+    {
+        var outer = named.ContainingType;
+        var newOuter = outer is not null ? UnmapTypeArgumentsOnly(outer) : null;
+        var outerChanged = outer is not null && !ReferenceEquals(newOuter, outer);
+        INamedTypeSymbol? target = outerChanged
+            ? newOuter!.GetTypeMembers().FirstOrDefault(t => t.MetadataName == named.MetadataName && t.Arity == named.Arity)
+            : null;
+        outerChanged = target is not null;
+        var isUnconstructed = named.IsDefinition || named.Arity == 0 || SymbolEqualityComparer.Default.Equals(named, named.ConstructedFrom);
+        target ??= named.Arity > 0 && !isUnconstructed ? named.ConstructedFrom : named;
+        if (isUnconstructed)
+            return outerChanged ? target : named;
+        var typeArgs = named.TypeArguments;
+        ITypeSymbol[]? newArgs = null;
+        for (var i = 0; i < typeArgs.Length; i++)
+        {
+            var orig = typeArgs[i];
+            var unmapped = Unmap(orig);
+            if (newArgs is not null) newArgs[i] = unmapped;
+            else if (!ReferenceEquals(unmapped, orig))
+            {
+                newArgs = new ITypeSymbol[typeArgs.Length];
+                for (var j = 0; j < i; j++) newArgs[j] = typeArgs[j];
+                newArgs[i] = unmapped;
+            }
+        }
+        if (!outerChanged && newArgs is null) return named;
+        return target.Construct(newArgs ?? [.. typeArgs]);
     }
 
     public INamedTypeSymbol? TryMap(INamedTypeSymbol type)

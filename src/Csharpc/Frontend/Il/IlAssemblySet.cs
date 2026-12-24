@@ -635,6 +635,23 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
                 // as the slicer's profile redirects them (tools/il-first/slicer, "no special comparer").
                 if (result is null && assemblyName == "System.Private.CoreLib" && CoreLibInternalTypes.TryGetValue(full, out var internalType))
                     result = Compilation.GetTypeByMetadataName(internalType);
+                // Public CoreLib types absent from the reference pack (e.g. DeserializationToken) live under their upstream-slice or shadow name.
+                if (result is null && assemblyName == "System.Private.CoreLib")
+                {
+                    if (UpstreamSlice.Entries.Count > 0
+                        && SliceTwinMap(UpstreamSlice.Entries).TryGetValue(full, out var upstreamName)
+                        && upstreamName.StartsWith("CsharpcCoreLib.Upstream.", StringComparison.Ordinal))
+                        result = Compilation.GetTypeByMetadataName(upstreamName);
+                    if (result is null)
+                        foreach (var declaration in CoreLibAssembly.ShadowsOf(Compilation))
+                        {
+                            if (!declaration.MembersOnly && declaration.Real == full)
+                            {
+                                result = Compilation.GetTypeByMetadataName(declaration.Shadow);
+                                break;
+                            }
+                        }
+                }
                 break;
             case HandleKind.ModuleDefinition:
                 result = Symbol.GetTypeByMetadataName(full);
@@ -958,6 +975,25 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
                     && CodeGen.CoreLib.IsInstanceShadow(candidate) && SameType(candidate.Parameters[0].Type, definition)
                     && Matches(candidate, signature, skipFirst: true))
                     return candidate;
+            }
+        }
+        // Types migrated to upstream IL live in UpstreamSlice.Entries rather than CoreLibAssembly.ShadowsOf.
+        if (UpstreamSlice.Entries.Count > 0
+            && SliceTwinMap(UpstreamSlice.Entries).TryGetValue(full, out var upstreamTypeName)
+            && upstreamTypeName.StartsWith("CsharpcCoreLib.Upstream.", StringComparison.Ordinal)
+            && Compilation.GetTypeByMetadataName(upstreamTypeName) is { } upstreamContainer)
+        {
+            var typeContext = new IlGenericContext(IlGenericContext.TypeParametersOf(upstreamContainer), []);
+            foreach (var candidate in upstreamContainer.GetMembers(name).OfType<IMethodSymbol>())
+            {
+                if (candidate.Arity != arity) continue;
+                var signature = reference.DecodeMethodSignature(this, candidate.TypeParameters.IsEmpty
+                    ? typeContext
+                    : new IlGenericContext(typeContext.TypeParameters, ImmutableArray<ITypeSymbol>.CastUp(candidate.TypeParameters)));
+                if (!header.IsInstance && candidate.IsStatic && Matches(candidate, signature))
+                    return upstreamContainer.IsGenericType && owner.IsGenericType ? (IMethodSymbol)OnConstructed(upstreamContainer.Construct([.. owner.TypeArguments]), candidate) : candidate;
+                if (header.IsInstance && !candidate.IsStatic && Matches(candidate, signature))
+                    return upstreamContainer.IsGenericType && owner.IsGenericType ? (IMethodSymbol)OnConstructed(upstreamContainer.Construct([.. owner.TypeArguments]), candidate) : candidate;
             }
         }
         return null;

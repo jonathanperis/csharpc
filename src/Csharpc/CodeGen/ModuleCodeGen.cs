@@ -1333,17 +1333,24 @@ public sealed partial class ModuleCodeGen
     /// <summary>The introducing virtual declaration of a method, redirected to the corelib when it's a shadowed library member.</summary>
     public IMethodSymbol RootOf(IMethodSymbol method) => CoreLib.Map(ClassLayout.RootOf(method));
 
+    /// <summary>Canonicalize a named type's identity so references carrying upstream-sliced public types unify with reference-pack types.</summary>
+    private INamedTypeSymbol CanonicalLayoutType(INamedTypeSymbol type)
+    {
+        var normalized = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(type, Compilation));
+        return CoreLib.TryMap(normalized) ?? normalized;
+    }
+
     /// <summary>Read-only layout lookup for debug info so `-g` never triggers layout creation or reflection roots.</summary>
     internal ClassLayout? TryExistingLayout(INamedTypeSymbol type)
     {
-        type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
+        type = CanonicalLayoutType(type);
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
         return _layouts.TryGetValue(type, out var existing) ? existing : null;
     }
 
     public ClassLayout GetLayout(INamedTypeSymbol type)
     {
-        type = TypeSubstitution.EraseTupleNames(CoreLib.TryMap(type) ?? type, Compilation);
+        type = CanonicalLayoutType(type);
         if (!TypeSubstitution.IsGenericContext(type)) type = type.OriginalDefinition;
         if (_layouts.TryGetValue(type, out var existing))
             return existing;
