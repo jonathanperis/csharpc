@@ -12,6 +12,8 @@ namespace CsharpcCoreLib
         /// <summary>CoreLib's internal Enum.GetValuesAsUnderlyingType(Type): EnumConverter's list of the values.</summary>
         public static Array GetValuesAsUnderlyingType(Type enumType) => EnumRuntime.GetValuesAsUnderlyingType(enumType);
 
+        public static Array GetValuesAsUnderlyingType<TEnum>() where TEnum : struct, Enum => EnumRuntime.GetValuesAsUnderlyingType(typeof(TEnum));
+
         /// <summary>
         /// Enum.Format(Type, object, string) with a Type known only at run time (System.ComponentModel's EnumConverter): the enum value or
         /// its underlying integer, formatted by Enum.ToString(format) after .NET's checks and messages.

@@ -579,6 +579,8 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAny<T>(Span<T> span, T value0, T value1) => IndexOfAny((ReadOnlySpan<T>)span, value0, value1);
+
         public static int IndexOfAny<T>(ReadOnlySpan<T> span, T value0, T value1, T value2)
         {
             if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.IndexOfAny(span, value0, value1, value2, false);
@@ -587,6 +589,8 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAny<T>(Span<T> span, T value0, T value1, T value2) => IndexOfAny((ReadOnlySpan<T>)span, value0, value1, value2);
+
         public static int IndexOfAny<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
             for (int i = 0; i < span.Length; i++)
@@ -594,12 +598,20 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAny<T>(Span<T> span, ReadOnlySpan<T> values) => IndexOfAny((ReadOnlySpan<T>)span, values);
+
+        public static int LastIndexOfAny<T>(Span<T> span, T value0, T value1) => LastIndexOfAny((ReadOnlySpan<T>)span, value0, value1);
+
+        public static int LastIndexOfAny<T>(Span<T> span, T value0, T value1, T value2) => LastIndexOfAny((ReadOnlySpan<T>)span, value0, value1, value2);
+
         public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
             for (int i = span.Length - 1; i >= 0; i--)
                 if (Contains(values, span[i])) return i;
             return -1;
         }
+
+        public static int LastIndexOfAny<T>(Span<T> span, ReadOnlySpan<T> values) => LastIndexOfAny((ReadOnlySpan<T>)span, values);
 
         public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value)
         {
@@ -609,6 +621,8 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAnyExcept<T>(Span<T> span, T value) => IndexOfAnyExcept((ReadOnlySpan<T>)span, value);
+
         public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1)
         {
             if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.IndexOfAny(span, value0, value1, value1, true);
@@ -616,6 +630,8 @@ namespace CsharpcCoreLib
                 if (!CoreIntrinsics.AreEqual(span[i], value0) && !CoreIntrinsics.AreEqual(span[i], value1)) return i;
             return -1;
         }
+
+        public static int IndexOfAnyExcept<T>(Span<T> span, T value0, T value1) => IndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1);
 
         public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1, T value2)
         {
@@ -625,12 +641,45 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAnyExcept<T>(Span<T> span, T value0, T value1, T value2) => IndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1, value2);
+
         public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
             for (int i = 0; i < span.Length; i++)
                 if (!Contains(values, span[i])) return i;
             return -1;
         }
+
+        public static int IndexOfAnyExcept<T>(Span<T> span, ReadOnlySpan<T> values) => IndexOfAnyExcept((ReadOnlySpan<T>)span, values);
+
+        public static int LastIndexOfAnyExcept<T>(Span<T> span, T value) where T : IEquatable<T> => LastIndexOfAnyExcept((ReadOnlySpan<T>)span, value);
+
+        public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1)
+        {
+            for (int i = span.Length - 1; i >= 0; i--)
+                if (!CoreIntrinsics.AreEqual(span[i], value0) && !CoreIntrinsics.AreEqual(span[i], value1)) return i;
+            return -1;
+        }
+
+        public static int LastIndexOfAnyExcept<T>(Span<T> span, T value0, T value1) => LastIndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1);
+
+        public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1, T value2)
+        {
+            for (int i = span.Length - 1; i >= 0; i--)
+                if (!CoreIntrinsics.AreEqual(span[i], value0) && !CoreIntrinsics.AreEqual(span[i], value1) && !CoreIntrinsics.AreEqual(span[i], value2)) return i;
+            return -1;
+        }
+
+        public static int LastIndexOfAnyExcept<T>(Span<T> span, T value0, T value1, T value2) => LastIndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1, value2);
+
+        public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
+        {
+            for (int i = span.Length - 1; i >= 0; i--)
+                if (!Contains(values, span[i])) return i;
+            return -1;
+        }
+
+        public static int LastIndexOfAnyExcept<T>(Span<T> span, ReadOnlySpan<T> values) => LastIndexOfAnyExcept((ReadOnlySpan<T>)span, values);
 
         public static int IndexOfAnyInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive)
         {
@@ -639,6 +688,8 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAnyInRange<T>(Span<T> span, T lowInclusive, T highInclusive) => IndexOfAnyInRange((ReadOnlySpan<T>)span, lowInclusive, highInclusive);
+
         public static int IndexOfAnyExceptInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive)
         {
             for (int i = 0; i < span.Length; i++)
@@ -646,8 +697,12 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int IndexOfAnyExceptInRange<T>(Span<T> span, T lowInclusive, T highInclusive) => IndexOfAnyExceptInRange((ReadOnlySpan<T>)span, lowInclusive, highInclusive);
+
         public static bool ContainsAnyInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive) => IndexOfAnyInRange(span, lowInclusive, highInclusive) >= 0;
+        public static bool ContainsAnyInRange<T>(Span<T> span, T lowInclusive, T highInclusive) => IndexOfAnyInRange((ReadOnlySpan<T>)span, lowInclusive, highInclusive) >= 0;
         public static bool ContainsAnyExceptInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive) => IndexOfAnyExceptInRange(span, lowInclusive, highInclusive) >= 0;
+        public static bool ContainsAnyExceptInRange<T>(Span<T> span, T lowInclusive, T highInclusive) => IndexOfAnyExceptInRange((ReadOnlySpan<T>)span, lowInclusive, highInclusive) >= 0;
 
         public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, T value0, T value1)
         {
@@ -778,6 +833,16 @@ namespace CsharpcCoreLib
 
         public static bool ContainsAny<T>(ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T> =>
             IndexOfAny(span, value0, value1, value2) >= 0;
+        public static bool ContainsAnyExcept<T>(Span<T> span, T value) where T : IEquatable<T> =>
+            IndexOfAnyExcept((ReadOnlySpan<T>)span, value) >= 0;
+        public static bool ContainsAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1) where T : IEquatable<T> =>
+            IndexOfAnyExcept(span, value0, value1) >= 0;
+        public static bool ContainsAnyExcept<T>(Span<T> span, T value0, T value1) where T : IEquatable<T> =>
+            IndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1) >= 0;
+        public static bool ContainsAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1, T value2) where T : IEquatable<T> =>
+            IndexOfAnyExcept(span, value0, value1, value2) >= 0;
+        public static bool ContainsAnyExcept<T>(Span<T> span, T value0, T value1, T value2) where T : IEquatable<T> =>
+            IndexOfAnyExcept((ReadOnlySpan<T>)span, value0, value1, value2) >= 0;
 
         /// <summary>Replace(source, destination, old, new): a copy with every `oldValue` replaced (MemoryExtensions.Replace).</summary>
         public static void Replace<T>(ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue) where T : IEquatable<T>
