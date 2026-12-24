@@ -254,6 +254,8 @@ public sealed partial class FunctionCodeGen
             var (has, payload, source) = NullableParts(value, from);
             return T.Value(from).Handle == T.Value(to).Handle ? value : MakeNullable(to, has, Coerce(payload, source, target));
         }
+        if (TypeMapper.IsNullable(from))
+            return Coerce(NullableValueOrThrow(value, from), TypeMapper.NullableUnderlying(from), to);
         if (to is INamedTypeSymbol { IsTupleType: true } toTuple && from is INamedTypeSymbol { IsTupleType: true } fromTuple)
             return ConvertTuple(value, fromTuple, toTuple);
         return value;
@@ -279,6 +281,8 @@ public sealed partial class FunctionCodeGen
         var underlying = TypeMapper.NullableUnderlying(type);
         return (inv.TargetMethod.Name, inv.Arguments.Length) switch
         {
+            ("get_HasValue", 0) => NullableHas(value),
+            ("get_Value", 0) => NullableValueOrThrow(value, type),
             ("GetValueOrDefault", 0) => NullablePayload(value, underlying),
             ("GetValueOrDefault", 1) => _b.Select(NullableHas(value), NullablePayload(value, underlying), EmitArgumentValue(inv.Arguments[0])),
             ("ToString", 0) => FormatValue(value, type, inv),
