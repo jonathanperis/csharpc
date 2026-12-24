@@ -1041,7 +1041,7 @@ if "$DOTNET" build "$WORK/tm/TmApp/TmApp.csproj" -c Release -v quiet -nologo > "
         --root:RootedLib \
         -o:"$WORK/tm/TmApp.out$EXE_SUFFIX" > "$WORK/tm-compile.log" 2>&1 \
    && ! grep -qE "typemap-entry-assembly is not supported|--root is not supported" "$WORK/tm-compile.log" \
-   && "$WORK/tm/TmApp.out$EXE_SUFFIX" > "$WORK/tm-actual.out" 2>&1; then
+   && "$WORK/tm/TmApp.out$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/tm-actual.out"; then
   check "ilc --typemap-entry-assembly and --root resolve external map and keep rooted type" "$WORK/tm/expected.out" "$WORK/tm-actual.out"
 else
   echo "FAIL ilc --typemap-entry-assembly and --root"
@@ -1054,7 +1054,7 @@ if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tm/TmApp/bin/Release/net11.0/TmApp.dll"
      --typemap-entry-assembly:CustomMapAsm \
      --root:"$WORK/tm/RenamedRootFile.dll" \
      -o:"$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" > "$WORK/tm-renamed.log" 2>&1 \
-   && "$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" > "$WORK/tm-renamed-actual.out" 2>&1; then
+   && "$WORK/tm/TmAppRenamed.out$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/tm-renamed-actual.out"; then
   check "ilc --root:<path> roots by assembly identity even when filename differs" "$WORK/tm/expected.out" "$WORK/tm-renamed-actual.out"
 else
   echo "FAIL ilc --root:<path> with renamed file"
