@@ -713,6 +713,79 @@ PROJ
   else echo "FAIL pure-analyzer DLL skipped without loading"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 else echo "FAIL pure-analyzer helper library build"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# Cold project compile must re-evaluate after implicit restore so buildTransitive-injected <Compile> items
+# (such as package [ModuleInitializer] bootstrap files) are included on the first build (#1148).
+bt_dir="$WORK/build-transitive"
+mkdir -p "$bt_dir/pkg/buildTransitive" "$bt_dir/feed" "$bt_dir/pkgs" "$bt_dir/app"
+cat > "$bt_dir/pkg/BuildTransitiveBootstrap.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageId>BuildTransitiveBootstrap</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="buildTransitive\*" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+</Project>
+PROJ
+echo 'namespace BuildTransitiveBootstrap; public static class State { public static string Registered = "no"; }' > "$bt_dir/pkg/State.cs"
+cat > "$bt_dir/pkg/buildTransitive/BuildTransitiveBootstrap.targets" <<'PROJ'
+<Project>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)Bootstrap.cs"
+             Link="BuildTransitiveBootstrap.Bootstrap.cs"
+             Visible="false" />
+  </ItemGroup>
+</Project>
+PROJ
+cat > "$bt_dir/pkg/buildTransitive/Bootstrap.cs" <<'CS'
+using System.Runtime.CompilerServices;
+internal static class BuildTransitiveBootstrapInit
+{
+    [ModuleInitializer]
+    internal static void Init() => BuildTransitiveBootstrap.State.Registered = "yes";
+}
+CS
+if "$DOTNET" pack "$bt_dir/pkg/BuildTransitiveBootstrap.csproj" -c Release -o "$bt_dir/feed" -v quiet -nologo > "$WORK/log" 2>&1; then
+  bt_feed="$bt_dir/feed"; bt_pkgs="$bt_dir/pkgs"
+  [[ $HOST_OS == windows ]] && { bt_feed="$(cygpath -w "$bt_feed")"; bt_pkgs="$(cygpath -w "$bt_pkgs")"; }
+  cat > "$bt_dir/app/nuget.config" <<CFG
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <config>
+    <add key="globalPackagesFolder" value="$bt_pkgs" />
+  </config>
+  <packageSources>
+    <clear />
+    <add key="bt-local" value="$bt_feed" />
+  </packageSources>
+</configuration>
+CFG
+  cat > "$bt_dir/app/App.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BuildTransitiveBootstrap" Version="1.0.0" />
+  </ItemGroup>
+</Project>
+PROJ
+  echo 'System.Console.WriteLine("registered=" + BuildTransitiveBootstrap.State.Registered);' > "$bt_dir/app/Program.cs"
+  printf 'registered=yes\n' > "$bt_dir/expected"
+  rm -rf "$bt_dir/app/obj" "$bt_dir/app/bin"
+  if "$DOTNET" "$CSHARPC_DLL" "$bt_dir/app/App.csproj" -o "$bt_dir/cold/" > "$WORK/log" 2>&1; then
+    "$bt_dir/cold/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$bt_dir/actual-cold"
+    check "buildTransitive Compile item on cold compile (#1148)" "$bt_dir/expected" "$bt_dir/actual-cold"
+  else echo "FAIL buildTransitive Compile item on cold compile (#1148)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+  if "$DOTNET" "$CSHARPC_DLL" "$bt_dir/app/App.csproj" -o "$bt_dir/warm/" > "$WORK/log" 2>&1; then
+    "$bt_dir/warm/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$bt_dir/actual-warm"
+    check "buildTransitive Compile item on warm compile (#1148)" "$bt_dir/expected" "$bt_dir/actual-warm"
+  else echo "FAIL buildTransitive Compile item on warm compile (#1148)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+else echo "FAIL buildTransitive test package pack"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

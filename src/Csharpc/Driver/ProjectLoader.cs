@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Csharpc.Frontend;
@@ -465,13 +466,82 @@ public static class ProjectLoader
     {
         projectPath = Path.GetFullPath(projectPath);
         if (!File.Exists(projectPath)) throw new FileNotFoundException($"project file '{projectPath}' not found");
+        var directory = Path.GetDirectoryName(projectPath)!;
 
+        var info = ParseProjectInfo(projectPath, RunEvaluateJson(projectPath, configuration, globalProperties),
+            out var projectRid, out var extensionsPath, out var allProjects);
+
+        // A project with packages is restored for the target's runtime identifier (what `dotnet build -r` and PublishAot
+        // do), so NuGet selects runtimes/<rid>/lib assemblies and runtimes/<rid>/native libraries for it; the RID a
+        // project or the command line sets wins.
+        var rid = info.PackageReferences.Count > 0 && projectRid is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
+            ? runtimeIdentifier : null;
+        var nugetImportsBefore = SnapshotNugetImports(directory, extensionsPath);
+        var (packageAssemblies, nativeAssets, generators, resources, didRestore) = ResolveCompilerInputs(
+            projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, rid, extensionsPath, allProjects, info.ProjectReferences);
+        // Cold compiles (or restores that change obj/*.nuget.g.props/targets) ran the initial evaluation before
+        // NuGet generated package buildTransitive imports; re-evaluate now so injected Compile/Using/define/etc.
+        // items match a warm compile identically.
+        var nugetImportsAfter = didRestore ? SnapshotNugetImports(directory, extensionsPath) : nugetImportsBefore;
+        if (didRestore && (nugetImportsBefore is null || nugetImportsAfter is null || !string.Equals(nugetImportsBefore, nugetImportsAfter, StringComparison.Ordinal)))
+        {
+            info = ParseProjectInfo(projectPath, RunEvaluateJson(projectPath, configuration, globalProperties),
+                out var nextProjectRid, out var nextExtensionsPath, out var nextAllProjects);
+            var nextRid = info.PackageReferences.Count > 0 && nextProjectRid is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
+                ? runtimeIdentifier : null;
+            if (!string.Equals(nextRid, rid, StringComparison.Ordinal))
+            {
+                (packageAssemblies, nativeAssets, generators, resources, _) = ResolveCompilerInputs(
+                    projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, nextRid, nextExtensionsPath, nextAllProjects, info.ProjectReferences);
+            }
+        }
+
+        info.EmbeddedResources.AddRange(resources);
+        info.NativeAssets.AddRange(nativeAssets);
+        // NuGet packages ship assemblies: the runtime assets NuGet selected for this target framework (the
+        // implementation assemblies, transitive closure included), compiled from IL like any other
+        // <Reference> (docs/adr/0010-il-frontend.md).
+        info.AssemblyReferences.AddRange(packageAssemblies);
+        info.Generators = generators;
+        return info;
+    }
+
+    private static string RunEvaluateJson(string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties)
+    {
         var args = new List<string> { "msbuild", projectPath, "-nologo", $"-p:Configuration={configuration}", $"-t:{DefineConstantsTarget};{AssemblyAttributesTarget}" };
         foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>()) args.Add($"-p:{k}={EscapeGlobalPropertyValue(v)}");
         args.AddRange(Properties.Select(p => $"-getProperty:{p}"));
         args.AddRange(Items.Select(i => $"-getItem:{i}"));
-        var json = RunDotnetJson(args, Path.GetDirectoryName(projectPath)!);
+        return RunDotnetJson(args, Path.GetDirectoryName(projectPath)!);
+    }
 
+    private static string? SnapshotNugetImports(string directory, string? extensionsPath)
+    {
+        try
+        {
+            var extDir = !string.IsNullOrEmpty(extensionsPath) ? Path.GetFullPath(extensionsPath, directory) : Path.Combine(directory, "obj");
+            if (!Directory.Exists(extDir)) return "";
+            var files = Directory.EnumerateFiles(extDir, "*.nuget.g.props")
+                .Concat(Directory.EnumerateFiles(extDir, "*.nuget.g.targets"))
+                .OrderBy(Path.GetFileName, StringComparer.Ordinal)
+                .ToList();
+            if (files.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (var file in files)
+            {
+                sb.Append(Path.GetFileName(file)).Append(':');
+                sb.Append(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)))).Append('\n');
+            }
+            return sb.ToString();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static ProjectInfo ParseProjectInfo(string projectPath, string json, out string? projectRid, out string? extensionsPath, out string? allProjects)
+    {
         using var doc = JsonDocument.Parse(json);
         var props = doc.RootElement.GetProperty("Properties");
         var items = doc.RootElement.GetProperty("Items");
@@ -614,22 +684,9 @@ public static class ProjectLoader
             if (!string.Equals(Meta(p, "IsImplicitlyDefined"), "true", StringComparison.OrdinalIgnoreCase))
                 info.PackageReferences.Add(Meta(p, "Identity") + (Meta(p, "Version") is { } v ? " " + v : ""));
 
-        // A project with packages is restored for the target's runtime identifier (what `dotnet build -r` and PublishAot
-        // do), so NuGet selects runtimes/<rid>/lib assemblies and runtimes/<rid>/native libraries for it; the RID a
-        // project or the command line sets wins.
-        var rid = info.PackageReferences.Count > 0 && Prop("RuntimeIdentifier") is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
-            ? runtimeIdentifier : null;
-        var extensionsPath = Prop("MSBuildProjectExtensionsPath");
-        var allProjects = Prop("MSBuildAllProjects");
-        var (packageAssemblies, nativeAssets, generators, resources) = ResolveCompilerInputs(
-            projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, rid, extensionsPath, allProjects, info.ProjectReferences);
-        info.EmbeddedResources.AddRange(resources);
-        info.NativeAssets.AddRange(nativeAssets);
-        // NuGet packages ship assemblies: the runtime assets NuGet selected for this target framework (the
-        // implementation assemblies, transitive closure included), compiled from IL like any other
-        // <Reference> (docs/adr/0010-il-frontend.md).
-        info.AssemblyReferences.AddRange(packageAssemblies);
-        info.Generators = generators;
+        projectRid = Prop("RuntimeIdentifier");
+        extensionsPath = Prop("MSBuildProjectExtensionsPath");
+        allProjects = Prop("MSBuildAllProjects");
         return info;
     }
 
@@ -650,7 +707,7 @@ public static class ProjectLoader
     /// earlier `dotnet build` can't make it skip; referenced projects aren't built (BuildProjectReferences=false)
     /// nor restored here (RestoreRecursive=false: each is evaluated, and restored, on its own, in parallel).
     /// </summary>
-    private static (List<string> PackageAssemblies, List<string> NativeAssets, GeneratorInputs? Generators, List<(string Name, string Path)> Resources) ResolveCompilerInputs(
+    private static (List<string> PackageAssemblies, List<string> NativeAssets, GeneratorInputs? Generators, List<(string Name, string Path)> Resources, bool DidRestore) ResolveCompilerInputs(
         string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties, bool hasPackages, string? runtimeIdentifier,
         string? extensionsPath, string? allProjects, IReadOnlyList<string> projectReferences)
     {
@@ -715,7 +772,7 @@ public static class ProjectLoader
                 cscArgs.AddRange(cscItems.EnumerateArray().Select(a => a.TryGetProperty("Identity", out var i) ? i.GetString() : null).OfType<string>());
         }
         // A project whose CoreCompile doesn't run the Csc task: the SDK's implicit generators, as for single files.
-        if (cscArgs.Count == 0) return (assemblies, natives, null, []);
+        if (cscArgs.Count == 0) return (assemblies, natives, null, [], didRestore);
         // Roslyn's own csc command-line parser: the same quoting and path rules as csc.
         var parsed = Microsoft.CodeAnalysis.CSharp.CSharpCommandLineParser.Default.Parse(cscArgs, directory, sdkDirectory: null);
         var generators = new GeneratorInputs
@@ -726,7 +783,7 @@ public static class ProjectLoader
             Features = parsed.ParseOptions.Features.ToDictionary(),
             GeneratedFilesDirectory = parsed.GeneratedFilesOutputDirectory ?? parsed.OutputDirectory,
         };
-        return (assemblies, natives, generators, EmbeddedResourceArguments(cscArgs, directory));
+        return (assemblies, natives, generators, EmbeddedResourceArguments(cscArgs, directory), didRestore);
     }
 
     /// <summary>
