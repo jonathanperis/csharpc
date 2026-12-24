@@ -5,6 +5,9 @@
 // (csrt_TypeInfo in csrt.h, emitted by ModuleCodeGen.TypeInfo.cs only for programs that ask).
 //
 // Throwing helpers return on wasm32 (CSRT_THROWS), so every throw below is followed by a return.
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "csrt.h"
 #include "csrt_pthread.h"
@@ -15,6 +18,9 @@
 #include <windows.h>
 #elif !defined(__wasi__)
 #include <sys/mman.h>
+#if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
+#define MAP_ANONYMOUS MAP_ANON
+#endif
 #endif
 
 #include <stdio.h>
