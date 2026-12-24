@@ -484,7 +484,17 @@ public static class ProjectLoader
         // items match a warm compile identically.
         var nugetImportsAfter = didRestore ? SnapshotNugetImports(directory, extensionsPath) : nugetImportsBefore;
         if (didRestore && (nugetImportsBefore is null || nugetImportsAfter is null || !string.Equals(nugetImportsBefore, nugetImportsAfter, StringComparison.Ordinal)))
-            info = ParseProjectInfo(projectPath, RunEvaluateJson(projectPath, configuration, globalProperties), out _, out _, out _);
+        {
+            info = ParseProjectInfo(projectPath, RunEvaluateJson(projectPath, configuration, globalProperties),
+                out var nextProjectRid, out var nextExtensionsPath, out var nextAllProjects);
+            var nextRid = info.PackageReferences.Count > 0 && nextProjectRid is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
+                ? runtimeIdentifier : null;
+            if (!string.Equals(nextRid, rid, StringComparison.Ordinal))
+            {
+                (packageAssemblies, nativeAssets, generators, resources, _) = ResolveCompilerInputs(
+                    projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, nextRid, nextExtensionsPath, nextAllProjects, info.ProjectReferences);
+            }
+        }
 
         info.EmbeddedResources.AddRange(resources);
         info.NativeAssets.AddRange(nativeAssets);
