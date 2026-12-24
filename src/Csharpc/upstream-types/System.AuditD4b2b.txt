@@ -6,3 +6,6 @@ System.Collections.Generic.CollectionExtensions
 System.FormattableString
 System.Runtime.CompilerServices.FormattableStringFactory
 System.Reflection.ParameterModifier
+System.Runtime.Serialization.SerializationInfo
+System.Runtime.Serialization.SerializationEntry
+System.Runtime.Serialization.SerializationInfoEnumerator
