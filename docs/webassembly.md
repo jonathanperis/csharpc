@@ -4,7 +4,7 @@
 
 ## Prerequisites
 
-- **WASI SDK 27** (`LLVM 20` `clang`), exported via `WASI_SDK_PATH` (for example `/opt/wasi-sdk`).
+- **WASI SDK 27** (`LLVM 20` `clang`), exported via `WASI_SDK_PATH` (for example `/opt/wasi-sdk`). WASI SDK 29+ is also supported (`getentropy` entropy path and automatic object-file fallback when clang's LLVM major exceeds `libLLVM-20`).
 - **`wasmtime` (`v48+`)** on `PATH` to execute modules and components with finalized `exnref` Wasm EH.
 - **`wasm-tools` + `wasi_snapshot_preview1.reactor.wasm`** (optional) to validate modules or wrap Preview 1 reactors into Preview 2 components.
 
@@ -82,7 +82,7 @@ console.log(app.exports.Mul(6, 7));
 
 ## Exceptions, GC, and native shims
 
-- **Exception handling:** LLVM 20+ defaults to finalized `exnref` Wasm EH (`try_table` + `throw`, `CSRT_WASM_EXNREF`), leaving non-throwing paths branch-free. Older LLVM 18–19 builds — or `CSHARPC_WASM_EH=polling` — fall back to explicit `csrt_pending_exception` polling.
+- **Exception handling:** LLVM 20+ defaults to finalized `exnref` Wasm EH (`try_table` + `throw`, `CSRT_WASM_EXNREF`), leaving non-throwing paths branch-free. Older LLVM 18–19 builds — or `CSHARPC_WASM_EH=polling` — fall back to explicit `csrt_pending_exception` polling. `when`-filter stack traces are supported on both `exnref` and polling paths via conditional `TraceShadowStack` (emitted only when a module uses both traces and filters).
 - **GC and stack:** Post-opt `RootSpilling` spills live managed references across `call` and `invoke` safepoints onto an `8 MiB` linear-memory stack (`-Wl,--stack-first`). Verify root liveness with `CSRT_GC_STRESS=1`, or trap on first throw with `CSRT_TRAP_ON_THROW=1`:
 
   ```bash
@@ -108,4 +108,3 @@ Measured at `-O2` (stripped) with WASI SDK 27 and `wasmtime 48.0.12` (`benchmark
 - **Single-threaded & invariant culture:** `Thread.Start` throws `PlatformNotSupportedException`, `Environment.ProcessorCount` is `1`, `Environment.ProcessId` is `42`, and `Environment.MachineName` is `"localhost"`.
 - **Unsupported APIs:** Sockets, TLS (`https://`), OS crypto, and child processes throw `PlatformNotSupportedException`.
 - **Explicit compile-time diagnostics:** `wasm64` (memory64), `wasi-threads`, `--splitinit`, `--gc-concurrent`, `--hardening max`, and `--sanitize` are rejected.
-- **Stack traces inside filters:** Capturing a stack trace inside a `when` filter on Wasm is not yet implemented.
