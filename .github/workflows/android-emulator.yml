@@ -4,14 +4,12 @@ on:
   push:
     branches: [main, "ci/**"]
     paths:
-      - "src/runtime/**"
-      - "src/Csharpc/Driver/**"
+      - "src/**"
       - "tests/android*"
       - ".github/workflows/android-emulator.yml"
   pull_request:
     paths:
-      - "src/runtime/**"
-      - "src/Csharpc/Driver/**"
+      - "src/**"
       - "tests/android*"
       - ".github/workflows/android-emulator.yml"
   workflow_dispatch:

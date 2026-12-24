@@ -13,7 +13,7 @@ trap 'adb shell "rm -rf $REMOTE" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 
 pass=0; fail=0
 ok()  { echo "PASS $1"; pass=$((pass+1)); }
-bad() { echo "FAIL $1"; [[ -n "${2:-}" ]] && sed 's/^/     /' "$2" | head -n 40; fail=$((fail+1)); }
+bad() { echo "FAIL $1"; [[ -n "${2:-}" ]] && head -n 40 "$2" | sed 's/^/     /'; fail=$((fail+1)); }
 
 [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \
   || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -m:1 --disable-build-servers -v quiet -nologo > /dev/null
@@ -21,15 +21,17 @@ CSHARPC_DLL="$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll"
 
 # Locate NDK clang for building the tiny bionic dlopen host against --nativelib .so.
 find_ndk_clang() {
-  local base
+  local base found=""
   for base in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${ANDROID_NDK_LATEST_HOME:-}"; do
     if [[ -n "$base" && -d "$base/toolchains/llvm/prebuilt" ]]; then
-      find "$base/toolchains/llvm/prebuilt" -maxdepth 4 -type f -name 'x86_64-linux-android28-clang' 2>/dev/null | head -n 1 && return 0
+      found="$(find "$base/toolchains/llvm/prebuilt" -maxdepth 4 -type f -name 'x86_64-linux-android28-clang' 2>/dev/null | head -n 1 || true)"
+      [[ -n "$found" ]] && { echo "$found"; return 0; }
     fi
   done
   for base in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk; do
     if [[ -n "$base" && -d "$base/ndk" ]]; then
-      find "$base/ndk" -maxdepth 6 -type f -name 'x86_64-linux-android28-clang' 2>/dev/null | sort -V | tail -n 1 && return 0
+      found="$(find "$base/ndk" -maxdepth 6 -type f -name 'x86_64-linux-android28-clang' 2>/dev/null | sort -V | tail -n 1 || true)"
+      [[ -n "$found" ]] && { echo "$found"; return 0; }
     fi
   done
   return 1
