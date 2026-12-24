@@ -25,9 +25,18 @@ namespace Csharpc.CodeGen;
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
-    public sealed record ClassInit(INamedTypeSymbol Type, LLVMValueRef State, LLVMValueRef Body, LLVMValueRef Arg, bool Precise, LoweredFunction? WrapperBody);
+    public sealed class ClassInit(INamedTypeSymbol type, LLVMValueRef state, LLVMValueRef body, LLVMValueRef arg, bool precise, LoweredFunction? wrapperBody)
+    {
+        public INamedTypeSymbol Type { get; } = type;
+        public LLVMValueRef State { get; } = state;
+        public LLVMValueRef Body { get; set; } = body;
+        public LLVMValueRef Arg { get; } = arg;
+        public bool Precise { get; } = precise;
+        public LoweredFunction? WrapperBody { get; } = wrapperBody;
+    }
 
     private readonly Dictionary<INamedTypeSymbol, ClassInit?> _classInits = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<nint, List<ClassInit>> _classInitsByBody = [];
     private readonly Dictionary<ClassInit, LLVMValueRef> _classInitDescs = [];
     private readonly Dictionary<ClassInit, LLVMValueRef> _classInitCompactDescs = [];
     private readonly Queue<ClassInit> _pendingClassInits = new();
@@ -313,8 +322,23 @@ public sealed partial class ModuleCodeGen
         }
 
         var init = new ClassInit(type, state, body, arg, precise, wrapperBody);
+        if (!_classInitsByBody.TryGetValue(body.Handle, out var byBody))
+            _classInitsByBody[body.Handle] = byBody = [];
+        byBody.Add(init);
         if (wrapperBody is not null) _pendingClassInits.Enqueue(init);
         return init;
+    }
+
+    private void UpdateClassInitBody(LLVMValueRef oldFn, LLVMValueRef newFn)
+    {
+        if (oldFn.Handle == newFn.Handle || !_classInitsByBody.Remove(oldFn.Handle, out var list)) return;
+        if (!_classInitsByBody.TryGetValue(newFn.Handle, out var dest))
+            _classInitsByBody[newFn.Handle] = dest = [];
+        foreach (var init in list)
+        {
+            init.Body = newFn;
+            dest.Add(init);
+        }
     }
 
     /// <summary>Emits the bodies of newly referenced class initializers and the shared slow-path helpers; true if any.</summary>

@@ -90,6 +90,7 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(stub, Native.LLVMGetLinkage(old.Fn));
         EmitThrowingBody(stub, old.Type, message, exceptionTypeName);
         Native.LLVMReplaceAllUsesWith(old.Fn, stub);
+        OnFunctionReplaced(old.Fn, stub);
         Native.LLVMDeleteFunction(old.Fn);
         Native.LLVMSetValueName2(stub, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
         return stub;

@@ -455,8 +455,20 @@ public sealed partial class ModuleCodeGen
     private readonly Dictionary<IMethodSymbol, (IMethodSymbol Key, LoweredFunction Fn)> _functionsByRef = new(ReferenceEqualityComparer.Instance);
     internal readonly Dictionary<IMethodSymbol, bool?> FeatureSwitchCache = new(SymbolEqualityComparer.Default);
 
+    private void OnFunctionReplaced(LLVMValueRef oldFn, LLVMValueRef newFn, bool updateInstantiatingStubs = true)
+    {
+        if (oldFn.IsNull || oldFn.Handle == newFn.Handle) return;
+        UpdateClassInitBody(oldFn, newFn);
+        if (_unboxingThunks.Remove(oldFn.Handle, out var thunk)) _unboxingThunks[newFn.Handle] = thunk;
+        if (_addressSignificantFunctions.Remove(oldFn.Handle)) _addressSignificantFunctions.Add(newFn.Handle);
+        UpdateSharedDictionaryFunction(oldFn, newFn, updateInstantiatingStubs);
+        UpdateDirectRecordFunction(oldFn, newFn);
+    }
+
     private void ReplaceFunction(IMethodSymbol method, LoweredFunction replacement)
     {
+        if (_functions.TryGetValue(method, out var previous) && previous.Fn.Handle != replacement.Fn.Handle)
+            OnFunctionReplaced(previous.Fn, replacement.Fn);
         _functions[method] = replacement;
         ClearFunctionCaches();
     }

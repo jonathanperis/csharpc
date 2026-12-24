@@ -627,6 +627,23 @@ public sealed partial class ModuleCodeGen
     /// canonical body with the same resolved dictionary value (notably <c>ptr null</c> for 0-slot shared generic
     /// struct/static methods such as <c>List&lt;T&gt;.Enumerator</c>) before module verification and optimization.
     /// </summary>
+    private void UpdateSharedDictionaryFunction(LLVMValueRef oldFn, LLVMValueRef newFn, bool updateInstantiatingStubs = true)
+    {
+        foreach (var instance in _sharedInstances.Values)
+            for (var i = 0; i < instance.Entries.Count; i++)
+                if (instance.Entries[i].Handle == oldFn.Handle) instance.Entries[i] = newFn;
+        foreach (var instance in _methodSharedInstances.Values)
+            for (var i = 0; i < instance.Entries.Count; i++)
+                if (instance.Entries[i].Handle == oldFn.Handle) instance.Entries[i] = newFn;
+        if (!updateInstantiatingStubs) return;
+        for (var i = 0; i < _instantiatingStubs.Count; i++)
+        {
+            var entry = _instantiatingStubs[i];
+            if (entry.Stub.Handle == oldFn.Handle)
+                _instantiatingStubs[i] = (newFn, entry.TypeHandle, entry.Canonical, entry.Exact);
+        }
+    }
+
     private void CollapseIdenticalInstantiatingStubs()
     {
         if (_instantiatingStubs.Count == 0) return;
@@ -646,6 +663,7 @@ public sealed partial class ModuleCodeGen
                 if (unboxReps.TryGetValue(key, out var repUnbox))
                 {
                     Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
+                    OnFunctionReplaced(unbox, repUnbox, updateInstantiatingStubs: false);
                     Native.LLVMDeleteFunction(unbox);
                 }
                 else
@@ -660,6 +678,7 @@ public sealed partial class ModuleCodeGen
                     if (_functions.TryGetValue(exact, out var oldLowered))
                         _functions[exact] = new LoweredFunction(repStub, oldLowered.Type);
                     Native.LLVMReplaceAllUsesWith(stub, repStub);
+                    OnFunctionReplaced(stub, repStub, updateInstantiatingStubs: false);
                     Native.LLVMDeleteFunction(stub);
                     continue;
                 }
@@ -1049,6 +1068,7 @@ public sealed partial class ModuleCodeGen
             Native.LLVMSetLinkage(guard, linkage);
             Llvm.AddFunctionAttribute(guard, "uwtable", 2);
             Native.LLVMReplaceAllUsesWith(old.Fn, guard);
+            OnFunctionReplaced(old.Fn, guard);
             var bodyName = name + "$depthbody";
             Native.LLVMSetValueName2(old.Fn, bodyName, (nuint)System.Text.Encoding.UTF8.GetByteCount(bodyName));
             Native.LLVMSetValueName2(guard, name, (nuint)System.Text.Encoding.UTF8.GetByteCount(name));
