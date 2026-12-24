@@ -619,6 +619,29 @@ namespace CsharpcCoreLib
         // csharpc's collector never moves objects: every array is pinned; skip zeroing only for reference-free primitive arrays.
         public static T[] AllocateUninitializedArray<T>(int length, bool pinned = false) => CoreIntrinsics.NewPrimitiveArrayNoClear<T>(length);
         public static T[] AllocateArray<T>(int length, bool pinned = false) => new T[length];
+
+        private static long s_memoryPressure;
+
+        public static void AddMemoryPressure(long bytesAllocated)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytesAllocated, "bytesAllocated");
+            if (IntPtr.Size == 4 && bytesAllocated > int.MaxValue)
+                throw new ArgumentOutOfRangeException("bytesAllocated", bytesAllocated, "Value must be less than or equal to Int32.MaxValue on 32-bit platforms.");
+            System.Threading.Interlocked.Add(ref s_memoryPressure, bytesAllocated);
+        }
+
+        public static void RemoveMemoryPressure(long bytesAllocated)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytesAllocated, "bytesAllocated");
+            if (IntPtr.Size == 4 && bytesAllocated > int.MaxValue)
+                throw new ArgumentOutOfRangeException("bytesAllocated", bytesAllocated, "Value must be less than or equal to Int32.MaxValue on 32-bit platforms.");
+            while (true)
+            {
+                long current = System.Threading.Volatile.Read(ref s_memoryPressure);
+                long next = current > bytesAllocated ? current - bytesAllocated : 0;
+                if (System.Threading.Interlocked.CompareExchange(ref s_memoryPressure, next, current) == current) return;
+            }
+        }
     }
 
     /// <summary>Exception.GetExceptionCount, the System.Runtime counter exception-count (#455): the exceptions thrown so far, counted by the runtime's throw.</summary>
