@@ -1,4 +1,4 @@
-# WebAssembly (WASI)
+# WebAssembly (WASI & Browser)
 
 `csharpc` compiles C# source files, `.csproj` projects, and `.dll` assemblies to single-threaded WebAssembly modules targeting **WASI Preview 1** (`wasm32-wasip1` command modules and `--nativelib` reactors), native **WASI Preview 2 components** (`wasm32-wasip2`), and **browser hosts** (`browser-wasm`). See [ADR 0011](adr/0011-wasm32.md) and [Runtime (`csrt`)](runtime.md#webassembly-wasm32-wasip1-wasm32-wasip2) for design internals.
 

@@ -40,7 +40,7 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
 - **CI microbenchmarks** (`2026-12-24`, `f0d19c9d`, run `51568945797`, 6/6 jobs green, 24 programs):
   x86-64 `-O2` beats `.NET 11 JIT` `24/24` and NativeAOT `21/24` (`2` ties, `1` loss: `matmul`); ARM64 `-O2`
   beats `.NET 11 JIT` `23/24` and NativeAOT `20/24` (`1` tie, `3` losses).
-- **Differential & real-world parity:** `1,122` differential samples (`tests/samples/*.cs`), `453`
+- **Differential & real-world parity:** `1,127` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
   corpus parity (remaining 2 resolved on `main` via #1171), and `-O0`/`-O2` self-hosting.
 
@@ -55,8 +55,7 @@ possible bug; an explicit "not supported by csharpc yet" diagnostic is always pr
   `libLLVM-20.dll` on Windows; `libLLVM` 18–20 supported, or set `CSHARPC_LIBLLVM`) and `clang` (linker driver, runtime
   compiler; on macOS Homebrew's clang 20, plus the Xcode Command Line Tools for the SDK and linker;
   on Windows LLVM-MinGW's clang, with the test scripts run from Git Bash).
-- WebAssembly (`--target wasm32-wasip1` / `wasm32-wasip2`) also needs WASI SDK 27 (`WASI_SDK_PATH`; LLVM 20
-  `clang`), `wasmtime` (`v48+`) on `PATH`, and `wasm-tools` for Preview 2 component packaging of reactors.
+- WebAssembly (`--target wasm32-wasip1` / `wasm32-wasip2` / `browser-wasm`) also needs WASI SDK 27 primary (`WASI_SDK_PATH`; LLVM 20 `clang`; WASI SDK 29+ supported), `wasmtime` (`v48+`) on `PATH`, and `wasm-tools` for Preview 2 component packaging of reactors (plus Node.js / headless Chromium for `browser-wasm`).
 - If the SDK is installed side by side: `export PATH=$HOME/.dotnet11:$PATH`.
 - Recommended env: `DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1`.
 
@@ -79,9 +78,13 @@ tools/m8-aot-suite/run.sh      # dotnet/runtime v11.0.0 src/tests/nativeaot/ ora
 tools/m8-libs-aot-suite/run.sh # dotnet/runtime v11.0.0 src/libraries/**/TrimmingTests NativeAOT comparison (59 tests across 25 libs)
 tests/il.sh                    # libraries consumed only as DLLs / NuGet packages (IL front-end)
 tests/hosting.sh               # NativeLib, CustomNativeMain, and unmanaged entry points
+tests/ilc-compat.sh            # NativeAOT ilc CLI compatibility and response files
 tests/framework-native.sh      # --framework-native-path native-shim linking
 tests/wasm-reactor.sh          # WASI reactor (--nativelib), WIT exports, and component packaging
 tests/wasm-wasip2.sh           # native wasm32-wasip2 components and exnref Wasm EH
+tests/browser-wasm.sh          # browser-wasm host generation, [JSImport]/[JSExport], Node/Chromium
+tests/android.sh               # Android NDK ELF/link checks (aarch64/x86_64-linux-android)
+tests/android-emulator.sh      # live API 34 x86_64 Android emulator tests (including JavaMarshal)
 tests/slicer.sh                # local/manual CoreLib slicer checks
 tests/debuginfo.sh             # gdb-driven debug-info checks
 tests/size.sh                  # binary-size budgets (a size regression is a failure)
@@ -150,9 +153,9 @@ before every commit that touches `src/`.
   Intrinsics outrank shadows in `CoreLib.Map`, so remove an intrinsic when a shadow replaces it.
 - Generic code: always read types through `S(...)` / `TypeOf(op)` so substitution and corelib
   redirection apply.
-- Per-OS behaviour: C runtime differences go behind `#ifdef __APPLE__` / `#ifdef _WIN32`
+- Per-OS behaviour: C runtime differences go behind `#ifdef __ANDROID__` / `#ifdef __APPLE__` / `#ifdef _WIN32`
   (docs/runtime.md, "Platforms"); libc constants, struct layouts and OS calls used by C# go behind
-  `CSHARPC_TARGET_LINUX` / `CSHARPC_TARGET_MACOS` / `CSHARPC_TARGET_WINDOWS` in the corelib, chosen
+  `CSHARPC_TARGET_LINUX` / `CSHARPC_TARGET_ANDROID` / `CSHARPC_TARGET_MACOS` / `CSHARPC_TARGET_WINDOWS` in the corelib, chosen
   from the target triple, never the host. Windows reimplements the `Posix` class (`corelib/IO/Win32.cs`).
 - Newlines: anything .NET writes as `Environment.NewLine` (WriteLine, AppendLine, multi-line exception
   messages) must use it (`ModuleCodeGen.NewLine`, `CSRT_NEWLINE` in C); it is `"\r\n"` on Windows.

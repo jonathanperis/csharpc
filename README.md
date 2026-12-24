@@ -128,7 +128,7 @@ irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | i
 
 If you use the **`Csharpc.Sdk` NuGet package** (`UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` with `UseCsharpcPublishAot=true`), note that it is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)**, a host **`libLLVM` 18–20**, and **`clang`** (`apt: libllvm20 clang-20 lld-20`, `brew: llvm@20`, or LLVM-MinGW on Windows), or overrides via `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
 
-Start with the [Quick Start](docs/getting-started.md), browse every flag in the [CLI Reference](docs/cli-reference.md), target [WebAssembly (WASI)](docs/webassembly.md), or read [Drop-in .NET & PublishAot](docs/drop-in.md) for MSBuild setup.
+Start with the [Quick Start](docs/getting-started.md), browse every flag in the [CLI Reference](docs/cli-reference.md), target [WebAssembly (WASI & Browser)](docs/webassembly.md), or read [Drop-in .NET & PublishAot](docs/drop-in.md) for MSBuild setup.
 
 ## How it works
 
@@ -151,14 +151,15 @@ flowchart LR
 
 | Workflow | Entry point | Scope & verified parity |
 |---|---|---|
-| **Standalone CLI** | `csharpc app.cs -o app`, `App.csproj`, or `app.dll` | Single-file, `.csproj` (built-in JSON, `LibraryImport`, and Regex generators; third-party NuGet generators emit `CS8034` — use `Csharpc.Sdk` or `dotnet build && csharpc App.dll`), and precompiled IL/NuGet compilation. **95.6 %** (212 better, 224 ties, 20 worse) on TechEmpower ASP.NET Core. |
+| **Standalone CLI** | `csharpc app.cs -o app`, `App.csproj`, or `app.dll` | Single-file, `.csproj` (built-in JSON, `LibraryImport`, and Regex generators), and precompiled IL/NuGet compilation. **95.6 %** (212 better, 224 ties, 20 worse) on TechEmpower ASP.NET Core. |
 | **`Csharpc.Sdk` MSBuild** | `UseCsharpc=true`, `PublishCsharpc=true`, or `PublishAot=true` + `UseCsharpcPublishAot=true` | Standard `.NET 11` SDK integration using NativeAOT MSBuild property names (`OptimizationPreference`, `IlcInstructionSet`, `NativeLib`, `StripSymbols`, and trimming switches). |
 | **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` then `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks). Passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **92.1 %** (243 better, 177 ties, 36 worse) on TechEmpower. |
 
-- **Supported targets:** Nine target triples across five CI-tested platforms (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, native WASI Preview 2 components via `wasm32-wasip2`, and `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), plus Android (`x86_64-linux-android` KVM emulator in CI and `aarch64-linux-android` NDK cross-compilation).
+- **Third-party source generators:** Standalone NativeAOT `csharpc` runs built-in SDK generators and emits `CS8034` on third-party NuGet generators; use `Csharpc.Sdk` or compile `csc`'s output IL (`dotnet build && csharpc App.dll`).
+- **Supported targets:** Nine target triples across five CI-tested platforms (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, native WASI Preview 2 components via `wasm32-wasip2`, and `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), plus Android (`x86_64-linux-android` KVM emulator in CI and `aarch64-linux-android` NDK cross-compilation, including `JavaMarshal`).
 - **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/debugging.md](docs/debugging.md)).
 - **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/testing.md#reproducible-builds](docs/testing.md#reproducible-builds)).
-- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,122 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
+- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,127 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
 - **Closed-world boundaries:** Matches NativeAOT — no run-time code generation or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation & contributing

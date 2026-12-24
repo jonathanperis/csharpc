@@ -4,13 +4,13 @@
 
 ## Quality Bar
 
-Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,122** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
+Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,127** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
 
 Whenever a language or library construct is outside what `csharpc` supports, the compiler emits an explicit diagnostic (`CSLLVM0001`) instead of guessing or silently miscompiling.
 
 ## Supported Targets
 
-Five platforms run in CI on every change (`x86-64`, `arm64`, `macos-arm64`, `windows-x64`, and `wasm32-wasi`, covering `wasm32-wasip1`, `wasm32-wasip2`, and `browser-wasm`), and two Android NDK targets are available for cross-compilation (9 targets total, with `x86_64-linux-android` executed on an API 34 KVM emulator in CI).
+Five CI platforms cover seven targets (`x86-64`, `arm64`, `macos-arm64`, `windows-x64`, and `wasm32-wasi` covering `wasm32-wasip1`, `wasm32-wasip2`, and `browser-wasm`), plus two Android NDK targets (9 targets total, with `x86_64-linux-android` executed on an API 34 KVM emulator in CI).
 
 | Target | Output & Linking | Notes |
 |---|---|---|
@@ -21,10 +21,10 @@ Five platforms run in CI on every change (`x86-64`, `arm64`, `macos-arm64`, `win
 | `wasm32-wasip1` | Static `wasi-libc` `.wasm` command modules and `--nativelib` WASI reactors (WIT exports / `--exportsfile`) | Tested by CI job `test (wasm32-wasi)` and `tests/wasm-reactor.sh` under `wasmtime v48+`. Uses WASI SDK 27 primary (WASI SDK 29+ supported via `getentropy` and automatic object-file fallback on `libLLVM-20`). Single-threaded with invariant culture; no `Thread.Start`, sockets, TLS, OS crypto, or child processes. Uses finalized `exnref` Wasm EH (LLVM 20+; polling fallback on LLVM 18–19) and post-opt `RootSpilling`. |
 | `wasm32-wasip2` | Native WASI Preview 2 component modules and reactors | Tested by `tests/wasm-wasip2.sh` in CI `suites (wasm32-wasi)` under `wasmtime v48+`. Shares WASI SDK 27 primary (WASI SDK 29+ supported via `getentropy` and automatic object-file fallback on `libLLVM-20`), finalized `exnref` Wasm EH, `RootSpilling`, and single-threaded WASI boundaries (`wasm64` and `wasi-threads` remain explicit diagnostics). |
 | `browser-wasm` | `wasm32-wasip1` core module plus zero-dependency ES module host (`<output>.mjs`) with `.NET 11` `[JSImport]`/`[JSExport]` bridge | Tested by `tests/browser-wasm.sh` in CI `suites (wasm32-wasi)` in Node.js and headless Chromium (`WebAssembly.instantiateStreaming`, `< 100 KiB` hello payload). Zero JS bridge overhead on plain WASI modules; `Task`, arrays, `Span<T>`, and dynamic `JSHost.ImportAsync` throw `PlatformNotSupportedException`. |
-| `aarch64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF/link checks; no arm64 emulator CI yet). Defaults to API 28 (API 24 and 30 supported). Uses bionic `libc.so` with 16 KiB `p_align`, multi-threaded GC, `Task.Run`, exceptions, and `OperatingSystem.IsAndroid()`. |
-| `x86_64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF/link checks) and executed on API 34 KVM emulator via `tests/android-emulator.sh` (`.github/workflows/android-emulator.yml`: hello world, multi-threaded GC/`Task.Run`/exceptions, and `--nativelib` `dlopen`/`dlsym`). Defaults to API 28. Uses bionic `libc.so`. |
+| `aarch64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF/link checks, including `JavaMarshal` IR lowering; no arm64 emulator CI yet). Defaults to API 28 (API 24 and 30 supported). Uses bionic `libc.so` with 16 KiB `p_align`, multi-threaded GC, `JavaMarshal` cross-reference GC bridge, `Task.Run`, exceptions, and `OperatingSystem.IsAndroid()`. |
+| `x86_64-linux-android` | Executables and shared `.so` libraries (`global-dynamic` TLS), linked with NDK defaults | Checked by `tests/android.sh` (NDK ELF/link checks) and executed on API 34 KVM emulator via `tests/android-emulator.sh` (`.github/workflows/android-emulator.yml`: hello world, multi-threaded GC/`Task.Run`/exceptions, `--nativelib` `dlopen`/`dlsym`, and `JavaMarshal` bridge topologies). Defaults to API 28. Uses bionic `libc.so`. |
 
-For per-OS runtime ABI details, see [Runtime (`csrt`)](runtime.md#platforms). For I/O and P/Invoke behavior, see [Interop & I/O](interop-io.md). For WebAssembly usage and Component Model packaging, see [WebAssembly (WASI)](webassembly.md). For cross-compilation commands, see [Compilation Workflows](getting-started.md#compilation-workflows).
+For per-OS runtime ABI details, see [Runtime (`csrt`)](runtime.md#platforms). For I/O and P/Invoke behavior, see [Interop & I/O](interop-io.md). For WebAssembly usage and Component Model packaging, see [WebAssembly (WASI & Browser)](webassembly.md). For cross-compilation commands, see [Compilation Workflows](getting-started.md#compilation-workflows).
 
 ## Distribution & Integration
 
@@ -52,7 +52,7 @@ Features marked **Supported** are differential-tested against `.NET 11`. Feature
 | Delegates, unsafe & `calli` | Supported | Lambdas, closures, events, raw pointers, `fixed`, `stackalloc`, `Span<T>`, `Memory<T>`, and managed or unmanaged `delegate*` function pointers (`calli`). |
 | Control flow & exceptions | Partial | Loops, pattern matching (including slice patterns on arrays, strings, and spans), Itanium unwinding, and exception filters. User and IL stack traces are exact; frames inside corelib internals emit `CSLLVM0006`. |
 | Async, iterators & LINQ | Supported | `yield`, `async`/`await`, and `await foreach` lower as LLVM coroutines. `TaskCompletionSource`, framework `System.Linq`, and interpreted `System.Linq.Expressions` are supported. |
-| GC & finalizers | Supported | Conservative non-moving stop-the-world mark-sweep GC with finalizers and `ObjectiveCMarshal` ([ADR 0021](adr/0021-finalizers.md)). Generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`) are opt-in. |
+| GC & finalizers | Supported | Conservative non-moving stop-the-world mark-sweep GC with finalizers, `GC.TryStartNoGCRegion`/`EndNoGCRegion` (`RegisterNoGCRegionCallback` stays `CSLLVM0002`), `ObjectiveCMarshal` (macOS), and `JavaMarshal` (Android) ([ADR 0021](adr/0021-finalizers.md)). Generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`) are opt-in. |
 | Threading & sync | Supported | `Thread`, `Monitor` (including `Wait(TimeSpan)`), `Interlocked`, `Parallel`, the thread pool, and `WaitHandle` (`EventMultiWaiter`). Cross-process named `Mutex` remains a diagnostic. |
 | Reflection | Partial | `Type` predicates, generic inspection, `Assembly` metadata, member lookup, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, and `[Nullable]` metadata on annotated or constant `typeof(C)` flows. Unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, and `Reflection.Emit` throw `NotSupportedException`. |
 | Debug info | Supported | `-g` emits DWARF 4 for source files and portable PDBs, covering enums, `Span<T>`, `Nullable<T>`, named `ValueTuple`, `decimal`, `List<T>`, closures, and static fields. Ships with GDB/LLDB pretty-printers and DAP configs ([debugging.md](debugging.md)). |
@@ -60,7 +60,7 @@ Features marked **Supported** are differential-tested against `.NET 11`. Feature
 | File I/O, sockets & HTTP | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, and gzip/deflate/brotli compression ([interop-io.md](interop-io.md)). |
 | TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 on Linux, Apple's TLS shim on macOS, and SChannel/CNG on Windows ([ADR 0022](adr/0022-tls.md)). WASI throws `PlatformNotSupportedException`. |
 
-The bundled corelib stays compact at **203 files (~58.0k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **40** upstream CoreLib slice lists compile directly from upstream .NET IL ([corelib.md](corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
+The bundled corelib stays compact at **204 files (~58.2k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **41** upstream CoreLib slice lists compile directly from upstream .NET IL ([corelib.md](corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
 
 ## Closed-World Boundaries & Diagnostics
 
@@ -73,7 +73,7 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 | `CSLLVM0006` | A stack-trace frame inside corelib internals was omitted. |
 | `CSLLVM0011` | Invalid `[UnmanagedCallersOnly(EntryPoint)]` declaration (must be `static` and non-generic). |
 | `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, or cross-process named `Mutex`. |
-| `PlatformNotSupportedException` | OS-unavailable APIs such as `FileSystemWatcher` on macOS/Windows, `PosixSignalRegistration` on Windows, and threads, sockets, TLS, OS crypto, or processes on WASI (`tests/platform-skips.txt`). |
+| `PlatformNotSupportedException` | OS-unavailable APIs such as `JavaMarshal` off Android, `FileSystemWatcher` on macOS/Windows, `PosixSignalRegistration` on Windows, and threads, sockets, TLS, OS crypto, or processes on WASI (`tests/platform-skips.txt`). |
 
 ## How csharpc Compares
 
@@ -92,6 +92,6 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 - **Explicit safety checks and floating-point ordering:** `csharpc` keeps explicit null checks (`NullReferenceException`, never relying on hardware fault traps) and avoids reassociating floating-point reductions. That preserves exact .NET semantics and hardening at a modest cost on select loops.
 - **Closed-world reflection and `dynamic`:** `Reflection.Emit` and dynamic `Assembly.LoadFrom` are unsupported. Reflection targets outside `[DynamicallyAccessedMembers]` or unreachable types throw `NotSupportedException`, and `dynamic` binds at compile time ([ADR 0018](adr/0018-reflection-metadata.md), [ADR 0019](adr/0019-dynamic.md)).
 - **Opt-in GC modes:** The default conservative non-moving stop-the-world mark-sweep GC keeps binary size and idle RSS low. The generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`, incompatible with the nursery and `wasm32`) are opt-in.
-- **Runtime and baseline-size gaps:** On CI microbenchmarks (`51568945797`), `matmul` is the sole x86-64 loss vs NativeAOT, while `nbody`, `matmul`, and `trees` trail on ARM64; TechEmpower (`51568938590`) still has narrow query/Fortunes tail-latency rows. Culture and TLS startup also add noticeable baseline size to small networking or formatted-output apps ([benchmarks.md](benchmarks.md)).
+- **Runtime and baseline-size gaps:** On CI microbenchmarks (`51568945797`), `matmul` is the sole x86-64 loss vs NativeAOT, while `matmul`, `quicksort`, and `spectralnorm_parallel` trail on ARM64; TechEmpower (`51568938590`) still has narrow query/Fortunes tail-latency rows. Culture and TLS startup also add noticeable baseline size to small networking or formatted-output apps ([benchmarks.md](benchmarks.md)).
 
-See also: [Benchmarks](benchmarks.md), [Compatibility](compatibility.md), [Drop-in .NET & PublishAot](drop-in.md), [WebAssembly (WASI)](webassembly.md), [Security & Hardening](security.md), and [Testing & Reproducible Builds](testing.md).
+See also: [Benchmarks](benchmarks.md), [Compatibility](compatibility.md), [Drop-in .NET & PublishAot](drop-in.md), [WebAssembly (WASI & Browser)](webassembly.md), [Security & Hardening](security.md), and [Testing & Reproducible Builds](testing.md).

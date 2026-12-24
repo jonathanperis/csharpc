@@ -50,7 +50,7 @@ TechEmpower `interim` (`51568938590`) achieves **78 better, 34 ties, and 15 wors
 | `dotnet/runtime` `TrimmingTests` (`tools/m8-libs-aot-suite/`) | **59 / 59 (100 %)** across 25 libs | **58 / 59** smaller; median **1,485 vs 2,455 KiB**; publish time `43.3 vs 9.7 s` |
 | Zero-ILCompiler fork SDK (`tests/dotnet-fork.sh`) | **58 / 58 (100 %)** | Zero `ILCompiler` or NativeAOT pack downloads |
 | Self-hosting & Roslyn closure (`Bootstrap` CI) | Green at `-O0` and `-O2` | Self-compile at `-O2` runs `3.09×` faster than `-O0`; `IlRoslynHostApp` matches `dotnet run` |
-| Differential & conformance ([testing.md](testing.md)) | 100 % green on 5 CI platforms | **1,122** samples, **453** conformance (`195` + `258`), and **15** real programs |
+| Differential & conformance ([testing.md](testing.md)) | 100 % green on 5 CI platforms | **1,127** samples, **453** conformance (`195` + `258`), and **15** real programs |
 
 ## Running Benchmarks and Tuning
 

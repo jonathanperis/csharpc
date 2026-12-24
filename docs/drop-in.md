@@ -127,12 +127,14 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 | `NativeLibrary` | Adds static archives or object files to the link step. |
 | `NativeSystemLibrary` | Links a system library by name (`-l<name>`). |
 | `LinkerArg` | Passes an extra argument directly to the linker driver. |
+| `TrimmerRootAssembly` | Roots all types of the named assembly for reflection (`--root` in `ilc` mode). |
+| `TypeMapEntryAssembly` | Supplies root `[TypeMap]` attributes (`--typemap-entry-assembly` in `ilc` mode). |
 
 ## How MSBuild integration works
 
 - **Project evaluation:** `csharpc` asks MSBuild for evaluated JSON via `-getProperty` and `-getItem`, so globs, conditions, and `Directory.Build.props` behave the same way they do under `dotnet build`. Source files from `ProjectReference` dependencies fold into one LLVM module, while `PackageReference` assemblies from `RuntimeCopyLocalItems` lower from IL ([ADR 0010](adr/0010-il-frontend.md)).
 - **`Csharpc.Sdk` targets:** `CsharpcCompile` builds incrementally into `obj/`, `CsharpcCopyToOutput` replaces the apphost in `$(OutDir)`, and `CsharpcPublish` strips managed payloads while keeping `NativeCopyLocalItems`.
-- **`PublishAot` interception:** `Csharpc.PublishAot.Overrides.targets` defers until `AfterMicrosoftNETSdkTargets`, preserves `WriteIlcRspFileForCompilation` and `ResolvedFileToPublish`, and routes `LinkNative` to `csharpc --ilc @...ilc.rsp` (an internal driver flag handled by `IlcCompat`).
+- **`PublishAot` interception:** `Csharpc.PublishAot.Overrides.targets` defers until `AfterMicrosoftNETSdkTargets`, preserves `WriteIlcRspFileForCompilation` and `ResolvedFileToPublish`, and routes `LinkNative` to `csharpc --ilc @...ilc.rsp` (an internal driver flag handled by `IlcCompat`). Under `ilc --emit obj`, runtime object files are combined via `ld -r` when `clang`'s LLVM major exceeds `libLLVM` (for example Android NDK toolchains).
 - **Zero-ILCompiler fork SDK:** `Microsoft.NET.Sdk.targets` imports `Csharpc.NativeAot.targets` directly and removes ILCompiler and NativeAOT pack downloads, so an ordinary `dotnet publish -p:PublishAot=true` builds exclusively with `csharpc`.
 
 All three integration paths are tested continuously by `tests/projects.sh`, `tests/publish-aot.sh`, and `tests/dotnet-fork.sh`.

@@ -59,7 +59,7 @@ const payload = {
     beatsAot: bench.arm64BeatsAot,
     tiesAot: bench.arm64TiesAot,
     total: bench.arm64.length,
-    note: 'CPU time (ms) and stripped binary size (KiB). ARM64 sizes predate 4 KiB separate-code alignment, which later cut ~80–105 KiB per binary.',
+    note: 'CPU time (ms) and stripped binary size (KiB). Lower is better; tie is within ±2% of NativeAOT.',
   },
 };
 ---

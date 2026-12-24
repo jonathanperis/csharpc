@@ -64,14 +64,14 @@ const coreGroups: GroupSpec[] = [
   {
     id: 'start',
     label: 'Guide',
-    description: 'Overview, quick-start CLI setup, drop-in .NET PublishAot integration, WebAssembly (WASI), capabilities & platforms, debugging, security hardening, and benchmarks.',
+    description: 'Overview, quick-start CLI setup, drop-in .NET PublishAot integration, WebAssembly (WASI & Browser), capabilities & platforms, debugging, security hardening, and benchmarks.',
     defaultOpen: true,
     entries: [
       { id: 'index', label: 'Overview' },
       { id: 'getting-started', label: 'Quick Start' },
       { id: 'cli-reference', label: 'CLI Reference' },
       { id: 'drop-in', label: 'Drop-in .NET & PublishAot' },
-      { id: 'webassembly', label: 'WebAssembly (WASI)' },
+      { id: 'webassembly', label: 'WebAssembly (WASI & Browser)' },
       { id: 'capabilities', label: 'Capabilities & Platforms' },
       { id: 'debugging', label: 'Debugging' },
       { id: 'security', label: 'Security & Hardening' },

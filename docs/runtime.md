@@ -29,7 +29,7 @@ T[,]:   { mt; total; lengths[rank]; T data[]; } // row-major
 | `src/runtime/` File(s) | Role |
 |---|---|
 | `csrt.c`, `type.c`, `delegates.c`, `records.c`, `strings.c`, `span.c` | Init/shutdown, `argv`, allocation, casts and interface lookup, `System.Type` tables, delegates, record and span glue |
-| `gc.c` | Conservative GC, size classes, weak references and ephemerons, finalizers, ObjC tracking, nursery, and concurrent marker ([GC](#gc)) |
+| `gc.c` | Conservative GC, size classes, weak references and ephemerons, finalizers, `NoGCRegion`, ObjC tracking, Android `JavaMarshal` cross-reference tracking, nursery, and concurrent marker ([GC](#gc)) |
 | `eh.c` | Itanium personality routine, `when` filters, stack traces, and the `Parallel` worker trap |
 | `threads.c`, `async.c`, `signals.c`, `iocp.c`, `events.c` | Threads, `Monitor`/`Lock`, `EventMultiWaiter`, and `Parallel` ([threading.md](threading.md)); tasks and timers ([async.md](async.md)); signals; Windows IOCP; EventPipe (`-DCSRT_RUNTIME_EVENTS`) |
 | `console.c`, `pinvoke.c`, `bclmisc.c` | Console I/O, `dlopen`/Win32 P/Invoke and last-error tracking, `Array` sort helpers |
@@ -72,12 +72,12 @@ Platform-specific C code is isolated behind `__ANDROID__`, `__APPLE__`, `_WIN32`
 | **EH / Abort** | `libgcc_s` / `abort()` (`134`) | `libSystem` / `abort()` (`134`) | libunwind over SEH `.pdata` / `0xE0434352` | `exnref` Wasm EH (polling fallback) / trap (`134`) |
 | **P/Invoke & ICU** | `.so` probe / `libicuuc.so.NN` (`LC_ALL`) | `.dylib` / `libicucore.dylib` (`CFLocale`) | `LoadLibraryExW` / `icu.dll` (`GetLocaleInfoEx`) | Static wasi-libc / invariant mode |
 
-- **Android (`aarch64-linux-android`, `x86_64-linux-android`):** Reuses the Linux ELF and POSIX runtime paths on top of the NDK and Bionic libc. `__ANDROID__` selects `arc4random_buf` in `strings.c` (declared in `<stdlib.h>` on every API level) and defines `TARGET_ANDROID` in `globalization/config.h`. See [architecture.md](architecture.md#5-link-srccsharpcdrivertoolchaincs) for linker flags and NDK API settings.
+- **Android (`aarch64-linux-android`, `x86_64-linux-android`):** Reuses the Linux ELF and POSIX runtime paths on top of the NDK and Bionic libc. `__ANDROID__` selects `arc4random_buf` in `strings.c` (declared in `<stdlib.h>` on every API level), defines `TARGET_ANDROID` in `globalization/config.h`, and enables the `JavaMarshal` cross-reference GC bridge (`tests/android-emulator.sh` exercises both runtime tests and bridge topologies on an API 34 KVM emulator). See [architecture.md](architecture.md#5-link-srccsharpcdrivertoolchaincs) for linker flags and NDK API settings.
 - **Windows:** `_gnu_exception_handler` resumes SEH so `finally` blocks run. `eh.c` provides `csrt_trap_save` and `csrt_trap_restore` assembly helpers, `win32.c` supplies `roundeven`, and `msvc_compat.c` links only when Windows native shims are used ([interop-io.md](interop-io.md#binding)).
 
 ### WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`)
 
-See [WebAssembly (WASI)](webassembly.md) for usage and [ADR 0011](adr/0011-wasm32.md) for the full design. `ExnRefLowering` (default on LLVM 20+, with `ExceptionLowering` polling fallback on LLVM 18–19 or `CSHARPC_WASM_EH=polling`) and `RootSpilling` handle exceptions and GC roots without native unwinding or stack scanning (`CSRT_GC_STRESS=N` exercises root tracking).
+See [WebAssembly (WASI & Browser)](webassembly.md) for usage and [ADR 0011](adr/0011-wasm32.md) for the full design. `ExnRefLowering` (default on LLVM 20+, with `ExceptionLowering` polling fallback on LLVM 18–19 or `CSHARPC_WASM_EH=polling`) and `RootSpilling` handle exceptions and GC roots without native unwinding or stack scanning (`CSRT_GC_STRESS=N` exercises root tracking).
 
 - `Thread.Start` throws `PlatformNotSupportedException`, and `Environment.ProcessorCount` is `1`.
 - Blocking waits drain queued `Task.Run` work and timers; unresolvable infinite waits abort with `134`.
@@ -109,6 +109,7 @@ Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` methods (`ModuleCodeGen
 - **Opt-in modes:**
   - `--gc-nursery` (or `CSHARPC_GC_NURSERY=1`; override at runtime with `CSRT_GC_NURSERY=0`) enables the generational nursery ([ADR 0004](adr/0004-memory-management.md)). It adds 512-byte card barriers with `csrt.root` elision (`NurseryBarrierElision.cs`), sticky-mark young chunks, an adaptive minor trigger (`16 MiB` native, `8 MiB` wasm32, configurable via `CSRT_GC_NURSERY_MB`), major collection after `32` minors or `2×` old-gen growth, and minor `GC.Collect(0)`.
   - `--gc-concurrent` enables mostly-concurrent marking ([ADR 0020](adr/0020-concurrent-marking.md)).
+  - `GC.TryStartNoGCRegion` / `GC.EndNoGCRegion` suppress automatic collections while active (`GC.RegisterNoGCRegionCallback` remains an explicit `CSLLVM0002` diagnostic).
 
 ### Finalizers
 
@@ -117,6 +118,10 @@ Types defining `~T()` or overriding `Finalize` allocate through `csrt_alloc_fina
 ### Objective-C reference tracking
 
 On macOS (`corelib/ObjectiveCMarshal.cs`), types marked `[ObjectiveCTrackedType]` with finalizers carry `CSRT_MT_TRACKED_REFERENCE`. They allocate in tagged native memory and register weak resurrection handles polled via `isReferenced` during stop-the-world GC. `trackedObjectEnteredFinalization` fires before finalization. `SetMessageSendCallback` and `SetMessageSendPendingException` wrap `objc_msgSend*` calls.
+
+### Java reference tracking (Android)
+
+On Android (`CSHARPC_TARGET_ANDROID` / `__ANDROID__`), `corelib/JavaMarshal.cs` and upstream-sliced `ComponentCrossReference`, `StronglyConnectedComponent`, and `MarkCrossReferencesArgs` (`upstream-types/System.Runtime.InteropServices.Java.txt`) implement `.NET 11`'s `JavaMarshal` protocol. Cross-reference `GCHandle` entries (`RuntimeServices.cs`) never wait on the GC bridge when reading `GCHandle.Target` (matching `.NET 11` so `Mono.Android` cannot deadlock under `BridgeLock`); `WeakReference` and `WeakReference<T>` wait through `csrt_weak_target_bridge_wait`. In `gc.c` (compiled only under `__ANDROID__`, zero bytes on non-Android), Tarjan SCC decomposition with heavy-bridgeless-SCC contraction emits a single-block `mmap`-packed `MarkCrossReferencesArgs` payload during `.NET 11`'s post-drain mark phase (`fin_mark_queued -> objc_process -> weak_mark_ephemerons -> java_process -> weak_process -> finalize_process -> weak_mark_ephemerons -> weak_process_long`). Off Android, `JavaMarshal` throws `PlatformNotSupportedException`.
 
 ### Weak references and ephemerons
 
