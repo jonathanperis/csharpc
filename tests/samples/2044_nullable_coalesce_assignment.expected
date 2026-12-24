@@ -1,0 +1,12 @@
+before=False
+after=0,sets=1
+again=0,sets=1
+r1=42,v=42,calls=1,sets=1
+r2=42,v=42,calls=1,sets=1
+r3=42,sets=1
+r4=False,sets=1
+idx1=10,calls=3,sets=1
+idx2=10,calls=3,sets=0
+origin=(1,2)
+gen-int=5,5
+gen-pt=(3,4),(3,4)
