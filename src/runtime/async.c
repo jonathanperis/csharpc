@@ -304,13 +304,26 @@ static int s_wakes;                        // empty packets posted to it and not
 static _Thread_local bool tl_bulk;         // the packet this worker ran last moved many bytes
 #endif
 
-/// Pops the sleeping worker to wake, if any sleep and no wake-up is already in flight; the caller signals after unlocking.
+/// True when idle sleepers exist and unclaimed work exceeds workers already spinning or waking
+/// (bounded by s_cfg.cpus so bursts wake peers in parallel without daisy-chaining or over-waking).
+static inline bool needs_worker_locked(void) {
+    if (s_wake.idle <= 0) return false;
+    int64_t pending = s_qcount + __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST);
+    int waking = s_wake.waking;
+#ifdef _WIN32
+    waking += s_wakes;
+#endif
+    return pending > s_wake.spinning + waking && waking < s_cfg.cpus;
+}
+
+/// Pops a sleeping worker to wake when unclaimed work exceeds in-flight wake-ups/spinners;
+/// the caller signals after unlocking.
 static inline Sleeper* wake_worker_locked(bool* need_spawn) {
-    if (s_wake.idle <= 0 || s_wake.waking > 0) return NULL;
+    if (!needs_worker_locked()) return NULL;
 #ifdef _WIN32
     if (!s_sleepers) {  // every idle worker sleeps in the port
         if (s_wakes >= s_port_idle) return NULL;
-        if (s_port->wake()) s_wakes++;
+        if (s_port->wake()) __atomic_store_n(&s_wakes, s_wakes + 1, __ATOMIC_RELAXED);
         else if (s_workers < MAX_WORKERS) { s_workers++; *need_spawn = true; }  // no memory for a packet: a new worker finds the item
         return NULL;
     }
@@ -333,15 +346,20 @@ static inline void unlock_and_signal(Sleeper* sleeper) {
 static __attribute__((noinline, cold)) void maybe_wake_for_local_slow(void) {
     bool spawn = false;
     pthread_mutex_lock(&s_qlock);
-    unlock_and_signal(s_wake.spinning == 0 ? wake_worker_locked(&spawn) : NULL);
+    unlock_and_signal(wake_worker_locked(&spawn));
     if (spawn) spawn_workers_unlocked(1, false);
 }
 
 static inline void maybe_wake_for_local_seq(void) {
-    if (__atomic_load_n(&s_wake.idle, __ATOMIC_SEQ_CST) > 0
-        && __atomic_load_n(&s_wake.spinning, __ATOMIC_SEQ_CST) == 0
-        && __atomic_load_n(&s_wake.waking, __ATOMIC_SEQ_CST) == 0) {
-        maybe_wake_for_local_slow();
+    if (__atomic_load_n(&s_wake.idle, __ATOMIC_SEQ_CST) > 0) {
+        int64_t pending = __atomic_load_n(&s_qcount, __ATOMIC_SEQ_CST) + __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST);
+        int waking = __atomic_load_n(&s_wake.waking, __ATOMIC_SEQ_CST);
+#ifdef _WIN32
+        waking += __atomic_load_n(&s_wakes, __ATOMIC_SEQ_CST);
+#endif
+        if (pending > __atomic_load_n(&s_wake.spinning, __ATOMIC_SEQ_CST) + waking
+            && waking < __atomic_load_n(&s_cfg.cpus, __ATOMIC_RELAXED))
+            maybe_wake_for_local_slow();
     }
 }
 
@@ -509,14 +527,11 @@ static void enqueue_flow_opts(intptr_t kind, void* a, void* b, void* flow, bool 
     (void)init_workers; (void)start_timer;
     pthread_mutex_unlock(&s_qlock);
 #else
-    Sleeper* sleeper = NULL;
     bool spawn = false;
-    if (s_wake.spinning == 0) {
-        sleeper = wake_worker_locked(&spawn);
-        if (!sleeper && !spawn && s_wake.idle == 0 && s_wake.waking == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) {
-            s_workers++;
-            spawn = true;
-        }
+    Sleeper* sleeper = wake_worker_locked(&spawn);
+    if (!sleeper && !spawn && s_wake.idle == 0 && s_wake.waking == 0 && s_wake.spinning == 0 && s_workers - s_blocked <= 0 && s_workers < MAX_WORKERS) {
+        s_workers++;
+        spawn = true;
     }
     unlock_and_signal(sleeper);
     if (__builtin_expect(init_workers > 0 || spawn || start_timer, 0))
@@ -633,8 +648,7 @@ static void worker_loop(void) {
             if (got) {
                 note_active_worker(&self, true);
                 bool spawn = false;
-                Sleeper* w = (s_wake.idle > 0 && s_wake.spinning == 0 && s_wake.waking == 0
-                    && (s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0)) ? wake_worker_locked(&spawn) : NULL;
+                Sleeper* w = wake_worker_locked(&spawn);
                 unlock_and_signal(w);
                 if (spawn) spawn_workers_unlocked(1, false);
                 goto run_work;
@@ -738,7 +752,7 @@ static void worker_loop(void) {
                     s_dequeued++;
                     got = true;
                 } else {
-                    s_wakes--;
+                    __atomic_store_n(&s_wakes, s_wakes - 1, __ATOMIC_RELAXED);
                     got = dequeue_locked(&kind, &a, &b, &flow);
                     if (!got && __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0) {
                         pthread_mutex_unlock(&s_qlock);
@@ -776,17 +790,12 @@ static void worker_loop(void) {
             note_active_worker(&self, true);
             // More work than this thread takes and nobody polling for it: wake the next sleeper after unlocking.
             bool spawn = false;
-            Sleeper* w = (s_wake.idle > 0 && s_wake.spinning == 0 && s_wake.waking == 0
-                && (s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0)) ? wake_worker_locked(&spawn) : NULL;
+            Sleeper* w = wake_worker_locked(&spawn);
             unlock_and_signal(w);
             if (spawn) spawn_workers_unlocked(1, false);
         } else {
             note_active_worker(&self, false);
-            if (__atomic_load_n(&s_wake.idle, __ATOMIC_SEQ_CST) > 0
-                && __atomic_load_n(&s_wake.spinning, __ATOMIC_ACQUIRE) == 0
-                && __atomic_load_n(&s_wake.waking, __ATOMIC_ACQUIRE) == 0
-                && (__atomic_load_n(&s_qcount, __ATOMIC_ACQUIRE) > 0 || __atomic_load_n(&s_local_total, __ATOMIC_ACQUIRE) > 0))
-                maybe_wake_for_local_slow();
+            maybe_wake_for_local_seq();
         }
     run_work:
         csrt_tl_flow = flow;
@@ -1654,7 +1663,7 @@ void csrt_pool_queue_io(const csrt_PoolPort* port, void* key, void* packet) {
 void csrt_pool_wake_returned(void) {
     bool spawn = false;
     pthread_mutex_lock(&s_qlock);
-    s_wakes--;
+    __atomic_store_n(&s_wakes, s_wakes - 1, __ATOMIC_RELAXED);
     unlock_and_signal((s_qcount > 0 || __atomic_load_n(&s_local_total, __ATOMIC_RELAXED) > 0) ? wake_worker_locked(&spawn) : NULL);
     if (spawn) spawn_workers_unlocked(1, false);
 }
