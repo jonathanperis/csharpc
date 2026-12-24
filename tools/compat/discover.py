@@ -57,6 +57,7 @@ SCHEDULING_DEPENDENT = (
     "docs/csharp/asynchronous-programming/snippets/index/AsyncBreakfast-V2/",
     "docs/csharp/asynchronous-programming/snippets/index/AsyncBreakfast-V3/",
     "docs/csharp/asynchronous-programming/snippets/index/AsyncBreakfast-final/",
+    "docs/standard/asynchronous-programming-patterns/snippets/keeping-async-methods-alive/",
 )
 
 

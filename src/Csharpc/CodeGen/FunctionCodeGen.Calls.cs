@@ -1048,6 +1048,7 @@ public sealed partial class FunctionCodeGen
         _ when IsIndexType(type) => _m.IndexRangeMethodTable(isRange: false),
         _ when IsRangeType(type) => _m.IndexRangeMethodTable(isRange: true),
         INamedTypeSymbol { TypeKind: TypeKind.Enum } e => _m.EnumMethodTable(e),
+        INamedTypeSymbol { IsAnonymousType: true } anon => _m.MarkRuntimeHandle(_m.GetAnonymousLayout(anon).MethodTable),
         INamedTypeSymbol { TypeKind: TypeKind.Class } named when _m.IsUserType(named) || _m.IsLibraryException(named) =>
             _m.MarkRuntimeHandle(_m.GetLayout(named).MethodTable),
         INamedTypeSymbol { TypeKind: TypeKind.Struct } named when _m.IsUserType(named) => _m.StructMethodTable(named),

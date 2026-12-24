@@ -383,6 +383,7 @@ public sealed partial class ModuleCodeGen
                 INamedTypeSymbol { TypeKind: TypeKind.Delegate } d when !FunctionCodeGen.MayBeVariant(d) || d.TypeArguments.Length <= 21 => RegisterArrayDelegateElement(d),
                 // Runtime objects whose instances share one table whatever their static type (tasks, Type, CTS).
                 INamedTypeSymbol { Name: "Task" or "TaskCompletionSource" or "Type" or "CancellationTokenSource" or "ValueType" or "Enum" } => none,
+                INamedTypeSymbol { IsAnonymousType: true } anon => MarkRuntimeHandle(GetAnonymousLayout(anon).MethodTable),
                 INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } c when IsUserType(c) || IsLibraryException(c) => MarkRuntimeHandle(GetLayout(c).MethodTable),
                 _ => none,
             };
