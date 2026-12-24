@@ -1078,7 +1078,10 @@ public sealed partial class FunctionCodeGen
                 if (structLayout.ByteOffset is { } offsets && offsets.TryGetValue(field.OriginalDefinition, out var byteOffset))
                 {
                     var fieldStorage = field is { IsFixedSizeBuffer: true, Type: IPointerTypeSymbol bp } ? T.Storage(S(bp.PointedAtType)) : T.Storage(S(field.Type));
-                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any, unaligned: parentUnaligned || byteOffset % T.Target.AlignOf(fieldStorage) != 0);
+                    var fieldAlign = T.Target.AlignOf(fieldStorage);
+                    var structAlign = T.Target.AlignOf(structLayout.LlvmType);
+                    return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, byteOffset)]), DataKind.Any,
+                        unaligned: parentUnaligned || structAlign < fieldAlign || byteOffset % fieldAlign != 0);
                 }
                 if (structLayout.FieldIndex.TryGetValue(field.OriginalDefinition, out var fieldIndex))
                     return DataAddress(_b.StructGep(structLayout.LlvmType, instance, fieldIndex, field.Name), DataKind.Any, unaligned: parentUnaligned);
@@ -1090,7 +1093,8 @@ public sealed partial class FunctionCodeGen
         if (layout.ByteOffset is { } classOffsets && (classOffsets.TryGetValue(field, out var classByteOffset) || classOffsets.TryGetValue(field.OriginalDefinition, out classByteOffset)))
         {
             var payloadOffset = T.PointerSize + classByteOffset;
-            var unaligned = payloadOffset % T.Target.AlignOf(T.Storage(S(field.Type))) != 0;
+            var fieldAlign = T.Target.AlignOf(T.Storage(S(field.Type)));
+            var unaligned = T.PointerSize < fieldAlign || payloadOffset % fieldAlign != 0;
             return DataAddress(_b.InBoundsGep(L.I8, instance, [L.ConstInt(L.I64, (long)payloadOffset)]), DataKind.Any, unaligned: unaligned);
         }
         if (!layout.FieldIndex.TryGetValue(field, out var slotIndex) && !layout.FieldIndex.TryGetValue(field.OriginalDefinition, out slotIndex))

@@ -63,6 +63,32 @@ var p4 = new VariantPack4 { Kind = 4, Value = 5.5 };
 Console.WriteLine($"p1: {p1.Kind} {p1.Value} {Marshal.SizeOf<VariantPack1>()} {Unsafe.SizeOf<VariantPack1>()} {Marshal.OffsetOf<Wrap<VariantPack1>>("V")}");
 Console.WriteLine($"p4: {p4.Kind} {p4.Value} {Marshal.SizeOf<VariantPack4>()} {Unsafe.SizeOf<VariantPack4>()} {Marshal.OffsetOf<Wrap<VariantPack4>>("V")}");
 
+// 6. Nested packed structs at odd offsets in explicit and sequential layouts.
+var ep = new ExplicitWithPacked
+{
+    Tag = 7,
+    Pd = new PackedDouble { D = 3.25 },
+    Pv = new PackedVec { Vec = new Vec3D { X = 1.25, Y = 2.5, Z = 3.75 } },
+};
+Console.WriteLine($"ep: {ep.Tag} {ep.Pd.D} {ep.Pv.Vec.X} {ep.Pv.Vec.Y} {ep.Pv.Vec.Z} {Marshal.SizeOf<ExplicitWithPacked>()} {Unsafe.SizeOf<ExplicitWithPacked>()}");
+ep.Pd.D = -6.5;
+ep.Pv.Vec.Y = 9.25;
+Console.WriteLine($"ep-mut: {ep.Tag} {ep.Pd.D} {ep.Pv.Vec.X} {ep.Pv.Vec.Y} {ep.Pv.Vec.Z}");
+IntPtr epPtr = Marshal.AllocHGlobal(Marshal.SizeOf<ExplicitWithPacked>());
+try
+{
+    Marshal.StructureToPtr(ep, epPtr, false);
+    var round = Marshal.PtrToStructure<ExplicitWithPacked>(epPtr);
+    Console.WriteLine($"marshal-ep: {round.Tag} {round.Pd.D} {round.Pv.Vec.X} {round.Pv.Vec.Y} {round.Pv.Vec.Z}");
+}
+finally
+{
+    Marshal.FreeHGlobal(epPtr);
+}
+var sp = new SeqWithPacked { Tag = 9, Pd = new PackedDouble { D = 11.5 } };
+sp.Pd.D = 12.75;
+Console.WriteLine($"sp: {sp.Tag} {sp.Pd.D} {Marshal.SizeOf<SeqWithPacked>()} {Unsafe.SizeOf<SeqWithPacked>()}");
+
 [StructLayout(LayoutKind.Sequential)]
 struct Wrap<T> where T : struct { public byte Pad; public T V; }
 
@@ -99,4 +125,31 @@ struct VariantPack4
 {
     [FieldOffset(0)] public int Kind;
     [FieldOffset(4)] public double Value;
+}
+
+[StructLayout(LayoutKind.Explicit, Pack = 1)]
+struct PackedDouble
+{
+    [FieldOffset(0)] public double D;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+struct PackedVec
+{
+    public Vec3D Vec;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+struct ExplicitWithPacked
+{
+    [FieldOffset(0)] public byte Tag;
+    [FieldOffset(1)] public PackedDouble Pd;
+    [FieldOffset(9)] public PackedVec Pv;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+struct SeqWithPacked
+{
+    public byte Tag;
+    public PackedDouble Pd;
 }
