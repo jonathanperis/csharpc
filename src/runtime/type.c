@@ -2095,7 +2095,7 @@ csrt_Array* csrt_array_create_instance(TypeObject* element, int64_t length, cons
     if (!info) return NULL;
     if (!(info->flags & CSRT_TI_REFERENCE_TYPE)) {
         const csrt_TypeInfo* array = array_info_of(element->target, table);
-        if (!array || (array->flags & CSRT_TI_NO_EETYPE)) {
+        if (!array || (array->flags & CSRT_TI_NO_EETYPE) || array->mt->base != &csrt_Array_MT.header || array->mt->reserved == 0) {
             throw_formatted(&mt_not_supported, "Array.CreateInstance of the value-type array '%s[]' is not supported by csharpc yet.", full_name(element));
             return NULL;
         }

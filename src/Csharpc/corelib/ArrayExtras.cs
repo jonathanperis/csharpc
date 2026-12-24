@@ -397,7 +397,14 @@ namespace CsharpcCoreLib
             ArgumentOutOfRangeException.ThrowIfNegative(length);
             switch (CoreIntrinsics.csrt_array_type_kind(arrayType))
             {
-                case 1: throw new ArgumentException("Must be an array type.", "arrayType");
+                case 1:
+                    if (arrayType.IsArray)
+                    {
+                        if (!arrayType.IsSZArray)
+                            throw new ArgumentException("Only single dimensional arrays are supported for the requested action.", "arrayType");
+                        throw new NotSupportedException($"Array.CreateInstanceFromArrayType of '{arrayType}' is not supported by csharpc yet.");
+                    }
+                    throw new ArgumentException("Must be an array type.", "arrayType");
                 case 2: throw new ArgumentException("Only single dimensional arrays are supported for the requested action.", "arrayType");
             }
             return CoreIntrinsics.csrt_array_new_of_type(arrayType, length);

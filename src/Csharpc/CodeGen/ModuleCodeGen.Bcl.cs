@@ -535,6 +535,27 @@ public sealed partial class ModuleCodeGen
         return _arrayMethodTables[key] = global;
     }
 
+    private LLVMValueRef ResolveArrayMethodTable(IArrayTypeSymbol array)
+    {
+        if (!HasArrayElementStorage(array.ElementType))
+        {
+            var key = (array.IsSZArray ? "metaarray:" : "metamdarray:")
+                + IdentityKey(CoreLib.Map(TypeSubstitution.EraseTupleNames(array, Compilation)));
+            return NameOnlyMethodTable(key, ClrName(array), 0, array);
+        }
+        return array.IsSZArray ? ArrayMethodTable(array.ElementType) : MdArrayMethodTable(array);
+    }
+
+    private bool HasArrayElementStorage(ITypeSymbol elementType)
+    {
+        if (elementType.IsReferenceType || elementType is IPointerTypeSymbol or IFunctionPointerTypeSymbol) return true;
+        try { _ = Types.Storage(elementType); return true; }
+        catch (CompileError) when (elementType is not INamedTypeSymbol { TypeKind: TypeKind.Struct } s || !IsUserType(CoreLib.TryMap(s) ?? s))
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// The method table a typeof lookup is made from, before the lookup is known to survive lowering (FunctionCodeGen.TypeObject):
     /// the type is not noted reflection-visible yet.
@@ -613,8 +634,7 @@ public sealed partial class ModuleCodeGen
             // T[] in a member of an open generic definition: an identity only, no instances (like the definition's own table).
             IArrayTypeSymbol array when TypeSubstitution.IsOpen(array.ElementType) =>
                 NameOnlyMethodTable("openarray:" + IdentityKey(array), ClrName(array), 0, array),
-            IArrayTypeSymbol { IsSZArray: true } array => ArrayMethodTable(array.ElementType),
-            IArrayTypeSymbol array => MdArrayMethodTable(array),
+            IArrayTypeSymbol array => ResolveArrayMethodTable(array),
             IPointerTypeSymbol pointer when !TypeSubstitution.IsOpen(pointer.PointedAtType) =>
                 NameOnlyMethodTable("ptr:" + IdentityKey(pointer), ClrName(pointer), 0, pointer),
             IFunctionPointerTypeSymbol fp => FunctionPointerMethodTable(fp),
