@@ -20,6 +20,7 @@ namespace Csharpc.CodeGen;
 public static class ClassInitElision
 {
     private const int MaxInterproceduralIterations = 8;
+    private static readonly HashSet<StateKey> s_empty = [];
 
     private readonly record struct StateKey(nint Handle, bool IsGlobal);
 
@@ -47,7 +48,7 @@ public static class ClassInitElision
         public required HashSet<StateKey>[] InSets { get; init; }
         public required HashSet<StateKey>[] OutSets { get; init; }
         public HashSet<StateKey>? EntryInit { get; set; }
-        public HashSet<StateKey> ExitInit { get; set; } = [];
+        public HashSet<StateKey> ExitInit { get; set; } = s_empty;
         public List<(int BlockIdx, LLVMValueRef Inst, LLVMValueRef Callee)> DirectCalls { get; } = [];
         public bool HasCoro { get; init; }
         public bool ClosedCallers { get; set; }
@@ -89,17 +90,19 @@ public static class ClassInitElision
         if (candidateFns.Count == 0) return 0;
 
         var infos = new Dictionary<nint, FunctionInfo>();
+        var coroCache = new Dictionary<nint, bool>();
+        Dictionary<nint, HashSet<StateKey>>? finalExitInits = null;
         if (!interprocedural)
         {
             foreach (var handle in candidateFns)
             {
                 var fn = new LLVMValueRef { Handle = handle };
-                var info = AnalyzeStructure(fn, slowSet, collectCalls: false);
+                var info = AnalyzeStructure(fn, slowSet, collectCalls: false, coroCache);
                 if (info.ChecksByBlock.Count > 0) infos[handle] = info;
             }
             if (infos.Count == 0) return 0;
             foreach (var info in infos.Values)
-                RunIntraDataflow(info, exitInits: null);
+                RunIntraDataflow(info, exitInits: null, coroCache);
         }
         else
         {
@@ -108,11 +111,13 @@ public static class ClassInitElision
                 if (LLVMIsDeclaration(fn) == 0) definedFns.Add(fn);
 
             foreach (var fn in definedFns)
-                infos[fn.Handle] = AnalyzeStructure(fn, slowSet, collectCalls: true);
+                infos[fn.Handle] = AnalyzeStructure(fn, slowSet, collectCalls: true, coroCache);
 
-            // Only functions with at least one check or calls to others participate heavily; compute ExitInit fixed point.
+            // Compute ExitInit fixed point, skipping checkless functions that call nothing with a non-empty ExitInit.
             var exitInits = new Dictionary<nint, HashSet<StateKey>>(infos.Count);
-            foreach (var (h, info) in infos) exitInits[h] = info.ExitInit;
+            foreach (var (h, info) in infos) exitInits[h] = s_empty;
+            finalExitInits = exitInits;
+            var hasExitInit = new HashSet<nint>();
 
             for (var iter = 0; iter < MaxInterproceduralIterations; iter++)
             {
@@ -120,12 +125,22 @@ public static class ClassInitElision
                 foreach (var info in infos.Values)
                 {
                     if (info.HasCoro) continue;
-                    RunIntraDataflow(info, exitInits);
+                    if (info.ChecksByBlock.Count == 0)
+                    {
+                        if (hasExitInit.Count == 0) continue;
+                        var anyCalleeInit = false;
+                        foreach (var (_, _, callee) in info.DirectCalls)
+                            if (hasExitInit.Contains(callee.Handle)) { anyCalleeInit = true; break; }
+                        if (!anyCalleeInit) continue;
+                    }
+                    RunIntraDataflow(info, exitInits, coroCache);
                     var nextExit = ComputeExitInit(info);
                     if (!SetEquals(info.ExitInit, nextExit))
                     {
                         info.ExitInit = nextExit;
                         exitInits[info.Fn.Handle] = nextExit;
+                        if (nextExit.Count > 0) hasExitInit.Add(info.Fn.Handle);
+                        else hasExitInit.Remove(info.Fn.Handle);
                         changed = true;
                     }
                 }
@@ -143,7 +158,7 @@ public static class ClassInitElision
                 info.ClosedCallers = isClosed;
                 if (!isClosed)
                 {
-                    info.EntryInit = [];
+                    info.EntryInit = s_empty;
                     if (reachable.Add(info.Fn.Handle)) rootQueue.Enqueue(info.Fn.Handle);
                 }
                 foreach (var (bidx, callInst, callee) in info.DirectCalls)
@@ -165,7 +180,7 @@ public static class ClassInitElision
             foreach (var info in infos.Values)
             {
                 if (info.ClosedCallers && !reachable.Contains(info.Fn.Handle))
-                    info.EntryInit = [];
+                    info.EntryInit = s_empty;
             }
 
             for (var iter = 0; iter < MaxInterproceduralIterations; iter++)
@@ -180,17 +195,22 @@ public static class ClassInitElision
                     foreach (var (caller, bidx, callInst) in sites)
                     {
                         if (!reachable.Contains(caller.Fn.Handle) || !caller.Reachable[bidx]) continue;
-                        var atCall = GlobalOnly(MustInitAtCall(caller, bidx, callInst, exitInits));
+                        var atCall = GlobalOnly(MustInitAtCall(caller, bidx, callInst, exitInits, coroCache));
+                        if (atCall.Count == 0) { nextEntry = s_empty; break; }
                         if (nextEntry is null) nextEntry = atCall;
-                        else nextEntry.IntersectWith(atCall);
-                        if (nextEntry.Count == 0) break;
+                        else
+                        {
+                            nextEntry.IntersectWith(atCall);
+                            if (nextEntry.Count == 0) { nextEntry = s_empty; break; }
+                        }
                     }
-                    nextEntry ??= [];
+                    nextEntry ??= s_empty;
                     if (info.EntryInit is null || !SetEquals(info.EntryInit, nextEntry))
                     {
+                        var prevNonEmpty = info.EntryInit is { Count: > 0 };
                         info.EntryInit = nextEntry;
                         changed = true;
-                        RunIntraDataflow(info, exitInits);
+                        if (nextEntry.Count > 0 || prevNonEmpty) RunIntraDataflow(info, exitInits, coroCache);
                     }
                 }
                 if (!changed) break;
@@ -198,14 +218,13 @@ public static class ClassInitElision
             // One final pass over candidate functions with finalized EntryInit / ExitInit.
             foreach (var h in candidateFns)
                 if (infos.TryGetValue(h, out var info) && info.ChecksByBlock.Count > 0)
-                    RunIntraDataflow(info, exitInits);
+                    RunIntraDataflow(info, exitInits, coroCache);
         }
 
         var ctx = LLVMGetModuleContext(module);
         var i1 = LLVMInt1TypeInContext(ctx);
         var eliminated = 0;
         var toRewrite = new List<CheckSite>();
-        var finalExitInits = interprocedural ? BuildExitMap(infos) : null;
         foreach (var h in candidateFns)
         {
             if (!infos.TryGetValue(h, out var info) || info.ChecksByBlock.Count == 0) continue;
@@ -213,7 +232,7 @@ public static class ClassInitElision
             {
                 var bidx = info.BlockIndex[bidxHandle];
                 if (!info.Reachable[bidx]) continue;
-                var atCheck = MustInitAtCall(info, bidx, check.LoadInst, finalExitInits);
+                var atCheck = MustInitAtCall(info, bidx, check.LoadInst, finalExitInits, coroCache);
                 if (atCheck.Contains(check.Key)) toRewrite.Add(check);
             }
         }
@@ -228,13 +247,6 @@ public static class ClassInitElision
 
         if (eliminated > 0) LlvmModule.RunPasses(module, "simplifycfg", target);
         return eliminated;
-    }
-
-    private static Dictionary<nint, HashSet<StateKey>> BuildExitMap(Dictionary<nint, FunctionInfo> infos)
-    {
-        var map = new Dictionary<nint, HashSet<StateKey>>(infos.Count);
-        foreach (var (h, info) in infos) map[h] = info.ExitInit;
-        return map;
     }
 
     private static bool IsClosedCallers(LLVMValueRef fn, Dictionary<nint, FunctionInfo> infos)
@@ -266,7 +278,16 @@ public static class ClassInitElision
         return callCount > 0;
     }
 
-    private static FunctionInfo AnalyzeStructure(LLVMValueRef fn, Dictionary<nint, bool> slowSet, bool collectCalls)
+    private static bool IsCoroDecl(LLVMValueRef callee, Dictionary<nint, bool> coroCache, string prefix)
+    {
+        if (prefix == "llvm.coro." && coroCache.TryGetValue(callee.Handle, out var cached)) return cached;
+        var cname = LLVMGetValueName(callee) ?? "";
+        var isCoro = cname.StartsWith("llvm.coro.", StringComparison.Ordinal);
+        if (prefix == "llvm.coro.") coroCache[callee.Handle] = isCoro;
+        return isCoro && cname.StartsWith(prefix, StringComparison.Ordinal);
+    }
+
+    private static FunctionInfo AnalyzeStructure(LLVMValueRef fn, Dictionary<nint, bool> slowSet, bool collectCalls, Dictionary<nint, bool> coroCache)
     {
         var blocks = new List<LLVMBasicBlockRef>();
         var blockIndex = new Dictionary<nint, int>();
@@ -303,8 +324,7 @@ public static class ClassInitElision
                     if (callee.IsNull) continue;
                     if (LLVMIsDeclaration(callee) != 0)
                     {
-                        var cname = LLVMGetValueName(callee) ?? "";
-                        if (cname.StartsWith("llvm.coro.", StringComparison.Ordinal)) hasCoro = true;
+                        if (!hasCoro && IsCoroDecl(callee, coroCache, "llvm.coro.")) hasCoro = true;
                     }
                     else if (collectCalls)
                     {
@@ -329,9 +349,9 @@ public static class ClassInitElision
         var outSets = new HashSet<StateKey>[blocks.Count];
         for (var i = 0; i < blocks.Count; i++)
         {
-            preds[i] = [.. predLists[i]];
-            inSets[i] = [];
-            outSets[i] = [];
+            preds[i] = predLists[i].Count == 0 ? [] : [.. predLists[i]];
+            inSets[i] = s_empty;
+            outSets[i] = s_empty;
         }
 
         var reachable = new bool[blocks.Count];
@@ -373,13 +393,13 @@ public static class ClassInitElision
         return info;
     }
 
-    private static void RunIntraDataflow(FunctionInfo info, Dictionary<nint, HashSet<StateKey>>? exitInits)
+    private static void RunIntraDataflow(FunctionInfo info, Dictionary<nint, HashSet<StateKey>>? exitInits, Dictionary<nint, bool> coroCache)
     {
         var count = info.Blocks.Count;
         if (count == 0) return;
 
         var initialized = new bool[count];
-        var entrySet = info.EntryInit is { Count: > 0 } e ? new HashSet<StateKey>(e) : [];
+        var entrySet = info.EntryInit is { Count: > 0 } e ? e : s_empty;
 
         // Initialize blocks lazily via `initialized` so block 0 computes OutSets[0] on pass 1 and loop back-edges don't poison intersection with empty sets.
         var changed = true;
@@ -392,18 +412,24 @@ public static class ClassInitElision
                 HashSet<StateKey> nextIn;
                 if (i == 0)
                 {
-                    nextIn = new HashSet<StateKey>(entrySet);
+                    nextIn = entrySet;
                 }
                 else
                 {
                     HashSet<StateKey>? acc = null;
+                    var ownsAcc = false;
                     foreach (var p in info.Preds[i])
                     {
                         if (!info.Reachable[p] || !initialized[p]) continue;
                         var edgeSet = EdgePostSet(info, p, info.Blocks[i], exitInits);
-                        if (acc is null) acc = edgeSet;
-                        else acc.IntersectWith(edgeSet);
-                        if (acc.Count == 0) break;
+                        if (edgeSet.Count == 0) { acc = s_empty; break; }
+                        if (acc is null) { acc = edgeSet; ownsAcc = !ReferenceEquals(edgeSet, info.OutSets[p]); }
+                        else
+                        {
+                            if (!ownsAcc) { acc = new HashSet<StateKey>(acc); ownsAcc = true; }
+                            acc.IntersectWith(edgeSet);
+                            if (acc.Count == 0) { acc = s_empty; break; }
+                        }
                     }
                     if (acc is null) continue;
                     nextIn = acc;
@@ -412,7 +438,7 @@ public static class ClassInitElision
                 if (!initialized[i] || !SetEquals(info.InSets[i], nextIn))
                 {
                     info.InSets[i] = nextIn;
-                    var nextOut = ComputeBlockPost(info, i, nextIn, exitInits);
+                    var nextOut = ComputeBlockPost(info, i, nextIn, exitInits, coroCache);
                     if (!initialized[i] || !SetEquals(info.OutSets[i], nextOut))
                     {
                         info.OutSets[i] = nextOut;
@@ -424,9 +450,10 @@ public static class ClassInitElision
         }
     }
 
-    private static HashSet<StateKey> ComputeBlockPost(FunctionInfo info, int bidx, HashSet<StateKey> inSet, Dictionary<nint, HashSet<StateKey>>? exitInits)
+    private static HashSet<StateKey> ComputeBlockPost(FunctionInfo info, int bidx, HashSet<StateKey> inSet, Dictionary<nint, HashSet<StateKey>>? exitInits, Dictionary<nint, bool> coroCache)
     {
-        var running = new HashSet<StateKey>(inSet);
+        var running = inSet;
+        var owned = false;
         var bb = info.Blocks[bidx];
         var term = LLVMGetBasicBlockTerminator(bb);
         for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -439,12 +466,15 @@ public static class ClassInitElision
                 {
                     if (LLVMIsDeclaration(callee) != 0)
                     {
-                        var cname = LLVMGetValueName(callee) ?? "";
-                        if (cname.StartsWith("llvm.coro.suspend", StringComparison.Ordinal))
-                            running.Clear();
+                        if (info.HasCoro && running.Count > 0 && IsCoroDecl(callee, coroCache, "llvm.coro.suspend"))
+                        {
+                            running = s_empty;
+                            owned = false;
+                        }
                     }
                     else if (op == LLVMOpcode.Call && exitInits is not null && exitInits.TryGetValue(callee.Handle, out var calleeExit) && calleeExit.Count > 0)
                     {
+                        if (!owned) { running = new HashSet<StateKey>(running); owned = true; }
                         running.UnionWith(calleeExit);
                     }
                 }
@@ -458,7 +488,14 @@ public static class ClassInitElision
     {
         var predBB = info.Blocks[predIdx];
         var term = LLVMGetBasicBlockTerminator(predBB);
-        var set = new HashSet<StateKey>(info.OutSets[predIdx]);
+        var baseSet = info.OutSets[predIdx];
+        HashSet<StateKey>? copy = null;
+        void Add(StateKey key)
+        {
+            if (baseSet.Contains(key) || (copy is not null && copy.Contains(key))) return;
+            copy ??= new HashSet<StateKey>(baseSet);
+            copy.Add(key);
+        }
 
         // Only inherit an invoke callee's ExitInit on its normal edge, never on its unwind edge.
         if (!term.IsNull && LLVMGetInstructionOpcode(term) == LLVMOpcode.Invoke && exitInits is not null
@@ -466,25 +503,29 @@ public static class ClassInitElision
         {
             var callee = LLVMIsAFunction(LLVMGetCalledValue(term));
             if (!callee.IsNull && LLVMIsDeclaration(callee) == 0 && exitInits.TryGetValue(callee.Handle, out var calleeExit) && calleeExit.Count > 0)
-                set.UnionWith(calleeExit);
+            {
+                copy ??= new HashSet<StateKey>(baseSet);
+                copy.UnionWith(calleeExit);
+            }
         }
 
         // If predBB is a check block jumping directly to contBB (state == 2), the key is initialized.
         if (info.ChecksByBlock.TryGetValue(predBB.Handle, out var check) && check.ContBlock.Handle == targetBB.Handle)
-            set.Add(check.Key);
+            Add(check.Key);
 
         // If predBB is a slowBB of some check whose ContBlock is targetBB, returning normally from slowCall initializes the key.
         if (info.ChecksBySlowBlock.TryGetValue(predBB.Handle, out var slowCheck) && slowCheck.ContBlock.Handle == targetBB.Handle)
         {
             if (term.IsNull || LLVMGetInstructionOpcode(term) != LLVMOpcode.Invoke || LLVMGetNormalDest(term).Handle == targetBB.Handle)
-                set.Add(slowCheck.Key);
+                Add(slowCheck.Key);
         }
-        return set;
+        return copy ?? baseSet;
     }
 
-    private static HashSet<StateKey> MustInitAtCall(FunctionInfo info, int bidx, LLVMValueRef stopInst, Dictionary<nint, HashSet<StateKey>>? exitInits)
+    private static HashSet<StateKey> MustInitAtCall(FunctionInfo info, int bidx, LLVMValueRef stopInst, Dictionary<nint, HashSet<StateKey>>? exitInits, Dictionary<nint, bool> coroCache)
     {
-        var running = new HashSet<StateKey>(info.InSets[bidx]);
+        var running = info.InSets[bidx];
+        var owned = false;
         var bb = info.Blocks[bidx];
         for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
         {
@@ -497,12 +538,15 @@ public static class ClassInitElision
                 {
                     if (LLVMIsDeclaration(callee) != 0)
                     {
-                        var cname = LLVMGetValueName(callee) ?? "";
-                        if (cname.StartsWith("llvm.coro.suspend", StringComparison.Ordinal))
-                            running.Clear();
+                        if (info.HasCoro && running.Count > 0 && IsCoroDecl(callee, coroCache, "llvm.coro.suspend"))
+                        {
+                            running = s_empty;
+                            owned = false;
+                        }
                     }
                     else if (op == LLVMOpcode.Call && exitInits is not null && exitInits.TryGetValue(callee.Handle, out var calleeExit) && calleeExit.Count > 0)
                     {
+                        if (!owned) { running = new HashSet<StateKey>(running); owned = true; }
                         running.UnionWith(calleeExit);
                     }
                 }
@@ -519,19 +563,26 @@ public static class ClassInitElision
             if (!info.Reachable[i]) continue;
             var term = LLVMGetBasicBlockTerminator(info.Blocks[i]);
             if (term.IsNull || LLVMGetInstructionOpcode(term) != LLVMOpcode.Ret) continue;
+            if (info.OutSets[i].Count == 0) return s_empty;
             var globals = GlobalOnly(info.OutSets[i]);
+            if (globals.Count == 0) return s_empty;
             if (acc is null) acc = globals;
-            else acc.IntersectWith(globals);
-            if (acc.Count == 0) return [];
+            else
+            {
+                acc.IntersectWith(globals);
+                if (acc.Count == 0) return s_empty;
+            }
         }
-        return acc ?? [];
+        return acc ?? s_empty;
     }
 
     private static HashSet<StateKey> GlobalOnly(HashSet<StateKey> source)
     {
-        var result = new HashSet<StateKey>();
-        foreach (var k in source) if (k.IsGlobal) result.Add(k);
-        return result;
+        if (source.Count == 0) return s_empty;
+        HashSet<StateKey>? result = null;
+        foreach (var k in source)
+            if (k.IsGlobal) (result ??= []).Add(k);
+        return result ?? s_empty;
     }
 
     private static bool SetEquals(HashSet<StateKey> a, HashSet<StateKey> b) =>
@@ -572,7 +623,7 @@ public static class ClassInitElision
         // Verify slowBB contains only pure local address/descriptor instructions + one slow call/invoke -> contBB.
         LLVMValueRef slowCall = default;
         var isDesc = false;
-        var pureInSlow = new List<LLVMValueRef>();
+        List<LLVMValueRef>? pureInSlow = null;
         for (var inst = LLVMGetFirstInstruction(slowBB); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
         {
             var op = LLVMGetInstructionOpcode(inst);
@@ -596,27 +647,28 @@ public static class ClassInitElision
             }
             if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast)
             {
-                pureInSlow.Add(inst);
+                (pureInSlow ??= []).Add(inst);
                 continue;
             }
             if (op == LLVMOpcode.Load && LLVMGetVolatile(inst) == 0 && LLVMGetOrdering(inst) == LLVMAtomicOrdering.NotAtomic)
             {
-                pureInSlow.Add(inst);
+                (pureInSlow ??= []).Add(inst);
                 continue;
             }
             return null;
         }
         if (slowCall.IsNull || LLVMGetNumArgOperands(slowCall) < 1) return null;
 
-        foreach (var inst in pureInSlow)
-        {
-            for (var use = LLVMGetFirstUse(inst); use != 0; use = LLVMGetNextUse(use))
+        if (pureInSlow is not null)
+            foreach (var inst in pureInSlow)
             {
-                var user = LLVMGetUser(use);
-                if (LLVMIsAInstruction(user).IsNull || LLVMGetInstructionParent(user).Handle != slowBB.Handle)
-                    return null;
+                for (var use = LLVMGetFirstUse(inst); use != 0; use = LLVMGetNextUse(use))
+                {
+                    var user = LLVMGetUser(use);
+                    if (LLVMIsAInstruction(user).IsNull || LLVMGetInstructionParent(user).Handle != slowBB.Handle)
+                        return null;
+                }
             }
-        }
 
         // Verify PHIs in contBB have identical incoming values for checkBB and slowBB.
         for (var inst = LLVMGetFirstInstruction(contBB); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -640,14 +692,15 @@ public static class ClassInitElision
         var loadPtr = UnwrapZeroGep(LLVMGetOperand(load, 0));
         var callArg0 = UnwrapZeroGep(LLVMGetOperand(slowCall, 0));
         // Ensure any pure loads inside slowBB only read from constant globals or callArg0's descriptor.
-        foreach (var inst in pureInSlow)
-        {
-            if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.Load) continue;
-            var src = UnwrapZeroGep(LLVMGetOperand(inst, 0));
-            if (src.Handle == callArg0.Handle) continue;
-            var gv = LLVMIsAGlobalVariable(src);
-            if (gv.IsNull || LLVMIsGlobalConstant(gv) == 0) return null;
-        }
+        if (pureInSlow is not null)
+            foreach (var inst in pureInSlow)
+            {
+                if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.Load) continue;
+                var src = UnwrapZeroGep(LLVMGetOperand(inst, 0));
+                if (src.Handle == callArg0.Handle) continue;
+                var gv = LLVMIsAGlobalVariable(src);
+                if (gv.IsNull || LLVMIsGlobalConstant(gv) == 0) return null;
+            }
 
         StateKey key;
         if (!isDesc)

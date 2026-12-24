@@ -218,9 +218,9 @@ public static class ParallelOptimize
             if (coldWeight < MinColdWeight) { hotFns.AddRange(coldFns); hotWeight += coldWeight; coldFns.Clear(); coldWeight = 0; }
 
             var hasCold = coldFns.Count > 0;
-            // Allocate partitions proportionally to measured (opt + llc) cost per weight unit; Cold runs lighter opt but heavier llc.
+            // Allocate partitions proportionally to measured (opt + llc) cost per weight unit.
             long hotCost = hotWeight;
-            long coldCost = coldWeight * 85 / 100;
+            long coldCost = coldWeight * 75 / 100;
             long totalCost = Math.Max(1, hotCost + coldCost);
             int coldParts = hasCold ? Math.Clamp((int)Math.Round(count * (double)coldCost / totalCost), 1, Math.Max(1, count - 1)) : 0;
             int hotParts = Math.Max(1, count - coldParts);
@@ -264,6 +264,7 @@ public static class ParallelOptimize
                 foreach (var f in frontier)
                     foreach (var c in callees[f])
                         if (fnOwner[c] != p
+                            && (partitionTier[fnOwner[c]] == PartitionTier.Hot || Ir.HasEnumAttribute(functions[c], "alwaysinline"))
                             && Importable(functions[c], size[c])
                             && imports[p].Add(c))
                             next.Add(c);
@@ -389,7 +390,7 @@ public static class ParallelOptimize
                 plan.Imported.Add(functions[i]);
                 weight += size[i] + PerFunctionWeight;
             }
-            plan.Weight = tier == PartitionTier.Cold ? weight * 55 / 100 : weight;
+            plan.Weight = tier == PartitionTier.Cold ? weight * 75 / 100 : weight;
             foreach (var g in globalsByPartition[p]) plan.Owned.Add(g);
             foreach (var g in copies[p]) plan.Imported.Add(g);
         }
@@ -438,6 +439,11 @@ public static class ParallelOptimize
             if (assembly.StartsWith("Microsoft.AspNetCore.Server.Kestrel", StringComparison.Ordinal))
                 foreach (var s in s_coldKestrelSegments)
                     if (ContainsSegment(path, s)) return true;
+        }
+        else if (assembly.Equals("Npgsql", StringComparison.Ordinal))
+        {
+            foreach (var s in s_coldNpgsqlSegments)
+                if (ContainsSegment(path, s)) return true;
         }
         return false;
     }
@@ -700,6 +706,10 @@ public static class ParallelOptimize
         "6System11Diagnostics7Process", "6System11Diagnostics15FileVersionInfo",
         "6System3Net4Http", "6System3Net14NetEventSource",
         "6System8Security12Cryptography16X509Certificates", "6System8Security12Cryptography4Pkcs",
+        "6System8Security12Cryptography4Asn1", "6System8Security12Cryptography3Pem",
+        "6System8Security12Cryptography3RSA", "6System8Security12Cryptography5ECDsa",
+        "6System8Security12Cryptography3DSA", "6System8Security12Cryptography4Cose",
+        "6System8Security12Cryptography3Xml",
         "6System8Numerics20BigIntegerCalculator", "6System8Numerics10BigInteger",
         "6System7Formats4Asn1",
         "6System13Globalization11CultureData", "6System13Globalization12CalendarData",
@@ -750,7 +760,16 @@ public static class ParallelOptimize
         "System.Drawing.Primitives",
         "System.Security.Cryptography.Pkcs",
         "System.Security.Cryptography.Xml",
+        "System.Net.Security",
+        "System.Runtime.Numerics",
+        "System.Private.Uri",
+        "System.Diagnostics.DiagnosticSource",
         "Microsoft.Extensions.Hosting",
+        "Microsoft.Extensions.DependencyInjection",
+        "Microsoft.Extensions.Options",
+        "Microsoft.Extensions.Logging",
+        "Microsoft.Extensions.Logging.Abstractions",
+        "Microsoft.AspNetCore.Hosting",
         "Microsoft.Extensions.Configuration",
         "Microsoft.Extensions.Configuration.Binder",
         "Microsoft.Extensions.Configuration.CommandLine",
@@ -787,6 +806,15 @@ public static class ParallelOptimize
     [
         "26KestrelConfigurationLoader", "5Http2", "5Http3", "12WebTransport", "5Https",
         "13AddressBinder", "19ConfigurationReader", "22CertificatePathWatcher", "18SniOptionsSelector",
+        "17KestrelServerImpl", "20KestrelServerOptions", "13ListenOptions", "18KestrelEventSource",
+        "14KestrelMetrics", "17CertificateLoader",
+    ];
+
+    private static readonly string[] s_coldNpgsqlSegments =
+    [
+        "29NpgsqlConnectionStringBuilder", "17ResolverFactories", "25TypeInfoMappingCollection",
+        "20PostgresDatabaseInfo", "27NpgsqlSlimDataSourceBuilder", "23NpgsqlDataSourceBuilder",
+        "17NpgsqlEventSource", "28NpgsqlEventSourceDataSources",
     ];
 
     private static void MarkColdOptSize(LLVMModuleRef m, LLVMContextRef context)
@@ -994,7 +1022,9 @@ public static class ParallelOptimize
                 var isHot = plan.Tier == PartitionTier.Hot;
                 if (!isHot) MarkColdOptSize(m, context);
                 var partPipeline = isHot ? pipeline : ColdPipeline;
-                if (isHot) Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false);
+                clock.Restart();
+                var cctorPre = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false) : 0;
+                var cctorPreMs = clock.ElapsedMilliseconds;
                 var stackAllocation = isHot && heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(m);
                 clock.Restart();
                 LlvmModule.RunPasses(m, partPipeline, machine);
@@ -1005,7 +1035,9 @@ public static class ParallelOptimize
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
-                if (isHot) Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: true);
+                clock.Restart();
+                var cctorPost = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: true) : 0;
+                var cctorPostMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
@@ -1021,7 +1053,7 @@ public static class ParallelOptimize
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
                 var llcMs = clock.ElapsedMilliseconds;
-                log?.Invoke($"partition {partition} ({plan.Tier}): opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
+                log?.Invoke($"partition {partition} ({plan.Tier}): cctor {cctorPreMs}+{cctorPostMs} ms ({cctorPre}+{cctorPost}), opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
             }
             finally { LLVMDisposeModule(m); }
         }
