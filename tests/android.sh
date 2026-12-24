@@ -102,6 +102,41 @@ else
   bad "x86_64-linux-android normalization/RID" "$WORK/log"
 fi
 
+# ---- 2b. JavaMarshal + upstream value structs emit Android GC-bridge calls (#1176) ----
+cat > "$WORK/java_marshal_ir.cs" <<'CS'
+#:property AllowUnsafeBlocks=true
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Java;
+
+unsafe
+{
+    JavaMarshal.Initialize(&OnMark);
+    var h = JavaMarshal.CreateReferenceTrackingHandle(new object(), (void*)1);
+    _ = JavaMarshal.GetContext(h);
+    var wr = new WeakReference(new object());
+    _ = wr.Target;
+    h.Free();
+    var ccr = new ComponentCrossReference { SourceGroupIndex = 0, DestinationGroupIndex = 1 };
+    var scc = new StronglyConnectedComponent { Count = 0, Contexts = null };
+    var margs = new MarkCrossReferencesArgs { ComponentCount = 1, Components = &scc, CrossReferenceCount = 1, CrossReferences = &ccr };
+    JavaMarshal.FinishCrossReferenceProcessing(&margs, default);
+}
+
+[UnmanagedCallersOnly]
+static unsafe void OnMark(MarkCrossReferencesArgs* margs) { }
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/java_marshal_ir.cs" --target aarch64-linux-android --emit llvm-ir -O2 -o "$WORK/java_arm64.ll" > "$WORK/log" 2>&1 \
+   && grep -q 'csrt_java_initialize' "$WORK/java_arm64.ll" \
+   && grep -q 'csrt_java_alloc_handle' "$WORK/java_arm64.ll" \
+   && grep -q 'csrt_java_get_context' "$WORK/java_arm64.ll" \
+   && grep -q 'csrt_java_finish_cross_references' "$WORK/java_arm64.ll" \
+   && grep -q 'csrt_weak_target_bridge_wait' "$WORK/java_arm64.ll"; then
+  ok "aarch64-linux-android JavaMarshal lowers to csrt_java_* and csrt_weak_target_bridge_wait"
+else
+  bad "aarch64-linux-android JavaMarshal IR lowering" "$WORK/log"
+fi
+
 # ---- 3. Clear error when no NDK is configured ----
 echo 'System.Console.WriteLine("hi");' > "$WORK/hello.cs"
 if [[ ! -d /usr/local/lib/android/sdk/ndk ]]; then

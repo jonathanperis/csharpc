@@ -1,0 +1,5 @@
+# Java interop's cross-reference value structs served from CoreLib's IL (ADR 0023): passed across
+# JavaMarshal.Initialize / FinishCrossReferenceProcessing on Android (corelib/JavaMarshal.cs).
+System.Runtime.InteropServices.Java.ComponentCrossReference
+System.Runtime.InteropServices.Java.StronglyConnectedComponent
+System.Runtime.InteropServices.Java.MarkCrossReferencesArgs

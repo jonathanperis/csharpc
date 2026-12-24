@@ -119,6 +119,32 @@ namespace CsharpcCoreLib
             return To(new GCHandleImpl((IntPtr)(((long)slot) << 3 | 3L << 1)));
         }
 
+#if CSHARPC_TARGET_ANDROID
+        // Java cross-reference handles use bottom 3 bits == 7 (Kind == 3, bit 0 == 1), distinct from ObjC's 6.
+        private bool IsJava => ((nuint)_handle & 7u) == 7u;
+
+        internal static GCHandle AllocJavaReferenceTracking(object value, IntPtr context) =>
+            To(new GCHandleImpl(JavaTracking.csrt_java_alloc_handle(CoreIntrinsics.ObjectToPointer(value), context)));
+
+        internal static bool TryGetJavaContext(GCHandle handle, out IntPtr context)
+        {
+            IntPtr raw = Of(handle)._handle;
+            if (raw == IntPtr.Zero || ((nuint)raw & 7u) != 7u)
+            {
+                context = IntPtr.Zero;
+                return false;
+            }
+            IntPtr ctx = IntPtr.Zero;
+            if (JavaTracking.csrt_java_get_context(raw, &ctx) == 0)
+            {
+                context = IntPtr.Zero;
+                return false;
+            }
+            context = ctx;
+            return true;
+        }
+#endif
+
         private int Kind => (int)(((nuint)_handle >> 1) & 3u);
 
         private void DecodeStrong(out int index, out uint liveTag)
@@ -139,6 +165,10 @@ namespace CsharpcCoreLib
             get
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+#if CSHARPC_TARGET_ANDROID
+                // Must not wait for bridge processing (matches .NET GCHandle.GetTarget so HandleContext.GetTargetUnsafe under BridgeLock cannot deadlock).
+                if (IsJava) return CoreIntrinsics.PointerToObject(JavaTracking.csrt_java_handle_target(_handle));
+#endif
                 if (Kind != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((nuint)_handle >> 3)));
                 DecodeStrong(out int i, out uint liveTag);
                 lock (Lock)
@@ -151,6 +181,9 @@ namespace CsharpcCoreLib
             set
             {
                 if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+#if CSHARPC_TARGET_ANDROID
+                if (IsJava) { JavaTracking.csrt_java_handle_set(_handle, CoreIntrinsics.ObjectToPointer(value)); return; }
+#endif
                 if (Kind != 0) { WeakSlots.csrt_weak_set((IntPtr)((nuint)_handle >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
                 DecodeStrong(out int i, out uint liveTag);
                 lock (Lock)
@@ -165,6 +198,9 @@ namespace CsharpcCoreLib
         public void Free()
         {
             if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+#if CSHARPC_TARGET_ANDROID
+            if (IsJava) { JavaTracking.csrt_java_handle_free(_handle); _handle = IntPtr.Zero; return; }
+#endif
             if (Kind != 0)
             {
                 IntPtr slot = (IntPtr)((nuint)_handle >> 3);
