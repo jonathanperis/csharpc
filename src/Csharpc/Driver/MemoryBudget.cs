@@ -64,10 +64,46 @@ internal static class MemoryBudget
     /// constants survive the pruning) and its optimizer's or code generator's data: <see cref="WorkerBytesPerImageByte"/>.
     /// The budget is 90 % of the memory the process may use (the machine's, or its container's), or CSHARPC_MEMORY_MB.
     /// </summary>
-    internal static long BudgetBytes() =>
-        Environment.GetEnvironmentVariable("CSHARPC_MEMORY_MB") is { Length: > 0 } text && long.TryParse(text, out var mb) && mb > 0
-            ? mb << 20
-            : (long)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.9);
+    /// <summary>
+    /// Memory budget for the process: explicit <c>CSHARPC_MEMORY_MB</c> when set; otherwise 90 % of the
+    /// system/cgroup memory limit, further capped on Linux to <c>WorkingSet + 85 % of /proc/meminfo MemAvailable</c>
+    /// so parallel workers scale down on busy hosts instead of pushing the machine into swap (#1178).
+    /// </summary>
+    internal static long BudgetBytes()
+    {
+        if (Environment.GetEnvironmentVariable("CSHARPC_MEMORY_MB") is { Length: > 0 } text && long.TryParse(text, out var mb) && mb > 0)
+            return mb << 20;
+        var totalBudget = (long)(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.9);
+        if (ReadLinuxMemAvailableBytes() is { } memAvailable)
+        {
+            var availableBudget = Environment.WorkingSet + (long)(memAvailable * 0.85);
+            if (availableBudget < totalBudget) return availableBudget;
+        }
+        return totalBudget;
+    }
+
+    private static long? ReadLinuxMemAvailableBytes()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+        try { return TryParseMemAvailableBytes(File.ReadLines("/proc/meminfo")); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    internal static long? TryParseMemAvailableBytes(IEnumerable<string> lines)
+    {
+        const string prefix = "MemAvailable:";
+        foreach (var line in lines)
+        {
+            if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
+            var span = line.AsSpan(prefix.Length).Trim();
+            var end = 0;
+            while (end < span.Length && char.IsAsciiDigit(span[end])) end++;
+            if (end > 0 && long.TryParse(span[..end], System.Globalization.CultureInfo.InvariantCulture, out var kib) && kib >= 0)
+                return kib << 10;
+            return null;
+        }
+        return null;
+    }
 
     /// <summary>
     /// How many workers may parse and prune the full bitcode image concurrently within a conservative 75 % share of

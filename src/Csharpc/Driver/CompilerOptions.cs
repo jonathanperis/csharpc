@@ -249,7 +249,8 @@ public sealed record CompilerOptions
           --il-survey=<names>    The same, for these IL assemblies only (comma-separated)
           --il-survey-shard <i>/<n>  Survey only the types in shard i of n (by a stable hash of the type name)
           --intrinsics           List the library members csharpc implements
-          -j, --jobs <n>         Threads one compilation may use (default: $CSHARPC_THREADS or the processor count)
+          -j, --jobs <n>         Threads one compilation may use (default: $CSHARPC_THREADS or the processor count;
+                                 parallel workers also stay within $CSHARPC_MEMORY_MB or available RAM)
           -W                     Show Roslyn warnings
           -v, --verbose          Print pipeline phases and timings
           --version              Print version information

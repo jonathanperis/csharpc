@@ -37,7 +37,7 @@ These flags control what `csharpc` writes, how MSBuild evaluates project files, 
 | `-g0` | on | Omits DWARF debug info. |
 | `-D <symbol>` | — | Defines a C# preprocessor symbol for source inputs. |
 | `--no-implicit-usings` | off | Disables SDK implicit global `using` directives when compiling source files directly. |
-| `-j`, `--jobs <n>` | `$CSHARPC_THREADS` or CPU count | Sets the number of worker threads per compile (also accepted as `-j<n>`). |
+| `-j`, `--jobs <n>` | `$CSHARPC_THREADS` or CPU count | Sets the number of worker threads per compile (also accepted as `-j<n>`). Parallel optimization and codegen also stay within `$CSHARPC_MEMORY_MB` or available RAM. |
 | `-W` | off | Prints Roslyn compiler warnings. |
 | `-v`, `--verbose` | off | Prints pipeline phases, partition counts, and per-phase timings. |
 | `--version` | — | Prints the compiler version and exits. |
@@ -119,7 +119,7 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_WHY_LOWERED=<substr>` | Prints the reference chain explaining why each compiled function matching `<substr>` was retained in the binary. |
 | `CSHARPC_WHY=1` | Prints reachability chains for IL-lowering failures. |
 | `CSHARPC_THREADS=<n>` | Caps worker threads per compile (`-j` / `--jobs` takes precedence). |
-| `CSHARPC_MEMORY_MB=<mb>` | Sets the per-worker memory budget in MiB. |
+| `CSHARPC_MEMORY_MB=<mb>` | Sets the total process memory budget in MiB for parallel optimization and codegen (default: 90 % of system/cgroup RAM, capped on Linux by current `MemAvailable`). |
 | `CSHARPC_OPT_TIERED=0` | Disables Hot/Cold tiered parallel optimization. |
 | `CSHARPC_OPT_UNITS=<n>` | Forces the number of parallel optimization partitions (`1` runs serially for [reproducible builds](testing.md#reproducible-builds)). |
 | `CSHARPC_CODEGEN_UNITS=<n>` | Overrides the number of parallel codegen partitions. |
