@@ -151,6 +151,11 @@ public sealed class Compiler(CompilerOptions options)
                 Csharpc.Wasm.ExnRefLowering.PrepareForOpt(module, llvm);
                 if (VerifyOrDump(module, "after exnref preparation") is { } prepCode) return prepCode;
             }
+            else if (wasm)
+            {
+                Csharpc.Wasm.ExceptionLowering.StripUnneededEhRecords(module.Ref);
+                Csharpc.Wasm.TraceShadowStack.Run(module, llvm);
+            }
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
             // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-wasm builds.

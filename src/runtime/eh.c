@@ -834,11 +834,14 @@ static void text_append(TraceText* t, const char* s, size_t n) {
 static void text_append_str(TraceText* t, const char* s) { text_append(t, s, strlen(s)); }
 
 #ifdef __wasm__
-// wasm32 records an exception's frames as it propagates through them (csrt_trace_frame), but its
-// filters run when it is raised (eh_search): a filter would see none of them. Say so instead.
+// wasm32 records an exception's frames as it propagates through them (csrt_trace_frame), while
+// filters run when it is raised (eh_search). TraceShadowStack sets s_trace_shadow_active via
+// csrt_trace_shadow_push so eh_search snapshots active shadow frames before running a filter.
+static bool s_trace_shadow_active;
 static csrt_Exception* s_first_pass;
+
 static void trace_check_first_pass(csrt_Exception* e) {
-    if (!s_trace || !e || e != s_first_pass) return;
+    if (!s_trace || s_trace_shadow_active || !e || e != s_first_pass) return;
     fflush(stdout);
     fputs("csharpc: the stack trace of an exception read inside its own exception filter is not supported by csharpc yet on WebAssembly" CSRT_NEWLINE, stderr);
     abort();
@@ -1246,6 +1249,50 @@ void csrt_eh_push_barrier(csrt_EhFrame* frame) {
 }
 
 /// The first pass (wasm32): run the filters of the records up to the first try that catches.
+typedef struct csrt_TraceShadowFrame {
+    struct csrt_TraceShadowFrame* prev;
+    const csrt_TraceSite* site;
+    const csrt_TraceSite* parent;
+    const csrt_EhFrame* eh_top;
+} csrt_TraceShadowFrame;
+static csrt_TraceShadowFrame* tl_trace_shadow;
+
+void csrt_trace_shadow_push(void* node, const void* site, const void* parent) {
+    csrt_TraceShadowFrame* frame = node;
+    s_trace_shadow_active = true;
+    frame->prev = tl_trace_shadow;
+    frame->site = site;
+    frame->parent = parent;
+    frame->eh_top = tl_eh_frames;
+    tl_trace_shadow = frame;
+}
+
+void csrt_trace_shadow_pop(void* node) {
+    if (node) tl_trace_shadow = ((csrt_TraceShadowFrame*)node)->prev;
+}
+
+static bool eh_is_at_or_inner(const csrt_EhFrame* top, const csrt_EhFrame* target) {
+    for (const csrt_EhFrame* cur = tl_eh_frames; cur; cur = cur->prev) {
+        if (cur == top) return true;
+        if (cur == target) return false;
+    }
+    return false;
+}
+
+static int32_t trace_snapshot_for_filter(csrt_Exception* e, const csrt_EhFrame* target) {
+    int32_t saved = trace_count(e->trace);
+    if (!s_trace || !tl_trace_shadow) return saved;
+    for (csrt_TraceShadowFrame* sf = tl_trace_shadow; sf && eh_is_at_or_inner(sf->eh_top, target); sf = sf->prev) {
+        if (sf->site) trace_append(e, sf->site);
+        if (sf->parent) trace_append(e, sf->parent);
+    }
+    return saved;
+}
+
+static void trace_restore_after_filter(csrt_Exception* e, int32_t saved) {
+    if (e->trace) trace_data(e->trace)->count = saved;
+}
+
 static void eh_search(csrt_Exception* e) {
     if (e->eh_clause || !tl_eh_frames) return;
     bool ran = false;
@@ -1259,10 +1306,12 @@ static void eh_search(csrt_Exception* e) {
             // its throw makes must not look past it.
             csrt_EhFrame barrier = { NULL, &csrt_eh_barrier };
             csrt_eh_push(&barrier);
+            int32_t saved_trace = trace_snapshot_for_filter(e, f);
             csrt_Exception* outer = s_first_pass;
             s_first_pass = e;
             int32_t accepted = c->filter(f, e);
             s_first_pass = outer;
+            trace_restore_after_filter(e, saved_trace);
             csrt_eh_pop(&barrier);
             if (accepted) {
                 e->eh_clause = c;

@@ -8,11 +8,9 @@
 
 #ifdef _WIN32
 int rand_s(unsigned int* value);
-#elif defined(__wasi__)
-#include <wasi/api.h>
 #elif defined(__ANDROID__)
 // bionic declares arc4random_buf() in <stdlib.h> on every Android API level (unlike getentropy, which requires API 28+).
-#elif defined(__APPLE__) || defined(__linux__)
+#elif defined(__APPLE__) || defined(__linux__) || defined(__wasi__)
 #include <sys/random.h>
 #else
 #include <unistd.h>
@@ -40,9 +38,6 @@ void csrt_os_random(void* buffer, size_t count) {
         memcpy(bytes + i, &value, chunk);
         i += chunk;
     }
-#elif defined(__wasi__)
-    // WASI preview 1 random_get (wasi-libc's headers declare no getentropy)
-    if (__wasi_random_get(bytes, count) != 0) abort();
 #elif defined(__APPLE__) || defined(__ANDROID__)
     // Apple (pal_random.c, HAVE_ARC4RANDOM_BUF) and Android bionic both provide arc4random_buf() backed by
     // kernel CSPRNG entropy across all API levels (avoiding bionic's API-28 floor on getentropy() and the

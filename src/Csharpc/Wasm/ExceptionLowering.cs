@@ -30,7 +30,7 @@ public static class ExceptionLowering
     /// stack-trace recorders, which landing-pad code calls while the exception is still pending
     /// (before csrt_begin_catch takes it): a test after them would propagate it past its handler.</summary>
     private static readonly HashSet<string> s_catching =
-        ["csrt_trap_call", "csrt_call_catching_void", "csrt_call_catching_ptr", "csrt_trace_frame", "csrt_trace_finally"];
+        ["csrt_trap_call", "csrt_call_catching_void", "csrt_call_catching_ptr", "csrt_trace_frame", "csrt_trace_finally", "csrt_trace_shadow_push", "csrt_trace_shadow_pop"];
 
     /// <summary>
     /// Runs lightweight constant propagation and CFG cleanup before <see cref="Run"/> on <c>-O1+</c> builds
