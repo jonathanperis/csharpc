@@ -2921,6 +2921,11 @@ static void resume_world(void) {
 // page fault for it. Only programs with the thread pool's timer thread link this (servers, async code).
 #if !defined(__wasi__)
 #define TRIM_QUIET_BYTES ((size_t)1024 * 1024)
+// Startup may finish below MIN_TRIGGER (32 MiB) so no collection runs automatically; collect once
+// allocation goes quiet past this threshold so startup garbage and glibc heap can be returned.
+#define STARTUP_IDLE_GC_BYTES ((size_t)4 * 1024 * 1024)
+
+CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only_if_first);
 
 CSRT_MINSIZE static bool release_pages(uint8_t* from, uint8_t* to) {
     size_t page = OS_PAGE_SIZE;
@@ -3006,8 +3011,19 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
     size_t now = __atomic_load_n(&g.total_allocated, __ATOMIC_RELAXED);
     size_t recent = now - seen;
     seen = now;
-    // Before the first collection no slot was ever freed; after a trim, only allocation frees more.
-    if (recent >= TRIM_QUIET_BYTES || now == trimmed_at || __atomic_load_n(&g.collections, __ATOMIC_RELAXED) == 0) return;
+    if (recent >= TRIM_QUIET_BYTES || now == trimmed_at) return;
+    // Before the first collection no slot was ever freed; if startup finished below MIN_TRIGGER, run
+    // one non-induced quiet-startup collection so temporary startup objects and malloc pages release.
+    if (__atomic_load_n(&g.collections, __ATOMIC_RELAXED) == 0) {
+        if (now < STARTUP_IDLE_GC_BYTES) return;
+#if CSRT_HAS_CONCURRENT
+        if (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE) || cm_sweeping) return;
+#endif
+        gc_collect_ex(true, false, true);
+        now = __atomic_load_n(&g.total_allocated, __ATOMIC_RELAXED);
+        seen = now;
+        if (__atomic_load_n(&g.collections, __ATOMIC_RELAXED) == 0) return;
+    }
     gc_lock();
 #if CSRT_HAS_CONCURRENT
     // A concurrent cycle or lazy sweep is still in flight; leave trimmed_at unchanged so the next
@@ -5727,7 +5743,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void gc_scrub_
     for (size_t i = 0; i < 64; i++) p[i] = 0;
 }
 
-CSRT_MINSIZE static void gc_collect(bool force_major) {
+CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only_if_first) {
     if (!g.initialized) csrt_gc_init();
     if (!g.enabled) return;
 #if !defined(__wasi__)
@@ -5745,13 +5761,23 @@ CSRT_MINSIZE static void gc_collect(bool force_major) {
 #else
     gc_lock();
 #endif
+    if (only_if_first && g.collections != 0) {
+#if !defined(__wasi__)
+        if (locked) pthread_mutex_unlock(&g.lock);
+#else
+        gc_unlock();
+#endif
+        return;
+    }
 #if CSRT_HAS_NURSERY
     if (force_major) g.force_major = true;
 #else
     (void)force_major;
 #endif
 #if CSRT_HAS_RUNTIME_EVENTS
-    gc_induced = true;
+    gc_induced = induced;
+#else
+    (void)induced;
 #endif
     gc_scrub_below_sp();
     collect();
@@ -5762,9 +5788,9 @@ CSRT_MINSIZE static void gc_collect(bool force_major) {
 #endif
 }
 
-CSRT_MINSIZE void csrt_gc_collect(void) { gc_collect(true); }
+CSRT_MINSIZE void csrt_gc_collect(void) { gc_collect_ex(true, true, false); }
 
-CSRT_MINSIZE void csrt_gc_collect_gen(int32_t generation) { gc_collect(generation > 0); }
+CSRT_MINSIZE void csrt_gc_collect_gen(int32_t generation) { gc_collect_ex(generation > 0, true, false); }
 
 CSRT_MINSIZE void csrt_gc_shutdown(void) {
 #if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
