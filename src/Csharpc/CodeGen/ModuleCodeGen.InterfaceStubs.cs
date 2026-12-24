@@ -4,23 +4,21 @@ using Microsoft.CodeAnalysis;
 namespace Csharpc.CodeGen;
 
 /// <summary>
-/// Guarded devirtualization of interface calls (closed world). An interface call goes through a stub per
-/// interface slot, `ret stub(args..., site cache)`, inlined at every call site, whose body is written once
-/// the program's classes are all known (FinishMethodTables): for each constructed class whose interface
-/// map holds the interface (at most <see cref="MaxGuardedClasses"/> of them, sharing at most
-/// <see cref="MaxGuardedCallees"/> implementations) it compares the receiver's method table and calls
-/// that class's implementation directly — the same function its slot table holds,
-/// so the result is the same whichever path runs — and otherwise dispatches through the call site's cache
-/// as before. Most of Kestrel's request path calls interfaces with a single implementation in the program
-/// (IHttpApplication, ITimeoutControl, the feature interfaces HttpProtocol implements): a direct call is
-/// cheaper than the cached lookup and indirect call, and LLVM can inline it. A receiver of any other type
-/// (another class, a boxed struct, an array, a string, a variant instantiation) takes the cached path,
-/// so the guards never need the full set of implementing types.
+/// Guarded and exhaustive devirtualization of interface calls (closed world). An interface call goes
+/// through a stub per interface slot, `ret stub(args..., site cache)`, inlined at every call site, whose
+/// body is written once the program's method tables are finished (FinishMethodTables):
+/// - Exhaustive (no IDynamicInterfaceCastable, no variant type parameters, no builtin/array/string/enum/
+///   primitive/IDisposable receivers, and all constructed classes + boxed structs fit within the guard
+///   limits): if all implementers share one callee, emits an unguarded direct call (no mt load, no cmp,
+///   no slow stub, site cache dropped by globaldce); if multiple callees exist, checks non-throwing callees
+///   first and outlines multiple throwing fallbacks into a cold helper without a site cache.
+/// - Non-exhaustive (bounded guarded subset): compares receiver method tables (non-throwing first) and
+///   falls back to an out-of-line cold cached dispatch stub.
 /// </summary>
 public sealed partial class ModuleCodeGen
 {
     /// <summary>
-    /// Compares per call before the cached lookup: an interface with more implementing classes than this,
+    /// Compares per call before the cached lookup: an interface with more implementing types than this,
     /// or more distinct implementations than <see cref="MaxGuardedCallees"/>, dispatches through the cache.
     /// A compare is a cmp/jne on the method table already loaded; each implementation is a direct call LLVM
     /// may inline into the caller, which is what bounds the second number (the callers' size, and so
@@ -30,6 +28,7 @@ public sealed partial class ModuleCodeGen
 
     private sealed class InterfaceCallStub
     {
+        public required INamedTypeSymbol InterfaceSymbol { get; init; }
         public required LLVMValueRef Interface { get; init; }  // the interface's method table
         public required int Index { get; init; }
         public required IMethodSymbol Member { get; init; }
@@ -39,6 +38,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private readonly Dictionary<(nint Interface, int Index, nint Type), InterfaceCallStub> _interfaceStubs = [];
+    private readonly HashSet<nint> _externalInterfaceReceivers = [];
 
     /// <summary>
     /// The stub for calls to slot <paramref name="index"/> of <paramref name="itf"/> whose function type is
@@ -46,6 +46,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     internal LoweredFunction InterfaceCallStubFor(INamedTypeSymbol itf, int index, IMethodSymbol member, LLVMTypeRef calleeType)
     {
+        var unmapped = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
         var mt = InterfaceMethodTable(itf);
         var key = (mt.Handle, index, calleeType.Handle);
         if (_interfaceStubs.TryGetValue(key, out var existing)) return new LoweredFunction(existing.Fn, existing.Type);
@@ -56,20 +57,41 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "alwaysinline");
         Llvm.AddFunctionAttribute(fn, "uwtable", 2); // the implementations may throw (ADR 0005)
-        _interfaceStubs[key] = new InterfaceCallStub { Interface = mt, Index = index, Member = member, CalleeType = calleeType, Type = type, Fn = fn };
+        _interfaceStubs[key] = new InterfaceCallStub { InterfaceSymbol = unmapped, Interface = mt, Index = index, Member = member, CalleeType = calleeType, Type = type, Fn = fn };
         return new LoweredFunction(fn, type);
     }
 
     /// <summary>
-    /// Writes every stub's body. Runs when the method tables are finished: the constructed classes and the
-    /// implementations of every dispatched interface slot are final (and already lowered).
+    /// Writes every stub's body. Runs when the method tables are finished: the constructed classes, boxed
+    /// structs, builtin receivers, and the implementations of every dispatched interface slot are final.
     /// </summary>
     private void EmitInterfaceCallStubs()
     {
         if (_interfaceStubs.Count == 0) return;
-        // Per interface method table: the constructed classes listing it, with their first entry for it
-        // (the one csrt_interface_slots finds).
-        var implementers = new Dictionary<nint, List<(PendingMethodTable Table, int Entry)>>();
+
+        var nonExhaustive = new HashSet<nint>(_externalInterfaceReceivers);
+        void MarkNonExhaustive(INamedTypeSymbol itf)
+        {
+            var key = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
+            if (_interfaceTables.TryGetValue(key, out var g)) nonExhaustive.Add(g.Handle);
+        }
+        foreach (var i in _arrayInterfaces) MarkNonExhaustive(i);
+        foreach (var i in _stringInterfaces) MarkNonExhaustive(i);
+        foreach (var i in _arraySlotTables.Keys) MarkNonExhaustive(i);
+        foreach (var i in _stringSlotTables.Keys) MarkNonExhaustive(i);
+        foreach (var k in _sharedTaggedArrayInterfaces.Keys) MarkNonExhaustive(k.Itf);
+        foreach (var t in _builtinSlotTables) MarkNonExhaustive(t.Interface);
+        foreach (var arr in _taggedArrays)
+            foreach (var i in arr.Implemented) MarkNonExhaustive(i);
+        if (_mdArrays.Count > 0 || _taggedArrays.Count > 0 || _arrayInterfaces.Count > 0 || _arraySlotTables.Count > 0)
+            foreach (var i in Compilation.GetSpecialType(SpecialType.System_Array).AllInterfaces)
+                if (!i.IsGenericType) MarkNonExhaustive(i);
+        if (Compilation.GetTypeByMetadataName("System.IDisposable") is { } disposable)
+            MarkNonExhaustive(disposable);
+
+        // Per interface method table: constructed classes and boxed non-ref-like structs listing it,
+        // with their first entry for it (matching csrt_interface_slots).
+        var implementers = new Dictionary<nint, List<(LLVMValueRef Global, Func<int, LLVMValueRef> Resolve)>>();
         foreach (var table in _pendingMethodTables)
         {
             if (!IsConstructed(table.Layout)) continue;
@@ -78,11 +100,36 @@ public sealed partial class ModuleCodeGen
             {
                 var mt = MapInterfaceMethodTable(table.Interfaces[j].Interface).Handle;
                 if (!seen.Add(mt)) continue;
+                var entry = j;
+                var t = table;
                 if (!implementers.TryGetValue(mt, out var list)) implementers[mt] = list = [];
-                list.Add((table, j));
+                list.Add((t.Global, index =>
+                    index < t.Interfaces[entry].Members.Count && t.RequestedInterfaceSlots.Contains((entry, index))
+                        ? ImplementationFor(t.Layout, t.Interfaces[entry].Members[index])
+                        : default));
             }
         }
+        foreach (var structTable in _pendingStructTables)
+        {
+            if (!structTable.Constructed || structTable.Layout.Type.IsRefLikeType) continue;
+            var seen = new HashSet<nint>();
+            for (var j = 0; j < structTable.Interfaces.Count; j++)
+            {
+                var mt = MapInterfaceMethodTable(structTable.Interfaces[j].Interface).Handle;
+                if (!seen.Add(mt)) continue;
+                var entry = j;
+                var st = structTable;
+                if (!implementers.TryGetValue(mt, out var list)) implementers[mt] = list = [];
+                list.Add((st.Global, index =>
+                    index < st.Interfaces[entry].Members.Count && st.RequestedInterfaceSlots.Contains((entry, index))
+                        ? StructInterfaceSlotFunction(st.Layout.Type, st.Interfaces[entry].Members[index])
+                        : default));
+            }
+        }
+
         var lookup = Runtime("csrt_interface_slots_cached", Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        var optNoneKind = Native.LLVMGetEnumAttributeKindForName("optnone", 7);
+        var alwaysInlineKind = Native.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
         using var b = new IrBuilder(Llvm);
         foreach (var stub in _interfaceStubs.Values)
         {
@@ -93,33 +140,133 @@ public sealed partial class ModuleCodeGen
             var returnsVoid = Native.LLVMGetTypeKind(Native.LLVMGetReturnType(stub.CalleeType)) == LLVMTypeKind.Void;
             b.PositionAtEnd(b.AppendBlock(stub.Fn, "entry"));
 
-            var guards = GuardedImplementations(stub, implementers);
-            if (guards.Count > 0)
-            {
-                // One direct call per implementation, reached from the compare of every class sharing it
-                // (Http1Connection, Http2Stream and Http3Stream all inherit HttpProtocol's IFeatureCollection).
-                var mt = b.Load(Llvm.Ptr, self, "mt");
-                var calls = new Dictionary<nint, LLVMBasicBlockRef>();
-                foreach (var (methodTable, callee) in guards)
-                {
-                    if (!calls.TryGetValue(callee.Handle, out var hit))
-                    {
-                        calls[callee.Handle] = hit = b.AppendBlock(stub.Fn, "direct");
-                        using var hb = new IrBuilder(Llvm);
-                        hb.PositionAtEnd(hit);
-                        var direct = hb.Call(stub.CalleeType, callee, args);
-                        if (returnsVoid) hb.RetVoid(); else hb.Ret(direct);
-                    }
-                    var next = b.AppendBlock(stub.Fn, "next");
-                    b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
-                    b.PositionAtEnd(next);
-                }
-            }
+            var (guards, exhaustive) = GuardedImplementations(stub, implementers, nonExhaustive);
             if (guards.Count == 0)
             {
                 var result = CachedDispatch(b, stub, lookup, args, site);
                 if (returnsVoid) b.RetVoid(); else b.Ret(result);
                 continue;
+            }
+
+            var throwCallees = new HashSet<nint>();
+            var calleeCounts = new Dictionary<nint, (LLVMValueRef Callee, int Count)>();
+            foreach (var (_, callee) in guards)
+            {
+                if (calleeCounts.TryGetValue(callee.Handle, out var existing))
+                    calleeCounts[callee.Handle] = (callee, existing.Count + 1);
+                else
+                {
+                    calleeCounts[callee.Handle] = (callee, 1);
+                    if (AlwaysThrows(callee))
+                    {
+                        throwCallees.Add(callee.Handle);
+                        if (Native.LLVMGetLinkage(callee) == LLVMLinkage.Internal
+                            && Native.LLVMGetEnumAttributeAtIndex(callee, Native.FunctionAttributeIndex, optNoneKind).Handle == 0
+                            && Native.LLVMGetEnumAttributeAtIndex(callee, Native.FunctionAttributeIndex, alwaysInlineKind).Handle == 0)
+                            MarkColdForSize(callee);
+                    }
+                }
+            }
+
+            // Case 1: Exhaustive closed-world single callee — direct call, zero mt load/cmp/cache/slow stub.
+            if (exhaustive && calleeCounts.Count == 1)
+            {
+                var direct = b.Call(stub.CalleeType, guards[0].Callee, args);
+                if (returnsVoid) b.RetVoid(); else b.Ret(direct);
+                continue;
+            }
+
+            var normalGuards = guards.Where(g => !throwCallees.Contains(g.Callee.Handle)).ToList();
+            var throwGuards = guards.Where(g => throwCallees.Contains(g.Callee.Handle)).ToList();
+            var distinctThrowCount = throwCallees.Count;
+
+            var mt = b.Load(Llvm.Ptr, self, "mt");
+            Facts.MethodTableLoad(mt);
+
+            // Case 2: Exhaustive closed-world polymorphic dispatch — no slow path, site cache unused.
+            if (exhaustive)
+            {
+                // Subcase 2a: Hot normal callee(s) inline, multiple throwing fallbacks outlined into a cold helper.
+                if (normalGuards.Count >= 1 && distinctThrowCount >= 2)
+                {
+                    var calls = new Dictionary<nint, LLVMBasicBlockRef>();
+                    var coldThrow = b.AppendBlock(stub.Fn, "cold.throw");
+                    for (var i = 0; i < normalGuards.Count; i++)
+                    {
+                        var (methodTable, callee) = normalGuards[i];
+                        var hit = GetOrCreateDirectBlock(stub, callee, args, returnsVoid, calls);
+                        var isLast = i == normalGuards.Count - 1;
+                        var next = isLast ? coldThrow : b.AppendBlock(stub.Fn, "next");
+                        var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
+                        if (isLast) Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                        b.PositionAtEnd(next);
+                    }
+                    var throwHelper = EmitOutlinedThrowDispatch(stub, throwGuards, returnsVoid);
+                    var thrown = b.Call(stub.CalleeType, throwHelper, args);
+                    if (returnsVoid) b.RetVoid(); else b.Ret(thrown);
+                    continue;
+                }
+
+                // Subcase 2b: Single throwing fallback (keep inline check for normal guards, cold fallthrough)
+                // or dominant-callee fallthrough.
+                LLVMValueRef defaultCallee;
+                if (normalGuards.Count >= 1 && distinctThrowCount == 1)
+                {
+                    defaultCallee = throwGuards[0].Callee;
+                }
+                else
+                {
+                    defaultCallee = default;
+                    var bestCount = -1;
+                    var bestIsNormal = false;
+                    foreach (var (handle, (callee, hits)) in calleeCounts)
+                    {
+                        var isNormal = !throwCallees.Contains(handle);
+                        if ((isNormal && !bestIsNormal) || (isNormal == bestIsNormal && hits >= bestCount))
+                        {
+                            bestCount = hits;
+                            bestIsNormal = isNormal;
+                            defaultCallee = callee;
+                        }
+                    }
+                }
+
+                var ordered = normalGuards.Concat(throwGuards).Where(g => g.Callee.Handle != defaultCallee.Handle).ToList();
+                var defaultIsThrow = throwCallees.Contains(defaultCallee.Handle);
+                var calls2 = new Dictionary<nint, LLVMBasicBlockRef>();
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    var (methodTable, callee) = ordered[i];
+                    var hit = GetOrCreateDirectBlock(stub, callee, args, returnsVoid, calls2);
+                    var next = b.AppendBlock(stub.Fn, "next");
+                    var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
+                    if (throwCallees.Contains(callee.Handle))
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: true));
+                    else if (defaultIsThrow && i == normalGuards.Count - 1)
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                    b.PositionAtEnd(next);
+                }
+                var fallback = b.Call(stub.CalleeType, defaultCallee, args);
+                if (returnsVoid) b.RetVoid(); else b.Ret(fallback);
+                continue;
+            }
+
+            // Case 3: Non-exhaustive guarded dispatch — non-throwing guards first, cold out-of-line cache fallback.
+            {
+                var ordered = normalGuards.Concat(throwGuards).ToList();
+                var calls = new Dictionary<nint, LLVMBasicBlockRef>();
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    var (methodTable, callee) = ordered[i];
+                    var hit = GetOrCreateDirectBlock(stub, callee, args, returnsVoid, calls);
+                    var next = b.AppendBlock(stub.Fn, "next");
+                    var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
+                    if (throwCallees.Contains(callee.Handle))
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: true));
+                    else if (i == normalGuards.Count - 1)
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                    b.PositionAtEnd(next);
+                }
             }
             // With guards, the cached dispatch is out of line (and cold): inlined at every call site it made
             // the callers too large for LLVM to inline them in turn (Dictionary<string, int>'s Hash and
@@ -138,6 +285,100 @@ public sealed partial class ModuleCodeGen
             var viaSlow = b.Call(stub.Type, slow, [.. args, site]);
             if (returnsVoid) b.RetVoid(); else b.Ret(viaSlow);
         }
+    }
+
+    private LLVMBasicBlockRef GetOrCreateDirectBlock(
+        InterfaceCallStub stub, LLVMValueRef callee, LLVMValueRef[] args, bool returnsVoid, Dictionary<nint, LLVMBasicBlockRef> calls)
+    {
+        if (calls.TryGetValue(callee.Handle, out var hit)) return hit;
+        calls[callee.Handle] = hit = Native.LLVMAppendBasicBlockInContext(Llvm.Ref, stub.Fn, "direct");
+        using var hb = new IrBuilder(Llvm);
+        hb.PositionAtEnd(hit);
+        var direct = hb.Call(stub.CalleeType, callee, args);
+        if (returnsVoid) hb.RetVoid(); else hb.Ret(direct);
+        return hit;
+    }
+
+    private LLVMValueRef EmitOutlinedThrowDispatch(
+        InterfaceCallStub stub, List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> throwGuards, bool returnsVoid)
+    {
+        var helper = Module.AddFunction($"csrt.istub.throw.{_interfaceSlowPaths++}", stub.CalleeType);
+        Native.LLVMSetLinkage(helper, LLVMLinkage.Internal);
+        MarkColdForSize(helper);
+        Llvm.AddFunctionAttribute(helper, "uwtable", 2);
+        var count = (int)Native.LLVMCountParams(helper);
+        var args = Enumerable.Range(0, count).Select(i => helper.Param((uint)i)).ToArray();
+        var defaultCallee = throwGuards[^1].Callee;
+        using var hb = new IrBuilder(Llvm);
+        hb.PositionAtEnd(hb.AppendBlock(helper, "entry"));
+        var mt = hb.Load(Llvm.Ptr, args[0], "mt");
+        Facts.MethodTableLoad(mt);
+        var calls = new Dictionary<nint, LLVMBasicBlockRef>();
+        foreach (var (methodTable, callee) in throwGuards)
+        {
+            if (callee.Handle == defaultCallee.Handle) continue;
+            if (!calls.TryGetValue(callee.Handle, out var hit))
+            {
+                calls[callee.Handle] = hit = hb.AppendBlock(helper, "throw");
+                using var tb = new IrBuilder(Llvm);
+                tb.PositionAtEnd(hit);
+                var res = tb.Call(stub.CalleeType, callee, args);
+                if (returnsVoid) tb.RetVoid(); else tb.Ret(res);
+            }
+            var next = hb.AppendBlock(helper, "next");
+            hb.CondBr(hb.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
+            hb.PositionAtEnd(next);
+        }
+        var last = hb.Call(stub.CalleeType, defaultCallee, args);
+        if (returnsVoid) hb.RetVoid(); else hb.Ret(last);
+        return helper;
+    }
+
+    private static bool HasVariantTypeParameters(INamedTypeSymbol itf)
+    {
+        for (var cur = itf; cur is not null; cur = cur.ContainingType)
+            if (cur.IsGenericType && cur.OriginalDefinition.TypeParameters.Any(p => p.Variance != VarianceKind.None))
+                return true;
+        return false;
+    }
+
+    private static bool AlwaysThrows(LLVMValueRef fn)
+    {
+        if (Native.LLVMIsDeclaration(fn) != 0) return false;
+        const int MaxBlocks = 32;
+        var blocks = new List<LLVMBasicBlockRef>();
+        var blockIndex = new Dictionary<nint, int>();
+        var hasExit = false;
+        for (var bb = Native.LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = Native.LLVMGetNextBasicBlock(bb))
+        {
+            if (blocks.Count >= MaxBlocks) return false;
+            blockIndex[bb.Handle] = blocks.Count;
+            blocks.Add(bb);
+            var term = Native.LLVMGetBasicBlockTerminator(bb);
+            if (term.IsNull) return false;
+            var op = Native.LLVMGetInstructionOpcode(term);
+            if (op == LLVMOpcode.Ret) return false;
+            if (op is LLVMOpcode.Unreachable or LLVMOpcode.Resume) hasExit = true;
+        }
+        if (blocks.Count == 0 || !hasExit) return false;
+
+        // Require an acyclic CFG so an infinite loop with a throw branch is not misclassified as always-throwing.
+        var color = new byte[blocks.Count]; // 0 = unvisited, 1 = visiting, 2 = done
+        bool IsAcyclic(int u)
+        {
+            color[u] = 1;
+            var term = Native.LLVMGetBasicBlockTerminator(blocks[u]);
+            var succCount = Native.LLVMGetNumSuccessors(term);
+            for (uint s = 0; s < succCount; s++)
+            {
+                var succ = Native.LLVMGetSuccessor(term, s);
+                if (!blockIndex.TryGetValue(succ.Handle, out var v) || color[v] == 1) return false;
+                if (color[v] == 0 && !IsAcyclic(v)) return false;
+            }
+            color[u] = 2;
+            return true;
+        }
+        return IsAcyclic(0);
     }
 
     private int _interfaceSlowPaths;
@@ -190,26 +431,30 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>
-    /// (method table, implementation) for each constructed class implementing the stub's interface, when
-    /// there are at most MaxGuardedClasses (with at most MaxGuardedCallees distinct implementations) and
-    /// each slot holds a function of the call's type; else none.
+    /// (method table, implementation) for each constructed class or boxed struct implementing the stub's
+    /// interface, when there are at most MaxGuardedClasses (with at most MaxGuardedCallees distinct
+    /// implementations) and each slot holds a function of the call's type; else none. Also reports whether
+    /// that set is exhaustive (no runtime/builtin, variant, or IDynamicInterfaceCastable receivers possible).
     /// </summary>
-    private List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> GuardedImplementations(
-        InterfaceCallStub stub, Dictionary<nint, List<(PendingMethodTable Table, int Entry)>> implementers)
+    private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, bool Exhaustive) GuardedImplementations(
+        InterfaceCallStub stub,
+        Dictionary<nint, List<(LLVMValueRef Global, Func<int, LLVMValueRef> Resolve)>> implementers,
+        HashSet<nint> nonExhaustive)
     {
-        if (!implementers.TryGetValue(stub.Interface.Handle, out var tables) || tables.Count > MaxGuardedClasses) return [];
+        if (!implementers.TryGetValue(stub.Interface.Handle, out var tables) || tables.Count > MaxGuardedClasses) return ([], false);
         List<(LLVMValueRef, LLVMValueRef)> guards = [];
         var callees = new HashSet<nint>();
-        foreach (var (table, entry) in tables)
+        foreach (var (mtGlobal, resolve) in tables)
         {
-            var members = table.Interfaces[entry].Members;
-            // A slot nothing requested holds csrt_pruned_virtual (FinishMethodTables): no call reaches it.
-            if (stub.Index >= members.Count || !table.RequestedInterfaceSlots.Contains((entry, stub.Index))) return [];
-            var callee = ImplementationFor(table.Layout, members[stub.Index]);
-            if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle) return [];
-            guards.Add((table.Global, callee));
-            if (callees.Add(callee.Handle) && callees.Count > MaxGuardedCallees) return [];
+            var callee = resolve(stub.Index);
+            if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle) return ([], false);
+            guards.Add((mtGlobal, callee));
+            if (callees.Add(callee.Handle) && callees.Count > MaxGuardedCallees) return ([], false);
         }
-        return guards;
+        var exhaustive = !_dynamicCastableTriggered
+            && _pendingDynamicImplTables.Count == 0
+            && !nonExhaustive.Contains(stub.Interface.Handle)
+            && !HasVariantTypeParameters(stub.InterfaceSymbol);
+        return (guards, exhaustive);
     }
 }

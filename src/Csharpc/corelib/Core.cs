@@ -44,6 +44,8 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern string FastAllocateString(int length);
         /// <summary>A new T[] whose contents are NOT zeroed when T holds no references; reference types and reference-containing structs still zero.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern T[] NewPrimitiveArrayNoClear<T>(int length);
+        /// <summary>The singleton zero-length T[] in constant storage (no lazy .cctor or heap allocation).</summary>
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern T[] EmptyArray<T>();
         /// <summary>Zeroes every element of a tagged 1-D array using the element size stored in its method table.</summary>
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void ClearTaggedArray(Array a);
         /// <summary>Shallow-clones a tagged 1-D array preserving its exact runtime method table and element size.</summary>

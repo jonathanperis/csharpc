@@ -1,0 +1,30 @@
+single: 31
+mix-ok: 107
+mix-a: InvalidOperationException:mixA
+mix-b: NotSupportedException:mixB
+hybrid: 30 41
+seq: 60 3
+cmp: True True
+disp-ok
+disposed
+var: produced produced
+empty-int: True True True 0 True True
+empty-str: True True 0 True
+empty-clone: True True
+empty-lock: ok
+ordered-init
+seq-cctor: 24
+cycle: 42 1
+broken-init
+broken-0: boom
+broken-1: boom
+live-direct: 99
+null-direct: nre
+null-prop: nre
+prop-live: 15
+clone: True True
+md-col: 0 4
+md-enum: 0 26
+indirect-target-init
+ind-1: 77
+ind-2: 77

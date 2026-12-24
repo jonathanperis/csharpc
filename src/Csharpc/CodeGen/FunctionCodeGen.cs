@@ -250,7 +250,8 @@ public sealed partial class FunctionCodeGen
         Native.LLVMSetAlignment(state, 4);
         var slow = NewBlock("cctor.run");
         var cont = NewBlock("cctor.done");
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), cont, slow);
+        var br = _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, state, L.ConstInt(L.I32, 2)), cont, slow);
+        MarkBranchUnlikely(br, trueIsCold: false);
         _b.PositionAtEnd(slow);
         emitSlow();
         _b.Br(cont);

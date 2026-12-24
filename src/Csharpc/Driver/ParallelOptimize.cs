@@ -943,6 +943,7 @@ public static class ParallelOptimize
                 var isHot = plan.Tier == PartitionTier.Hot;
                 if (!isHot) MarkColdOptSize(m, context);
                 var partPipeline = isHot ? pipeline : ColdPipeline;
+                if (isHot) Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false);
                 var stackAllocation = isHot && heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(m);
                 clock.Restart();
                 LlvmModule.RunPasses(m, partPipeline, machine);
@@ -953,6 +954,7 @@ public static class ParallelOptimize
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
+                if (isHot) Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: true);
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;

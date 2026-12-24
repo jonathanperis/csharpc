@@ -2093,6 +2093,7 @@ public sealed partial class ModuleCodeGen
                     : builtinType.SpecialType != SpecialType.System_String && builtinType is not IArrayTypeSymbol
                     ? DeferredPrimitiveInterfaceSlots(builtinType, itf, mtName) : LlvmContext.Null(Llvm.Ptr);
                 GuardUnsupportedBuiltinSlots(builtinType, itf, slots);
+                _externalInterfaceReceivers.Add(InterfaceMethodTable(itf).Handle);
                 b.Call(registerBuiltin.Type, registerBuiltin.Fn, [mt, InterfaceMethodTable(itf), slots]);
             }
 
