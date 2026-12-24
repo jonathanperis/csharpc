@@ -151,6 +151,299 @@ else
   bad "x86_64-linux-android --nativelib dlopen/dlsym executes" "$WORK/nativelib.fail"
 fi
 
+# 4. JavaMarshal + Tarjan SCC cross-reference GC bridge (async detached worker matching dotnet/android gc-bridge.cc)
+cat > "$WORK/java_bridge.c" <<'C'
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef void (*BridgeFn)(void*);
+
+static sem_t s_sem;
+static void* volatile s_args;
+static BridgeFn s_finish;
+static int s_init;
+
+static void* worker(void* unused) {
+    (void)unused;
+    for (;;) {
+        int rc;
+        do { rc = sem_wait(&s_sem); } while (rc == -1 && errno == EINTR);
+        if (rc != 0) break;
+        void* a = __atomic_exchange_n(&s_args, NULL, __ATOMIC_ACQUIRE);
+        if (a && s_finish) s_finish(a);
+    }
+    return NULL;
+}
+
+static void on_mark(void* args) {
+    __atomic_store_n(&s_args, args, __ATOMIC_RELEASE);
+    sem_post(&s_sem);
+}
+
+void* jbridge_init(BridgeFn finish) {
+    s_finish = finish;
+    if (!s_init) {
+        s_init = 1;
+        sem_init(&s_sem, 0, 0);
+        pthread_t t;
+        if (pthread_create(&t, NULL, worker, NULL) == 0) pthread_detach(t);
+    }
+    return (void*)on_mark;
+}
+C
+cat > "$WORK/java_marshal_test.cs" <<'CS'
+#:property AllowUnsafeBlocks=true
+#pragma warning disable CA1416
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Java;
+using System.Threading;
+
+static unsafe class JBridge
+{
+    [DllImport("__Internal")]
+    public static extern delegate* unmanaged<MarkCrossReferencesArgs*, void> jbridge_init(
+        delegate* unmanaged<MarkCrossReferencesArgs*, void> finish);
+}
+
+class Peer
+{
+    public readonly List<object> Links = new List<object>();
+    public unsafe Peer(out GCHandle handle, out IntPtr* ctx)
+    {
+        ctx = (IntPtr*)NativeMemory.Alloc((nuint)sizeof(IntPtr));
+        handle = JavaMarshal.CreateReferenceTrackingHandle(this, ctx);
+        *ctx = GCHandle.ToIntPtr(handle);
+    }
+}
+
+class Node
+{
+    public object A;
+    public object B;
+}
+
+static unsafe class Program
+{
+    static volatile bool s_release;
+    static int s_calls;
+    static nuint s_lastSccs;
+    static nuint s_lastCcrs;
+    static nuint s_lastFirstCount;
+    static readonly ManualResetEventSlim s_done = new ManualResetEventSlim(false);
+    static readonly List<IntPtr> s_freedCtx = new List<IntPtr>();
+
+    [UnmanagedCallersOnly]
+    static void OnFinish(MarkCrossReferencesArgs* mcr)
+    {
+        s_lastSccs = mcr->ComponentCount;
+        s_lastCcrs = mcr->CrossReferenceCount;
+        s_lastFirstCount = mcr->ComponentCount > 0 ? mcr->Components[0].Count : 0;
+        Interlocked.Increment(ref s_calls);
+        var drop = new List<GCHandle>();
+        if (s_release)
+        {
+            for (nuint i = 0; i < mcr->ComponentCount; i++)
+            {
+                for (nuint j = 0; j < mcr->Components[i].Count; j++)
+                {
+                    IntPtr* p = (IntPtr*)mcr->Components[i].Contexts[j];
+                    drop.Add(GCHandle.FromIntPtr(*p));
+                    lock (s_freedCtx) s_freedCtx.Add((IntPtr)p);
+                }
+            }
+        }
+        JavaMarshal.FinishCrossReferenceProcessing(mcr, CollectionsMarshal.AsSpan(drop));
+        s_done.Set();
+    }
+
+    static void Assert(bool cond, string msg)
+    {
+        if (!cond) { Console.WriteLine("ASSERT FAIL: " + msg); Environment.Exit(1); }
+    }
+
+    static void ExpectThrows<T>(Action act, string expectedMsg, string label) where T : Exception
+    {
+        try { act(); Assert(false, label + " did not throw"); }
+        catch (T ex)
+        {
+            Assert(expectedMsg == null || ex.Message == expectedMsg, label + " message=" + ex.Message);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<WeakReference> BuildSimple()
+    {
+        var b1 = new Peer(out _, out _);
+        var b2 = new Peer(out _, out _);
+        var n1 = new Node();
+        var n2 = new Node();
+        b1.Links.Add(n1);
+        n1.A = n2;
+        n2.A = n1;
+        n2.B = b2;
+        return new List<WeakReference> { new WeakReference(b1), new WeakReference(b2) };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<WeakReference> BuildNestedCycles()
+    {
+        var r = new Peer(out _, out _);
+        var b = new Peer(out _, out _);
+        var action = new Node();
+        var display = new Node();
+        var box = new Node();
+        var writer = new Node();
+        r.Links.Add(action);
+        action.A = display; action.B = box;
+        display.A = action;
+        box.A = writer; box.B = action;
+        writer.A = b; writer.B = box;
+        return new List<WeakReference> { new WeakReference(r), new WeakReference(b) };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<WeakReference> BuildBridgeCycle()
+    {
+        var b1 = new Peer(out _, out _);
+        var b2 = new Peer(out _, out _);
+        var n1 = new Node();
+        var n2 = new Node();
+        b1.Links.Add(n1); n1.A = b2;
+        b2.Links.Add(n2); n2.A = b1;
+        return new List<WeakReference> { new WeakReference(b1), new WeakReference(b2) };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<WeakReference> BuildDiamond()
+    {
+        var b1 = new Peer(out _, out _);
+        var b2 = new Peer(out _, out _);
+        var n1 = new Node();
+        var n2 = new Node();
+        b1.Links.Add(n1); b1.Links.Add(n2);
+        n1.A = b2; n2.A = b2;
+        return new List<WeakReference> { new WeakReference(b1), new WeakReference(b2) };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static List<WeakReference> BuildSpider()
+    {
+        var a = new Peer(out _, out _);
+        var b = new Peer(out _, out _);
+        var level = new List<object>();
+        for (int i = 0; i < 500; i++)
+        {
+            var leaf = new List<object> { a, b };
+            level.Add(leaf);
+        }
+        for (int l = 0; l < 3; l++)
+        {
+            var next = new List<object>();
+            int j = 0;
+            for (int i = 0; i < 500; i++)
+                next.Add(new List<object> { level[j++ % level.Count], level[j++ % level.Count] });
+            level = next;
+        }
+        var c = new Peer(out _, out _);
+        c.Links.Add(level);
+        return new List<WeakReference> { new WeakReference(a), new WeakReference(b), new WeakReference(c) };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ScrubStack()
+    {
+        Span<nint> z = stackalloc nint[64];
+        z.Clear();
+    }
+
+    static void RunTopology(string name, Func<List<WeakReference>> build, nuint wantSccs, nuint wantCcrs, nuint wantFirstCount, object rooted)
+    {
+        s_calls = 0;
+        s_release = false;
+        s_done.Reset();
+        var wrs = build();
+        ScrubStack();
+        GC.Collect();
+        Assert(s_done.Wait(10000), name + " round1 timeout");
+        Assert(s_calls == 1, name + " round1 calls=" + s_calls);
+        Assert(s_lastSccs == wantSccs && s_lastCcrs == wantCcrs, name + $" round1 got ({s_lastSccs},{s_lastCcrs}) want ({wantSccs},{wantCcrs})");
+        if (wantFirstCount != 0) Assert(s_lastFirstCount == wantFirstCount, name + $" round1 firstCount={s_lastFirstCount} want {wantFirstCount}");
+        foreach (var wr in wrs) Assert(wr.Target != null, name + " round1 target dropped");
+
+        s_release = true;
+        s_done.Reset();
+        ScrubStack();
+        GC.Collect();
+        foreach (var wr in wrs) Assert(wr.Target == null, name + " round2 target survived");
+        Assert(s_done.Wait(10000), name + " round2 timeout");
+        Assert(s_calls == 2, name + " round2 calls=" + s_calls);
+        Assert(s_lastSccs == wantSccs && s_lastCcrs == wantCcrs, name + $" round2 got ({s_lastSccs},{s_lastCcrs})");
+
+        s_done.Reset();
+        ScrubStack();
+        GC.Collect();
+        Thread.Sleep(50);
+        Assert(s_calls == 2, name + " round3 unexpected callback calls=" + s_calls);
+        lock (s_freedCtx)
+        {
+            foreach (var p in s_freedCtx) NativeMemory.Free((void*)p);
+            s_freedCtx.Clear();
+        }
+        GC.KeepAlive(rooted);
+        Console.WriteLine($"OK {name} ({wantSccs},{wantCcrs})");
+    }
+
+    static void Main()
+    {
+        ExpectThrows<ArgumentNullException>(() => JavaMarshal.Initialize(null), null, "Init(null)");
+        var cb = JBridge.jbridge_init(&OnFinish);
+        JavaMarshal.Initialize(cb);
+        ExpectThrows<InvalidOperationException>(() => JavaMarshal.Initialize(cb), "Attempt to reinitialize JavaMarshal.", "Reinit");
+        ExpectThrows<ArgumentNullException>(() => JavaMarshal.CreateReferenceTrackingHandle(null!, null), null, "Create(null)");
+
+        const string badHandleMsg = "Attempt to get context from an unsupport GCHandle type.";
+        ExpectThrows<InvalidOperationException>(() => JavaMarshal.GetContext(default), badHandleMsg, "GetContext(default)");
+        var normal = GCHandle.Alloc(new object(), GCHandleType.Normal);
+        var weak = GCHandle.Alloc(new object(), GCHandleType.Weak);
+        ExpectThrows<InvalidOperationException>(() => JavaMarshal.GetContext(normal), badHandleMsg, "GetContext(normal)");
+        ExpectThrows<InvalidOperationException>(() => JavaMarshal.GetContext(weak), badHandleMsg, "GetContext(weak)");
+        normal.Free();
+        weak.Free();
+
+        var rooted = new Peer(out var rootedHandle, out var rootedCtx);
+        Assert(JavaMarshal.GetContext(rootedHandle) == rootedCtx, "GetContext match");
+        var rt = GCHandle.FromIntPtr(GCHandle.ToIntPtr(rootedHandle));
+        Assert(ReferenceEquals(rt.Target, rooted), "Roundtrip target");
+
+        var tmp = new Peer(out var tmpHandle, out var tmpCtx);
+        tmpHandle.Free();
+        ExpectThrows<InvalidOperationException>(() => JavaMarshal.GetContext(tmpHandle), badHandleMsg, "GetContext(freed)");
+        NativeMemory.Free(tmpCtx);
+        GC.KeepAlive(tmp);
+
+        RunTopology("SimpleTest", BuildSimple, 2, 1, 0, rooted);
+        RunTopology("NestedCycles", BuildNestedCycles, 2, 1, 0, rooted);
+        RunTopology("BridgeCycle", BuildBridgeCycle, 1, 0, 2, rooted);
+        RunTopology("Diamond", BuildDiamond, 2, 1, 0, rooted);
+        RunTopology("Spider", BuildSpider, 3, 2, 0, rooted);
+
+        rootedHandle.Free();
+        NativeMemory.Free(rootedCtx);
+        Console.WriteLine("ALL JAVA MARSHAL CHECKS PASSED");
+    }
+}
+CS
+printf 'OK SimpleTest (2,1)\nOK NestedCycles (2,1)\nOK BridgeCycle (1,0)\nOK Diamond (2,1)\nOK Spider (3,2)\nALL JAVA MARSHAL CHECKS PASSED\n' > "$WORK/java_marshal.expected"
+"$NDK_CLANG" -O2 -fPIE -c "$WORK/java_bridge.c" -o "$WORK/java_bridge.o"
+env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/java_marshal_test.cs" --target x86_64-linux-android --native-library "$WORK/java_bridge.o" -O2 -o "$WORK/java_marshal_x64"
+run_android "x86_64-linux-android JavaMarshal Tarjan SCC GC bridge executes" "$WORK/java_marshal_x64" "$WORK/java_marshal.expected"
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

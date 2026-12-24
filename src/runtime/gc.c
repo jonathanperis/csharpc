@@ -1470,6 +1470,26 @@ static bool parse_env_mb(const char* name, size_t* out_bytes) {
     return true;
 }
 
+CSRT_MINSIZE static void exclude_root_range(uintptr_t ex_lo, uintptr_t ex_hi) {
+    for (size_t i = 0; i < g.segment_count; i++) {
+        uintptr_t lo = g.segments[i].lo, hi = g.segments[i].hi;
+        if (ex_hi <= lo || ex_lo >= hi) continue;
+        if (ex_lo <= lo && ex_hi >= hi) {
+            g.segments[i] = g.segments[--g.segment_count];
+            i--;
+        } else if (ex_lo <= lo) {
+            g.segments[i].lo = ex_hi;
+        } else if (ex_hi >= hi) {
+            g.segments[i].hi = ex_lo;
+        } else if (g.segment_count < MAX_SEGMENTS) {
+            g.segments[g.segment_count].lo = ex_hi;
+            g.segments[g.segment_count].hi = hi;
+            g.segment_count++;
+            g.segments[i].hi = ex_lo;
+        }
+    }
+}
+
 CSRT_MINSIZE void csrt_gc_init(void) {
     if (g.initialized) return;
     g.initialized = true;
@@ -1543,6 +1563,9 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     ack_init();
     dl_iterate_phdr(cache_segments, NULL);
 #endif
+    // g holds heap bounds (heap_min, large_min, large_gap_hi) that otherwise pin the lowest-addressed
+    // large object forever; g.main_thread.managed is scanned explicitly through g.threads.
+    exclude_root_range((uintptr_t)&g, (uintptr_t)(&g + 1));
     g.main_thread.thread = pthread_self();
     g.main_thread.stack_bottom = g.stack_bottom;
     g.main_thread.cache = tl_cache;
@@ -3679,6 +3702,9 @@ __attribute__((noinline)) static size_t sweep(void) {
 // (binary size is a budget: tests/size.sh). objc_active likewise for Objective-C reference tracking.
 static bool fin_active;
 static bool objc_active;
+#if (defined(__ANDROID__) || defined(CSRT_ENABLE_JAVA_MARSHAL)) && !defined(__wasi__)
+static bool java_active;
+#endif
 
 typedef struct {
     uintptr_t target, value, owner;
@@ -4070,6 +4096,722 @@ void csrt_objc_throw_pending(void) {}
 static void objc_process(void) {}
 static void objc_entering_finalization(uintptr_t obj) { (void)obj; }
 static void objc_sweep_entries(void) {}
+#endif
+
+// ---------------------------------------------------------------------------------------------
+// Java cross-reference tracking (System.Runtime.InteropServices.Java.JavaMarshal, corelib/JavaMarshal.cs)
+// ---------------------------------------------------------------------------------------------
+// Mirrors NativeAOT's GC bridge: JavaMarshal.Initialize registers a markCrossReferences callback,
+// CreateReferenceTrackingHandle attaches an opaque native context pointer to a managed peer object,
+// and each collection builds the strongly connected components (Tarjan's algorithm) and inter-SCC
+// cross-references of unreached peer objects, contracting non-bridge SCCs unless they are heavy
+// (fanin > 2 && fanout > 2 && fanin * fanout >= 60).
+//
+// The callback runs while the world is stopped (holding g.lock) and must not allocate managed memory,
+// call managed code, or call FinishCrossReferenceProcessing synchronously; it hands `args` to a
+// background thread (like dotnet/android's gc-bridge.cc), which later calls
+// FinishCrossReferenceProcessing to null weak references targeting unreachable handles, free those
+// handles, release `args`, and wake any WeakReference reads waiting on pending bridge objects.
+// All allocations inside java_process use mmap_grow/mmap_free (never malloc/free) so STW cannot
+// deadlock on allocator locks. Guarded by java_active and compiled only for Android (or host tests
+// passing -DCSRT_ENABLE_JAVA_MARSHAL) so non-Android binaries pay zero size cost.
+#if (defined(__ANDROID__) || defined(CSRT_ENABLE_JAVA_MARSHAL)) && !defined(__wasi__)
+
+typedef struct { size_t count; void** contexts; } csrt_JavaScc;
+typedef struct { size_t source_group_index; size_t destination_group_index; } csrt_JavaCrossRef;
+typedef struct {
+    size_t component_count;
+    csrt_JavaScc* components;
+    size_t cross_reference_count;
+    csrt_JavaCrossRef* cross_references;
+} csrt_JavaMarkCrossRefArgs;
+
+#if UINTPTR_MAX == 0xFFFFFFFFu
+#define JAVA_INDEX_BITS 20
+#define JAVA_INDEX_MASK 0xFFFFFu
+#define JAVA_GEN_MASK   0x1FFu
+#else
+#define JAVA_INDEX_BITS 32
+#define JAVA_INDEX_MASK 0xFFFFFFFFULL
+#define JAVA_GEN_MASK   0x1FFFFFFFu
+#endif
+#define JAVA_GEN_SHIFT (3 + JAVA_INDEX_BITS)
+#define JAVA_HANDLE_TAG 7u
+
+typedef struct {
+    uintptr_t obj;
+    void* context;
+    uint32_t gen;
+    int32_t next_free;
+    uint8_t live;
+} JavaHandleSlot;
+
+static pthread_cond_t java_bridge_cv = PTHREAD_COND_INITIALIZER;
+
+static struct {
+    void (*mark_cross_references)(csrt_JavaMarkCrossRefArgs*);
+    JavaHandleSlot* slots;
+    size_t count, cap;
+    size_t live_count;
+    int32_t free_head;
+    // Open-addressing hash set of distinct bridge objects awaiting FinishCrossReferenceProcessing.
+    uintptr_t* pending_ht;
+    size_t pending_cap, pending_count;
+    csrt_JavaMarkCrossRefArgs* active_args;
+    size_t active_args_bytes;
+    bool initialized;
+    bool bridge_active;
+} java = { .free_head = -1 };
+
+static inline uint64_t java_hash_ptr(uintptr_t p) {
+    uint64_t x = (uint64_t)p;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x;
+}
+
+static JavaHandleSlot* java_decode_slot(intptr_t handle, size_t* out_idx) {
+    uint64_t raw = (uint64_t)(uintptr_t)handle;
+    if ((raw & 7ULL) != JAVA_HANDLE_TAG) return NULL;
+    uint64_t one_based = (raw >> 3) & JAVA_INDEX_MASK;
+    if (one_based == 0) return NULL;
+    size_t idx = (size_t)(one_based - 1);
+    if (idx >= java.count) return NULL;
+    JavaHandleSlot* s = &java.slots[idx];
+    if (!s->live) return NULL;
+    uint32_t gen = (uint32_t)((raw >> JAVA_GEN_SHIFT) & JAVA_GEN_MASK);
+    if (s->gen != gen) return NULL;
+    if (out_idx) *out_idx = idx;
+    return s;
+}
+
+static void java_release_slot_locked(size_t idx) {
+    JavaHandleSlot* s = &java.slots[idx];
+    if (!s->live) return;
+    s->live = 0;
+    s->obj = 0;
+    s->context = NULL;
+    s->next_free = java.free_head;
+    java.free_head = (int32_t)idx;
+    java.live_count--;
+}
+
+static bool java_pending_contains(uintptr_t obj) {
+    if (!obj || !java.pending_count || !java.pending_cap) return false;
+    size_t mask = java.pending_cap - 1;
+    size_t pos = (size_t)java_hash_ptr(obj) & mask;
+    for (;;) {
+        uintptr_t cur = java.pending_ht[pos];
+        if (!cur) return false;
+        if (cur == obj) return true;
+        pos = (pos + 1) & mask;
+    }
+}
+
+static void java_pending_clear(void) {
+    if (java.pending_ht && java.pending_cap && java.pending_count)
+        memset(java.pending_ht, 0, java.pending_cap * sizeof(uintptr_t));
+    java.pending_count = 0;
+}
+
+static void java_pending_insert(uintptr_t obj) {
+    if (!obj) return;
+    if (java.pending_count * 2 >= java.pending_cap) {
+        size_t old_cap = java.pending_cap;
+        size_t new_cap = old_cap ? old_cap * 2 : 128;
+        uintptr_t* old_ht = java.pending_ht;
+        uintptr_t* new_ht = mmap_grow(NULL, 0, new_cap * sizeof(uintptr_t));
+        size_t mask = new_cap - 1;
+        for (size_t i = 0; i < old_cap; i++) {
+            uintptr_t k = old_ht[i];
+            if (!k) continue;
+            size_t pos = (size_t)java_hash_ptr(k) & mask;
+            while (new_ht[pos]) pos = (pos + 1) & mask;
+            new_ht[pos] = k;
+        }
+        if (old_ht) mmap_free(old_ht, old_cap * sizeof(uintptr_t));
+        java.pending_ht = new_ht;
+        java.pending_cap = new_cap;
+    }
+    size_t mask = java.pending_cap - 1;
+    size_t pos = (size_t)java_hash_ptr(obj) & mask;
+    while (java.pending_ht[pos]) {
+        if (java.pending_ht[pos] == obj) return;
+        pos = (pos + 1) & mask;
+    }
+    java.pending_ht[pos] = obj;
+    java.pending_count++;
+}
+
+bool csrt_java_initialize(void (*mark_cross_references)(csrt_JavaMarkCrossRefArgs*)) {
+    if (!g.initialized) csrt_gc_init();
+    gc_lock();
+    bool first = !java.initialized;
+    if (first) {
+        java.mark_cross_references = mark_cross_references;
+        java.initialized = true;
+        java_active = true;
+    }
+    gc_unlock();
+    return first;
+}
+
+intptr_t csrt_java_alloc_handle(void* obj, void* context) {
+    if (!g.initialized) csrt_gc_init();
+    gc_lock();
+    size_t idx;
+    if (java.free_head >= 0) {
+        idx = (size_t)java.free_head;
+        java.free_head = java.slots[idx].next_free;
+    } else {
+        if (java.count >= (size_t)JAVA_INDEX_MASK) {
+            static const char m[] = "csrt: Java cross-reference handle table exhausted\n";
+            (void)!write(2, m, sizeof m - 1);
+            abort();
+        }
+        if (java.count == java.cap) {
+            size_t new_cap = java.cap ? java.cap * 2 : 64;
+            if (new_cap > (size_t)JAVA_INDEX_MASK) new_cap = (size_t)JAVA_INDEX_MASK;
+            java.slots = mmap_grow(java.slots, java.cap * sizeof(JavaHandleSlot), new_cap * sizeof(JavaHandleSlot));
+            java.cap = new_cap;
+        }
+        idx = java.count++;
+    }
+    JavaHandleSlot* s = &java.slots[idx];
+    uint32_t gen = (s->gen + 1u) & JAVA_GEN_MASK;
+    s->obj = (uintptr_t)obj;
+    s->context = context;
+    s->gen = gen;
+    s->next_free = -1;
+    s->live = 1;
+    java.live_count++;
+    java_active = true;
+    uint64_t encoded = ((uint64_t)gen << JAVA_GEN_SHIFT) | (((uint64_t)idx + 1ULL) << 3) | JAVA_HANDLE_TAG;
+    gc_unlock();
+    return (intptr_t)(uintptr_t)encoded;
+}
+
+void* csrt_java_handle_target(intptr_t handle) {
+    gc_lock();
+    JavaHandleSlot* s = java_decode_slot(handle, NULL);
+    void* target = s ? (void*)s->obj : NULL;
+    gc_unlock();
+    return target;
+}
+
+void csrt_java_handle_set(intptr_t handle, void* obj) {
+    gc_lock();
+    JavaHandleSlot* s = java_decode_slot(handle, NULL);
+    if (s) s->obj = (uintptr_t)obj;
+    gc_unlock();
+}
+
+void csrt_java_handle_free(intptr_t handle) {
+    gc_lock();
+    size_t idx = 0;
+    if (java_decode_slot(handle, &idx)) java_release_slot_locked(idx);
+    gc_unlock();
+}
+
+bool csrt_java_get_context(intptr_t handle, void** out_context) {
+    gc_lock();
+    JavaHandleSlot* s = java_decode_slot(handle, NULL);
+    bool ok = s != NULL;
+    if (ok && out_context) *out_context = s->context;
+    gc_unlock();
+    return ok;
+}
+
+void* csrt_weak_target_bridge_wait(intptr_t handle) {
+    gc_lock();
+    void* target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
+    if (__builtin_expect(java_active, 0) && target && java.bridge_active && java_pending_contains((uintptr_t)target)) {
+        while (java.bridge_active) pthread_cond_wait(&java_bridge_cv, &g.lock);
+        target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
+    }
+    gc_unlock();
+    return target;
+}
+
+void csrt_java_finish_cross_references(csrt_JavaMarkCrossRefArgs* args, size_t count, const intptr_t* unreachable_handles) {
+    csrt_JavaMarkCrossRefArgs* free_args = NULL;
+    size_t free_args_bytes = 0;
+    gc_lock();
+    if (count > 0 && unreachable_handles) {
+        size_t ht_cap = 64;
+        while (ht_cap < count * 2) ht_cap *= 2;
+        uintptr_t* ht = mmap_grow(NULL, 0, ht_cap * sizeof(uintptr_t));
+        size_t mask = ht_cap - 1;
+        size_t unreach_objs = 0;
+        for (size_t i = 0; i < count; i++) {
+            JavaHandleSlot* s = java_decode_slot(unreachable_handles[i], NULL);
+            if (!s || !s->obj) continue;
+            uintptr_t obj = s->obj;
+            size_t pos = (size_t)java_hash_ptr(obj) & mask;
+            while (ht[pos] && ht[pos] != obj) pos = (pos + 1) & mask;
+            if (!ht[pos]) { ht[pos] = obj; unreach_objs++; }
+        }
+        if (weak.any && unreach_objs > 0) {
+            for (size_t i = 0; i < weak.count; i++) {
+                WeakSlot* ws = &weak.slots[i];
+                if ((ws->kind != 1 && ws->kind != 3) || !ws->target) continue;
+                size_t pos = (size_t)java_hash_ptr(ws->target) & mask;
+                while (ht[pos] && ht[pos] != ws->target) pos = (pos + 1) & mask;
+                if (ht[pos] == ws->target) { ws->target = 0; ws->value = 0; }
+            }
+        }
+        mmap_free(ht, ht_cap * sizeof(uintptr_t));
+        for (size_t i = 0; i < count; i++) {
+            size_t idx = 0;
+            if (java_decode_slot(unreachable_handles[i], &idx)) java_release_slot_locked(idx);
+        }
+    }
+    java_pending_clear();
+    if (args && args == java.active_args) {
+        free_args = java.active_args;
+        free_args_bytes = java.active_args_bytes;
+        java.active_args = NULL;
+        java.active_args_bytes = 0;
+    }
+    java.bridge_active = false;
+    pthread_cond_broadcast(&java_bridge_cv);
+    gc_unlock();
+    if (free_args) mmap_free(free_args, free_args_bytes);
+}
+
+// Temporary Tarjan / DAG structures (all mmap-backed for STW safety).
+typedef struct { uintptr_t obj; void* context; int32_t next_for_obj; } JavaUnreached;
+typedef struct {
+    uint8_t* start;
+    size_t size;
+    int32_t index;
+    int32_t lowlink;
+    int32_t scc_id;
+    int32_t first_ctx;
+    int32_t next_in_scc;
+    uint8_t on_stack;
+} JavaNode;
+typedef struct { uint32_t node; size_t scan_off; uint32_t waiting_child; } JavaDfsFrame;
+typedef struct {
+    int32_t first_node;
+    size_t edge_off;
+    uint32_t edge_count;
+    uint32_t fanin;
+    size_t bridge_count;
+    int32_t api_index;
+    uint8_t reaches_bridge;
+    uint8_t visible;
+} JavaSccInfo;
+typedef struct { uintptr_t key; uint32_t val; } JavaObjMapEntry;
+typedef struct { JavaObjMapEntry* entries; size_t cap, count; } JavaObjMap;
+
+static uint32_t java_obj_map_get(const JavaObjMap* m, uintptr_t key) {
+    if (!m->cap) return UINT32_MAX;
+    size_t mask = m->cap - 1;
+    size_t pos = (size_t)java_hash_ptr(key) & mask;
+    for (;;) {
+        uintptr_t k = m->entries[pos].key;
+        if (!k) return UINT32_MAX;
+        if (k == key) return m->entries[pos].val;
+        pos = (pos + 1) & mask;
+    }
+}
+
+static void java_obj_map_put(JavaObjMap* m, uintptr_t key, uint32_t val) {
+    if (m->count * 2 >= m->cap) {
+        size_t old_cap = m->cap;
+        size_t new_cap = old_cap ? old_cap * 2 : 256;
+        JavaObjMapEntry* old_entries = m->entries;
+        JavaObjMapEntry* new_entries = mmap_grow(NULL, 0, new_cap * sizeof(JavaObjMapEntry));
+        size_t mask = new_cap - 1;
+        for (size_t i = 0; i < old_cap; i++) {
+            if (!old_entries[i].key) continue;
+            size_t pos = (size_t)java_hash_ptr(old_entries[i].key) & mask;
+            while (new_entries[pos].key) pos = (pos + 1) & mask;
+            new_entries[pos] = old_entries[i];
+        }
+        if (old_entries) mmap_free(old_entries, old_cap * sizeof(JavaObjMapEntry));
+        m->entries = new_entries;
+        m->cap = new_cap;
+    }
+    size_t mask = m->cap - 1;
+    size_t pos = (size_t)java_hash_ptr(key) & mask;
+    while (m->entries[pos].key) pos = (pos + 1) & mask;
+    m->entries[pos].key = key;
+    m->entries[pos].val = val;
+    m->count++;
+}
+
+static inline size_t java_align16(size_t n) { return (n + 15u) & ~(size_t)15u; }
+
+/// Resolves `word` to `(start, size)` ONLY if it points into an allocated, unmarked heap object.
+CSRT_GC_NO_SANITIZE static bool java_find_unmarked_object(uintptr_t word, uint8_t** out_start, size_t* out_size) {
+    if (!word) return false;
+    Chunk* c = NULL;
+#if CSRT_HAS_ARENA
+    if (word - g.arena_base < g.arena_used) {
+        c = (Chunk*)(word & ~(CHUNK_SIZE - 1));
+    } else {
+        if (word < g.heap_min || word >= g.heap_max) return false;
+        if (__builtin_expect(g.arena_overflow, 0)) c = find_overflow_chunk(word);
+    }
+#else
+    if (word < g.heap_min || word >= g.heap_max) return false;
+    uintptr_t base = word & ~(CHUNK_SIZE - 1);
+    if (chunk_set_contains(base)) c = (Chunk*)base;
+#endif
+    if (c) {
+#if CSRT_HAS_NURSERY
+        if (g.minor && !c->young) return false;
+#endif
+        size_t offset = word - (uintptr_t)c;
+        if (c->object_size == 0 || offset < CHUNK_HEADER) return false;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        if (index >= c->slots || !bit_get(c->allocated, index) || bit_get(c->marked, index)) return false;
+        *out_start = (uint8_t*)c + CHUNK_HEADER + index * c->object_size;
+        *out_size = c->object_size;
+        return true;
+    }
+#if CSRT_HAS_NURSERY
+    if (g.minor) return false;
+#endif
+    if (g.large_count == 0) return false;
+    size_t sorted = g.large_sorted <= g.large_count ? g.large_sorted : g.large_count;
+    size_t lo = 0, hi = sorted;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        LargeObject* obj = &g.large[mid];
+        if (word < (uintptr_t)obj->start) hi = mid;
+        else if (word >= (uintptr_t)obj->start + obj->size) lo = mid + 1;
+        else {
+            if (obj->marked) return false;
+            *out_start = obj->start;
+            *out_size = obj->size;
+            return true;
+        }
+    }
+    for (size_t i = sorted; i < g.large_count; i++) {
+        LargeObject* obj = &g.large[i];
+        if (word >= (uintptr_t)obj->start && word < (uintptr_t)obj->start + obj->size) {
+            if (obj->marked) return false;
+            *out_start = obj->start;
+            *out_size = obj->size;
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t java_initial_scan_off(const uint8_t* start, size_t size) {
+    const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
+    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return size;
+    return sizeof(void*);
+}
+
+/// Runs with the world stopped, after normal root marking and before weak/finalizer processing.
+CSRT_GC_NO_SANITIZE CSRT_MINSIZE static void java_process(void) {
+    if (!java_active || java.live_count == 0) return;
+
+    JavaUnreached* unreached = NULL;
+    size_t unreached_count = 0, unreached_cap = 0;
+    for (size_t i = 0; i < java.count; i++) {
+        JavaHandleSlot* s = &java.slots[i];
+        if (!s->live || !s->obj || weak_is_marked(s->obj)) continue;
+        if (unreached_count == unreached_cap) {
+            size_t new_cap = unreached_cap ? unreached_cap * 2 : 64;
+            unreached = mmap_grow(unreached, unreached_cap * sizeof(JavaUnreached), new_cap * sizeof(JavaUnreached));
+            unreached_cap = new_cap;
+        }
+        unreached[unreached_count++] = (JavaUnreached){ s->obj, s->context, -1 };
+    }
+    if (unreached_count == 0) return;
+
+    if (!java.initialized || java.bridge_active) {
+        for (size_t i = 0; i < unreached_count; i++) { mark_candidate(unreached[i].obj); drain(); }
+        mmap_free(unreached, unreached_cap * sizeof(JavaUnreached));
+        return;
+    }
+
+    JavaObjMap omap = { 0 };
+    JavaNode* nodes = NULL;
+    size_t node_count = 0, node_cap = 0;
+    for (size_t i = 0; i < unreached_count; i++) {
+        uint8_t* start = NULL;
+        size_t size = 0;
+        if (!java_find_unmarked_object(unreached[i].obj, &start, &size)) continue;
+        uint32_t id = java_obj_map_get(&omap, (uintptr_t)start);
+        if (id == UINT32_MAX) {
+            if (node_count == node_cap) {
+                size_t new_cap = node_cap ? node_cap * 2 : 64;
+                nodes = mmap_grow(nodes, node_cap * sizeof(JavaNode), new_cap * sizeof(JavaNode));
+                node_cap = new_cap;
+            }
+            id = (uint32_t)node_count++;
+            nodes[id] = (JavaNode){ start, size, -1, -1, -1, -1, -1, 0 };
+            java_obj_map_put(&omap, (uintptr_t)start, id);
+        }
+        unreached[i].next_for_obj = nodes[id].first_ctx;
+        nodes[id].first_ctx = (int32_t)i;
+    }
+
+    size_t bridge_node_count = node_count;
+    if (bridge_node_count == 0) {
+        if (omap.entries) mmap_free(omap.entries, omap.cap * sizeof(JavaObjMapEntry));
+        if (nodes) mmap_free(nodes, node_cap * sizeof(JavaNode));
+        for (size_t i = 0; i < unreached_count; i++) { mark_candidate(unreached[i].obj); drain(); }
+        mmap_free(unreached, unreached_cap * sizeof(JavaUnreached));
+        return;
+    }
+
+    // Iterative Tarjan's SCC over unmarked objects reachable from unreached bridge nodes.
+    JavaDfsFrame* dfs = NULL;
+    size_t dfs_len = 0, dfs_cap = 0;
+    uint32_t* tstack = NULL;
+    size_t tstack_len = 0, tstack_cap = 0;
+    JavaSccInfo* sccs = NULL;
+    size_t scc_count = 0, scc_cap = 0;
+    int32_t next_index = 0;
+
+    for (size_t start_id = 0; start_id < bridge_node_count; start_id++) {
+        if (nodes[start_id].index >= 0) continue;
+        nodes[start_id].index = nodes[start_id].lowlink = next_index++;
+        nodes[start_id].on_stack = 1;
+        if (tstack_len == tstack_cap) {
+            size_t new_cap = tstack_cap ? tstack_cap * 2 : 64;
+            tstack = mmap_grow(tstack, tstack_cap * sizeof(uint32_t), new_cap * sizeof(uint32_t));
+            tstack_cap = new_cap;
+        }
+        tstack[tstack_len++] = (uint32_t)start_id;
+        if (dfs_len == dfs_cap) {
+            size_t new_cap = dfs_cap ? dfs_cap * 2 : 64;
+            dfs = mmap_grow(dfs, dfs_cap * sizeof(JavaDfsFrame), new_cap * sizeof(JavaDfsFrame));
+            dfs_cap = new_cap;
+        }
+        dfs[dfs_len++] = (JavaDfsFrame){ (uint32_t)start_id, java_initial_scan_off(nodes[start_id].start, nodes[start_id].size), UINT32_MAX };
+
+        while (dfs_len > 0) {
+            uint32_t u = dfs[dfs_len - 1].node;
+            if (dfs[dfs_len - 1].waiting_child != UINT32_MAX) {
+                uint32_t w = dfs[dfs_len - 1].waiting_child;
+                dfs[dfs_len - 1].waiting_child = UINT32_MAX;
+                if (nodes[w].lowlink < nodes[u].lowlink) nodes[u].lowlink = nodes[w].lowlink;
+            }
+            bool pushed = false;
+            while (dfs[dfs_len - 1].scan_off + sizeof(void*) <= nodes[u].size) {
+                size_t off = dfs[dfs_len - 1].scan_off;
+                dfs[dfs_len - 1].scan_off = off + sizeof(void*);
+                uintptr_t word = *(const uintptr_t*)(nodes[u].start + off);
+                uint8_t* child_start = NULL;
+                size_t child_size = 0;
+                if (!java_find_unmarked_object(word, &child_start, &child_size)) continue;
+                uint32_t v = java_obj_map_get(&omap, (uintptr_t)child_start);
+                if (v == UINT32_MAX) {
+                    const csrt_MethodTable* cmt = *(const csrt_MethodTable* const*)child_start;
+                    if (!cmt || (cmt->flags & CSRT_MT_NO_REFERENCES)) continue;
+                    if (node_count == node_cap) {
+                        size_t new_cap = node_cap ? node_cap * 2 : 64;
+                        nodes = mmap_grow(nodes, node_cap * sizeof(JavaNode), new_cap * sizeof(JavaNode));
+                        node_cap = new_cap;
+                    }
+                    v = (uint32_t)node_count++;
+                    nodes[v] = (JavaNode){ child_start, child_size, -1, -1, -1, -1, -1, 0 };
+                    java_obj_map_put(&omap, (uintptr_t)child_start, v);
+                }
+                if (nodes[v].index < 0) {
+                    nodes[v].index = nodes[v].lowlink = next_index++;
+                    nodes[v].on_stack = 1;
+                    if (tstack_len == tstack_cap) {
+                        size_t new_cap = tstack_cap ? tstack_cap * 2 : 64;
+                        tstack = mmap_grow(tstack, tstack_cap * sizeof(uint32_t), new_cap * sizeof(uint32_t));
+                        tstack_cap = new_cap;
+                    }
+                    tstack[tstack_len++] = v;
+                    dfs[dfs_len - 1].waiting_child = v;
+                    if (dfs_len == dfs_cap) {
+                        size_t new_cap = dfs_cap ? dfs_cap * 2 : 64;
+                        dfs = mmap_grow(dfs, dfs_cap * sizeof(JavaDfsFrame), new_cap * sizeof(JavaDfsFrame));
+                        dfs_cap = new_cap;
+                    }
+                    dfs[dfs_len++] = (JavaDfsFrame){ v, java_initial_scan_off(child_start, child_size), UINT32_MAX };
+                    pushed = true;
+                    break;
+                } else if (nodes[v].on_stack) {
+                    if (nodes[v].index < nodes[u].lowlink) nodes[u].lowlink = nodes[v].index;
+                }
+            }
+            if (pushed) continue;
+            if (nodes[u].lowlink == nodes[u].index) {
+                if (scc_count == scc_cap) {
+                    size_t new_cap = scc_cap ? scc_cap * 2 : 64;
+                    sccs = mmap_grow(sccs, scc_cap * sizeof(JavaSccInfo), new_cap * sizeof(JavaSccInfo));
+                    scc_cap = new_cap;
+                }
+                uint32_t sid = (uint32_t)scc_count++;
+                sccs[sid] = (JavaSccInfo){ -1, 0, 0, 0, 0, -1, 0, 0 };
+                for (;;) {
+                    uint32_t w = tstack[--tstack_len];
+                    nodes[w].on_stack = 0;
+                    nodes[w].scc_id = (int32_t)sid;
+                    nodes[w].next_in_scc = sccs[sid].first_node;
+                    sccs[sid].first_node = (int32_t)w;
+                    for (int32_t ci = nodes[w].first_ctx; ci >= 0; ci = unreached[ci].next_for_obj)
+                        sccs[sid].bridge_count++;
+                    if (w == u) break;
+                }
+                if (sccs[sid].bridge_count > 0) sccs[sid].reaches_bridge = 1;
+            }
+            dfs_len--;
+        }
+    }
+
+    if (dfs) mmap_free(dfs, dfs_cap * sizeof(JavaDfsFrame));
+    if (tstack) mmap_free(tstack, tstack_cap * sizeof(uint32_t));
+
+    // Bottom-up DAG build (SCCs were emitted in reverse topological order: every edge s -> t has t < s).
+    uint32_t* stamp = mmap_grow(NULL, 0, scc_count * sizeof(uint32_t));
+    uint32_t* scc_edges = NULL;
+    size_t edge_len = 0, edge_cap = 0;
+    for (size_t s = 0; s < scc_count; s++) {
+        uint32_t sv = (uint32_t)(s + 1);
+        sccs[s].edge_off = edge_len;
+        uint32_t ec = 0;
+        for (int32_t wi = sccs[s].first_node; wi >= 0; wi = nodes[wi].next_in_scc) {
+            size_t off = java_initial_scan_off(nodes[wi].start, nodes[wi].size);
+            for (; off + sizeof(void*) <= nodes[wi].size; off += sizeof(void*)) {
+                uintptr_t word = *(const uintptr_t*)(nodes[wi].start + off);
+                uint8_t* child_start = NULL;
+                size_t child_size = 0;
+                if (!java_find_unmarked_object(word, &child_start, &child_size)) continue;
+                uint32_t v = java_obj_map_get(&omap, (uintptr_t)child_start);
+                if (v == UINT32_MAX) continue;
+                int32_t t = nodes[v].scc_id;
+                if (t < 0 || (size_t)t == s || !sccs[t].reaches_bridge || stamp[t] == sv) continue;
+                stamp[t] = sv;
+                if (edge_len == edge_cap) {
+                    size_t new_cap = edge_cap ? edge_cap * 2 : 128;
+                    scc_edges = mmap_grow(scc_edges, edge_cap * sizeof(uint32_t), new_cap * sizeof(uint32_t));
+                    edge_cap = new_cap;
+                }
+                scc_edges[edge_len++] = (uint32_t)t;
+                ec++;
+                sccs[s].reaches_bridge = 1;
+                sccs[t].fanin++;
+            }
+        }
+        sccs[s].edge_count = ec;
+    }
+
+    size_t visible_count = 0, total_bridge_ctxs = 0;
+    for (size_t s = 0; s < scc_count; s++) {
+        if (sccs[s].bridge_count > 0 || (sccs[s].reaches_bridge && sccs[s].fanin > 2 && sccs[s].edge_count > 2 && (uint64_t)sccs[s].fanin * sccs[s].edge_count >= 60)) {
+            sccs[s].visible = 1;
+            sccs[s].api_index = (int32_t)visible_count++;
+            total_bridge_ctxs += sccs[s].bridge_count;
+        }
+    }
+
+    // Contract invisible SCCs via per-source BFS to emit deduplicated visible cross-references.
+    memset(stamp, 0, scc_count * sizeof(uint32_t));
+    uint32_t* queue = NULL;
+    size_t q_cap = 0;
+    csrt_JavaCrossRef* xrefs = NULL;
+    size_t xref_count = 0, xref_cap = 0;
+    for (size_t s = 0; s < scc_count; s++) {
+        if (!sccs[s].visible || sccs[s].edge_count == 0) continue;
+        uint32_t sv = (uint32_t)(s + 1);
+        size_t q_head = 0, q_tail = 0;
+        for (uint32_t i = 0; i < sccs[s].edge_count; i++) {
+            uint32_t t = scc_edges[sccs[s].edge_off + i];
+            if (stamp[t] == sv) continue;
+            stamp[t] = sv;
+            if (q_tail == q_cap) {
+                size_t new_cap = q_cap ? q_cap * 2 : 64;
+                queue = mmap_grow(queue, q_cap * sizeof(uint32_t), new_cap * sizeof(uint32_t));
+                q_cap = new_cap;
+            }
+            queue[q_tail++] = t;
+        }
+        while (q_head < q_tail) {
+            uint32_t x = queue[q_head++];
+            if (sccs[x].visible) {
+                if (xref_count == xref_cap) {
+                    size_t new_cap = xref_cap ? xref_cap * 2 : 64;
+                    xrefs = mmap_grow(xrefs, xref_cap * sizeof(csrt_JavaCrossRef), new_cap * sizeof(csrt_JavaCrossRef));
+                    xref_cap = new_cap;
+                }
+                xrefs[xref_count++] = (csrt_JavaCrossRef){ (size_t)sccs[s].api_index, (size_t)sccs[x].api_index };
+            } else {
+                for (uint32_t i = 0; i < sccs[x].edge_count; i++) {
+                    uint32_t y = scc_edges[sccs[x].edge_off + i];
+                    if (stamp[y] == sv) continue;
+                    stamp[y] = sv;
+                    if (q_tail == q_cap) {
+                        size_t new_cap = q_cap ? q_cap * 2 : 64;
+                        queue = mmap_grow(queue, q_cap * sizeof(uint32_t), new_cap * sizeof(uint32_t));
+                        q_cap = new_cap;
+                    }
+                    queue[q_tail++] = y;
+                }
+            }
+        }
+    }
+
+    // Pack MarkCrossReferencesArgs and its arrays into a single mmap block (non-NULL pointers even when empty).
+    size_t hdr_sz = java_align16(sizeof(csrt_JavaMarkCrossRefArgs));
+    size_t scc_sz = java_align16((visible_count ? visible_count : 1) * sizeof(csrt_JavaScc));
+    size_t ctx_sz = java_align16((total_bridge_ctxs ? total_bridge_ctxs : 1) * sizeof(void*));
+    size_t ref_sz = java_align16((xref_count ? xref_count : 1) * sizeof(csrt_JavaCrossRef));
+    size_t total_bytes = hdr_sz + scc_sz + ctx_sz + ref_sz;
+    uint8_t* block = mmap_grow(NULL, 0, total_bytes);
+    csrt_JavaMarkCrossRefArgs* args = (csrt_JavaMarkCrossRefArgs*)block;
+    csrt_JavaScc* api_sccs = (csrt_JavaScc*)(block + hdr_sz);
+    void** api_ctxs = (void**)(block + hdr_sz + scc_sz);
+    csrt_JavaCrossRef* api_refs = (csrt_JavaCrossRef*)(block + hdr_sz + scc_sz + ctx_sz);
+
+    size_t ctx_pos = 0;
+    for (size_t s = 0; s < scc_count; s++) {
+        if (!sccs[s].visible) continue;
+        size_t ai = (size_t)sccs[s].api_index;
+        api_sccs[ai].count = sccs[s].bridge_count;
+        api_sccs[ai].contexts = &api_ctxs[ctx_pos];
+        for (int32_t wi = sccs[s].first_node; wi >= 0; wi = nodes[wi].next_in_scc) {
+            for (int32_t ci = nodes[wi].first_ctx; ci >= 0; ci = unreached[ci].next_for_obj)
+                api_ctxs[ctx_pos++] = unreached[ci].context;
+        }
+    }
+    if (xref_count > 0) memcpy(api_refs, xrefs, xref_count * sizeof(csrt_JavaCrossRef));
+    args->component_count = visible_count;
+    args->components = api_sccs;
+    args->cross_reference_count = xref_count;
+    args->cross_references = api_refs;
+
+    // Track pending bridge objects and promote them before weak/finalizer processing.
+    java_pending_clear();
+    for (size_t i = 0; i < bridge_node_count; i++)
+        java_pending_insert((uintptr_t)nodes[i].start);
+
+    if (queue) mmap_free(queue, q_cap * sizeof(uint32_t));
+    if (xrefs) mmap_free(xrefs, xref_cap * sizeof(csrt_JavaCrossRef));
+    if (scc_edges) mmap_free(scc_edges, edge_cap * sizeof(uint32_t));
+    mmap_free(stamp, scc_count * sizeof(uint32_t));
+    mmap_free(sccs, scc_cap * sizeof(JavaSccInfo));
+    mmap_free(omap.entries, omap.cap * sizeof(JavaObjMapEntry));
+    mmap_free(nodes, node_cap * sizeof(JavaNode));
+
+    for (size_t i = 0; i < unreached_count; i++) { mark_candidate(unreached[i].obj); drain(); }
+    mmap_free(unreached, unreached_cap * sizeof(JavaUnreached));
+
+    java.active_args = args;
+    java.active_args_bytes = total_bytes;
+    java.bridge_active = true;
+    java.mark_cross_references(args);
+}
+
+#else
+static inline void java_process(void) {}
 #endif
 
 // ---------------------------------------------------------------------------------------------
@@ -5320,6 +6062,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     // what was allocated during the cycle is sorted (and merged) at the next initial mark.
     __atomic_store_n(&csrt_gc_marking, 0, __ATOMIC_SEQ_CST);
     objc_process();
+    java_process();
     weak_process();
     finalize_process();
     weak_process_long();
@@ -5618,6 +6361,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #endif
     drain();
     objc_process();
+    java_process();
     weak_process();
     finalize_process();
     weak_process_long();

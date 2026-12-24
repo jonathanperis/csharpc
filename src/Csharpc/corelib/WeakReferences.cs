@@ -22,6 +22,9 @@ namespace CsharpcCoreLib
         [DllImport("__Internal")] public static extern IntPtr csrt_weak_value(IntPtr handle);
         [DllImport("__Internal")] public static extern void csrt_weak_set(IntPtr handle, IntPtr target, IntPtr value);
         [DllImport("__Internal")] public static extern void csrt_weak_free(IntPtr handle);
+#if CSHARPC_TARGET_ANDROID
+        [DllImport("__Internal")] public static extern IntPtr csrt_weak_target_bridge_wait(IntPtr handle);
+#endif
 
         // kind: 0 weak, 1 ephemeron, 2 weak that tracks resurrection (cleared once the object is gone for good, after its finalizer ran)
         public static IntPtr Alloc(object target, object owner, bool trackResurrection = false) =>
@@ -31,6 +34,12 @@ namespace CsharpcCoreLib
             csrt_weak_alloc(CoreIntrinsics.ObjectToPointer(key), CoreIntrinsics.ObjectToPointer(value), CoreIntrinsics.ObjectToPointer(owner), 1);
 
         public static object Target(IntPtr handle) => CoreIntrinsics.PointerToObject(csrt_weak_target(handle));
+
+#if CSHARPC_TARGET_ANDROID
+        public static object TargetWithBridgeWait(IntPtr handle) => CoreIntrinsics.PointerToObject(csrt_weak_target_bridge_wait(handle));
+#else
+        public static object TargetWithBridgeWait(IntPtr handle) => Target(handle);
+#endif
 
         public static object Value(IntPtr handle) => CoreIntrinsics.PointerToObject(csrt_weak_value(handle));
 
@@ -52,7 +61,7 @@ namespace CsharpcCoreLib
 
         public bool TryGetTarget(out T target)
         {
-            T o = (T)WeakSlots.Target(_handle);
+            T o = (T)WeakSlots.TargetWithBridgeWait(_handle);
             target = o;
             return o != null;
         }
@@ -74,13 +83,13 @@ namespace CsharpcCoreLib
             _trackResurrection = trackResurrection;
         }
 
-        public virtual bool IsAlive => WeakSlots.Target(_handle) != null;
+        public virtual bool IsAlive => WeakSlots.TargetWithBridgeWait(_handle) != null;
 
         public virtual bool TrackResurrection => _trackResurrection;
 
         public virtual object Target
         {
-            get => WeakSlots.Target(_handle);
+            get => WeakSlots.TargetWithBridgeWait(_handle);
             set => WeakSlots.Set(_handle, value, null);
         }
     }

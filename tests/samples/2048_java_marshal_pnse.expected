@@ -1,0 +1,8 @@
+sizes=2,2,4
+fields=1,1,1234,1,2,3
+Initialize: PlatformNotSupportedException: Operation is not supported on this platform.
+Initialize null: PlatformNotSupportedException: Operation is not supported on this platform.
+CreateReferenceTrackingHandle: PlatformNotSupportedException: Operation is not supported on this platform.
+CreateReferenceTrackingHandle null: PlatformNotSupportedException: Operation is not supported on this platform.
+GetContext: PlatformNotSupportedException: Operation is not supported on this platform.
+FinishCrossReferenceProcessing: PlatformNotSupportedException: Operation is not supported on this platform.
