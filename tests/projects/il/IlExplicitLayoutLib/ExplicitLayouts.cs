@@ -58,6 +58,19 @@ public unsafe struct PackedFixed
     public fixed uint Words[4];
 }
 
+public struct Vec3D
+{
+    public double X, Y, Z;
+}
+
+[StructLayout(LayoutKind.Explicit)]
+public struct UnalignedExplicitUnion
+{
+    [FieldOffset(0)] public int Tag;
+    [FieldOffset(4)] public double D;
+    [FieldOffset(4)] public Vec3D V;
+}
+
 public static unsafe class Probes
 {
     public static int SizeOfOuter() => Unsafe.SizeOf<OuterTable>();
@@ -65,6 +78,17 @@ public static unsafe class Probes
     public static int SizeOfUnionAligned() => Unsafe.SizeOf<UnionFixedLargestWithAlignedField>();
     public static int SizeOfDisjoint() => Unsafe.SizeOf<DisjointExplicitFixed>();
     public static int SizeOfPacked() => Unsafe.SizeOf<PackedFixed>();
+    public static int SizeOfUnaligned() => Unsafe.SizeOf<UnalignedExplicitUnion>();
+
+    public static string CheckUnaligned()
+    {
+        UnalignedExplicitUnion u = default;
+        u.Tag = 7;
+        u.D = 2.5;
+        var d = u.D;
+        u.V = new Vec3D { X = 1.25, Y = -3.5, Z = 9.0 };
+        return $"{u.Tag} {d} {u.V.X} {u.V.Y} {u.V.Z} {u.D}";
+    }
 
     public static string CheckUnionOverlay()
     {
