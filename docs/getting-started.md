@@ -85,7 +85,7 @@ On Windows, write to `hello.exe` and run `.\hello.exe`. On Linux x86-64, that pr
 | **Single `.cs` file** | `csharpc hello.cs -o hello` | Quick tools, scripts, and standalone apps. Pass `-r Lib.dll` to reference precompiled libraries. Uses file-based AOT defaults. |
 | **`.csproj` project** | `csharpc App.csproj -c Release -o app` | Full MSBuild projects with `PackageReference`, `ProjectReference`, and source generators. You can also use `dotnet build -p:UseCsharpc=true` or `dotnet publish -p:PublishCsharpc=true`. |
 | **Precompiled `.dll`** | `dotnet build App.csproj -c Release && csharpc bin/Release/net11.0/App.dll -o app` | When you already have compiled IL assemblies. `csharpc` lowers `Main` and its reachable dependencies straight from IL. |
-| **WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`)** | `csharpc --target wasm32-wasip2 app.cs -o app.wasm` | Requires WASI SDK 27 (`WASI_SDK_PATH`) and `wasmtime` (`v48+`). See [WebAssembly (WASI)](webassembly.md) for command modules, `--nativelib` reactors, and WIT exports. |
+| **WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm`)** | `csharpc --target wasm32-wasip2 app.cs -o app.wasm` | Requires WASI SDK 27 (`WASI_SDK_PATH`) and `wasmtime` (`v48+`) or Node/browser. See [WebAssembly (WASI & Browser)](webassembly.md) for command modules, `--nativelib` reactors, WIT exports, and `browser-wasm` `[JSImport]`/`[JSExport]`. |
 | **Android (`aarch64-linux-android`)** | `csharpc --target aarch64-linux-android app.cs -o app` | Auto-detects the NDK via `ANDROID_NDK_HOME` or `ANDROID_HOME/ndk`, or uses `CSHARPC_CC`. Defaults to API 28 (`android24` and `android30` also supported). Add `--nativelib` to emit a shared `.so`. |
 | **Drop-in `PublishAot=true`** | `dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true` | Replaces NativeAOT's `ilc` step with `csharpc` via `Csharpc.Sdk`. On the zero-ILCompiler fork SDK, plain `dotnet publish -p:PublishAot=true` works without extra flags. |
 
@@ -93,7 +93,7 @@ On Windows, write to `hello.exe` and run `.\hello.exe`. On Linux x86-64, that pr
 
 - [CLI Reference](cli-reference.md) — every compiler flag, recipes, optimization option, GC mode, hardening level, and environment variable.
 - [Drop-in .NET & PublishAot](drop-in.md) — MSBuild integration with `Csharpc.Sdk`, supported NativeAOT properties, and the zero-ILCompiler fork SDK.
-- [WebAssembly (WASI)](webassembly.md) — Preview 1 command modules, WASI reactors with WIT exports, and native `wasm32-wasip2` components.
+- [WebAssembly (WASI & Browser)](webassembly.md) — Preview 1 command modules, WASI reactors with WIT exports, native `wasm32-wasip2` components, and `browser-wasm` with `[JSImport]`/`[JSExport]`.
 - [Debugging with GDB, LLDB & Editors](debugging.md) — emit DWARF debug info, load pretty-printers, and configure Neovim, Zed, or VS Code.
 - [Capabilities & Platform Support](capabilities.md) — target triples, supported C#/.NET features, and closed-world boundaries.
 - [Security & Hardening](security.md) — default exploit mitigations, memory-safety checks, sanitizers, and fuzzing.

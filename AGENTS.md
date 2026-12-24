@@ -31,14 +31,18 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
   `361 vs 1,716 KiB`), and `tools/m8-libs-aot-suite/` passing `src/libraries/**/TrimmingTests` (`59/59`,
   `58/59` smaller than NativeAOT, median `1,485 vs 2,455 KiB`).
 - **TechEmpower via ordinary `dotnet publish -p:PublishAot=true` on the zero-ILCompiler fork SDK**
-  (`2026-12-18`, run `50214550289`, 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`): **188
-  better, 234 ties, 34 worse** of 456 metrics vs NativeAOT (**92.5 %** beating/tying), `0` errors across
-  `37/37` load levels, byte-identical verification across all 7 test types, `1.2×–5.7×` lower run peak RSS,
-  smaller executable (`16,968,232 vs 16,969,400 B`) and container image (`32.46 vs 32.47 MiB`), start-up
-  `641 vs 573 ms` (tie), idle RSS `39.0 vs 37.6 MiB`, build time `119 vs 33 s`.
-- **Differential & real-world parity:** `1,115` differential samples (`tests/samples/*.cs`), `453`
+  (`2026-12-24`, `f0d19c9d`, run `51568938590`, 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`): **243
+  better, 177 ties, 36 worse** of 456 metrics vs NativeAOT (**92.1 %** beating/tying; `+55` more wins vs
+  `50214550289`), `0` errors across `37/37` load levels, byte-identical verification across all 7 test types,
+  up to `7.2×` lower run peak RSS (`36` better, `1` tie, `0` worse across `37` load levels), smaller executable (`16.16 vs 16.17 MiB`) and container image (`32.44 vs
+  32.45 MiB`), faster start-up (`318 vs 466 ms`, `1.47×`), lower idle RSS (`31.4 vs 38.7 MiB`, `-7.3 MiB`),
+  build time `76 vs 21 s` (down `-36.1 %` from `119 s`).
+- **CI microbenchmarks** (`2026-12-24`, `f0d19c9d`, run `51568945797`, 6/6 jobs green, 24 programs):
+  x86-64 `-O2` beats `.NET 11 JIT` `24/24` and NativeAOT `21/24` (`2` ties, `1` loss: `matmul`); ARM64 `-O2`
+  beats `.NET 11 JIT` `23/24` and NativeAOT `20/24` (`1` tie, `3` losses).
+- **Differential & real-world parity:** `1,122` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
-  corpus parity, and `-O0`/`-O2` self-hosting.
+  corpus parity (remaining 2 resolved on `main` via #1171), and `-O0`/`-O2` self-hosting.
 
 **The rule:** a program compiled by csharpc must behave exactly like the same program under real
 .NET — byte-identical stdout and the same exit code. A silent difference (wrong output) is the worst

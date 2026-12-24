@@ -17,8 +17,8 @@
 | Test `PublishAot` and the zero-ILCompiler fork SDK | `tests/publish-aot.sh`, `tests/dotnet-fork.sh`, `tests/sdk-publish-aot.sh` |
 | Run upstream `dotnet/runtime` NativeAOT parity suites | `tools/m8-aot-suite/run.sh` (`32` suites), `tools/m8-libs-aot-suite/run.sh` (`59` tests) |
 | Check size budgets, `checksec`, DWARF, slicer, and reproducibility | `tests/size.sh`, `tests/debuginfo.sh`, `tests/slicer.sh`, `tests/reproducible.sh` |
-| Run under WebAssembly (`wasm32-wasip1` / `wasm32-wasip2`, WASI SDK 27 + `wasmtime v48+`) | `CSHARPC_TEST_TARGET=wasm32-wasip1 tests/run.sh NAME`, `tests/wasm-reactor.sh`, `tests/wasm-wasip2.sh` |
-| Check Android NDK targets (`aarch64` / `x86_64-linux-android`) | `tests/android.sh` (runs IR/triple checks everywhere; full NDK ELF checks when NDK is installed) |
+| Run under WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm`; WASI SDK 27 + `wasmtime v48+` / Node / Chromium) | `CSHARPC_TEST_TARGET=wasm32-wasip1 tests/run.sh NAME`, `tests/wasm-reactor.sh`, `tests/wasm-wasip2.sh`, `tests/browser-wasm.sh` |
+| Check Android NDK targets (`aarch64` / `x86_64-linux-android`) | `tests/android.sh` (NDK ELF/link checks), `tests/android-emulator.sh` (API 34 KVM emulator execution in `.github/workflows/android-emulator.yml`) |
 
 Useful test-runner environment variables: `DOTNET`, `CSHARPC_OPT` (defaults to `-O2`), `CSHARPC_TEST_TIMEOUT` (defaults to `20` s), `CSHARPC_TEST_TARGET`, and `CSHARPC_HEAVY_MEMORY_MB` (`8192`).
 
@@ -45,7 +45,7 @@ tests/samples/sample.cs
 - **Culture pinning and `.aot`:** Reference recordings are generated on Linux with `LC_ALL=C.UTF-8`. On macOS and Windows, `tests/oracle-hook` and `tests/culture-pin/CulturePin.cs` pin `InvariantCulture`; a `NAME.env` file overrides environment variables for both runs. Samples with a `NAME.aot` file record and compare against `dotnet publish -p:PublishAot=true` instead of the JIT.
 - **OS-specific differences (`tests/platform-skips.txt`):** When `.NET` itself behaves differently across operating systems, record it in `platform-skips.txt` using `SKIP` or `live:` (which runs `.NET` on the host at test time) rather than treating it as a `csharpc` bug.
 - **macOS and Windows notes:** macOS needs `bash 4+` and GNU coreutils; `tests/debuginfo.sh` runs `gdb` on Linux, `lldb` on macOS, and Python pretty-printer unit tests on all platforms. Windows runs under Git Bash with `core.autocrlf=false`, normalizing `\n` to `\r\n` and mapping exit code `0xE0434352` (`127` to `134`).
-- **WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`):** `tests/wasm-run.sh` executes modules under `wasmtime v48+` with an `8 MiB` stack against Linux recordings. CI also runs `tests/wasm-reactor.sh`, `tests/wasm-wasip2.sh`, `tests/framework-native.sh`, and `310_gc_roots_in_locals` under `CSRT_GC_STRESS=1` ([WebAssembly](webassembly.md), [ADR 0011](adr/0011-wasm32.md)). Additional workflows (`GC nursery`, `GC concurrent`, `Program as IL`, `Benchmarks`, `TechEmpower`) run weekly or on matching `ci/<topic>*` branches.
+- **WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm`):** `tests/wasm-run.sh` executes modules under `wasmtime v48+` with an `8 MiB` stack against Linux recordings. CI also runs `tests/wasm-reactor.sh`, `tests/wasm-wasip2.sh`, `tests/browser-wasm.sh`, `tests/framework-native.sh`, and `310_gc_roots_in_locals` under `CSRT_GC_STRESS=1` ([WebAssembly](webassembly.md), [ADR 0011](adr/0011-wasm32.md)). Additional workflows (`android-emulator.yml`, `GC nursery`, `GC concurrent`, `Program as IL`, `Benchmarks`, `TechEmpower`) run on matching path filters, weekly, or on matching `ci/<topic>*` branches.
 
 ## CI
 

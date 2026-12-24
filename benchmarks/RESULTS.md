@@ -5,19 +5,19 @@ binary's output must be **byte-identical** to `dotnet run` (`benchmarks/run.sh` 
 Hosted runners vary a few percent in wall time: compare engines within a run, or compare deterministic
 instruction counts (`benchmarks/instructions.sh`, valgrind).
 
-## CI results (clean hosted runners, 2026-10-23)
+## CI results (clean hosted runners, 2026-12-24)
 
-From the `Benchmarks` workflow run [39908613283](https://github.com/jonathanperis/csharpc/actions/runs/39908613283)
-on `main` at `5bb2c53` (`ubuntu-24.04` and `ubuntu-24.04-arm`, 4 vCPUs each; best of 5; `wall/CPU` in ms;
-`benchmarks/programs/` now also includes `asyncpool`, `exprtree`, `linqagg`, `sbops`).
+From the `Benchmarks` workflow run [51568945797](https://github.com/jonathanperis/csharpc/actions/runs/51568945797)
+on `main` at `f0d19c9d` (`ubuntu-24.04` and `ubuntu-24.04-arm`, 4 vCPUs each; best of 5; `wall/CPU` in ms;
+24 programs including `asyncpool`, `exprtree`, `linqagg`, `sbops`).
 
-- **x86-64 (-O2 CPU, 20 programs):** Beats .NET JIT on **20/20**; beats NativeAOT on **13**, ties (±2 %) on
-  **3**, loses `asyncfanout`, `fileio`, `matmul`, `spectralnorm_parallel`. Stripped sizes: `11–161 KiB` vs
-  `1.3–1.6 MiB` NativeAOT.
-- **arm64 (-O2 CPU, 20 programs):** Beats .NET JIT on **20/20**; beats NativeAOT on **14**, loses
-  `asyncfanout`, `fileio`, `quicksort`, `shapes`, `spectralnorm`, `spectralnorm_parallel`. *(4 KiB code
-  separation with 64 KiB-congruent segments later trimmed ~80–105 KiB off arm64 executables, e.g. hello world
-  `132 -> 28 KiB`, run `40064173548`.)*
+- **x86-64 (-O2 CPU, 24 programs):** Beats .NET JIT on **24/24**; beats NativeAOT on **21**, ties (±2 %) on
+  **2** (`spectralnorm`, `spectralnorm_parallel`), loses **1** (`matmul`). Stripped sizes: `234–436 KiB`
+  (`exprtree`: `1,823 KiB`) vs `1,301–2,922 KiB` NativeAOT.
+- **arm64 (-O2 CPU, 24 programs):** Beats .NET JIT on **23/24** (loses `exprtree`: `48/46 vs 43/41`); beats
+  NativeAOT on **20**, ties (±2 %) on **1** (`spectralnorm`), loses **3** (`matmul`, `quicksort`,
+  `spectralnorm_parallel`). Stripped sizes: `222–408 KiB` (`exprtree`: `1,659 KiB`) vs `1,353–3,030 KiB`
+  NativeAOT.
 
 ### x86-64
 
@@ -25,26 +25,30 @@ Times are wall/CPU (user+sys) in ms, best of 5.
 
 | benchmark | csharpc -O2 | csharpc -O3 | .NET JIT | NativeAOT | csharpc compile (ms) | csharpc size (KiB, stripped) | NativeAOT size (KiB) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| asyncfanout | 180/598 | 216/584 | 235/628 | 154/504 | 20206 | 54 | 1492 |
-| binarytrees | 181/178 | 189/186 | 361/360 | 254/251 | 2311 | 28 | 1301 |
-| churn | 142/138 | 143/140 | 199/195 | 171/166 | 2278 | 27 | 1309 |
-| fannkuchredux | 246/243 | 260/257 | 278/276 | 243/241 | 2381 | 28 | 1309 |
-| fasta | 156/153 | 157/153 | 213/210 | 188/185 | 2202 | 28 | 1301 |
-| fib | 55/52 | 55/53 | 119/117 | 85/83 | 2143 | 11 | 1305 |
-| fileio | 508/505 | 506/504 | 728/603 | 594/448 | 5357 | 161 | 1648 |
-| listsort | 225/222 | 221/219 | 242/242 | 276/274 | 3619 | 85 | 1313 |
-| mandelbrot | 106/103 | 105/102 | 134/132 | 110/107 | 2308 | 27 | 1301 |
-| mandelbrot_parallel | 355/1369 | 354/1366 | 413/1486 | 371/1392 | 2502 | 36 | 1512 |
-| matmul | 51/48 | 47/44 | 74/72 | 49/46 | 2546 | 36 | 1309 |
-| nbody | 262/259 | 261/259 | 321/318 | 297/294 | 2525 | 36 | 1309 |
-| output | 23/18 | 32/19 | 1440/1486 | 1333/1329 | 2535 | 32 | 1309 |
-| quicksort | 568/565 | 567/564 | 671/670 | 593/590 | 2361 | 28 | 1301 |
-| shapes | 175/172 | 177/174 | 212/209 | 189/186 | 2541 | 36 | 1309 |
-| sieve | 84/82 | 77/74 | 140/137 | 112/109 | 2336 | 28 | 1301 |
-| spectralnorm | 125/122 | 125/122 | 153/151 | 130/127 | 2581 | 36 | 1309 |
-| spectralnorm_parallel | 250/961 | 250/971 | 415/1448 | 263/935 | 2839 | 40 | 1512 |
-| strbuild | 54/51 | 50/48 | 108/105 | 85/81 | 2569 | 53 | 1309 |
-| wordfreq | 80/77 | 64/61 | 134/131 | 81/78 | 3304 | 72 | 1330 |
+| asyncfanout | 109/381 | 109/386 | 159/454 | 118/407 | 10874 | 271 | 1492 |
+| asyncpool | 174/172 | 172/170 | 447/476 | 281/279 | 3869 | 332 | 1480 |
+| binarytrees | 82/80 | 82/80 | 305/304 | 242/239 | 3042 | 238 | 1305 |
+| churn | 76/74 | 72/69 | 145/142 | 128/126 | 3029 | 234 | 1309 |
+| exprtree | 32/30 | 32/30 | 37/34 | 71/70 | 18604 | 1823 | 2922 |
+| fannkuchredux | 156/154 | 156/154 | 209/207 | 179/177 | 3033 | 238 | 1309 |
+| fasta | 126/124 | 125/123 | 162/160 | 144/142 | 2986 | 234 | 1305 |
+| fib | 39/37 | 38/36 | 82/80 | 67/64 | 2966 | 234 | 1305 |
+| fileio | 307/306 | 304/302 | 384/383 | 341/339 | 5589 | 436 | 1648 |
+| linqagg | 59/56 | 58/56 | 304/377 | 81/79 | 4121 | 304 | 1351 |
+| listsort | 161/159 | 155/153 | 189/186 | 217/214 | 3228 | 243 | 1313 |
+| mandelbrot | 77/75 | 77/76 | 100/96 | 80/78 | 3003 | 234 | 1305 |
+| mandelbrot_parallel | 271/1006 | 265/995 | 311/1110 | 278/1039 | 3170 | 251 | 1512 |
+| matmul | 41/40 | 41/39 | 57/54 | 37/34 | 3471 | 259 | 1309 |
+| nbody | 201/198 | 200/198 | 243/241 | 224/222 | 3438 | 259 | 1305 |
+| output | 320/319 | 321/319 | 975/1020 | 871/869 | 3392 | 259 | 1309 |
+| quicksort | 420/418 | 421/418 | 539/538 | 456/454 | 3058 | 234 | 1305 |
+| sbops | 131326/131304 | 131475/131466 | 278146/278171 | 261364/261360 | 3389 | 263 | 1321 |
+| shapes | 56/54 | 71/69 | 151/149 | 131/129 | 3451 | 259 | 1309 |
+| sieve | 72/71 | 72/70 | 117/113 | 94/93 | 2997 | 234 | 1301 |
+| spectralnorm | 99/97 | 100/97 | 119/116 | 99/98 | 3456 | 259 | 1309 |
+| spectralnorm_parallel | 195/732 | 197/727 | 343/1055 | 201/730 | 3548 | 275 | 1512 |
+| strbuild | 65/63 | 55/54 | 85/83 | 67/65 | 3186 | 251 | 1309 |
+| wordfreq | 56/54 | 42/41 | 89/87 | 59/57 | 3254 | 259 | 1330 |
 
 ### arm64
 
@@ -52,26 +56,40 @@ Times are wall/CPU (user+sys) in ms, best of 5.
 
 | benchmark | csharpc -O2 | csharpc -O3 | .NET JIT | NativeAOT | csharpc compile (ms) | csharpc size (KiB, stripped) | NativeAOT size (KiB) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| asyncfanout | 128/377 | 127/372 | 145/382 | 84/260 | 4188 | 134 | 1548 |
-| binarytrees | 125/122 | 123/121 | 272/270 | 155/153 | 2226 | 132 | 1353 |
-| churn | 102/98 | 100/98 | 205/203 | 131/130 | 2256 | 131 | 1353 |
-| fannkuchredux | 147/145 | 143/141 | 187/185 | 152/151 | 2297 | 132 | 1353 |
-| fasta | 101/100 | 102/100 | 154/152 | 128/126 | 2123 | 132 | 1353 |
-| fib | 36/33 | 36/34 | 88/86 | 56/54 | 2183 | 131 | 1353 |
-| fileio | 422/419 | 421/419 | 464/453 | 405/383 | 4558 | 213 | 1740 |
-| listsort | 163/160 | 162/160 | 177/175 | 189/187 | 3268 | 141 | 1353 |
-| mandelbrot | 92/89 | 91/89 | 143/141 | 121/119 | 2222 | 132 | 1353 |
-| mandelbrot_parallel | 258/993 | 269/1039 | 303/1087 | 271/1026 | 2361 | 132 | 1612 |
-| matmul | 45/43 | 44/42 | 66/64 | 45/44 | 2461 | 132 | 1353 |
-| nbody | 347/345 | 347/344 | 460/458 | 435/434 | 2364 | 132 | 1353 |
-| output | 20/18 | 30/18 | 1477/1513 | 1286/1284 | 2378 | 132 | 1353 |
-| quicksort | 337/335 | 337/335 | 426/426 | 305/303 | 2257 | 132 | 1353 |
-| shapes | 164/161 | 165/161 | 178/176 | 153/151 | 2323 | 133 | 1353 |
-| sieve | 50/47 | 49/47 | 89/87 | 87/85 | 2266 | 132 | 1353 |
-| spectralnorm | 143/141 | 144/142 | 160/158 | 139/138 | 2506 | 132 | 1353 |
-| spectralnorm_parallel | 149/566 | 148/565 | 310/1047 | 150/546 | 2833 | 132 | 1612 |
-| strbuild | 51/48 | 50/47 | 87/84 | 61/59 | 2470 | 133 | 1353 |
-| wordfreq | 67/65 | 66/64 | 124/121 | 74/72 | 3032 | 140 | 1417 |
+| asyncfanout | 77/269 | 77/267 | 152/376 | 85/277 | 10764 | 259 | 1548 |
+| asyncpool | 254/252 | 258/256 | 730/758 | 460/458 | 4594 | 320 | 1548 |
+| binarytrees | 123/120 | 125/122 | 265/264 | 166/163 | 3610 | 222 | 1353 |
+| churn | 108/105 | 106/103 | 202/200 | 135/133 | 3658 | 230 | 1353 |
+| exprtree | 48/46 | 48/47 | 43/41 | 68/65 | 19436 | 1659 | 3030 |
+| fannkuchredux | 144/142 | 138/136 | 189/186 | 154/152 | 3665 | 230 | 1353 |
+| fasta | 106/103 | 105/103 | 155/153 | 128/126 | 3647 | 222 | 1353 |
+| fib | 36/34 | 36/34 | 91/88 | 55/54 | 3552 | 230 | 1353 |
+| fileio | 413/364 | 409/359 | 567/568 | 421/405 | 6683 | 408 | 1740 |
+| linqagg | 68/66 | 62/61 | 324/391 | 88/85 | 4862 | 288 | 1419 |
+| listsort | 131/128 | 130/128 | 181/177 | 191/188 | 3980 | 235 | 1353 |
+| mandelbrot | 92/89 | 92/90 | 144/141 | 121/119 | 3653 | 222 | 1353 |
+| mandelbrot_parallel | 260/986 | 261/985 | 308/1089 | 272/1025 | 3855 | 243 | 1612 |
+| matmul | 50/47 | 50/47 | 67/64 | 47/45 | 4187 | 243 | 1353 |
+| nbody | 347/344 | 347/344 | 462/458 | 436/434 | 4304 | 247 | 1353 |
+| output | 555/552 | 563/552 | 1634/1670 | 1494/1491 | 4181 | 247 | 1353 |
+| quicksort | 317/315 | 319/317 | 428/428 | 307/304 | 3591 | 230 | 1353 |
+| sbops | 116903/116890 | 116659/116654 | 232334/232347 | 227200/227190 | 3930 | 247 | 1353 |
+| shapes | 74/71 | 71/69 | 188/186 | 159/156 | 4344 | 243 | 1353 |
+| sieve | 50/48 | 51/49 | 96/94 | 92/90 | 3676 | 222 | 1353 |
+| spectralnorm | 143/140 | 143/140 | 162/160 | 140/138 | 4289 | 247 | 1353 |
+| spectralnorm_parallel | 156/577 | 155/576 | 355/963 | 151/545 | 4370 | 259 | 1612 |
+| strbuild | 64/61 | 60/56 | 93/90 | 67/65 | 3986 | 235 | 1353 |
+| wordfreq | 58/55 | 56/54 | 126/122 | 76/73 | 4083 | 247 | 1418 |
+
+### GC (x86-64, default STW, 4 threads, median of 3)
+
+From the same `Benchmarks` run (`51568945797`, stripped `299,616 B` vs NativeAOT `1,394,880 B`):
+
+| phase | csharpc wall / pause (ms) | csharpc max stall (µs) | NativeAOT wall / pause (ms) | NativeAOT max stall (µs) |
+|---|---:|---:|---:|---:|
+| churn | 94 / **1.82** | **665** | 94 / 3.91 | 7,337 |
+| livebuild | **14 / 1.17** | **130** | 48 / 8.90 | 32,242 |
+| livemutate | **83 / 15.71** | **15,761** | 343 / 255.78 | 97,811 |
 
 ## TechEmpower (ASP.NET Core Platform)
 
@@ -98,13 +116,12 @@ On `main` on 2026-12-16 (`5f9b4bb4`, run [49681026139](https://github.com/jonath
 
 ### Drop-in PublishAot (zero-ILCompiler .NET 11 SDK)
 
-On `main` on 2026-12-18 (run [50214550289](https://github.com/jonathanperis/csharpc/actions/runs/50214550289), 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`):
+On `main` on 2026-12-24 (`f0d19c9d` / `5dd034b`, run [51568938590](https://github.com/jonathanperis/csharpc/actions/runs/51568938590), 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`, 3 rounds × 15 s):
 
-- **Overall:** **188 better, 234 ties, 34 worse** of 456 metrics vs NativeAOT (**92.5 %** beating or tying), with zero errors across all 37 load levels, `1.2×–5.7×` lower run peak RSS (up to `7.9×` per level), smaller executable (`16,968,232 vs 16,969,400 B`) and container image (`32.46 vs 32.47 MiB`), tied start-up (`641 vs 573 ms`), idle RSS `39.0 vs 37.6 MiB`, and build time (`119 vs 33 s`).
-- **Categories (better / tie / worse):** `Plaintext` 14/35/0, `JSON` 25/48/0, `Data updates` 20/41/0,
-  `Single query` 36/32/5, `Multiple queries` 21/36/4, `Fortunes` 35/24/14, `Cached queries` 35/17/9.
-- **Interim app (`zero_ilcompiler: true`):** 54 better, 55 ties, 18 worse of 127 metrics, `0` errors across
-  `10/10` load levels, RPS `5 better / 5 ties / 0 worse` (`+4.1 %–+6.8 %` faster than NativeAOT).
+- **Overall:** **243 better, 177 ties, 36 worse** of 456 metrics vs NativeAOT (**92.1 %** beating or tying; `+55` more better cells than the `2026-12-18` run [50214550289](https://github.com/jonathanperis/csharpc/actions/runs/50214550289) `188/234/34`), with zero errors across all 37 load levels, byte-identical verification across all 8 suites, and `1.05×–7.23×` lower run peak RSS (`36` better, `1` tie, `0` worse).
+- **Deployment (`4 better, 0 ties, 1 worse`):** start-up (`318 vs 466 ms`) (`1.47×` faster, `better`; CPU `330 vs 820 ms`, ctx switches `10,060 vs 23,575`), idle RSS (`31.4 vs 38.7 MiB`) (`-7.3 MiB`, `better`; anon `11.5 vs 18.7 MiB`), executable (`16.16 vs 16.17 MiB`), container image (`32.44 vs 32.45 MiB`) (JIT `125.32 MiB`), and build time (`76 vs 21 s`) (`-36.1 %` vs `119 s` in `50214550289`).
+- **Categories (better / tie / worse):** `Plaintext` 13/30/6 (all 6 worse at `4096` conns: `1.049M vs 1.088M` RPS), `JSON` 53/20/0, `Single query` 23/34/16 (`15 %` lower CPU/req, `22–71 MiB` lower peak RSS, `-2.5 %` RPS), `Multiple queries` 49/10/2, `Fortunes` 55/10/8 (`+2.0 %..+8.1 %` RPS, `-41 %` CPU/req, `5.6×–7.2×` lower peak RSS `91–119 vs 659–669 MiB`; 7/8 worse are `p99`/`stdev`), `Data updates` 21/40/0, `Cached queries` 25/33/3.
+- **Interim app (`51568938590`):** **78 better, 34 ties, 15 worse** of 127 metrics (`0` errors across `10/10` levels; up from `54/55/18` in `50214550289`), `deploy` `21.5 vs 21.8 ms` startup (tie) and `15.5 vs 17.8 MiB` idle RSS (`better`; JIT `447 ms` / `52.8 MiB`), `build` `56 vs 16 s`.
 
 **Sub-suites:** `benchmarks/gc/` (`--gc-nursery` beats NativeAOT `1.3×–4.4×` with `3.2×–11.5×` lower pauses on
 `gclatency.cs`), `benchmarks/sockets/`, and `benchmarks/tls/`. See
@@ -144,10 +161,8 @@ CI budget 32 KiB, see [security.md](../docs/security.md)); `--static` emits a st
   loop-unswitched null checks (`-O3` closes `matmul` `60 vs 64 ms`); explicit null checks stay by design for
   predictable semantics and security ([security.md](../docs/security.md)).
 - **Strict FP:** Neither compiler reassociates floating-point reductions (`spectralnorm` stays scalar).
-- **Compile time:** Large framework-IL apps still compile slower than NativeAOT (`84 vs 27 s` TechEmpower;
-  `8.9 vs 6.5 s` Compatibility median), even with ReadyToRun, cached CoreLib IL, canonical shared generics
-  ([ADR 0026](../docs/adr/0026-shared-generics.md)), and tiered Hot/Cold parallel optimization
-  ([ADR 0014](../docs/adr/0014-compile-time.md)).
+- **Compile time:** Large framework-IL apps still compile slower than NativeAOT (`76 vs 21 s` TechEmpower `PublishAot`, down from `119 s`; `8.9 vs 6.5 s` Compatibility median), even with ReadyToRun, cached CoreLib IL, canonical shared generics ([ADR 0026](../docs/adr/0026-shared-generics.md)), and tiered Hot/Cold parallel optimization ([ADR 0014](../docs/adr/0014-compile-time.md)).
+- **Remaining TechEmpower gaps (`51568938590`):** `Single query` (`db`, `16` worse: `15 %` lower CPU/req and `22–71 MiB` lower RSS, `-2.5 %` RPS / `+10 µs` `p50` wakeup tail), `Fortunes` (`8` worse: `p99`/`stdev` from ~225 STW pauses at `64 MiB` adaptive floor while beating NativeAOT on RPS and `5.6×–7.2×` lower RSS), and `Plaintext` at `4096` conns (`6` worse, `-3.6 %` RPS).
 - **Opt-in GC modes:** Default collector is conservative STW mark-sweep; `--gc-concurrent`
   ([ADR 0020](../docs/adr/0020-concurrent-marking.md)) and `--gc-nursery`
   ([ADR 0004](../docs/adr/0004-memory-management.md)) remain opt-in.

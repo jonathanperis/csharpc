@@ -11,7 +11,7 @@ To measure real-world compatibility rather than just synthetic samples, `csharpc
 | NuGet IL survey (52 pure-IL packages) | Major libraries report 0 missing members | IL `TypedReference` opcodes supported; `jmp`, `arglist`, `ckfinite`, and source `__makeref`/`__reftype`/`__refvalue` stay diagnostics |
 | Roslyn and `csharpc` IL closure | `IlRoslynHostApp` matches `dotnet run`; self-compile green | Only the intentional `Assembly.LoadFrom` diagnostic remains |
 | ASP.NET Core TechEmpower (`Platform`, CLI) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors, `37/37` levels) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower peak RSS |
-| ASP.NET Core TechEmpower (`Platform`, `PublishAot`) | **188 better, 234 ties, 34 worse** of 456 metrics (`0` errors, `37/37` levels; zero-ILCompiler fork SDK) | Executable `16,968,232 vs 16,969,400 B`, container `32.46 vs 32.47 MiB`, start-up `641 vs 573 ms` (tie), `1.2×–5.7×` lower peak RSS |
+| ASP.NET Core TechEmpower (`Platform`, `PublishAot`) | **243 better, 177 ties, 36 worse** of 456 metrics (`0` errors, `37/37` levels; zero-ILCompiler fork SDK, `51568938590`) | Executable `16.16 vs 16.17 MiB`, container `32.44 vs 32.45 MiB`, start-up `318 vs 466 ms`, idle RSS `31.4 vs 38.7 MiB`, build `76 vs 21 s` |
 
 ## NativeAOT parity
 
@@ -32,7 +32,7 @@ Latest run (scheduled `Compatibility` run of 2026-12-06 on `main`, hosted `ubunt
 What stands out in those numbers:
 
 - **Zero compiler or runtime crashes:** Neither `COMPILE-ERROR`, `COMPILE-CRASH`, nor `RUNTIME-CRASH` occurred on any of the 249 NativeAOT-working programs.
-- **Both remaining items are resolved on `main`:** `SystemTextJsonSamples` now passes (`PASS NATIVEAOT-OK`), and `samples-parallel-PLINQ-PLINQ` has been excluded as `SCHEDULING_DEPENDENT`.
+- **Remaining NativeAOT-working items are resolved on `main`:** `SystemTextJsonSamples` passes (`PASS NATIVEAOT-OK`), `samples-parallel-PLINQ-PLINQ` and `KeepingAsyncMethodsAlive` are excluded as `SCHEDULING_DEPENDENT`, and the `standard-query-operators` shared-generic anonymous-type array `MethodTable` mismatch from run `50605726433` is fixed in [#1171](https://github.com/jonathanperis/csharpc/pull/1171).
 - **Size and compile time across the 247 shared apps:** executable size median 286 KiB vs 1,338 KiB (median ratio `0.22`, smaller on 237 of 247; max `7,180 vs 7,515 KiB`); compile time median 8.9 s vs 6.5 s (faster on 32 of 247).
 - **Against the JIT baseline:** `csharpc` passes **259/276 (93.8 %)** compared to the JIT (`94.5 %` of the 274 compiled; 12 `RUNTIME-CRASH` cases are reflection-based `System.Text.Json` apps that NativeAOT also rejects by default). `csharpc` also passes 12 of the 27 programs NativeAOT cannot run. Seven in-scope apps publish with trim/AOT warnings (`IL2026`, `IL3050`, `IL2075`) and still produce identical output. Expression trees and `dynamic` are included in the corpus.
 

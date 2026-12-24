@@ -15,6 +15,7 @@ csharpc app.cs -O2 -o app                         # single-file release executab
 csharpc App.csproj -c Release -o out/             # .csproj project -> out/<AssemblyName>
 csharpc --nativelib Lib.cs -o libfoo.so           # shared native library (.a/.lib for static)
 csharpc --target wasm32-wasip2 app.cs -o app.wasm # native WASI Preview 2 component (webassembly.md)
+csharpc --target browser-wasm app.csproj -O2 -o app.wasm # browser module + JS host (webassembly.md)
 csharpc -g -O0 app.cs -o app                      # DWARF 4 debug build for gdb/lldb
 CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH=0 csharpc --cpu x86-64-v2 -c Release App.csproj -o out/App
 ```
@@ -48,7 +49,7 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 
 | Flag | Default | Description |
 |---|---|---|
-| `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, or `wasm32-wasip2`. |
+| `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, `wasm32-wasip2`, or `browser-wasm`. |
 | `--sysroot <dir>` | `$CSHARPC_SYSROOT` | Forwards a target sysroot directory to `clang` for runtime compilation and linking. |
 | `--cpu <name>` | Best host CPU | Selects the target CPU (for example `native`, `x86-64-v3`, or `znver4`). Pin it for [reproducible builds](testing.md#reproducible-builds). |
 | `--features <list>` | — | Passes extra LLVM target feature flags, such as `+avx512f`. |
@@ -86,7 +87,7 @@ Most flags in this section also have an environment-variable override, which is 
 | `--no-stack-allocation` | Enabled at `-O1`+ | `CSHARPC_NO_STACK_ALLOCATION=1` | Disables escape-analysis stack promotion for short-lived allocations. |
 | `--no-runtime-lto` | Enabled at `-O1`+ | `CSHARPC_NO_RUNTIME_LTO=1` | Links compiled `csrt` object files instead of folding `csrt` in as LLVM bitcode for whole-program LTO. |
 | `--gc-nursery` | off | `CSHARPC_GC_NURSERY=1` | Enables the 512-byte card-marking generational nursery to shorten GC pauses. |
-| `--gc-concurrent` | off | `CSHARPC_GC_CONCURRENT=1` | Enables experimental concurrent GC marking. Cannot be combined with `--gc-nursery` or `wasm32` (`wasm32-wasip1`/`wasm32-wasip2`). |
+| `--gc-concurrent` | off | `CSHARPC_GC_CONCURRENT=1` | Enables experimental concurrent GC marking. Cannot be combined with `--gc-nursery` or `wasm32` (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`). |
 | `--shared-generics` | on | — | Shares canonical code across reference-type generic instantiations (`__Canon`). |
 | `--no-shared-generics` | off | `CSHARPC_SHARED_GENERICS=0` | Monomorphizes every generic instantiation instead of sharing reference-type generics. |
 | `--hardening <level>` | `default` | — | Sets exploit mitigations: `none` (or `off`), `default` (or `on`), or `max` (adds CET on x86-64, BTI+PAC on AArch64, and Spectre v1 SLH). Also accepted as `--hardening=<level>`. |
@@ -158,6 +159,6 @@ These variables configure garbage collection and exception diagnostics inside ex
 | `CSRT_GC_CONCURRENT=0` | Disables concurrent marking at run time for binaries compiled with `--gc-concurrent`. |
 | `CSRT_GC_CONCURRENT_MIN_MB=<MB>` | Sets the minimum heap size before concurrent marking activates (defaults to `8` MiB). |
 | `CSRT_TRACE_THROWS=1` | Logs every thrown exception along with return addresses. |
-| `CSRT_TRAP_ON_THROW=1` | Traps immediately on throw when running under WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`). |
+| `CSRT_TRAP_ON_THROW=1` | Traps immediately on throw when running under WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`). |
 
 For deterministic builds across machines and working directories, also check [Reproducible builds](testing.md#reproducible-builds) (which covers `SOURCE_DATE_EPOCH`, `XDG_CACHE_HOME`, and `--cpu`).

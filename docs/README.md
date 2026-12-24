@@ -9,7 +9,7 @@ Guides, references, internals, and architecture decisions for **csharpc** (C# 14
 | [Quick Start](getting-started.md) | Installing `csharpc`, compiling your first program, and choosing a workflow |
 | [CLI Reference](cli-reference.md) | Every command-line flag, recipes, optimization option, GC flag, and environment variable |
 | [Drop-in .NET & PublishAot](drop-in.md) | Building `.csproj` projects, `Csharpc.Sdk`, NativeAOT MSBuild properties, and the fork SDK |
-| [WebAssembly (WASI)](webassembly.md) | Preview 1 command modules, `--nativelib` reactors with WIT exports, and `wasm32-wasip2` components |
+| [WebAssembly (WASI & Browser)](webassembly.md) | Preview 1 command modules, `--nativelib` reactors with WIT exports, `wasm32-wasip2` components, and `browser-wasm` with `[JSImport]`/`[JSExport]` |
 | [Capabilities & Platform Support](capabilities.md) | Quality bar, supported targets, feature support, and explicit diagnostic boundaries |
 | [Debugging with GDB, LLDB & Editors](debugging.md) | DWARF 4 with `-g`, portable PDBs, pretty-printers, DAP setup, and `--allow-unsupported` |
 | [Security & Hardening](security.md) | Exploit mitigations (`--hardening`), memory-safety checks, sanitizers, and fuzzing |
