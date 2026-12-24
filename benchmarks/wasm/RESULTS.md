@@ -1,18 +1,51 @@
 # WASI WebAssembly Benchmark Results
 
-- Date: 2026-12-23
-- Host: Linux 6.8.0-147-generic x86_64
-- Commit: `b1a0f9e3`
-- .NET SDK: `11.0.100`
-- WASI SDK: `/home/dev/.local/wasm-20/wasi-sdk-27.0-x86_64-linux`
+- Date: 2026-12-24
+- Host: Linux x86-64 (`t3-dev`)
+- `csharpc` commit: `ab6f01f9` (`.NET 11.0.100`, `--target wasm32-wasip1 -O2` and `--target wasm32-wasip2 -O2`)
+- `NativeAOT-LLVM`: `.NET 10.0.402` (`Microsoft.DotNet.ILCompiler.LLVM` `10.0.0-rc.1.26357.1` + `runtime.linux-x64.Microsoft.DotNet.ILCompiler.LLVM` `10.0.0-rc.1.26357.1` from `dotnet-experimental`; omitted `<PublishAot>true</PublishAot>` due to `NETSDK1203` on `wasi-wasm` and used `UseAppHost=false`, `PublishTrimmed=true`, `InvariantGlobalization=true`, `SelfContained=true`).
+  - No `11.0.*` `Microsoft.DotNet.ILCompiler.LLVM` package is published yet, so `NativeAOT-LLVM` ran on `.NET 10.0.402`.
+  - Under WASI SDK 27.0, `NativeAOT-LLVM` warned that it expected WASI SDK 29.0; all 5 workloads still built cleanly and matched `.expected` byte-identically.
+- WASI SDK: `/home/dev/.local/wasm-20/wasi-sdk-27.0-x86_64-linux` (`clang 20.1.8-wasi-sdk`)
 - Wasmtime: `wasmtime 48.0.12 (41bebab12 2026-12-17)`
 - Runs per workload: 3 (median wall-clock ms, cold `wasmtime run`)
-- NativeAOT-LLVM (`wasi-wasm`): unavailable for net11.0: /home/dev/.dotnet11/sdk/11.0.100/Sdks/Microsoft.NET.Sdk/targets/Microsoft.NET.Sdk.FrameworkReferenceResolution.targets(121,5): error NETSDK1203: Ahead-of-time compilation is not supported for the target runtime identifier 'wasi-wasm'. [/tmp/tmp.Cs4JvGNKil/probe/Probe.csproj] 
+- Output formats: `wasm32-wasip1` = core Wasm module; `wasm32-wasip2` and `NativeAOT-LLVM` (`wasi-wasm`) = WASI Preview 2 component (`00 61 73 6d 0d 00 01 00`).
 
-| workload | csharpc bytes | csharpc build (s) | csharpc run (ms) | NativeAOT-LLVM bytes | NativeAOT-LLVM build (s) | NativeAOT-LLVM run (ms) | parity |
-|---|---:|---:|---:|---:|---:|---:|---|
-| hello | 49810 | 2.63 | 71.7 | n/a | n/a | n/a | csharpc=oracle |
-| fib | 194943 | 4.40 | 96.2 | n/a | n/a | n/a | csharpc=oracle |
-| nbody | 218208 | 4.89 | 482.4 | n/a | n/a | n/a | csharpc=oracle |
-| binarytrees | 197671 | 6.50 | 332.5 | n/a | n/a | n/a | csharpc=oracle |
-| sieve | 195181 | 6.50 | 171.3 | n/a | n/a | n/a | csharpc=oracle |
+## Component-to-Component (`csharpc wasm32-wasip2 -O2` vs `NativeAOT-LLVM wasi-wasm` Preview 2)
+
+| workload | csharpc wasip2 bytes | NativeAOT-LLVM bytes | size ratio | csharpc build (s) | NativeAOT-LLVM build (s) | csharpc run (ms) | NativeAOT-LLVM run (ms) | speed ratio | parity |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| hello | 81,836 | 2,611,618 | 31.9× smaller | 3.52 | 16.53 | 29.1 | 95.2 | 3.27× faster | byte-identical |
+| fib | 227,249 | 2,615,029 | 11.5× smaller | 4.34 | 16.90 | 98.8 | 284.5 | 2.88× faster | byte-identical |
+| nbody | 250,526 | 2,663,908 | 10.6× smaller | 5.02 | 16.90 | 495.1 | 643.7 | 1.30× faster | byte-identical |
+| binarytrees | 230,066 | 2,615,961 | 11.4× smaller | 4.36 | 17.94 | 235.0 | 395.8 | 1.68× faster | byte-identical |
+| sieve | 227,487 | 2,614,169 | 11.5× smaller | 4.45 | 16.13 | 123.9 | 270.6 | 2.18× faster | byte-identical |
+
+- `NativeAOT-LLVM` `hello` with `<StripSymbols>true</StripSymbols>` and `<OptimizationPreference>Size</OptimizationPreference>`: `2,575,261 B` (`31.5×` larger than `csharpc wasm32-wasip2`, `51.7×` larger than `csharpc wasm32-wasip1`).
+
+## `OptimizationPreference=Speed` Fairness Probe (`NativeAOT-LLVM 10.0.0-rc.1.26357.1`)
+
+All 5 workloads failed codegen identically under `<OptimizationPreference>Speed</OptimizationPreference>` on both WASI SDK 27.0 and WASI SDK 29.0 (so default Release above is the fastest working `NativeAOT-LLVM` configuration tested):
+
+- `Code generation failed for method '[S.P.CoreLib]<Module>..cctor()'`
+- `System.Runtime.RuntimeExports.RhBoxAny(uint8&,MethodTable*)`
+- `System.Runtime.CachedInterfaceDispatch.RhpCidResolve(native int,native int)`
+
+## WASI SDK 29.0 (`clang 21.1.4-wasi-sdk`) Hello Verification
+
+| Toolchain / Target | Result | Bytes | Notes |
+|---|---|---:|---|
+| `csharpc wasm32-wasip1 -O2` | PASS | 50,037 | `+227 B` vs SDK 27 (`49,810 B`); `SupportsRuntimeLto` cleanly falls back from LLVM 21 bitcode to object files |
+| `csharpc wasm32-wasip2 -O2` | FAIL (`ab6f01f9`) | n/a | `wasm-ld: error: undefined symbol: __wasi_random_get` (fixed by `#1172` switching `__wasi__` to `getentropy`) |
+| `NativeAOT-LLVM` (default Release) | PASS | 2,637,129 | `+25,511 B` vs SDK 27 (`2,611,618 B`); zero warnings |
+| `NativeAOT-LLVM` (`OptimizationPreference=Speed`) | FAIL | n/a | Same 3 `ILCompiler.LLVM` codegen errors as SDK 27 |
+
+## Core Module (`csharpc wasm32-wasip1 -O2`, `ab6f01f9`)
+
+| workload | csharpc wasip1 bytes | csharpc build (s) | csharpc run (ms) | parity |
+|---|---:|---:|---:|---|
+| hello | 49,810 | 6.60 | 51.3 | byte-identical |
+| fib | 195,223 | 4.96 | 95.7 | byte-identical |
+| nbody | 218,504 | 5.31 | 524.6 | byte-identical |
+| binarytrees | 198,039 | 4.66 | 254.6 | byte-identical |
+| sieve | 195,462 | 4.56 | 181.3 | byte-identical |

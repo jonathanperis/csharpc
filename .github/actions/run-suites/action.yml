@@ -161,3 +161,9 @@ runs:
       if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
       shell: bash
       run: tests/wasm-wasip2.sh
+
+    # Browser Wasm (--target browser-wasm), generated ES module host, and [JSImport]/[JSExport] (#1170).
+    - name: Browser Wasm and JSInterop
+      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
+      shell: bash
+      run: tests/browser-wasm.sh

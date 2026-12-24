@@ -416,7 +416,8 @@ public sealed class TargetMachine : IDisposable
     /// <summary>WebAssembly with WASI preview 1 or preview 2 (wasm32-wasip1 / wasm32-wasi / wasm32-wasip2):
     /// wasi-libc, wasm-ld / wasm-component-ld, a WASI runtime such as wasmtime. Single-threaded (docs/adr/0011-wasm32.md).</summary>
     public bool IsWasm => IsWasmTriple(Triple);
-    public static bool IsWasmTriple(string triple) => triple.StartsWith("wasm", StringComparison.Ordinal);
+    public static bool IsWasmTriple(string triple) =>
+        triple.StartsWith("wasm", StringComparison.Ordinal) || triple == "browser-wasm";
     /// <summary>Android (Linux kernel + bionic libc, NDK clang/lld, API 28+ default).</summary>
     public bool IsAndroid => IsAndroidTriple(Triple);
     public static bool IsAndroidTriple(string triple) => triple.Contains("-android", StringComparison.OrdinalIgnoreCase);

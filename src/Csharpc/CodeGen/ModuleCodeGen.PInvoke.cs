@@ -180,7 +180,9 @@ public sealed partial class ModuleCodeGen
             UnsupportedBody(stub, ScrubCanonicalMarkers(message));
             return lowered;
         }
-        var direct = shim || directPInvoke || nativeContract || libcQCall || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
+        var wasmImport = Types.Target.IsWasm
+            && (library == "env" || method.GetAttributes().Any(a => a.AttributeClass?.Name == "WasmImportLinkageAttribute"));
+        var direct = shim || directPInvoke || nativeContract || libcQCall || wasmImport || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
             : s_directLinkLibraries.Contains(library) && !(Types.Target.IsDarwin && library.Contains(".so", StringComparison.Ordinal)));
 
         LoweredFunction? swiftThunk = null;
@@ -217,6 +219,11 @@ public sealed partial class ModuleCodeGen
             else if (isStrongDirect && Native.LLVMGetLinkage(native) == (LLVMLinkage)12)
             {
                 Native.LLVMSetLinkage(native, LLVMLinkage.External);
+            }
+            if (wasmImport && !native.IsNull)
+            {
+                Llvm.AddStringFunctionAttribute(native, "wasm-import-module", library.Length > 0 ? library : "env");
+                Llvm.AddStringFunctionAttribute(native, "wasm-import-name", entry);
             }
         }
 

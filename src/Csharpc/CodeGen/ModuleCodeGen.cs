@@ -342,6 +342,7 @@ public sealed partial class ModuleCodeGen
         | Timed("runtime marshal registry", EmitRuntimeMarshalRegistryRound)
         | Timed("delegate thunk map", EmitDelegateThunkMapRound)
         | Timed("lazy invokers", EmitLazyInvokers) | Timed("native exports", EmitNativeExportsRound)
+        | Timed("js interop", EmitJsInteropRound)
         | Timed("type maps", TypeMapRound) | HasPendingInstantiations();
 
     /// <summary>Runs a module-level lowering step, adding its time to <see cref="LoweringStats.Steps"/> (csharpc -v).</summary>
