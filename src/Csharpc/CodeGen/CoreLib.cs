@@ -311,8 +311,9 @@ public sealed class CoreLib
                 target = sameDefOuter.GetTypeMembers().FirstOrDefault(t => t.MetadataName == named.MetadataName && t.Arity == named.Arity);
         }
         var outerChanged = target is not null;
-        target ??= named.Arity > 0 && !named.IsDefinition ? named.OriginalDefinition : named;
-        if (named.IsDefinition || named.Arity == 0)
+        var isUnconstructed = named.IsDefinition || named.Arity == 0 || SymbolEqualityComparer.Default.Equals(named, named.ConstructedFrom);
+        target ??= named.Arity > 0 && !isUnconstructed ? named.ConstructedFrom : named;
+        if (isUnconstructed)
             return outerChanged ? target : named;
         var typeArgs = named.TypeArguments;
         ITypeSymbol[]? newArgs = null;
@@ -337,10 +338,13 @@ public sealed class CoreLib
         var outer = named.ContainingType;
         var newOuter = outer is not null ? UnmapTypeArgumentsOnly(outer) : null;
         var outerChanged = outer is not null && !ReferenceEquals(newOuter, outer);
-        INamedTypeSymbol target = outerChanged
-            ? newOuter!.GetTypeMembers().FirstOrDefault(t => t.MetadataName == named.MetadataName && t.Arity == named.Arity) ?? named
-            : named;
-        if (named.IsDefinition || named.Arity == 0)
+        INamedTypeSymbol? target = outerChanged
+            ? newOuter!.GetTypeMembers().FirstOrDefault(t => t.MetadataName == named.MetadataName && t.Arity == named.Arity)
+            : null;
+        outerChanged = target is not null;
+        var isUnconstructed = named.IsDefinition || named.Arity == 0 || SymbolEqualityComparer.Default.Equals(named, named.ConstructedFrom);
+        target ??= named.Arity > 0 && !isUnconstructed ? named.ConstructedFrom : named;
+        if (isUnconstructed)
             return outerChanged ? target : named;
         var typeArgs = named.TypeArguments;
         ITypeSymbol[]? newArgs = null;
@@ -357,8 +361,7 @@ public sealed class CoreLib
             }
         }
         if (!outerChanged && newArgs is null) return named;
-        var baseTarget = outerChanged ? target : named.OriginalDefinition;
-        return baseTarget.Construct(newArgs ?? [.. typeArgs]);
+        return target.Construct(newArgs ?? [.. typeArgs]);
     }
 
     public INamedTypeSymbol? TryMap(INamedTypeSymbol type)
