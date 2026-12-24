@@ -19,6 +19,7 @@ public sealed partial class ModuleCodeGen
 
     private readonly HashSet<ISymbol> _keptAttributeDataflowSymbols = new(SymbolEqualityComparer.Default);
     private readonly HashSet<INamedTypeSymbol> _attrDataflowTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _attrDataflowMethods = new(SymbolEqualityComparer.Default);
 
     // Signature-filtered [DynamicDependency] requests ("M(System.Int32,System.String)"), separate from name-only keeping
     // so unrelated overloads on both closed types and open generic definitions stay trimmed.
@@ -487,14 +488,15 @@ public sealed partial class ModuleCodeGen
     internal void NoteMethodAttributeDataflow(IMethodSymbol method)
     {
         var def = method.OriginalDefinition;
-        if (CoreLib.IsCoreLib(def) || IsFrameworkAssemblySymbol(def)) return;
+        if (CoreLib.IsCoreLib(def) || IsFrameworkAssemblySymbol(def) || !_attrDataflowMethods.Add(def)) return;
         ApplyDamFromSymbolAttributes(def, def.GetAttributes());
-        if (!def.GetReturnTypeAttributes().IsDefaultOrEmpty)
+        var returnAttrs = def.GetReturnTypeAttributes();
+        if (!returnAttrs.IsDefaultOrEmpty)
         {
-            var returnList = new List<AttributeInstance>();
-            foreach (var a in def.GetReturnTypeAttributes())
-                if (FromAttributeData(a) is { } inst) returnList.Add(inst);
-            if (returnList.Count > 0) KeepDamAttributeArguments(returnList);
+            List<AttributeInstance>? returnList = null;
+            foreach (var a in returnAttrs)
+                if (FromAttributeData(a) is { } inst) (returnList ??= []).Add(inst);
+            if (returnList is not null) KeepDamAttributeArguments(returnList);
         }
         foreach (var p in def.Parameters)
             ApplyDamFromSymbolAttributes(p, p.GetAttributes());

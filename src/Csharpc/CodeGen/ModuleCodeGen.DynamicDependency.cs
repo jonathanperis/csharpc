@@ -13,11 +13,12 @@ namespace Csharpc.CodeGen;
 public sealed partial class ModuleCodeGen
 {
     private readonly HashSet<INamedTypeSymbol> _dynamicDependencyTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _dynamicDependencyMethods = new(SymbolEqualityComparer.Default);
 
     private void NoteDynamicDependencies(IMethodSymbol method)
     {
         var definition = method.OriginalDefinition;
-        if (CoreLib.IsCoreLib(definition)) return; // csharpc's own library keeps what it reflects on explicitly
+        if (CoreLib.IsCoreLib(definition) || !_dynamicDependencyMethods.Add(definition)) return; // csharpc's own library keeps what it reflects on explicitly
         ApplyDynamicDependencies(definition, definition.ContainingType);
         if (definition.AssociatedSymbol is { } assoc) ApplyDynamicDependencies(assoc.OriginalDefinition, definition.ContainingType);
         if (definition.ContainingType is { } type && _dynamicDependencyTypes.Add(type.OriginalDefinition))
