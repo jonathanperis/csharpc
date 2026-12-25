@@ -266,7 +266,11 @@ public sealed class Compiler(CompilerOptions options)
                 else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
             }
             if (prebuiltObjects is null)
+            {
                 NanFolding.LowerConstantDivisorFRem(module.Ref);
+                if (options.OptLevel > 0 && !wasm)
+                    Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(module.Ref, target);
+            }
 
             if (wasm)
             {

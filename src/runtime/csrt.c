@@ -371,8 +371,9 @@ static inline csrt_Array* new_array(const csrt_MethodTable* mt, int64_t element_
     size_t size = sizeof(csrt_Array) + elem_size * (size_t)length;
     csrt_Array* arr = clear ? csrt_gc_alloc(size) : csrt_gc_alloc_noclear(size);
     if (!arr) { out_of_memory(); return NULL; }
-    arr->mt = mt;
     arr->length = length;
+    // Publish length before mt so concurrent GC scanning sees a valid bound once mt is non-null.
+    __atomic_store_n(&arr->mt, mt, __ATOMIC_RELEASE);
     return arr;
 }
 
