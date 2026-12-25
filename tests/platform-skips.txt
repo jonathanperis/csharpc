@@ -417,3 +417,4 @@ wasi 2027_runtime_races_oom_p0  needs threads: Thread.Start throws PlatformNotSu
 wasi 2033_tcs_atomic_result            needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2034_monitor_wait_timespan          needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2041_avalonia_remaining_gaps  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 2055_async_handoff_stress  needs threads and loopback sockets: Thread.Start throws PlatformNotSupportedException on WebAssembly
