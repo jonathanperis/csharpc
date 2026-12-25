@@ -976,6 +976,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         return null;
     }
 
+    public bool SupportsSymbolOrdering => target.IsDarwin || (!target.IsWindows && !target.IsWasm && HasLld);
+
     private bool? _hasLld;
 
     private bool HasLld => _hasLld ??= Environment.GetEnvironmentVariable("CSHARPC_LD") switch

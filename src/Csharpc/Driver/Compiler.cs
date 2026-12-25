@@ -70,7 +70,9 @@ public sealed class Compiler(CompilerOptions options)
         if (android && !(triple.StartsWith("aarch64-", StringComparison.Ordinal) || triple.StartsWith("x86_64-", StringComparison.Ordinal)))
             return Fail($"target '{triple}': Android on this architecture is not supported by csharpc yet (aarch64 / arm64 and x86_64 only)");
         if (Pgo.Validate(options, triple, wasm) is { } pgoError) return Fail(pgoError);
-        Pgo.ConfigureLlvmOptions(options);
+        using var pgoUseScope = Pgo.PrepareUseProfile(options, out var effectivePgoUsePath, out var pgoPrepError);
+        if (pgoPrepError is not null) return Fail(pgoPrepError);
+        Pgo.ConfigureLlvmOptions(effectivePgoUsePath, options.SampleProfile);
         var pgoProfile = Pgo.LoadProfile(options, options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null);
         if (pgoProfile is not null)
             Phase($"load PGO profile ({pgoProfile.Format}, {pgoProfile.CountsBySymbol.Count} function(s))");
@@ -216,7 +218,7 @@ public sealed class Compiler(CompilerOptions options)
             Phase($"keep {minMax} min/max NaN order(s) (Arm64)");
         }
         var effectiveOrderEntries = orderEntries.Count > 0 ? orderEntries
-            : pgoProfile is { HotSymbolsOrdered.Count: > 0 } && !wasm && options.Emit == EmitKind.Exe && options.NativeLib != NativeLibKind.Static
+            : pgoProfile is { HotSymbolsOrdered.Count: > 0 } && !wasm && options.Emit == EmitKind.Exe && options.NativeLib != NativeLibKind.Static && toolchain.SupportsSymbolOrdering
                 ? pgoProfile.HotSymbolsOrdered
                 : [];
         var orderedSymbols = effectiveOrderEntries.Count > 0

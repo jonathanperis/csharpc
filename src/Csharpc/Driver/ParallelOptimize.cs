@@ -1023,7 +1023,7 @@ public static class ParallelOptimize
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
                 var isHot = plan.Tier == PartitionTier.Hot;
                 if (!isHot) MarkColdOptSize(m, context);
-                var partPipeline = isHot ? Pgo.BuildPipeline(pipeline, pgoGenerate, pgoUse, sampleProfile) : ColdPipeline;
+                var partPipeline = Pgo.BuildPipeline(isHot ? pipeline : ColdPipeline, pgoGenerate, pgoUse, sampleProfile);
                 clock.Restart();
                 var cctorPre = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false) : 0;
                 var cctorPreMs = clock.ElapsedMilliseconds;

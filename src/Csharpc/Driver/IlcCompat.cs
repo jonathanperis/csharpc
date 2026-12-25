@@ -654,7 +654,7 @@ public static class IlcCompat
                     var pgoOut = a["--pgo-gen=".Length..];
                     if (string.IsNullOrWhiteSpace(pgoOut)) throw new ArgumentException("missing value for '--pgo-gen'");
                     o.PgoGenerate = true;
-                    o.PgoGenOutputPath = Path.GetFullPath(pgoOut);
+                    o.PgoGenOutputPath = Pgo.NormalizeGenOutputPath(pgoOut);
                     break;
                 }
                 case "--pgo-use":

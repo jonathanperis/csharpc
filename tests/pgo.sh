@@ -171,6 +171,16 @@ else
   bad "pgo-gen-directory-mode" "$(tail -n 20 "$WORK/build.log")"
 fi
 
+if run_cs "$WORK/poly_rev.cs" -O2 --pgo-gen="$(host_path "$WORK/new_pgo_dir/")" -o "$WORK/poly.newdir$exe_ext" > "$WORK/build.log" 2>&1 \
+   && (cd "$WORK/cwd1" && env -u LLVM_PROFILE_FILE "$WORK/poly.newdir$exe_ext" > /dev/null) \
+   && [[ -d "$WORK/new_pgo_dir" ]] \
+   && compgen -G "$WORK/new_pgo_dir/default_*.profraw" > /dev/null \
+   && [[ ! -e "$WORK/cwd1/default.profraw" ]]; then
+  ok "pgo-gen-new-directory-mode"
+else
+  bad "pgo-gen-new-directory-mode" "$(tail -n 20 "$WORK/build.log")"
+fi
+
 if "$PROFDATA" merge -o "$WORK/poly.profdata" "$WORK/poly_override.profraw" \
    && run_cs "$WORK/poly_rev.cs" -O2 --pgo-use="$(host_path "$WORK/poly.profdata")" -o "$WORK/poly.pgo$exe_ext" > "$WORK/build.log" 2>&1 \
    && "$WORK/poly.pgo$exe_ext" > "$WORK/poly.pgo.out" \
@@ -204,15 +214,47 @@ else
   bad "pgo-guard-order-and-weights" "$(tail -n 20 "$WORK/build.log")"
 fi
 
-# 5. Multi-partition ParallelOptimize (CSHARPC_OPT_UNITS=2) on tests/size/uri.cs
+# 5. Multi-function :ir text profile (also verifying no-blank-line function boundaries)
+if "$PROFDATA" merge --text -o "$WORK/poly.text.prof" "$WORK/poly_override.profraw" \
+   && run_cs "$WORK/poly_rev.cs" -O2 --pgo-use="$(host_path "$WORK/poly.text.prof")" --emit llvm-ir -o "$WORK/poly.text.ll" > "$WORK/build.log" 2>&1 \
+   && python3 - "$WORK/poly.text.ll" <<'PY'
+import re, sys
+text = open(sys.argv[1]).read()
+weights = {int(m.group(1)): (int(m.group(2)), int(m.group(3)))
+           for m in re.finditer(r'^!(\d+) = !\{!"branch_weights", i32 (\d+), i32 (\d+)\}$', text, re.M)}
+iface = re.findall(r'icmp eq ptr %mt[^,]*, @_CNA8poly_rev(5HotOp|6WarmOp|7ColdOp1|7ColdOp2)2MTE\n\s+br i1 %\d+, label %[^,]+, label %[^,]+, !prof !(\d+)', text)
+virt = re.findall(r'icmp eq ptr %mt[^,]*, @_CNA8poly_rev(7HotWork|8WarmWork|9ColdWork1|9ColdWork2)2MTE\n\s+br i1 %\d+, label %[^,]+, label %[^,]+, !prof !(\d+)', text)
+want_i = [("5HotOp", (168750, 31250)), ("6WarmOp", (18750, 12500)), ("7ColdOp1", (6250, 6250))]
+want_v = [("7HotWork", (168750, 31250)), ("8WarmWork", (18750, 12500)), ("9ColdWork1", (6250, 6250))]
+assert [(n, weights.get(int(w))) for n, w in iface] == want_i, iface
+assert [(n, weights.get(int(w))) for n, w in virt] == want_v, virt
+PY
+then
+  ok "pgo-use-text-ir-profile"
+else
+  bad "pgo-use-text-ir-profile" "$(tail -n 20 "$WORK/build.log")"
+fi
+
+# 6. Non-lld fallback on Linux (auto symbol ordering skipped cleanly when lld is absent)
+if [[ $HOST_OS == linux ]] && command -v ld.bfd > /dev/null 2>&1; then
+  if CSHARPC_LD=bfd run_cs "$WORK/poly_rev.cs" -O2 --pgo-use="$(host_path "$WORK/poly.profdata")" -o "$WORK/poly.bfd" > "$WORK/build.log" 2>&1 \
+     && "$WORK/poly.bfd" > "$WORK/poly.bfd.out" \
+     && diff -u "$WORK/poly.base.out" "$WORK/poly.bfd.out"; then
+    ok "pgo-use-non-lld-fallback"
+  else
+    bad "pgo-use-non-lld-fallback" "$(tail -n 20 "$WORK/build.log")"
+  fi
+fi
+
+# 7. Multi-partition ParallelOptimize (CSHARPC_OPT_UNITS=4, exercises Cold partitions) on tests/size/uri.cs
 if run_cs "$ROOT/tests/size/uri.cs" -O2 -o "$WORK/uri.base$exe_ext" > "$WORK/build.log" 2>&1 \
    && "$WORK/uri.base$exe_ext" > "$WORK/uri.base.out" \
-   && CSHARPC_OPT_UNITS=2 run_cs "$ROOT/tests/size/uri.cs" -O2 --pgo-gen="$(host_path "$WORK/uri.profraw")" -o "$WORK/uri.gen$exe_ext" > "$WORK/build.log" 2>&1 \
+   && CSHARPC_OPT_UNITS=4 run_cs "$ROOT/tests/size/uri.cs" -O2 --pgo-gen="$(host_path "$WORK/uri.profraw")" -o "$WORK/uri.gen$exe_ext" > "$WORK/build.log" 2>&1 \
    && (cd "$WORK/cwd2" && env -u LLVM_PROFILE_FILE "$WORK/uri.gen$exe_ext" > "$WORK/uri.gen.out") \
    && diff -u "$WORK/uri.base.out" "$WORK/uri.gen.out" \
    && [[ -s "$WORK/uri.profraw" && ! -e "$WORK/cwd2/default.profraw" ]] \
    && "$PROFDATA" merge -o "$WORK/uri.profdata" "$WORK/uri.profraw" \
-   && CSHARPC_OPT_UNITS=2 run_cs "$ROOT/tests/size/uri.cs" -O2 --pgo-use="$(host_path "$WORK/uri.profdata")" -o "$WORK/uri.pgo$exe_ext" > "$WORK/build.log" 2>&1 \
+   && CSHARPC_OPT_UNITS=4 run_cs "$ROOT/tests/size/uri.cs" -O2 --pgo-use="$(host_path "$WORK/uri.profdata")" -o "$WORK/uri.pgo$exe_ext" > "$WORK/build.log" 2>&1 \
    && "$WORK/uri.pgo$exe_ext" > "$WORK/uri.pgo.out" \
    && diff -u "$WORK/uri.base.out" "$WORK/uri.pgo.out"; then
   ok "pgo-multipartition-uri"

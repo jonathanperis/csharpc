@@ -90,28 +90,90 @@ public static class Pgo
         return null;
     }
 
+    private sealed class TempFileScope(string path) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { File.Delete(path); }
+            catch (IOException) { }
+        }
+    }
+
+    /// <summary>
+    /// Converts a text <c>:ir</c>/<c>:csir</c> profile into a temporary indexed <c>.profdata</c> file because
+    /// LLVM's <c>pgo-instr-use</c> pass (<c>IndexedInstrProfReader</c>) requires binary indexed input.
+    /// Returns a scope that deletes the temporary file when compilation finishes.
+    /// </summary>
+    public static IDisposable? PrepareUseProfile(CompilerOptions options, out string? effectiveUsePath, out string? error)
+    {
+        effectiveUsePath = options.PgoUseProfile;
+        error = null;
+        if (options.PgoUseProfile is not { } usePath || !IsTextInstrProfile(usePath))
+            return null;
+        var profdata = FindLlvmProfdata(options.CC);
+        if (profdata is null)
+        {
+            error = "--pgo-use: text IR profile requires llvm-profdata on PATH (or set CSHARPC_LLVM_PROFDATA)";
+            return null;
+        }
+        var tmpPath = Path.Combine(Path.GetTempPath(), $"csharpc-pgo-{Environment.ProcessId}-{Guid.NewGuid():N}.profdata");
+        var psi = new ProcessStartInfo(profdata) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add("merge");
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add(tmpPath);
+        psi.ArgumentList.Add(usePath);
+        try
+        {
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                error = $"--pgo-use: failed to start '{profdata}'";
+                return null;
+            }
+            var stderr = proc.StandardError.ReadToEnd();
+            proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit();
+            if (proc.ExitCode != 0)
+            {
+                try { File.Delete(tmpPath); }
+                catch (IOException) { }
+                error = $"--pgo-use: llvm-profdata merge failed (exit {proc.ExitCode}): {stderr.Trim()}";
+                return null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception)
+        {
+            try { File.Delete(tmpPath); }
+            catch (IOException) { }
+            error = $"--pgo-use: failed to index text IR profile with '{profdata}': {ex.Message}";
+            return null;
+        }
+        effectiveUsePath = tmpPath;
+        return new TempFileScope(tmpPath);
+    }
+
     /// <summary>
     /// Configures LLVM's global profile path options (<c>-pgo-test-profile-file</c> / <c>-sample-profile-file</c>)
     /// before running <c>pgo-instr-use</c> or <c>sample-profile</c> through <c>LLVMRunPasses</c>.
     /// </summary>
-    public static void ConfigureLlvmOptions(CompilerOptions options)
+    public static void ConfigureLlvmOptions(string? pgoUsePath, string? sampleProfilePath)
     {
-        if (options.PgoUseProfile is null && options.SampleProfile is null) return;
+        if (pgoUsePath is null && sampleProfilePath is null) return;
         lock (s_clLock)
         {
             if (s_clConfigured)
             {
-                if (!string.Equals(s_configuredUsePath, options.PgoUseProfile, StringComparison.Ordinal)
-                    || !string.Equals(s_configuredSamplePath, options.SampleProfile, StringComparison.Ordinal))
+                if (!string.Equals(s_configuredUsePath, pgoUsePath, StringComparison.Ordinal)
+                    || !string.Equals(s_configuredSamplePath, sampleProfilePath, StringComparison.Ordinal))
                     throw new InvalidOperationException("LLVM PGO profile path cannot change within the same compiler process");
                 return;
             }
             var args = new List<string> { "csharpc" };
-            if (options.PgoUseProfile is { } usePath) args.Add($"-pgo-test-profile-file={usePath}");
-            if (options.SampleProfile is { } samplePath) args.Add($"-sample-profile-file={samplePath}");
+            if (pgoUsePath is { } usePath) args.Add($"-pgo-test-profile-file={usePath}");
+            if (sampleProfilePath is { } samplePath) args.Add($"-sample-profile-file={samplePath}");
             ParseLlvmCommandLine(args);
-            s_configuredUsePath = options.PgoUseProfile;
-            s_configuredSamplePath = options.SampleProfile;
+            s_configuredUsePath = pgoUsePath;
+            s_configuredSamplePath = sampleProfilePath;
             s_clConfigured = true;
         }
     }
@@ -146,6 +208,16 @@ public static class Pgo
         if (use) return "pgo-instr-use," + basePipeline;
         if (sample) return "sample-profile," + basePipeline;
         return basePipeline;
+    }
+
+    /// <summary>Resolves a <c>--pgo-gen=&lt;path&gt;</c> value while preserving an explicit trailing directory separator.</summary>
+    public static string NormalizeGenOutputPath(string raw)
+    {
+        var endsWithSep = raw.EndsWith('/') || raw.EndsWith('\\');
+        var full = Path.GetFullPath(raw);
+        if (endsWithSep && !full.EndsWith(Path.DirectorySeparatorChar) && !full.EndsWith(Path.AltDirectorySeparatorChar))
+            full += Path.DirectorySeparatorChar;
+        return full;
     }
 
     /// <summary>
@@ -302,27 +374,51 @@ public static class Pgo
         var counts = new Dictionary<string, ulong>(StringComparer.Ordinal);
         string? current = null;
         var expect = "";
+        var remainingCounters = 0;
+        var skippingValues = false;
         foreach (var raw in lines)
         {
             var line = raw.Trim();
-            if (line.Length == 0 || line[0] == ':') continue;
+            if (line.Length == 0)
+            {
+                current = null;
+                expect = "";
+                remainingCounters = 0;
+                skippingValues = false;
+                continue;
+            }
+            if (line[0] == ':') continue;
             if (line[0] == '#')
             {
-                if (line.Contains("Func Hash", StringComparison.Ordinal)) expect = "hash";
-                else if (line.Contains("Num Counters", StringComparison.Ordinal)) expect = "num";
-                else if (line.Contains("Counter Values", StringComparison.Ordinal)) expect = "val";
-                else expect = "";
+                if (line.Contains("Func Hash", StringComparison.Ordinal)) { expect = "hash"; skippingValues = false; }
+                else if (line.Contains("Num Counters", StringComparison.Ordinal)) { expect = "num"; skippingValues = false; }
+                else if (line.Contains("Counter Values", StringComparison.Ordinal)) { expect = "val"; skippingValues = false; }
+                else { expect = ""; skippingValues = true; }
+                continue;
+            }
+            if (skippingValues) continue;
+            if (expect == "hash") { expect = ""; continue; }
+            if (expect == "num")
+            {
+                int.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out remainingCounters);
+                expect = "";
                 continue;
             }
             if (expect == "val" && current is not null)
             {
                 if (ulong.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
+                {
                     AddMax(counts, current, v);
-                continue;
+                    if (remainingCounters > 0 && --remainingCounters == 0) expect = "";
+                    continue;
+                }
+                // Non-numeric line without a blank separator starts the next function record.
+                remainingCounters = 0;
             }
-            if (expect is "hash" or "num") { expect = ""; continue; }
             current = PgoProfile.NormalizeSymbol(line);
             expect = "";
+            remainingCounters = 0;
+            skippingValues = false;
         }
         return BuildProfile(counts, format);
     }
