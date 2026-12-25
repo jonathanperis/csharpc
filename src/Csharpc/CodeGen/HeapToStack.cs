@@ -564,11 +564,17 @@ internal static class HeapToStack
     /// <summary>
     /// Folds <c>gep T, (gep T, base, off), negConst</c> into <c>gep T, base, (off + negConst)</c> after LLVM optimization
     /// so backends such as AArch64 do not materialize a one-past-the-end GC interior pointer across safepoints for
-    /// negative-displacement loads (e.g. <c>ldurb w0, [x20, #-1]</c> from <c>array + 16 + len</c>).
+    /// negative-displacement loads (e.g. <c>ldurb w0, [x20, #-1]</c> from <c>array + 16 + len</c>). Indices narrower
+    /// than pointer width are sign-extended to pointer width before adding, matching LLVM's GEP index semantics without
+    /// introducing narrow integer overflow.
     /// </summary>
-    public static unsafe int FoldNegativeOffsetGeps(LLVMModuleRef m)
+    public static unsafe int FoldNegativeOffsetGeps(LLVMModuleRef m, TargetMachine target)
     {
         var context = LLVMGetModuleContext(m);
+        var ptrBytes = target.SizeOf(LLVMPointerTypeInContext(context, 0));
+        if (ptrBytes is not (4 or 8)) return 0;
+        var ptrBits = (uint)(ptrBytes * 8);
+        var ptrIntType = ptrBits == 64 ? LLVMInt64TypeInContext(context) : LLVMInt32TypeInContext(context);
         var b = LLVMCreateBuilderInContext(context);
         var folded = 0;
         try
@@ -589,7 +595,19 @@ internal static class HeapToStack
                         }
                         var p = LLVMGetOperand(inst, 0);
                         var negIdx = LLVMGetOperand(inst, 1);
-                        if (LLVMIsAConstantInt(negIdx).IsNull || LLVMConstIntGetSExtValue(negIdx) >= 0)
+                        if (LLVMIsAConstantInt(negIdx).IsNull)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var idxType = LLVMTypeOf(negIdx);
+                        if (LLVMGetTypeKind(idxType) != LLVMTypeKind.Integer)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var idxBits = LLVMGetIntTypeWidth(idxType);
+                        if (idxBits > ptrBits || LLVMConstIntGetSExtValue(negIdx) >= 0)
                         {
                             inst = next;
                             continue;
@@ -609,8 +627,14 @@ internal static class HeapToStack
                         }
                         var basePtr = LLVMGetOperand(p, 0);
                         var off = LLVMGetOperand(p, 1);
-                        var idxType = LLVMTypeOf(negIdx);
-                        if (LLVMGetTypeKind(idxType) != LLVMTypeKind.Integer || LLVMTypeOf(off).Handle != idxType.Handle)
+                        var offType = LLVMTypeOf(off);
+                        if (LLVMGetTypeKind(offType) != LLVMTypeKind.Integer)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var offBits = LLVMGetIntTypeWidth(offType);
+                        if (offBits > ptrBits)
                         {
                             inst = next;
                             continue;
@@ -620,6 +644,16 @@ internal static class HeapToStack
                         LLVMValueRef adj, rep;
                         fixed (byte* nm = "\0"u8)
                         {
+                            if (offBits < ptrBits)
+                            {
+                                off = LLVMBuildCastPtr(b, LLVMOpcode.SExt, off, ptrIntType, nm);
+                                if (!LLVMIsAInstruction(off).IsNull) LLVMInstructionSetDebugLoc(off, loc);
+                            }
+                            if (idxBits < ptrBits)
+                            {
+                                negIdx = LLVMBuildCastPtr(b, LLVMOpcode.SExt, negIdx, ptrIntType, nm);
+                                if (!LLVMIsAInstruction(negIdx).IsNull) LLVMInstructionSetDebugLoc(negIdx, loc);
+                            }
                             adj = LLVMBuildBinOpPtr(b, LLVMOpcode.Add, off, negIdx, nm);
                             rep = LLVMBuildGEP2Ptr(b, elemType, basePtr, &adj, 1, nm);
                         }

@@ -269,7 +269,7 @@ public sealed class Compiler(CompilerOptions options)
             {
                 NanFolding.LowerConstantDivisorFRem(module.Ref);
                 if (options.OptLevel > 0 && !wasm)
-                    Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(module.Ref);
+                    Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(module.Ref, target);
             }
 
             if (wasm)
