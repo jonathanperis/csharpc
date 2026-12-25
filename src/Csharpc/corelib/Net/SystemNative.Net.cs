@@ -1555,8 +1555,8 @@ namespace CsharpcCoreLib
             int descriptor = Fd(fd);
             int flags = fcntl_int(descriptor, F_GETFL, 0);
             if (flags == -1) return -1;
-            flags = isNonBlocking == 0 ? flags & ~O_NONBLOCK : flags | O_NONBLOCK;
-            return fcntl_int(descriptor, F_SETFL, flags);
+            int next = isNonBlocking == 0 ? flags & ~O_NONBLOCK : flags | O_NONBLOCK;
+            return next == flags ? 0 : fcntl_int(descriptor, F_SETFL, next);
         }
 
         // ---- the socket event port: epoll on Linux, kqueue on macOS ------------------------------------------------------------------
@@ -1624,7 +1624,8 @@ namespace CsharpcCoreLib
 #else
             int op = currentEvents == 0 ? EPOLL_CTL_ADD : newEvents == 0 ? EPOLL_CTL_DEL : EPOLL_CTL_MOD;
             byte* evt = stackalloc byte[16];
-            new Span<byte>(evt, 16).Clear();
+            *(ulong*)evt = 0;
+            *(ulong*)(evt + 8) = 0;
             uint epollEvents = ((newEvents & SA_READ) != 0 ? EPOLLIN : 0) | ((newEvents & SA_WRITE) != 0 ? EPOLLOUT : 0)
                 | ((newEvents & SA_READCLOSE) != 0 ? EPOLLRDHUP : 0) | ((newEvents & SA_CLOSE) != 0 ? EPOLLHUP : 0)
                 | ((newEvents & SA_ERROR) != 0 ? EPOLLERR : 0);
