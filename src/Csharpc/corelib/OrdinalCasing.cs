@@ -60,7 +60,7 @@ namespace CsharpcCoreLib
             if (BitConverter.IsLittleEndian)
             {
                 ref char r = ref MemoryMarshal.GetReference(value);
-                while (i + 2 <= len)
+                while (len - i >= 2)
                 {
                     uint pair = Unsafe.ReadUnaligned<uint>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref r, i)));
                     if ((pair & 0xFF80FF80u) != 0) break;
@@ -70,7 +70,7 @@ namespace CsharpcCoreLib
                     MarvinBlock(ref p0, ref p1);
                     i += 2;
                 }
-                if (i + 1 == len)
+                if (len - i == 1)
                 {
                     char c = Unsafe.Add(ref r, i);
                     if (c < 128)
@@ -227,7 +227,7 @@ namespace CsharpcCoreLib
                 Vector256<ushort> upperA = Vector256.Create((ushort)'A');
                 Vector256<ushort> spanAZ = Vector256.Create((ushort)('Z' - 'A'));
                 Vector256<ushort> bit20 = Vector256.Create((ushort)0x0020);
-                for (; i + 16 <= minLen; i += 16)
+                for (; i <= minLen - 16; i += 16)
                 {
                     Vector256<ushort> va = Vector256.LoadUnsafe(ref uA, (nuint)i);
                     Vector256<ushort> vb = Vector256.LoadUnsafe(ref uB, (nuint)i);
@@ -238,7 +238,7 @@ namespace CsharpcCoreLib
                     if (va != vb) break;
                 }
             }
-            if (Vector128.IsHardwareAccelerated && i + 8 <= minLen)
+            if (Vector128.IsHardwareAccelerated && minLen - i >= 8)
             {
                 ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
                 ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
@@ -246,7 +246,7 @@ namespace CsharpcCoreLib
                 Vector128<ushort> upperA = Vector128.Create((ushort)'A');
                 Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
                 Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
-                for (; i + 8 <= minLen; i += 8)
+                for (; i <= minLen - 8; i += 8)
                 {
                     Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
                     Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
@@ -306,7 +306,7 @@ namespace CsharpcCoreLib
                 Vector256<ushort> upperA = Vector256.Create((ushort)'A');
                 Vector256<ushort> spanAZ = Vector256.Create((ushort)('Z' - 'A'));
                 Vector256<ushort> bit20 = Vector256.Create((ushort)0x0020);
-                for (; i + 16 <= len; i += 16)
+                for (; i <= len - 16; i += 16)
                 {
                     Vector256<ushort> va = Vector256.LoadUnsafe(ref uA, (nuint)i);
                     Vector256<ushort> vb = Vector256.LoadUnsafe(ref uB, (nuint)i);
@@ -337,7 +337,7 @@ namespace CsharpcCoreLib
                 Vector128<ushort> upperA = Vector128.Create((ushort)'A');
                 Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
                 Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
-                for (; i + 8 <= len; i += 8)
+                for (; i <= len - 8; i += 8)
                 {
                     Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
                     Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
@@ -392,7 +392,7 @@ namespace CsharpcCoreLib
                 Vector128<ushort> upperA = Vector128.Create((ushort)'A');
                 Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
                 Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
-                for (; i + 8 <= len; i += 8)
+                for (; i <= len - 8; i += 8)
                 {
                     Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
                     Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
@@ -449,7 +449,7 @@ namespace CsharpcCoreLib
                 Vector256<ushort> lowerA = Vector256.Create((ushort)'a');
                 Vector256<ushort> spanAZ = Vector256.Create((ushort)('z' - 'a'));
                 Vector256<ushort> bit20 = Vector256.Create((ushort)0x0020);
-                for (; i + 16 <= len; i += 16)
+                for (; i <= len - 16; i += 16)
                 {
                     Vector256<ushort> v = Vector256.LoadUnsafe(ref uSrc, (nuint)i);
                     if ((v & nonAsciiMask) != Vector256<ushort>.Zero) goto UnicodeTail;
@@ -457,7 +457,7 @@ namespace CsharpcCoreLib
                     v.StoreUnsafe(ref uDst, (nuint)i);
                 }
             }
-            if (Vector128.IsHardwareAccelerated && i + 8 <= len)
+            if (Vector128.IsHardwareAccelerated && len - i >= 8)
             {
                 ref ushort uSrc = ref Unsafe.As<char, ushort>(ref rSrc);
                 ref ushort uDst = ref Unsafe.As<char, ushort>(ref rDst);
@@ -465,7 +465,7 @@ namespace CsharpcCoreLib
                 Vector128<ushort> lowerA = Vector128.Create((ushort)'a');
                 Vector128<ushort> spanAZ = Vector128.Create((ushort)('z' - 'a'));
                 Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
-                for (; i + 8 <= len; i += 8)
+                for (; i <= len - 8; i += 8)
                 {
                     Vector128<ushort> v = Vector128.LoadUnsafe(ref uSrc, (nuint)i);
                     if ((v & nonAsciiMask) != Vector128<ushort>.Zero) goto UnicodeTail;
