@@ -278,7 +278,7 @@ def _find_llvm_profdata():
         found = shutil.which(env_tool)
         if found:
             return found
-    for candidate in ("/usr/lib/llvm-20/bin/llvm-profdata", "llvm-profdata-20", "llvm-profdata-19", "llvm-profdata-18", "llvm-profdata"):
+    for candidate in ("/usr/lib/llvm-20/bin/llvm-profdata", "llvm-profdata-20", "llvm-profdata", "llvm-profdata-19", "llvm-profdata-18"):
         if os.path.isabs(candidate):
             if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
@@ -290,10 +290,14 @@ def _find_llvm_profdata():
 
 
 def _quote_csharpc_arg(arg):
-    quoted = "'" + arg.replace("'", "'\"'\"'") + "'"
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"')
+    quoted = '"' + escaped + '"'
     return (quoted
             .replace("%", "%25")
             .replace(";", "%3B")
+            .replace(",", "%2C")
+            .replace("'", "%27")
+            .replace('"', "%22")
             .replace("$", "%24")
             .replace("@", "%40")
             .replace("(", "%28")
@@ -410,7 +414,7 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish, 
 
     # Warm csharpc's runtime and corelib caches (~/.cache/csharpc) outside the timed build using the
     # same PublishAot MSBuild properties as the measured publish (never PGO flags).
-    warm_extra_props = [f"-p:CsharpcArgs={' '.join(extra_flags)}"] if extra_flags else []
+    warm_extra_props = [f"-p:CsharpcArgs={' '.join(_quote_csharpc_arg(a) for a in extra_flags)}"] if extra_flags else []
     warm_dir = work / "warm"
     warm_dir.mkdir(parents=True, exist_ok=True)
     (warm_dir / "Warm.csproj").write_text(
