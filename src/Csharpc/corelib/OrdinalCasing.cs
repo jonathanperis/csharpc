@@ -5,7 +5,9 @@
 // globalization mode, which is csharpc's culture model).
 #nullable disable
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace CsharpcCoreLib
 {
@@ -17,8 +19,10 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_string_hash_seed")]
         private static extern ulong HashSeed();
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static uint Rotl32(uint v, int n) => (v << n) | (v >> (32 - n));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void MarvinBlock(ref uint p0, ref uint p1)
         {
             p1 ^= p0; p0 = Rotl32(p0, 20);
@@ -51,9 +55,44 @@ namespace CsharpcCoreLib
         {
             ulong seed = HashSeed();
             uint p0 = (uint)seed, p1 = (uint)(seed >> 32);
+            int len = value.Length;
+            int i = 0;
+            if (BitConverter.IsLittleEndian)
+            {
+                ref char r = ref MemoryMarshal.GetReference(value);
+                while (i + 2 <= len)
+                {
+                    uint pair = Unsafe.ReadUnaligned<uint>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref r, i)));
+                    if ((pair & 0xFF80FF80u) != 0) break;
+                    // For ASCII lanes (< 0x80), add 0x1F sets bit 7 at >= 'a' and add 0x05 sets bit 7 at > 'z'; no cross-lane carry.
+                    uint mask = ((pair + 0x001F001Fu) & ~(pair + 0x00050005u) & 0x00800080u) >> 2;
+                    p0 += pair ^ mask;
+                    MarvinBlock(ref p0, ref p1);
+                    i += 2;
+                }
+                if (i + 1 == len)
+                {
+                    char c = Unsafe.Add(ref r, i);
+                    if (c < 128)
+                    {
+                        ushort u = (uint)(c - 'a') <= 'z' - 'a' ? (ushort)(c - 32) : c;
+                        p0 += (0x80u << 16) | u;
+                        MarvinBlock(ref p0, ref p1);
+                        MarvinBlock(ref p0, ref p1);
+                        return (int)(p1 ^ p0);
+                    }
+                }
+                else if (i == len)
+                {
+                    p0 += 0x80u;
+                    MarvinBlock(ref p0, ref p1);
+                    MarvinBlock(ref p0, ref p1);
+                    return (int)(p1 ^ p0);
+                }
+            }
             bool havePending = false;
             ushort pending = 0;
-            for (int i = 0; i < value.Length;)
+            for (; i < len;)
             {
                 char c = value[i];
                 if (c < 128)
@@ -174,10 +213,68 @@ namespace CsharpcCoreLib
 
         public static int CompareSpan(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
         {
-            int i = 0, j = 0;
-            while (i < a.Length && j < b.Length)
+            int lenA = a.Length, lenB = b.Length;
+            int minLen = lenA < lenB ? lenA : lenB;
+            ref char rA = ref MemoryMarshal.GetReference(a);
+            ref char rB = ref MemoryMarshal.GetReference(b);
+            if (Unsafe.AreSame(ref rA, ref rB)) return lenA - lenB;
+            int i = 0;
+            if (Vector256.IsHardwareAccelerated && minLen >= 16)
             {
-                char x = a[i], y = b[j];
+                ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
+                ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
+                Vector256<ushort> nonAsciiMask = Vector256.Create((ushort)0xFF80);
+                Vector256<ushort> upperA = Vector256.Create((ushort)'A');
+                Vector256<ushort> spanAZ = Vector256.Create((ushort)('Z' - 'A'));
+                Vector256<ushort> bit20 = Vector256.Create((ushort)0x0020);
+                for (; i + 16 <= minLen; i += 16)
+                {
+                    Vector256<ushort> va = Vector256.LoadUnsafe(ref uA, (nuint)i);
+                    Vector256<ushort> vb = Vector256.LoadUnsafe(ref uB, (nuint)i);
+                    if (va == vb) continue;
+                    if (((va | vb) & nonAsciiMask) != Vector256<ushort>.Zero) goto UnicodeTail;
+                    va |= Vector256.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector256.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    if (va != vb) break;
+                }
+            }
+            if (Vector128.IsHardwareAccelerated && i + 8 <= minLen)
+            {
+                ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
+                ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
+                Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+                Vector128<ushort> upperA = Vector128.Create((ushort)'A');
+                Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
+                Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
+                for (; i + 8 <= minLen; i += 8)
+                {
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
+                    if (va == vb) continue;
+                    if (((va | vb) & nonAsciiMask) != Vector128<ushort>.Zero) goto UnicodeTail;
+                    va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    if (va != vb) break;
+                }
+            }
+            while (i < minLen)
+            {
+                char x = Unsafe.Add(ref rA, i), y = Unsafe.Add(ref rB, i);
+                if (x >= 0x80 || y >= 0x80) goto UnicodeTail;
+                if ((uint)(x - 'a') <= 'z' - 'a') x = (char)(x - 32);
+                if ((uint)(y - 'a') <= 'z' - 'a') y = (char)(y - 32);
+                if (x != y) return x - y;
+                i++;
+            }
+            return lenA - lenB;
+
+        UnicodeTail:
+            // Back up if a surrogate pair started at the end of a previously equal vector chunk.
+            if (i > 0 && (char.IsHighSurrogate(Unsafe.Add(ref rA, i - 1)) || char.IsHighSurrogate(Unsafe.Add(ref rB, i - 1)))) i--;
+            int j = i;
+            while (i < lenA && j < lenB)
+            {
+                char x = Unsafe.Add(ref rA, i), y = Unsafe.Add(ref rB, j);
                 if (x < 0x80 && y < 0x80)
                 {
                     if ((uint)(x - 'a') <= 'z' - 'a') x = (char)(x - 32);
@@ -190,16 +287,137 @@ namespace CsharpcCoreLib
                 if (p != q) return p - q;
                 i += wa; j += wb;
             }
-            return a.Length - b.Length;
+            return lenA - lenB;
+        }
+
+        private static bool EqualsSpan(ReadOnlySpan<char> a, ReadOnlySpan<char> b)
+        {
+            int len = a.Length;
+            if (len == 0) return true;
+            ref char rA = ref MemoryMarshal.GetReference(a);
+            ref char rB = ref MemoryMarshal.GetReference(b);
+            if (Unsafe.AreSame(ref rA, ref rB)) return true;
+            int i = 0;
+            if (Vector256.IsHardwareAccelerated && len >= 16)
+            {
+                ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
+                ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
+                Vector256<ushort> nonAsciiMask = Vector256.Create((ushort)0xFF80);
+                Vector256<ushort> upperA = Vector256.Create((ushort)'A');
+                Vector256<ushort> spanAZ = Vector256.Create((ushort)('Z' - 'A'));
+                Vector256<ushort> bit20 = Vector256.Create((ushort)0x0020);
+                for (; i + 16 <= len; i += 16)
+                {
+                    Vector256<ushort> va = Vector256.LoadUnsafe(ref uA, (nuint)i);
+                    Vector256<ushort> vb = Vector256.LoadUnsafe(ref uB, (nuint)i);
+                    if (va == vb) continue;
+                    if (((va | vb) & nonAsciiMask) != Vector256<ushort>.Zero) goto UnicodeFallback;
+                    va |= Vector256.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector256.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    if (va != vb) return false;
+                }
+                if (i < len)
+                {
+                    int tail = len - 16;
+                    Vector256<ushort> va = Vector256.LoadUnsafe(ref uA, (nuint)tail);
+                    Vector256<ushort> vb = Vector256.LoadUnsafe(ref uB, (nuint)tail);
+                    if (va == vb) return true;
+                    if (((va | vb) & nonAsciiMask) != Vector256<ushort>.Zero) goto UnicodeFallback;
+                    va |= Vector256.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector256.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    return va == vb;
+                }
+                return true;
+            }
+            if (Vector128.IsHardwareAccelerated && len >= 8)
+            {
+                ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
+                ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
+                Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+                Vector128<ushort> upperA = Vector128.Create((ushort)'A');
+                Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
+                Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
+                for (; i + 8 <= len; i += 8)
+                {
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
+                    if (va == vb) continue;
+                    if (((va | vb) & nonAsciiMask) != Vector128<ushort>.Zero) goto UnicodeFallback;
+                    va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    if (va != vb) return false;
+                }
+                if (i < len)
+                {
+                    int tail = len - 8;
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)tail);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)tail);
+                    if (va == vb) return true;
+                    if (((va | vb) & nonAsciiMask) != Vector128<ushort>.Zero) goto UnicodeFallback;
+                    va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    return va == vb;
+                }
+                return true;
+            }
+            for (; i < len; i++)
+            {
+                char x = Unsafe.Add(ref rA, i), y = Unsafe.Add(ref rB, i);
+                if (x == y) continue;
+                if (x >= 0x80 || y >= 0x80) goto UnicodeFallback;
+                if ((uint)(x - 'a') <= 'z' - 'a') x = (char)(x - 32);
+                if ((uint)(y - 'a') <= 'z' - 'a') y = (char)(y - 32);
+                if (x != y) return false;
+            }
+            return true;
+
+        UnicodeFallback:
+            if (i > 0 && (char.IsHighSurrogate(Unsafe.Add(ref rA, i - 1)) || char.IsHighSurrogate(Unsafe.Add(ref rB, i - 1)))) i--;
+            return CompareSpan(a.Slice(i), b.Slice(i)) == 0;
         }
 
         /// <summary>string.Equals(s, ascii, OrdinalIgnoreCase) with a non-null ASCII constant (BclValueTypes).</summary>
         public static bool EqualsAsciiIgnoreCase(string s, string ascii)
         {
             if (s == null || s.Length != ascii.Length) return false;
-            for (int i = 0; i < s.Length; i++)
+            int len = s.Length;
+            ref char rA = ref MemoryMarshal.GetReference(s.AsSpan());
+            ref char rB = ref MemoryMarshal.GetReference(ascii.AsSpan());
+            int i = 0;
+            if (Vector128.IsHardwareAccelerated && len >= 8)
             {
-                int x = s[i], y = ascii[i];
+                ref ushort uA = ref Unsafe.As<char, ushort>(ref rA);
+                ref ushort uB = ref Unsafe.As<char, ushort>(ref rB);
+                Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+                Vector128<ushort> upperA = Vector128.Create((ushort)'A');
+                Vector128<ushort> spanAZ = Vector128.Create((ushort)('Z' - 'A'));
+                Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
+                for (; i + 8 <= len; i += 8)
+                {
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)i);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)i);
+                    if (va == vb) continue;
+                    if (((va | vb) & nonAsciiMask) != Vector128<ushort>.Zero) return false;
+                    va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    if (va != vb) return false;
+                }
+                if (i < len)
+                {
+                    int tail = len - 8;
+                    Vector128<ushort> va = Vector128.LoadUnsafe(ref uA, (nuint)tail);
+                    Vector128<ushort> vb = Vector128.LoadUnsafe(ref uB, (nuint)tail);
+                    if (va == vb) return true;
+                    if (((va | vb) & nonAsciiMask) != Vector128<ushort>.Zero) return false;
+                    va |= Vector128.LessThanOrEqual(va - upperA, spanAZ) & bit20;
+                    vb |= Vector128.LessThanOrEqual(vb - upperA, spanAZ) & bit20;
+                    return va == vb;
+                }
+                return true;
+            }
+            for (; i < len; i++)
+            {
+                int x = Unsafe.Add(ref rA, i), y = Unsafe.Add(ref rB, i);
                 if (x == y) continue;
                 if ((uint)((x | 0x20) - 'a') > 'z' - 'a' || (x | 0x20) != (y | 0x20)) return false;
             }
@@ -210,16 +428,62 @@ namespace CsharpcCoreLib
         {
             if ((object)a == b) return true;
             if (a == null || b == null || a.Length != b.Length) return false;
-            return Compare(a, b) == 0;
+            return EqualsSpan(a.AsSpan(), b.AsSpan());
         }
 
         /// <summary>The string upper-cased the way Compare sees it (for ignore-case hash codes).</summary>
         public static string ToUpperOrdinal(string s)
         {
             ReadOnlySpan<char> src = s.AsSpan();
-            string result = CoreIntrinsics.FastAllocateString(src.Length);
+            int len = src.Length;
+            string result = CoreIntrinsics.FastAllocateString(len);
             Span<char> dst = CoreIntrinsics.StringChars(result);
-            for (int i = 0; i < src.Length;)
+            ref char rSrc = ref MemoryMarshal.GetReference(src);
+            ref char rDst = ref MemoryMarshal.GetReference(dst);
+            int i = 0;
+            if (Vector256.IsHardwareAccelerated && len >= 16)
+            {
+                ref ushort uSrc = ref Unsafe.As<char, ushort>(ref rSrc);
+                ref ushort uDst = ref Unsafe.As<char, ushort>(ref rDst);
+                Vector256<ushort> nonAsciiMask = Vector256.Create((ushort)0xFF80);
+                Vector256<ushort> lowerA = Vector256.Create((ushort)'a');
+                Vector256<ushort> spanAZ = Vector256.Create((ushort)('z' - 'a'));
+                Vector256<ushort> bit20 = Vector256.Create((ushort)0x0020);
+                for (; i + 16 <= len; i += 16)
+                {
+                    Vector256<ushort> v = Vector256.LoadUnsafe(ref uSrc, (nuint)i);
+                    if ((v & nonAsciiMask) != Vector256<ushort>.Zero) goto UnicodeTail;
+                    v ^= Vector256.LessThanOrEqual(v - lowerA, spanAZ) & bit20;
+                    v.StoreUnsafe(ref uDst, (nuint)i);
+                }
+            }
+            if (Vector128.IsHardwareAccelerated && i + 8 <= len)
+            {
+                ref ushort uSrc = ref Unsafe.As<char, ushort>(ref rSrc);
+                ref ushort uDst = ref Unsafe.As<char, ushort>(ref rDst);
+                Vector128<ushort> nonAsciiMask = Vector128.Create((ushort)0xFF80);
+                Vector128<ushort> lowerA = Vector128.Create((ushort)'a');
+                Vector128<ushort> spanAZ = Vector128.Create((ushort)('z' - 'a'));
+                Vector128<ushort> bit20 = Vector128.Create((ushort)0x0020);
+                for (; i + 8 <= len; i += 8)
+                {
+                    Vector128<ushort> v = Vector128.LoadUnsafe(ref uSrc, (nuint)i);
+                    if ((v & nonAsciiMask) != Vector128<ushort>.Zero) goto UnicodeTail;
+                    v ^= Vector128.LessThanOrEqual(v - lowerA, spanAZ) & bit20;
+                    v.StoreUnsafe(ref uDst, (nuint)i);
+                }
+            }
+            for (; i < len; i++)
+            {
+                char c = Unsafe.Add(ref rSrc, i);
+                if (c >= 128) goto UnicodeTail;
+                Unsafe.Add(ref rDst, i) = (uint)(c - 'a') <= 'z' - 'a' ? (char)(c - 32) : c;
+            }
+            return result;
+
+        UnicodeTail:
+            if (i > 0 && char.IsHighSurrogate(Unsafe.Add(ref rSrc, i - 1))) i--;
+            for (; i < len;)
             {
                 int cp = ToUpper(CodePointAt(src, i, out int width));
                 if (width == 2)
