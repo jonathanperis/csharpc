@@ -32,6 +32,10 @@ on:
         description: 'Sample the NativeAOT and csharpc servers with perf at plaintext 256 and json 256 (unstripped builds)'
         type: boolean
         default: false
+      pgo:
+        description: 'Build csharpc with 2-pass LLVM instrumentation PGO'
+        type: boolean
+        default: false
       only:
         description: 'Builds (aot,csharpc,jit)'
         default: 'aot,csharpc,jit'
@@ -55,6 +59,7 @@ env:
   DOTNET_NOLOGO: 1
   DURATION: ${{ inputs.duration || '15' }}
   PROFILE: ${{ inputs.profile && '1' || '0' }}
+  CSHARPC_PGO: ${{ inputs.pgo && '1' || '0' }}
 
 jobs:
   build:
