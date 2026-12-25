@@ -452,7 +452,7 @@ __attribute__((noinline, cold)) csrt_String* csrt_str_pool_materialize(const csr
         src = chunk_buf + offset;
     }
 
-    csrt_String* s = malloc(sizeof(csrt_String) + sizeof(uint16_t) * ((size_t)len + 1u));
+    csrt_String* s = malloc(csrt_string_bytes((size_t)len));
     if (!s) abort();
     s->mt = &csrt_String_MT.header;
     s->length = (int32_t)len;
@@ -540,7 +540,7 @@ csrt_String* csrt_string_alloc_checked(int64_t length) {
     if (length < 0 || length > CSRT_MAX_STRING_LENGTH) out_of_memory();
     // Not zeroed: every caller writes all `length` chars, and the GC never scans strings. The char after the last one is
     // the terminator .NET guarantees (`fixed (char* p = s)` and native code reading wide strings rely on it).
-    csrt_String* s = csrt_gc_alloc_noclear(sizeof(csrt_String) + sizeof(uint16_t) * ((size_t)length + 1));
+    csrt_String* s = csrt_gc_alloc_noclear(csrt_string_bytes((size_t)length));
     if (!s) out_of_memory();
     s->mt = &csrt_String_MT.header;
     s->length = (int32_t)length;
@@ -551,7 +551,7 @@ csrt_String* csrt_string_alloc_checked(int64_t length) {
 /// Same limit check, zero-filled (for callers that may not write every char).
 csrt_String* csrt_string_alloc_zeroed(int64_t length) {
     if (length < 0 || length > CSRT_MAX_STRING_LENGTH) out_of_memory();
-    csrt_String* s = csrt_gc_alloc(sizeof(csrt_String) + sizeof(uint16_t) * ((size_t)length + 1));  // + the terminator
+    csrt_String* s = csrt_gc_alloc(csrt_string_bytes((size_t)length));
     if (!s) out_of_memory();
     s->mt = &csrt_String_MT.header;
     s->length = (int32_t)length;
