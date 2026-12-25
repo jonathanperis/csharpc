@@ -520,7 +520,7 @@ static void enqueue_flow_opts(intptr_t kind, void* a, void* b, void* flow, bool 
     if (__atomic_load_n(&s_handoff.state, __ATOMIC_RELAXED) == HO_ARMED
         && __atomic_load_n(&s_pool_started, __ATOMIC_ACQUIRE)) {
         int expected = HO_ARMED;
-        if (__atomic_compare_exchange_n(&s_handoff.state, &expected, HO_CLAIMED, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        if (__atomic_compare_exchange_n(&s_handoff.state, &expected, HO_CLAIMED, false, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
             s_handoff.kind = kind;
             s_handoff.a = a;
             s_handoff.b = b;
@@ -730,7 +730,7 @@ static void worker_loop(void) {
                 }
                 if (!got_handoff) {
                     int armed = HO_ARMED;
-                    if (!__atomic_compare_exchange_n(&s_handoff.state, &armed, HO_IDLE, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                    if (!__atomic_compare_exchange_n(&s_handoff.state, &armed, HO_IDLE, false, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE))
                         got_handoff = true;
                 }
                 if (got_handoff) {
@@ -740,11 +740,15 @@ static void worker_loop(void) {
                     b = s_handoff.b;
                     flow = s_handoff.flow;
                     s_handoff.a = s_handoff.b = s_handoff.flow = NULL;
-                    __atomic_store_n(&s_handoff.state, HO_IDLE, __ATOMIC_RELEASE);
+                    __atomic_store_n(&s_handoff.state, HO_IDLE, __ATOMIC_SEQ_CST);
                     __atomic_store_n(&s_pool_spin_budget_ns, s_cfg.spin_ns, __ATOMIC_RELAXED);
                     if (self_lq) __atomic_store_n(&self_lq->completed, self_lq->completed + 1, __ATOMIC_RELAXED);
                     else __atomic_fetch_add(&s_handoff_completed, 1, __ATOMIC_RELAXED);
                     note_active_worker(&self, true);
+                    // A producer may have observed HO_ARMED as spinning and suppressed waking a
+                    // sleeper right before another producer claimed s_handoff; re-check after HO_IDLE.
+                    if (__atomic_load_n(&s_qcount, __ATOMIC_SEQ_CST) > 0 || __atomic_load_n(&s_local_total, __ATOMIC_SEQ_CST) > 0)
+                        maybe_wake_for_local_seq();
                     goto run_work;
                 }
                 if (timed_out) {

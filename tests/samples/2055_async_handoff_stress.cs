@@ -222,6 +222,35 @@ internal static class Program
         return checksum;
     }
 
+    private static bool RunHandoffNoStrand()
+    {
+        for (int r = 0; r < 16; r++)
+        {
+            using var gate = new ManualResetEventSlim(false);
+            using var done = new CountdownEvent(2);
+            bool ok = true;
+            var producer = new Thread(() =>
+            {
+                ThreadPool.UnsafeQueueUserWorkItem(_ =>
+                {
+                    if (!gate.Wait(5000)) Volatile.Write(ref ok, false);
+                    done.Signal();
+                }, null);
+                ThreadPool.UnsafeQueueUserWorkItem(_ =>
+                {
+                    gate.Set();
+                    done.Signal();
+                }, null);
+            });
+            producer.IsBackground = true;
+            producer.Start();
+            producer.Join();
+            if (!done.Wait(TimeSpan.FromSeconds(10)) || !Volatile.Read(ref ok))
+                return false;
+        }
+        return true;
+    }
+
     public static void Main()
     {
         long before = ThreadPool.CompletedWorkItemCount;
@@ -230,6 +259,7 @@ internal static class Program
         bool completedIncreased = after >= before + 2400;
 
         bool flowOk = CheckFlowPropagation();
+        bool handoffNoStrand = RunHandoffNoStrand();
         long sockSum = RunLoopbackSocketsAsync().GetAwaiter().GetResult();
 
         const int weakCount = 64;
@@ -243,6 +273,6 @@ internal static class Program
         // Counted across a batch because conservative stack scanning can retain a stale word.
         bool weakReleased = CountAlive(weak) <= weakCount / 4;
 
-        Console.WriteLine($"burst={burstSum} completedOk={completedIncreased} flow={flowOk} sock={sockSum} weakReleased={weakReleased}");
+        Console.WriteLine($"burst={burstSum} completedOk={completedIncreased} flow={flowOk} handoffNoStrand={handoffNoStrand} sock={sockSum} weakReleased={weakReleased}");
     }
 }
