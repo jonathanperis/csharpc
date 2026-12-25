@@ -14,9 +14,9 @@ namespace Csharpc.CodeGen;
 /// <c>csrt_x86_isa</c>). Default builds (no explicit <c>--cpu</c>/<c>--features</c>) keep AVX-encoded classes and Vector256/512 disabled to match
 /// NativeAOT's default x86-64-v2 observability; explicit wide targets (<c>x86-64-v3</c>, <c>x86-64-v4</c>, <c>native</c>, <c>IlcInstructionSet</c>)
 /// enable the matching classes (FunctionCodeGen.X86Avx.cs) and Vector256/512 acceleration.</item>
-/// <item>arm64 (FunctionCodeGen.Arm64Isa.cs): AdvSimd and ArmBase (and their Arm64 classes) are supported, and Vector64 is accelerated; Aes, Sha1,
-/// Sha256, Sha3 and Sm4 are tested at run time (<c>csrt_arm64_isa</c>), as are Crc32, Dp and Rdm on Linux, which NativeAOT's macOS baseline (Apple M1) fixes as
-/// supported. Sve, Sve2 and the rest are unsupported.</item>
+/// <item>arm64 (FunctionCodeGen.Arm64Isa.cs): AdvSimd and ArmBase (and their Arm64 classes) are supported, and Vector64 is accelerated; Aes, Sha1 and
+/// Sha256 are tested at run time (<c>csrt_arm64_isa</c>), as are Crc32, Dp and Rdm on Linux, which NativeAOT's macOS baseline (Apple M1) fixes as
+/// supported. Sha3 and Sm4 stay disabled on default ARM64 builds (matching NativeAOT's baseline) and are enabled via explicit <c>--cpu</c>/<c>--features</c>/<c>IlcInstructionSet</c>. Sve, Sve2 and the rest are unsupported.</item>
 /// <item>wasm32 (FunctionCodeGen.WasmIsa.cs): every class unsupported by default; explicit <c>+simd128</c> (<c>IlcInstructionSet=simd128</c>) enables
 /// Vector128, Vector&lt;T&gt;, and PackedSimd.</item>
 /// </list>
@@ -72,7 +72,15 @@ public sealed partial class FunctionCodeGen
             .. wide && target.HasX86Feature("avx512vbmi") ? ["Avx512Vbmi"] : Array.Empty<string>(),
         ];
         s_isaRuntimeOverride = [];
-        if (!target.HasExplicitCpuOrFeatures) return;
+        if (!target.HasExplicitCpuOrFeatures)
+        {
+            if (s_isaArm64)
+            {
+                s_isaRuntimeOverride["Sha3"] = IsaSupport.No;
+                s_isaRuntimeOverride["Sm4"] = IsaSupport.No;
+            }
+            return;
+        }
         (string Isa, string Feature)[] pairs = s_isaX86
             ? [("Aes", "aes"), ("Pclmulqdq", "pclmul"), ("Gfni", "gfni"), ("X86Serialize", "serialize")]
             : s_isaArm64
