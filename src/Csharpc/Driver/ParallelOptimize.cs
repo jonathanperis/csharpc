@@ -52,7 +52,8 @@ public static class ParallelOptimize
     /// When it splits, the module is disposed.
     /// </summary>
     public static List<string>? TryRun(LlvmModule module, TypeDataDetach.Detached detached, string pipeline, TargetMachine target,
-        string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false, bool gcNursery = false)
+        string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false, bool gcNursery = false,
+        bool pgoGenerate = false, bool pgoUse = false, bool sampleProfile = false, PgoProfile? pgoProfile = null)
     {
         if (Disabled) return null;
         var m = module.Ref;
@@ -88,7 +89,7 @@ public static class ParallelOptimize
             for (int slot; (slot = Interlocked.Increment(ref nextSlot)) < count && failures.IsEmpty;)
             {
                 var i = schedule[slot];
-                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate); }
+                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate, pgoGenerate, pgoUse, sampleProfile, pgoProfile); }
                 catch (Exception e) { failures.Enqueue(e); }
             }
         }
@@ -992,7 +993,8 @@ public static class ParallelOptimize
 
     private static void RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate)
+        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate,
+        bool pgoGenerate, bool pgoUse, bool sampleProfile, PgoProfile? pgoProfile)
     {
         var context = LLVMContextCreate();
         try
@@ -1021,7 +1023,7 @@ public static class ParallelOptimize
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
                 var isHot = plan.Tier == PartitionTier.Hot;
                 if (!isHot) MarkColdOptSize(m, context);
-                var partPipeline = isHot ? pipeline : ColdPipeline;
+                var partPipeline = Pgo.BuildPipeline(isHot ? pipeline : ColdPipeline, pgoGenerate, pgoUse, sampleProfile);
                 clock.Restart();
                 var cctorPre = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false) : 0;
                 var cctorPreMs = clock.ElapsedMilliseconds;
@@ -1049,6 +1051,7 @@ public static class ParallelOptimize
                 if (target.Triple.Contains("linux", StringComparison.Ordinal))
                 {
                     EmitAddrsig(m);
+                    if (pgoProfile is not null) Pgo.ApplyHotColdSections(m, pgoProfile, isElf: true);
                     SectionPerFunction(m);
                     SectionPerGlobal(m);
                 }

@@ -25,6 +25,7 @@ public sealed partial class ModuleCodeGen
     /// whether they are inlined in turn).
     /// </summary>
     private const int MaxGuardedClasses = 8, MaxGuardedCallees = 4;
+    private const int MaxPgoGuardedClasses = 16, MaxPgoGuardedCallees = 8;
 
     private sealed class InterfaceCallStub
     {
@@ -140,7 +141,7 @@ public sealed partial class ModuleCodeGen
             var returnsVoid = Native.LLVMGetTypeKind(Native.LLVMGetReturnType(stub.CalleeType)) == LLVMTypeKind.Void;
             b.PositionAtEnd(b.AppendBlock(stub.Fn, "entry"));
 
-            var (guards, exhaustive) = GuardedImplementations(stub, implementers, nonExhaustive);
+            var (guards, exhaustive, hasProfileData) = GuardedImplementations(stub, implementers, nonExhaustive);
             if (guards.Count == 0)
             {
                 var result = CachedDispatch(b, stub, lookup, args, site);
@@ -149,14 +150,17 @@ public sealed partial class ModuleCodeGen
             }
 
             var throwCallees = new HashSet<nint>();
-            var calleeCounts = new Dictionary<nint, (LLVMValueRef Callee, int Count)>();
+            var calleeCounts = new Dictionary<nint, (LLVMValueRef Callee, int Count, ulong ProfileCount)>();
             foreach (var (_, callee) in guards)
             {
                 if (calleeCounts.TryGetValue(callee.Handle, out var existing))
-                    calleeCounts[callee.Handle] = (callee, existing.Count + 1);
+                    calleeCounts[callee.Handle] = (callee, existing.Count + 1, existing.ProfileCount);
                 else
                 {
-                    calleeCounts[callee.Handle] = (callee, 1);
+                    ulong pcount = 0;
+                    if (hasProfileData && Native.TakeName(callee) is { Length: > 0 } cname)
+                        PgoProfile!.TryGetFunctionCount(cname, out pcount);
+                    calleeCounts[callee.Handle] = (callee, 1, pcount);
                     if (AlwaysThrows(callee))
                     {
                         throwCallees.Add(callee.Handle);
@@ -176,9 +180,46 @@ public sealed partial class ModuleCodeGen
                 continue;
             }
 
+            // Reordering guards or pre-attaching !prof weights alters BPI inside LLVM's CFGMST while keeping
+            // the same CFG hash, which scrambles pgo-instr-use counters. Renaming lets pgo-instr-use skip the
+            // stub cleanly so callers keep their own counters and the stub keeps its exact profile weights.
+            if (hasProfileData)
+            {
+                var pgoName = Native.TakeName(stub.Fn) + ".pgo";
+                Native.LLVMSetValueName2(stub.Fn, pgoName, (nuint)System.Text.Encoding.UTF8.GetByteCount(pgoName));
+            }
+
+            ulong GuardWeight(LLVMValueRef callee)
+            {
+                var entry = calleeCounts[callee.Handle];
+                return entry.ProfileCount == 0 ? 0 : Math.Max(1UL, entry.ProfileCount / (ulong)Math.Max(1, entry.Count));
+            }
             var normalGuards = guards.Where(g => !throwCallees.Contains(g.Callee.Handle)).ToList();
+            if (hasProfileData && normalGuards.Count > 1)
+                normalGuards = [.. normalGuards.Select((g, idx) => (g, idx)).OrderByDescending(x => GuardWeight(x.g.Callee)).ThenBy(x => x.idx).Select(x => x.g)];
             var throwGuards = guards.Where(g => throwCallees.Contains(g.Callee.Handle)).ToList();
             var distinctThrowCount = throwCallees.Count;
+
+            void SetGuardWeights(LLVMValueRef br, LLVMValueRef callee, int indexInList, List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> list, bool tailIsCold, bool defaultIsThrowFlag, ulong defaultWeight = 0)
+            {
+                if (throwCallees.Contains(callee.Handle))
+                    Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: true));
+                else if (hasProfileData)
+                {
+                    var hits = GuardWeight(callee);
+                    var rest = defaultWeight;
+                    for (var k = indexInList + 1; k < list.Count; k++)
+                        if (!throwCallees.Contains(list[k].Callee.Handle)) rest += GuardWeight(list[k].Callee);
+                    if (hits > 0 || rest > 0)
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsRatio(hits, rest));
+                    else if (tailIsCold)
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                }
+                else if (defaultIsThrowFlag && indexInList == normalGuards.Count - 1)
+                    Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                else if (tailIsCold)
+                    Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+            }
 
             var mt = b.Load(Llvm.Ptr, self, "mt");
             Facts.MethodTableLoad(mt);
@@ -198,7 +239,7 @@ public sealed partial class ModuleCodeGen
                         var isLast = i == normalGuards.Count - 1;
                         var next = isLast ? coldThrow : b.AppendBlock(stub.Fn, "next");
                         var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
-                        if (isLast) Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                        SetGuardWeights(br, callee, i, normalGuards, tailIsCold: isLast, defaultIsThrowFlag: true);
                         b.PositionAtEnd(next);
                     }
                     var throwHelper = EmitOutlinedThrowDispatch(stub, throwGuards, returnsVoid);
@@ -218,13 +259,20 @@ public sealed partial class ModuleCodeGen
                 {
                     defaultCallee = default;
                     var bestCount = -1;
+                    var pickColdest = hasProfileData && normalGuards.Count > 2;
+                    ulong bestProf = pickColdest ? ulong.MaxValue : 0;
                     var bestIsNormal = false;
-                    foreach (var (handle, (callee, hits)) in calleeCounts)
+                    foreach (var (handle, (callee, hits, pcount)) in calleeCounts)
                     {
                         var isNormal = !throwCallees.Contains(handle);
-                        if ((isNormal && !bestIsNormal) || (isNormal == bestIsNormal && hits >= bestCount))
+                        var better = (isNormal && !bestIsNormal)
+                            || (isNormal == bestIsNormal && (hasProfileData && pcount != bestProf
+                                ? (pickColdest ? pcount < bestProf : pcount > bestProf)
+                                : hits >= bestCount));
+                        if (better)
                         {
                             bestCount = hits;
+                            bestProf = pcount;
                             bestIsNormal = isNormal;
                             defaultCallee = callee;
                         }
@@ -233,6 +281,7 @@ public sealed partial class ModuleCodeGen
 
                 var ordered = normalGuards.Concat(throwGuards).Where(g => g.Callee.Handle != defaultCallee.Handle).ToList();
                 var defaultIsThrow = throwCallees.Contains(defaultCallee.Handle);
+                var defaultWeight = !defaultIsThrow && hasProfileData ? calleeCounts[defaultCallee.Handle].ProfileCount : 0;
                 var calls2 = new Dictionary<nint, LLVMBasicBlockRef>();
                 for (var i = 0; i < ordered.Count; i++)
                 {
@@ -240,10 +289,7 @@ public sealed partial class ModuleCodeGen
                     var hit = GetOrCreateDirectBlock(stub, callee, args, returnsVoid, calls2);
                     var next = b.AppendBlock(stub.Fn, "next");
                     var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
-                    if (throwCallees.Contains(callee.Handle))
-                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: true));
-                    else if (defaultIsThrow && i == normalGuards.Count - 1)
-                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                    SetGuardWeights(br, callee, i, ordered, tailIsCold: false, defaultIsThrowFlag: defaultIsThrow, defaultWeight: defaultWeight);
                     b.PositionAtEnd(next);
                 }
                 var fallback = b.Call(stub.CalleeType, defaultCallee, args);
@@ -261,10 +307,7 @@ public sealed partial class ModuleCodeGen
                     var hit = GetOrCreateDirectBlock(stub, callee, args, returnsVoid, calls);
                     var next = b.AppendBlock(stub.Fn, "next");
                     var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mt, methodTable), hit, next);
-                    if (throwCallees.Contains(callee.Handle))
-                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: true));
-                    else if (i == normalGuards.Count - 1)
-                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
+                    SetGuardWeights(br, callee, i, ordered, tailIsCold: i == normalGuards.Count - 1, defaultIsThrowFlag: true);
                     b.PositionAtEnd(next);
                 }
             }
@@ -441,25 +484,38 @@ public sealed partial class ModuleCodeGen
     /// implementations) and each slot holds a function of the call's type; else none. Also reports whether
     /// that set is exhaustive (no runtime/builtin, variant, or IDynamicInterfaceCastable receivers possible).
     /// </summary>
-    private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, bool Exhaustive) GuardedImplementations(
+    private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, bool Exhaustive, bool HasProfileData) GuardedImplementations(
         InterfaceCallStub stub,
         Dictionary<nint, List<(LLVMValueRef Global, Func<int, LLVMValueRef> Resolve)>> implementers,
         HashSet<nint> nonExhaustive)
     {
-        if (!implementers.TryGetValue(stub.Interface.Handle, out var tables) || tables.Count > MaxGuardedClasses) return ([], false);
+        if (!implementers.TryGetValue(stub.Interface.Handle, out var tables)) return ([], false, false);
+        var maxClasses = PgoProfile is not null ? MaxPgoGuardedClasses : MaxGuardedClasses;
+        var maxCallees = PgoProfile is not null ? MaxPgoGuardedCallees : MaxGuardedCallees;
+        if (tables.Count > maxClasses) return ([], false, false);
         List<(LLVMValueRef, LLVMValueRef)> guards = [];
         var callees = new HashSet<nint>();
+        var hasProfileData = false;
+        var hasHotProfile = false;
         foreach (var (mtGlobal, resolve) in tables)
         {
             var callee = resolve(stub.Index);
-            if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle) return ([], false);
+            if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle) return ([], false, false);
             guards.Add((mtGlobal, callee));
-            if (callees.Add(callee.Handle) && callees.Count > MaxGuardedCallees) return ([], false);
+            if (callees.Add(callee.Handle) && callees.Count > maxCallees) return ([], false, false);
+            if (PgoProfile is { } prof && Native.TakeName(callee) is { Length: > 0 } cname && prof.TryGetFunctionCount(cname, out var pc) && pc > 0)
+            {
+                hasProfileData = true;
+                if (prof.IsHot(pc)) hasHotProfile = true;
+            }
         }
+        // Only lift static caps above 8/4 when profile data shows the site is genuinely hot.
+        if ((tables.Count > MaxGuardedClasses || callees.Count > MaxGuardedCallees) && !hasHotProfile)
+            return ([], false, false);
         var exhaustive = !_dynamicCastableTriggered
             && _pendingDynamicImplTables.Count == 0
             && !nonExhaustive.Contains(stub.Interface.Handle)
             && !HasVariantTypeParameters(stub.InterfaceSymbol);
-        return (guards, exhaustive);
+        return (guards, exhaustive, hasProfileData);
     }
 }

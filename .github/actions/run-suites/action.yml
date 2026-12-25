@@ -100,6 +100,12 @@ runs:
       shell: bash
       run: tests/reproducible.sh
 
+    # Instrumentation/sample PGO, profile-ordered devirtualization, and hot/cold layout.
+    - name: Profile-guided optimization (PGO)
+      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+      shell: bash
+      run: tests/pgo.sh
+
     # Android (linux-bionic) cross-compilation, feature-switch folding, and NDK ELF/NativeLib checks (#968).
     - name: Android cross-compilation
       if: ${{ (success() || failure()) && inputs.os == 'linux' }}
