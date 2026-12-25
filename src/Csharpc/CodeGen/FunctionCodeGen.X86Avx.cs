@@ -537,18 +537,13 @@ public sealed partial class FunctionCodeGen
             case "Shuffle" when a.Length == 3 && opEl.IsFloat && opEl.Bits == 32:
                 return Raw(PermuteLaneControl(Typed(0, opEl), Typed(1, opEl), a[2], opEl.Count, 4, i => (i, 2 * (i % 4), 3)));
             case "Shuffle" when a.Length == 3 && opEl.IsFloat && opEl.Bits == 64:
-                return Raw(PermuteLaneControl(Typed(0, opEl), Typed(1, opEl), a[2], opEl.Count, 2, i => (i, i % 2, 1)));
-            case "Permute" when a.Length == 2 && opEl.IsFloat && opEl.Bits == 32:
+                return Raw(PermuteLaneControl(Typed(0, opEl), Typed(1, opEl), a[2], opEl.Count, 2, i => (i, i, 1)));
+            case "Permute" or "Permute4x32" when a.Length == 2 && opEl.IsFloat && opEl.Bits == 32:
                 return Raw(PermuteLaneControl(Typed(0, opEl), Typed(0, opEl), a[1], opEl.Count, 4, i => (i, 2 * (i % 4), 3)));
-            case "Permute" when a.Length == 2 && opEl.IsFloat && opEl.Bits == 64:
-                return Raw(PermuteLaneControl(Typed(0, opEl), Typed(0, opEl), a[1], opEl.Count, 2, i => (i, i % 2, 1)));
-            case "Permute4x64" when a.Length == 2 && Immediate(1) is { } p4Imm:
-            {
-                var src = Typed(0, opEl);
-                Span<int> mask = stackalloc int[4];
-                for (var i = 0; i < 4; i++) mask[i] = (p4Imm >> (2 * i)) & 3;
-                return Raw(ShuffleConst(src, Native.LLVMGetPoison(vector), mask));
-            }
+            case "Permute" or "Permute2x64" when a.Length == 2 && opEl.IsFloat && opEl.Bits == 64:
+                return Raw(PermuteLaneControl(Typed(0, opEl), Typed(0, opEl), a[1], opEl.Count, 2, i => (i, i, 1)));
+            case "Permute4x64" when a.Length == 2:
+                return Raw(PermuteLaneControl(Typed(0, opEl), Typed(0, opEl), a[1], opEl.Count, 4, i => (i, 2 * (i % 4), 3)));
             case "PermuteVar8x32" when a.Length == 2:
                 return EmitVarPermute(a[0], a[1], opEl);
             case "Permute2x128" when a.Length == 3 && Immediate(2) is { } p2Imm:
@@ -609,7 +604,7 @@ public sealed partial class FunctionCodeGen
             }
             case "BlendVariable" when a.Length == 3:
             {
-                if (opEl.IsFloat)
+                if (opEl.IsFloat || isa is "Avx512F" or "Avx512BW")
                 {
                     var lanes = IntVectorOf(opEl);
                     var pick = _b.ICmp(LLVMIntPredicate.SLT, _b.Cast(LLVMOpcode.BitCast, a[2], lanes), LlvmContext.Null(lanes));

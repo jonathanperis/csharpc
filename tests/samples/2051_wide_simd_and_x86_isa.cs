@@ -137,11 +137,23 @@ static class Program
             var b2 = Vector256.Create(9, 10, 11, 12, 13, 14, 15, 16);
             avx2Sum = Vector256.Sum(Avx2.Add(a2, b2));
         }
+        double avxShufSum = 1 + 10 + 4 + 40 + 1 + 20 + 4 + 30;
+        double avxPermSum = 2 + 1 + 3 + 4;
+        if (Avx.IsSupported)
+        {
+            var da = Vector256.Create(1.0, 2.0, 3.0, 4.0);
+            var db = Vector256.Create(10.0, 20.0, 30.0, 40.0);
+            avxShufSum = Vector256.Sum(Avx.Shuffle(da, db, 0b1100)) + Vector256.Sum(Avx.Shuffle(da, db, 0b0110));
+            avxPermSum = Vector256.Sum(Avx.Permute(da, 0b1001));
+        }
         int avx512Sum = 152;
         ulong avx512Mask = 0x0001ul;
         int avx512Tern = 0b1110;
         int avx512Lz = 32;
         int avx512Vbmi = 15;
+        double avx512ShufSum = (1 + 10 + 4 + 30 + 6 + 60 + 7 + 80) + (2 + 1 + 3 + 4 + 5 + 6 + 8 + 7);
+        long avx512PermSum = 40 + 30 + 20 + 10 + 80 + 70 + 60 + 50;
+        int avx512BlendSum = 1 + 100 + 3 + 100 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14 + 15 + 100;
         if (Avx512F.IsSupported)
         {
             var v5a = Vector512.Create(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
@@ -149,6 +161,13 @@ static class Program
             avx512Sum = Vector512.Sum(Avx512F.Add(v5a, v5b));
             avx512Mask = Vector512.Equals(v5a, v5b).ExtractMostSignificantBits();
             avx512Tern = Avx512F.TernaryLogic(Vector512.Create(0b1100), Vector512.Create(0b1010), Vector512.Create(0b0110), 0x6A).GetElement(0);
+            var d5a = Vector512.Create(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
+            var d5b = Vector512.Create(10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0);
+            avx512ShufSum = Vector512.Sum(Avx512F.Shuffle(d5a, d5b, 0b10110100)) + Vector512.Sum(Avx512F.Permute2x64(d5a, 0b01101001));
+            var l5 = Vector512.Create(10L, 20L, 30L, 40L, 50L, 60L, 70L, 80L);
+            avx512PermSum = Vector512.Sum(Avx512F.Permute4x64(l5, 0b00_01_10_11));
+            var bm5 = Vector512.Create(0, -1, 0x00800000, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1);
+            avx512BlendSum = Vector512.Sum(Avx512F.BlendVariable(v5a, Vector512.Create(100), bm5));
         }
         if (Avx512CD.IsSupported)
             avx512Lz = (int)Avx512CD.LeadingZeroCount(Vector512.Create(0u)).GetElement(0);
@@ -159,5 +178,6 @@ static class Program
             avx512Vbmi = Avx512Vbmi.PermuteVar64x8(src, idx).GetElement(0);
         }
         Console.WriteLine($"wide={fmaSum},{avxMask:X2},{avxTestZ},{avx2Sum},{avx512Sum},{avx512Mask:X4},{avx512Tern},{avx512Lz},{avx512Vbmi}");
+        Console.WriteLine($"shuf={avxShufSum},{avxPermSum},{avx512ShufSum},{avx512PermSum},{avx512BlendSum}");
     }
 }
