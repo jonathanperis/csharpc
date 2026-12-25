@@ -113,7 +113,7 @@ public sealed partial class FunctionCodeGen
             FailIf(_b.ICmp(LLVMIntPredicate.UGE, indices[d], length), "csrt_throw_index_out_of_range");
             linear = _b.BinOp(LLVMOpcode.Add, _b.BinOp(LLVMOpcode.Mul, linear, length), indices[d]);
         }
-        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 3), linear]), DataKind.ArrayElement);
+        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 3), linear]), DataKind.ArrayElement, elementType: arrayType.ElementType);
     }
 
     /// <summary>array.GetLength(d) / GetUpperBound(d) for any rank (T[] has rank 1, length at offset 8).</summary>
@@ -148,7 +148,7 @@ public sealed partial class FunctionCodeGen
         var offset = _b.BinOp(LLVMOpcode.Add, L.ConstInt(L.I64, (long)T.Target.OffsetOf(T.ArrayHeader(L.I8), 2) + align - 1), _b.BinOp(LLVMOpcode.Mul, rank, L.ConstInt(L.I64, 8)));
         offset = _b.BinOp(LLVMOpcode.And, offset, L.ConstInt(L.I64, -align));
         var data = _b.InBoundsGep(L.I8, array, [offset]);
-        return LoadValue(DataAddress(_b.InBoundsGep(storage, data, [index]), DataKind.ArrayElement), element);
+        return LoadValue(DataAddress(_b.InBoundsGep(storage, data, [index]), DataKind.ArrayElement, elementType: element), element);
     }
 
     /// <summary>Address of element 0 (row-major data start) for an array of any rank.</summary>

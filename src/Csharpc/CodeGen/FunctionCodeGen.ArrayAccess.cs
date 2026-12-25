@@ -10,7 +10,7 @@ namespace Csharpc.CodeGen;
 public sealed partial class FunctionCodeGen
 {
     /// <summary>Addresses of fields, bounds-checked array elements and span elements (by LLVM handle).</summary>
-    private Dictionary<nint, (DataKind Kind, IFieldSymbol? Field)>? _dataAddresses;
+    private Dictionary<nint, (DataKind Kind, IFieldSymbol? Field, ITypeSymbol? ElementType)>? _dataAddresses;
     private HashSet<nint>? _unalignedAddresses;
 
     /// <summary>T[].Length (i64; the total element count for any rank) of a non-null array.</summary>
@@ -53,16 +53,16 @@ public sealed partial class FunctionCodeGen
     /// never be an array's or a string's length; <see cref="LoadValue"/>/<see cref="StoreValue"/> tag
     /// their accesses accordingly.
     /// </summary>
-    internal LLVMValueRef DataAddress(LLVMValueRef address, DataKind kind, IFieldSymbol? field = null, bool unaligned = false)
+    internal LLVMValueRef DataAddress(LLVMValueRef address, DataKind kind, IFieldSymbol? field = null, bool unaligned = false, ITypeSymbol? elementType = null)
     {
-        (_dataAddresses ??= [])[address.Handle] = (kind, field?.OriginalDefinition);
+        (_dataAddresses ??= [])[address.Handle] = (kind, field?.OriginalDefinition, elementType);
         if (unaligned) (_unalignedAddresses ??= []).Add(address.Handle);
         return address;
     }
 
     private void TagDataAccess(LLVMValueRef access, LLVMValueRef address)
     {
-        if (_dataAddresses is not null && _dataAddresses.TryGetValue(address.Handle, out var data)) _m.Facts.DataAccess(access, data.Kind, data.Field);
+        if (_dataAddresses is not null && _dataAddresses.TryGetValue(address.Handle, out var data)) _m.Facts.DataAccess(access, data.Kind, data.Field, data.ElementType);
         if (_unalignedAddresses is not null && _unalignedAddresses.Contains(address.Handle)) Native.LLVMSetAlignment(access, 1);
     }
 }
