@@ -118,6 +118,9 @@ public sealed partial class ModuleCodeGen
     /// <summary>True when LLVM optimization is enabled (-O1+).</summary>
     public bool Optimized { get; init; }
 
+    /// <summary>Optional PGO/SamplePGO profile for profile-ordered devirtualization and branch weights.</summary>
+    public Csharpc.Driver.PgoProfile? PgoProfile { get; init; }
+
     /// <summary>Stack-trace recording (docs/adr/0012-stack-traces.md); null when the program never looks at one.</summary>
     public StackTraceInfo? StackTraces { get; init; }
     /// <summary>True when stack traces were explicitly disabled (<c>StackTraceSupport=false</c>, <c>--nostacktracedata</c>, or <c>--stacktracedata:none</c>).</summary>
