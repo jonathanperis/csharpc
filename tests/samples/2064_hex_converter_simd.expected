@@ -1,0 +1,7 @@
+all256_eq=True len=512
+bad_check=-666207641617077184
+odd=NeedMoreData/4/2/0123 short=DestinationTooSmall/6/3
+odd_align=True/256/Done/256/128/True
+pair_check=6636176782035727
+enc_short=False/0
+check=-1115144827896263899
