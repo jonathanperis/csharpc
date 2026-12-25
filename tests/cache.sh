@@ -17,7 +17,7 @@ case "$(uname -m)" in
 esac
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 pass=0
 fail=0
@@ -81,6 +81,19 @@ if [[ -n "$hits" && "$hits" -ge 2 && "$h_edit" == "$h_ref" ]] && diff -u "$WORK/
   ok "multipartition-incremental ($hits/4 hit)"
 else
   bad "multipartition-incremental" "hits='$hits' edit=$h_edit ref=$h_ref log='$hit_line'"
+fi
+
+# 4. Read-only --cache-dir must not abort an otherwise successful compilation
+if [[ "$(id -u)" -ne 0 ]]; then
+  mkdir -p "$WORK/cache_ro"
+  chmod 555 "$WORK/cache_ro"
+  if "${CSHARPC[@]}" -O2 --cpu "$CPU" --cache-dir "$WORK/cache_ro" "$ROOT/tests/samples/01_hello.cs" -o "$WORK/hello_ro" > /dev/null 2> "$WORK/hello_ro.log" \
+     && diff -u "$ROOT/tests/samples/01_hello.expected" <("$WORK/hello_ro") > /dev/null; then
+    ok "readonly-cache-dir"
+  else
+    bad "readonly-cache-dir" "build or output failed with read-only --cache-dir: $(cat "$WORK/hello_ro.log")"
+  fi
+  chmod 755 "$WORK/cache_ro"
 fi
 
 echo

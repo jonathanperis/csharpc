@@ -174,11 +174,12 @@ internal static class ObjectCache
     {
         if (objectPaths.Count == 0) return;
         var dir = Path.Combine(cacheDir, key[..2]);
-        Directory.CreateDirectory(dir);
+        try { Directory.CreateDirectory(dir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
         for (var i = 0; i < objectPaths.Count; i++)
         {
             var dest = objectPaths.Count == 1 ? EntryPath(cacheDir, key) : Path.Combine(dir, $"{key}.{i}.o");
-            StoreFile(dest, objectPaths[i]);
+            if (!StoreFile(dest, objectPaths[i])) return;
         }
         var metaPath = Path.Combine(dir, key + ".count");
         if (!File.Exists(metaPath))
@@ -189,7 +190,7 @@ internal static class ObjectCache
                 File.WriteAllText(tmp, objectPaths.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 File.Move(tmp, metaPath, overwrite: true);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(metaPath))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
             }
@@ -205,22 +206,28 @@ internal static class ObjectCache
     {
         var dest = EntryPath(cacheDir, key);
         if (File.Exists(dest)) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        StoreFile(dest, objectPath);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            StoreFile(dest, objectPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private static void StoreFile(string dest, string objectPath)
+    private static bool StoreFile(string dest, string objectPath)
     {
-        if (File.Exists(dest)) return;
+        if (File.Exists(dest)) return true;
         var tmp = $"{dest}.{Environment.ProcessId}.{Environment.CurrentManagedThreadId}.{Guid.NewGuid():N}.tmp";
         try
         {
             File.Copy(objectPath, tmp, overwrite: true);
             File.Move(tmp, dest, overwrite: true);
+            return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(dest))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
+            return File.Exists(dest);
         }
         catch
         {
