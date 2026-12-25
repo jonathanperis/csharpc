@@ -585,10 +585,22 @@ public sealed class TargetMachine : IDisposable
     }
 
     /// <summary>
-    /// Whether the feature string names an arm64 extension (<c>crc</c>, <c>dotprod</c>, <c>rdm</c>, <c>aes</c>, <c>sha2</c>): every function may then use
-    /// it. A CPU's own extensions count only when they are listed (a native build's host features are).
+    /// Whether the feature string enables an arm64 extension (<c>crc</c>, <c>dotprod</c>, <c>rdm</c>, <c>aes</c>, <c>sha2</c>, <c>sha3</c>, <c>sm4</c>):
+    /// every function may then use it. Ordered <c>+feature</c>/<c>-feature</c> tokens apply last-wins.
     /// </summary>
-    public bool HasArm64Feature(string feature) => IsAArch64 && Array.IndexOf(_settings.Features.Split(','), "+" + feature) >= 0;
+    public bool HasArm64Feature(string feature) => IsAArch64 && HasOrderedFeature(feature);
+
+    /// <summary>Whether the feature string enables a WebAssembly feature (e.g. <c>simd128</c>). Ordered <c>+feature</c>/<c>-feature</c> tokens apply last-wins.</summary>
+    public bool HasWasmFeature(string feature) => IsWasm && HasOrderedFeature(feature);
+
+    private bool HasOrderedFeature(string feature)
+    {
+        var enabled = false;
+        foreach (var f in _settings.Features.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            if (f.Length > 1 && f[1..] == feature)
+                enabled = f[0] == '+';
+        return enabled;
+    }
 
     /// <summary>Explicit <c>+feature</c> / <c>-feature</c> state when CPU or features were configured explicitly; null otherwise.</summary>
     public bool? ExplicitFeatureState(string feature)

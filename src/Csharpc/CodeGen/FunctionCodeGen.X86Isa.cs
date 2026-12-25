@@ -14,10 +14,11 @@ namespace Csharpc.CodeGen;
 /// <c>csrt_x86_isa</c>). Default builds (no explicit <c>--cpu</c>/<c>--features</c>) keep AVX-encoded classes and Vector256/512 disabled to match
 /// NativeAOT's default x86-64-v2 observability; explicit wide targets (<c>x86-64-v3</c>, <c>x86-64-v4</c>, <c>native</c>, <c>IlcInstructionSet</c>)
 /// enable the matching classes (FunctionCodeGen.X86Avx.cs) and Vector256/512 acceleration.</item>
-/// <item>arm64 (FunctionCodeGen.Arm64Isa.cs): AdvSimd and ArmBase (and their Arm64 classes) are supported, and Vector64 is accelerated; Aes, Sha1 and
-/// Sha256 are tested at run time (<c>csrt_arm64_isa</c>), as are Crc32, Dp and Rdm on Linux, which NativeAOT's macOS baseline (Apple M1) fixes as
+/// <item>arm64 (FunctionCodeGen.Arm64Isa.cs): AdvSimd and ArmBase (and their Arm64 classes) are supported, and Vector64 is accelerated; Aes, Sha1,
+/// Sha256, Sha3 and Sm4 are tested at run time (<c>csrt_arm64_isa</c>), as are Crc32, Dp and Rdm on Linux, which NativeAOT's macOS baseline (Apple M1) fixes as
 /// supported. Sve, Sve2 and the rest are unsupported.</item>
-/// <item>wasm32: every class unsupported.</item>
+/// <item>wasm32 (FunctionCodeGen.WasmIsa.cs): every class unsupported by default; explicit <c>+simd128</c> (<c>IlcInstructionSet=simd128</c>) enables
+/// Vector128, Vector&lt;T&gt;, and PackedSimd.</item>
 /// </list>
 /// A supported class's members lower to the instruction .NET emits (an LLVM x86 intrinsic, or generic IR that LLVM selects to it), so results
 /// are the hardware's, bit for bit; a member of an unsupported class throws PlatformNotSupportedException, as in .NET. A supported member
@@ -27,7 +28,7 @@ public sealed partial class FunctionCodeGen
 {
     private enum IsaSupport { No, Yes, AtRunTime }
 
-    private static bool s_isaX86, s_isaArm64, s_isaDarwin;
+    private static bool s_isaX86, s_isaArm64, s_isaDarwin, s_isaWasmSimd128;
     private static HashSet<string> s_isaX86Static = [];
     private static Dictionary<string, IsaSupport> s_isaRuntimeOverride = new(StringComparer.Ordinal);
 
@@ -35,13 +36,15 @@ public sealed partial class FunctionCodeGen
     private static int X86RuntimeIsaBit(string isa) => isa switch { "Aes" or "Pclmulqdq" => 1, "Gfni" => 2, "X86Serialize" => 4, _ => 0 };
 
     /// <summary>The bit of <c>csrt_arm64_isa()</c> for the classes NativeAOT tests at run time on arm64 (Crc32, Dp and Rdm: not on macOS).</summary>
-    private static int Arm64RuntimeIsaBit(string isa) => isa switch { "Aes" => 1, "Crc32" => 2, "Dp" => 4, "Rdm" => 8, "Sha1" => 16, "Sha256" => 32, _ => 0 };
+    private static int Arm64RuntimeIsaBit(string isa) => isa switch { "Aes" => 1, "Crc32" => 2, "Dp" => 4, "Rdm" => 8, "Sha1" => 16, "Sha256" => 32, "Sha3" => 64, "Sm4" => 128, _ => 0 };
 
     internal static void ConfigureIsa(TargetMachine target)
     {
         Vector64Accelerated = TargetHasVector64(target.Triple);
         (s_isaArm64, s_isaDarwin) = (target.IsAArch64, target.IsDarwin);
         s_isaX86 = target.IsX86_64;
+        s_isaWasmSimd128 = target.IsWasm && target.HasWasmFeature("simd128");
+        Vector128Accelerated = TargetHasVector128(target.Triple) || s_isaWasmSimd128;
         var wide = s_isaX86 && target.HasExplicitCpuOrFeatures;
         Vector256Accelerated = wide && target.HasX86Feature("avx2");
         Vector512Accelerated = wide && target.HasX86Feature("avx512f") && target.HasX86Feature("avx512cd")
@@ -73,7 +76,7 @@ public sealed partial class FunctionCodeGen
         (string Isa, string Feature)[] pairs = s_isaX86
             ? [("Aes", "aes"), ("Pclmulqdq", "pclmul"), ("Gfni", "gfni"), ("X86Serialize", "serialize")]
             : s_isaArm64
-                ? [("Aes", "aes"), ("Crc32", "crc"), ("Dp", "dotprod"), ("Rdm", "rdm"), ("Sha1", "sha2"), ("Sha256", "sha2")]
+                ? [("Aes", "aes"), ("Crc32", "crc"), ("Dp", "dotprod"), ("Rdm", "rdm"), ("Sha1", "sha2"), ("Sha256", "sha2"), ("Sha3", "sha3"), ("Sm4", "sm4")]
                 : [];
         foreach (var (isa, feature) in pairs)
         {
@@ -100,11 +103,14 @@ public sealed partial class FunctionCodeGen
 
     private static IsaSupport IsaSupportOf(INamedTypeSymbol type)
     {
-        if (!s_isaX86 && !s_isaArm64 || !IsHardwareIntrinsicClass(type)) return IsaSupport.No;
+        if (!s_isaX86 && !s_isaArm64 && !s_isaWasmSimd128 || !IsHardwareIntrinsicClass(type)) return IsaSupport.No;
         var outer = type;
         while (outer.ContainingType is { } containing) outer = containing;
-        if (outer.ContainingNamespace?.Name != (s_isaX86 ? "X86" : "Arm")) return IsaSupport.No;
         var (isa, onlySupported, hasVl) = IsaOf(type);
+        var ns = outer.ContainingNamespace?.Name;
+        if (ns == "Wasm")
+            return s_isaWasmSimd128 && onlySupported && !hasVl && isa == "PackedSimd" ? IsaSupport.Yes : IsaSupport.No;
+        if (ns != (s_isaX86 ? "X86" : s_isaArm64 ? "Arm" : null)) return IsaSupport.No;
         if (s_isaArm64)
             return !onlySupported || hasVl ? IsaSupport.No
                 : s_isaRuntimeOverride.TryGetValue(isa, out var armOverride) ? armOverride
@@ -145,13 +151,13 @@ public sealed partial class FunctionCodeGen
             // As .NET: a member of an unsupported instruction set throws (the framework never calls one: its IsSupported guards are folded).
             ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.PlatformNotSupportedException")!, "Operation is not supported on this platform.");
             _b.PositionAtEnd(NewBlock("isa.unreachable"));
-            return target.ReturnsVoid ? default : Native.LLVMGetPoison(T.Storage(S(target.ReturnType)));
+            return target.ReturnsVoid ? default : Native.LLVMGetPoison(T.Value(S(target.ReturnType)));
         }
-        return (s_isaX86 ? EmitX86Isa(target, arguments, inv) : EmitArmIsa(target, arguments, inv)) ?? throw UnsupportedIsaMember(target, inv);
+        return (s_isaX86 ? EmitX86Isa(target, arguments, inv) : s_isaArm64 ? EmitArmIsa(target, arguments, inv) : EmitWasmIsa(target, arguments, inv)) ?? throw UnsupportedIsaMember(target, inv);
     }
 
     private static Exception UnsupportedIsaMember(IMethodSymbol target, IOperation at) =>
-        CompileError.Unsupported($"'{target}' (the {(s_isaX86 ? "x86" : "arm64")} instruction-set classes are lowered for the members the framework's vector paths use)", at);
+        CompileError.Unsupported($"'{target}' (the {(s_isaX86 ? "x86" : s_isaArm64 ? "arm64" : "wasm")} instruction-set classes are lowered for the members the framework's vector paths use)", at);
 
     private LLVMTypeRef VecType(LLVMTypeRef element, int count) => Native.LLVMVectorType(element, (uint)count);
 

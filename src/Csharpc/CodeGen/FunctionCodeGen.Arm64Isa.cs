@@ -159,7 +159,7 @@ public sealed partial class FunctionCodeGen
                 var data = a[1].Type.IntWidth < 32 ? _b.Cast(LLVMOpcode.ZExt, a[1], L.I32) : a[1];
                 return ArmFeatureIntrinsic("crc", $"crc32{(name == "ComputeCrc32C" ? "c" : "")}{suffix}", L.I32, a[0], data);
             }
-            case "Aes" or "Sha1" or "Sha256": return EmitArmCrypto(isa, name, parameters, a);
+            case "Aes" or "Sha1" or "Sha256" or "Sha3" or "Sm4": return EmitArmCrypto(isa, name, parameters, a);
         }
 
         // --- loads, stores, lane moves ---
@@ -377,7 +377,9 @@ public sealed partial class FunctionCodeGen
     {
         var v16i8 = VecType(L.I8, 16);
         var v4i32 = VecType(L.I32, 4);
+        var v2i64 = VecType(L.I64, 2);
         LLVMValueRef Words(int i) => _b.Cast(LLVMOpcode.BitCast, a[i], v4i32);
+        LLVMValueRef Longs(int i) => _b.Cast(LLVMOpcode.BitCast, a[i], v2i64);
         LLVMValueRef Word(int i) => _b.ExtractElement(_b.Cast(LLVMOpcode.BitCast, a[i], VecType(L.I32, 2)), L.ConstInt(L.I32, 0)); // lane 0 of a Vector64<uint>
         switch (isa, name, a.Length)
         {
@@ -402,6 +404,23 @@ public sealed partial class FunctionCodeGen
             case ("Sha256", "HashUpdate2", 3): return Raw(ArmFeatureIntrinsic("sha2", "crypto.sha256h2", v4i32, Words(0), Words(1), Words(2)));
             case ("Sha256", "ScheduleUpdate0", 2): return Raw(ArmFeatureIntrinsic("sha2", "crypto.sha256su0", v4i32, Words(0), Words(1)));
             case ("Sha256", "ScheduleUpdate1", 3): return Raw(ArmFeatureIntrinsic("sha2", "crypto.sha256su1", v4i32, Words(0), Words(1), Words(2)));
+            case ("Sha3", "Xor", 3): return Raw(ArmFeatureIntrinsic("sha3", "crypto.eor3u.v2i64", v2i64, Longs(0), Longs(1), Longs(2)));
+            case ("Sha3", "BitwiseClearXor", 3): return Raw(ArmFeatureIntrinsic("sha3", "crypto.bcaxu.v2i64", v2i64, Longs(0), Longs(1), Longs(2)));
+            case ("Sha3", "BitwiseRotateLeftBy1AndXor", 2): return Raw(ArmFeatureIntrinsic("sha3", "crypto.rax1", v2i64, Longs(0), Longs(1)));
+            case ("Sha3", "XorRotateRight", 3):
+                return ArmImmediate(a[2], 0, 63, imm =>
+                {
+                    if (_m.Types.Target.HasArm64Feature("sha3"))
+                        return Raw(ArmIntrinsic("crypto.xar", v2i64, Longs(0), Longs(1), L.ConstInt(L.I64, imm)));
+                    var helper = _m.FeatureHelper($"csharpc.isa.crypto.xar.{imm}", "+sha3", v2i64, [v2i64, v2i64], (b, fn) =>
+                    {
+                        var f = _m.Intrinsic("llvm.aarch64.crypto.xar", v2i64, v2i64, v2i64, L.I64);
+                        b.Ret(b.Call(f.Type, f.Fn, [fn.Param(0), fn.Param(1), L.ConstInt(L.I64, imm)]));
+                    });
+                    return Raw(_b.Call(helper.Type, helper.Fn, [Longs(0), Longs(1)]));
+                });
+            case ("Sm4", "Encode", 2): return Raw(ArmFeatureIntrinsic("sm4", "crypto.sm4e", v4i32, Words(0), Words(1)));
+            case ("Sm4", "KeyUpdate", 2): return Raw(ArmFeatureIntrinsic("sm4", "crypto.sm4ekey", v4i32, Words(0), Words(1)));
         }
         return null;
     }
