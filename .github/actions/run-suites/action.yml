@@ -100,6 +100,12 @@ runs:
       shell: bash
       run: tests/reproducible.sh
 
+    # Deterministic content-addressed object cache (--cache-dir).
+    - name: Object cache
+      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+      shell: bash
+      run: tests/cache.sh
+
     # Android (linux-bionic) cross-compilation, feature-switch folding, and NDK ELF/NativeLib checks (#968).
     - name: Android cross-compilation
       if: ${{ (success() || failure()) && inputs.os == 'linux' }}

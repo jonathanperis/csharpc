@@ -1097,7 +1097,8 @@ public sealed class StackTraceInfo
         if (method < 0 || method >= 1 << 28) throw new CompileError("CSLLVM0001", "stack traces: more than 2^28 frames", null);
         var word = l.ConstUInt(l.I64, SiteTag | ((ulong)(uint)flags << 44) | (ulong)(uint)method);
         var init = file < 0 ? l.ConstStruct(word) : l.ConstStruct(word, l.ConstInt(l.I32, file), l.ConstInt(l.I32, line));
-        var global = m.Module.AddGlobal($"csharpc.trace.site.{site}", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
+        var siteName = file < 0 ? $"csharpc.trace.site.{method}" : $"csharpc.trace.site.{method}.{file}.{line}";
+        var global = m.Module.AddGlobal(siteName, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         return _descriptors[site] = global;
     }
 

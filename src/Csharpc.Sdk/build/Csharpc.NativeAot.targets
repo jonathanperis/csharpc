@@ -334,6 +334,7 @@
       <_CsharpcIlcArg Condition="'$(IlcInstructionSet)' != ''" Include="--instruction-set:$(IlcInstructionSet)" />
       <_CsharpcIlcArg Condition="'$(IlcTrimMetadata)' == 'false'" Include="--reflectiondata:all" />
       <_CsharpcIlcArg Condition="'$(IlcOrderFile)' != ''" Include="--order:$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(IlcOrderFile)))" />
+      <_CsharpcIlcArg Condition="'$(CsharpcCacheDir)' != ''" Include="--cache-dir:$(CsharpcCacheDir)" />
       <_CsharpcIlcArg Condition="'$(TypeMapEntryAssembly)' != ''" Include="--typemap-entry-assembly:$(TypeMapEntryAssembly)" />
       <_CsharpcIlcArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
       <_CsharpcIlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false" />

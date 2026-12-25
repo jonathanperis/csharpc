@@ -81,6 +81,8 @@
       <_CsharpcRspArg Include="&quot;-p:JsonSerializerIsReflectionEnabledByDefault=$([MSBuild]::Escape($(JsonSerializerIsReflectionEnabledByDefault)))&quot;" Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:DebuggerSupport=$([MSBuild]::Escape($(DebuggerSupport)))&quot;" Condition="'$(DebuggerSupport)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:NullabilityInfoContextSupport=$([MSBuild]::Escape($(NullabilityInfoContextSupport)))&quot;" Condition="'$(NullabilityInfoContextSupport)' != ''" />
+      <_CsharpcRspArg Include="--cache-dir" Condition="'$(CsharpcCacheDir)' != ''" />
+      <_CsharpcRspArg Include="&quot;$([MSBuild]::Escape($(CsharpcCacheDir)))&quot;" Condition="'$(CsharpcCacheDir)' != ''" />
     </ItemGroup>
   </Target>
 
