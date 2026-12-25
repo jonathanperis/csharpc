@@ -645,6 +645,7 @@ int32_t csrt_x86_isa(void) {
     isa = (int32_t)0x80000000u;
     __cpuid(1, a, b, c, d);
     unsigned l1c = c;
+    if (l1c & (1u << 9)) isa |= CSRT_X86_ISA_SSSE3;
     if ((l1c & (1u << 25)) && (l1c & (1u << 1))) isa |= CSRT_X86_ISA_AES_PCLMUL;
     bool osxsave = (l1c & (1u << 27)) != 0;
     uint64_t xcr0 = osxsave ? read_xcr0() : 0;

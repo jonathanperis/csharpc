@@ -432,6 +432,52 @@ public sealed partial class ModuleCodeGen
 
     private readonly List<(IMethodSymbol Method, string Message)> _ilBoundaries = [];
 
+    private bool TryEmitBase64SimdStub(IMethodSymbol method)
+    {
+        if (method is not { IsStatic: true, IsGenericMethod: false, Parameters.Length: 5 })
+            return false;
+        if (method.ContainingType is not { Name: "Base64", ContainingNamespace: { Name: "Text", ContainingNamespace: { Name: "Buffers", ContainingNamespace: { Name: "System", ContainingNamespace: { Name: "Upstream", ContainingNamespace: { Name: "CsharpcCoreLib", ContainingNamespace.IsGlobalNamespace: true } } } } } })
+            return false;
+        if (method.ReturnType is not INamedTypeSymbol { Name: "OperationStatus" })
+            return false;
+        static bool IsSpan(ITypeSymbol t, string name, SpecialType elem) =>
+            t is INamedTypeSymbol { Name: var n, Arity: 1, ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } s
+            && n == name && s.TypeArguments[0].SpecialType == elem;
+        var p0 = method.Parameters[0].Type;
+        var p1 = method.Parameters[1].Type;
+        var p2 = method.Parameters[2];
+        var p3 = method.Parameters[3];
+        var p4 = method.Parameters[4];
+        if (p2.RefKind != RefKind.Out || p2.Type.SpecialType != SpecialType.System_Int32
+            || p3.RefKind != RefKind.Out || p3.Type.SpecialType != SpecialType.System_Int32
+            || p4.RefKind != RefKind.None || p4.Type.SpecialType != SpecialType.System_Boolean)
+            return false;
+        string? runtimeName = method.Name switch
+        {
+            "EncodeToUtf8" when IsSpan(p0, "ReadOnlySpan", SpecialType.System_Byte) && IsSpan(p1, "Span", SpecialType.System_Byte) => "csrt_base64_encode_u8",
+            "EncodeToChars" when IsSpan(p0, "ReadOnlySpan", SpecialType.System_Byte) && IsSpan(p1, "Span", SpecialType.System_Char) => "csrt_base64_encode_u16",
+            "DecodeFromUtf8" when IsSpan(p0, "ReadOnlySpan", SpecialType.System_Byte) && IsSpan(p1, "Span", SpecialType.System_Byte) => "csrt_base64_decode_u8",
+            "DecodeFromChars" when IsSpan(p0, "ReadOnlySpan", SpecialType.System_Char) && IsSpan(p1, "Span", SpecialType.System_Byte) => "csrt_base64_decode_u16",
+            _ => null,
+        };
+        if (runtimeName is null) return false;
+        var rt = Runtime(runtimeName, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.I32, Llvm.Ptr, Llvm.Ptr, Llvm.I32);
+        Llvm.AddFunctionAttribute(rt.Fn, "nounwind");
+        _noThrow.Add(rt.Fn.Handle);
+        var fn = _functions[method].Fn;
+        using var b = new IrBuilder(Llvm);
+        b.PositionAtEnd(b.AppendBlock(fn, "entry"));
+        var srcPtr = b.ExtractValue(fn.Param(0), 0);
+        var srcLen = b.ExtractValue(fn.Param(0), 1);
+        var dstPtr = b.ExtractValue(fn.Param(1), 0);
+        var dstLen = b.ExtractValue(fn.Param(1), 1);
+        var isFinal = b.Cast(LLVMOpcode.ZExt, fn.Param(4), Llvm.I32);
+        b.Ret(b.Call(rt.Type, rt.Fn, [srcPtr, srcLen, dstPtr, dstLen, fn.Param(2), fn.Param(3), isFinal]));
+        Llvm.AddFunctionAttribute(fn, "nounwind");
+        _noThrow.Add(fn.Handle);
+        return true;
+    }
+
     private void EmitIlMethod(IlAssembly assembly, IMethodSymbol method)
     {
         if (method.IsAbstract || IsExternal(method)) return;
@@ -441,6 +487,7 @@ public sealed partial class ModuleCodeGen
             ReplaceWithStub(method, boundary);
             return;
         }
+        if (TryEmitBase64SimdStub(method)) return;
         var location = IlSyntax(assembly).Plain.GetLocation();
         try
         {
