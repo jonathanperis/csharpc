@@ -54,7 +54,6 @@ public sealed partial class ModuleCodeGen
     internal bool CanUseVirtualStub(ClassLayout layout, IMethodSymbol? caller)
     {
         if (layout.IsLibrary || layout.MethodTable.IsNull || !IsUserType(layout.Type)) return false;
-        if (!IsUserCodeType(layout.Type)) return false;
         if (IsCanonDependent(layout.Type) || TypeSubstitution.IsOpen(layout.Type)) return false;
         if (LibraryBaseOf(layout) is not null || IsMemberInfoHierarchy(layout)) return false;
         return IsUserCodeMethod(caller);
@@ -161,7 +160,10 @@ public sealed partial class ModuleCodeGen
     private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, LLVMValueRef DefaultCallee, int DistinctCallees)
         GuardedVirtualImplementations(VirtualCallStub stub, Dictionary<ClassLayout, List<PendingMethodTable>> byBase)
     {
-        if (!byBase.TryGetValue(stub.Layout, out var tables) || tables.Count == 0 || tables.Count > MaxGuardedVirtualClasses)
+        var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
+        var maxClasses = isUserHierarchy ? MaxGuardedVirtualClasses : 4;
+        var maxCallees = isUserHierarchy ? MaxGuardedVirtualCallees : 2;
+        if (!byBase.TryGetValue(stub.Layout, out var tables) || tables.Count == 0 || tables.Count > maxClasses)
             return ([], default, 0);
 
         List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> guards = [];
@@ -178,7 +180,7 @@ public sealed partial class ModuleCodeGen
             guards.Add((table.Global, callee));
             var count = calleeCounts.TryGetValue(callee.Handle, out var existing) ? existing.Count + 1 : 1;
             calleeCounts[callee.Handle] = (callee, count);
-            if (calleeCounts.Count > MaxGuardedVirtualCallees) return ([], default, 0);
+            if (calleeCounts.Count > maxCallees) return ([], default, 0);
         }
 
         if (calleeCounts.Count > 1)

@@ -256,6 +256,7 @@ namespace CsharpcCoreLib
         // Runtime functions called directly (an extern named csrt_*: FunctionCodeGen.CoreLib.cs).
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_event_kind(object handle);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_parallel_for(long from, long to, object body, object context);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_parallel_for_range(long from, long to, object body, object context);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_parallel_invoke(Action[] actions);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_cts_register_node(object token, object node);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_cts_unregister(object token, object node);

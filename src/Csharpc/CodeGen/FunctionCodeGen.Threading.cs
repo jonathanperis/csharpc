@@ -615,14 +615,14 @@ public sealed partial class FunctionCodeGen
         var context = NewTemp(ParallelContextType, "parallel.ctx");
         _b.Store(body, _b.StructGep(ParallelContextType, context, 0));
         _b.Store(array, _b.StructGep(ParallelContextType, context, 1));
-        // Through the corelib, which wraps what the body throws in an AggregateException (ParallelForSupport.RunLoop).
-        CallCoreLib("ParallelForSupport", "RunLoop", from, to, thunk.Fn, context);
+        // Through the corelib, which wraps what the body throws in an AggregateException (ParallelForSupport.RunLoopRange).
+        CallCoreLib("ParallelForSupport", "RunLoopRange", from, to, thunk.Fn, context);
     }
 
-    /// thunk(ctx, i): ctx->delegate(i) for Parallel.For, ctx->delegate(ctx->array[i]) for ForEach.
+    /// thunk(ctx, start, count): loops over [start, start + count) with delegate target/fn hoisted once per chunk.
     private LoweredFunction ParallelBody(ITypeSymbol? elementType, bool wideIndex)
     {
-        var type = L.FunctionType(L.Void, L.Ptr, L.I64);
+        var type = L.FunctionType(L.Void, L.Ptr, L.I64, L.I64);
         var fn = _m.Module.AddFunction($"__csharpc_parallel_body{Interlocked.Increment(ref s_parallelBodies)}", type);
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         var lowered = new LoweredFunction(fn, type);
@@ -633,23 +633,61 @@ public sealed partial class FunctionCodeGen
     private void EmitParallelBody(ITypeSymbol? elementType, bool wideIndex)
     {
         var context = _fn.Fn.Param(0);
-        var index = _fn.Fn.Param(1);
+        var start = _fn.Fn.Param(1);
+        var count = _fn.Fn.Param(2);
         var d = _b.Load(L.Ptr, _b.StructGep(ParallelContextType, context, 0), "body");
-        LLVMValueRef value;
-        LLVMTypeRef valueType;
-        if (elementType is null)
+        var sourceArray = elementType is null ? default : _b.Load(L.Ptr, _b.StructGep(ParallelContextType, context, 1), "source");
+        var valueType = elementType is null ? (wideIndex ? L.I64 : L.I32) : T.Value(elementType);
+        var calleeType = L.FunctionType(L.Void, L.Ptr, valueType);
+
+        LLVMValueRef ElementAt(LLVMValueRef index)
         {
-            value = wideIndex ? index : _b.Cast(LLVMOpcode.Trunc, index, L.I32);
-            valueType = wideIndex ? L.I64 : L.I32;
+            if (elementType is null) return wideIndex ? index : _b.Cast(LLVMOpcode.Trunc, index, L.I32);
+            var address = _b.InBoundsGep(T.ArrayHeader(T.Storage(elementType)), sourceArray, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), index]);
+            return LoadValue(address, elementType);
         }
-        else
+
+        void EmitChunkLoop(Action<LLVMValueRef> emitIter)
         {
-            var array = _b.Load(L.Ptr, _b.StructGep(ParallelContextType, context, 1), "source");
-            var address = _b.InBoundsGep(T.ArrayHeader(T.Storage(elementType)), array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), index]);
-            value = LoadValue(address, elementType);
-            valueType = T.Value(elementType);
+            var header = NewBlock("parallel.loop");
+            var body = NewBlock("parallel.body");
+            var done = NewBlock("parallel.done");
+            var entry = _b.InsertBlock;
+            _b.Br(header);
+
+            _b.PositionAtEnd(header);
+            var off = _b.Phi(L.I64, "off");
+            IrBuilder.AddIncoming(off, L.ConstInt(L.I64, 0), entry);
+            _b.CondBr(_b.ICmp(LLVMIntPredicate.ULT, off, count), body, done);
+
+            _b.PositionAtEnd(body);
+            var index = _b.BinOp(LLVMOpcode.Add, start, off);
+            emitIter(index);
+            var next = _b.BinOp(LLVMOpcode.Add, off, L.ConstInt(L.I64, 1));
+            IrBuilder.AddIncoming(off, next, _b.InsertBlock);
+            _b.Br(header);
+
+            _b.PositionAtEnd(done);
         }
-        InvokeDelegate(d, L.Void, (target, fn) => _b.Call(L.FunctionType(L.Void, L.Ptr, valueType), fn, [target, value]));
+
+        var list = _b.Load(L.Ptr, _b.StructGep(DelegateType, d, 3), "invocation.list");
+        var single = NewBlock("delegate.single");
+        var multi = NewBlock("delegate.multi");
+        var exit = NewBlock("delegate.done");
+        var br = _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, list, LlvmContext.Null(L.Ptr)), single, multi);
+        MarkBranchUnlikely(br, trueIsCold: false);
+
+        _b.PositionAtEnd(single);
+        var target = _b.Load(L.Ptr, _b.StructGep(DelegateType, d, 1), "target");
+        var fn = _b.Load(L.Ptr, _b.StructGep(DelegateType, d, 2), "fn");
+        EmitChunkLoop(index => _b.Call(calleeType, fn, [target, ElementAt(index)]));
+        _b.Br(exit);
+
+        _b.PositionAtEnd(multi);
+        EmitChunkLoop(index => InvokeDelegate(d, L.Void, (t, f) => _b.Call(calleeType, f, [t, ElementAt(index)])));
+        _b.Br(exit);
+
+        _b.PositionAtEnd(exit);
         _b.RetVoid();
         Finish();
     }

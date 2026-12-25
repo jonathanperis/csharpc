@@ -252,6 +252,8 @@ public sealed class Compiler(CompilerOptions options)
                 {
                     Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: false);
                     var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
+                    var rceCloned = options.OptLevel >= 2 && options.SizeLevel == 0
+                        ? Csharpc.CodeGen.RangeCheckCloning.Run(module.Ref, target) : 0;
                     module.RunPasses(pipeline, target);
                     var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                     if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
@@ -259,7 +261,7 @@ public sealed class Compiler(CompilerOptions options)
                     TypeDataDetach.Reattach(module, detached, target);
                     var cctorElided = Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: true);
                     module.RunPasses("mergefunc,constmerge,globaldce", target);
-                    Phase($"optimize ({pipeline}){(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
+                    Phase($"optimize ({pipeline}){(rceCloned > 0 ? $", {rceCloned} loop(s) cloned" : "")}{(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
                 }
                 else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
             }

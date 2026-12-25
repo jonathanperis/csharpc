@@ -2735,6 +2735,7 @@ void csrt_wait_handle_dispose(csrt_Event* e) {
 // AggregateException; see docs/13-threading.md).
 typedef struct Job {
     void (*body)(void* context, int64_t index);
+    void (*body_range)(void* context, int64_t from, uint64_t count);
     void* context;
     int64_t base;
     uint64_t count, chunk;
@@ -2865,8 +2866,12 @@ static void run_chunks(Job* job) {
             uint64_t rem = job->count - start;
             stop = start + (rem < job->chunk ? rem : job->chunk);
         } while (!atomic_compare_exchange_weak(&job->next, &start, stop));
-        for (uint64_t off = start; off < stop; off++)
-            job->body(job->context, (int64_t)((uint64_t)job->base + off));
+        if (job->body_range) {
+            job->body_range(job->context, (int64_t)((uint64_t)job->base + start), stop - start);
+        } else {
+            for (uint64_t off = start; off < stop; off++)
+                job->body(job->context, (int64_t)((uint64_t)job->base + off));
+        }
     }
 }
 
@@ -3000,21 +3005,25 @@ static void job_retire(Job** slot) {
     pthread_mutex_unlock(&s_parallel_lock);
 }
 
-/// A body exception reaches the caller as it was thrown; the corelib's ParallelForSupport.Run wraps it in the
-/// AggregateException .NET's loops throw (a catch in C# sees it wherever the loop ran: C can't catch).
-void csrt_parallel_for(int64_t from, int64_t to, void (*body)(void*, int64_t), void* context) {
+static void parallel_for_impl(int64_t from, int64_t to, void (*body)(void*, int64_t), void (*body_range)(void*, int64_t, uint64_t), void* context) {
     if (to <= from) return;
     uint64_t count = (uint64_t)to - (uint64_t)from;
     int procs = csrt_processor_count();
     // Nested parallel loops (or loops on pool threads) just run inline.
     if (procs == 1 || count == 1 || (tl_current && tl_current->pool) || pthread_mutex_trylock(&s_parallel_lock) != 0) {
-        for (int64_t i = from; i < to; i++) body(context, i);
+        if (body_range) {
+            body_range(context, from, count);
+        } else {
+            for (uint64_t off = 0; off < count; off++)
+                body(context, (int64_t)((uint64_t)from + off));
+        }
         return;
     }
     ensure_pool(procs - 1);
     Job job;
     memset(&job, 0, sizeof job);
     job.body = body;
+    job.body_range = body_range;
     job.context = context;
     job.base = from;
     job.count = count;
@@ -3037,6 +3046,18 @@ void csrt_parallel_for(int64_t from, int64_t to, void (*body)(void*, int64_t), v
     }
     exception = atomic_load(&job.exception);
     if (exception) csrt_throw_object(exception);
+}
+
+/// A body exception reaches the caller as it was thrown; the corelib's ParallelForSupport.Run wraps it in the
+/// AggregateException .NET's loops throw (a catch in C# sees it wherever the loop ran: C can't catch).
+void csrt_parallel_for(int64_t from, int64_t to, void (*body)(void*, int64_t), void* context) {
+    parallel_for_impl(from, to, body, NULL, context);
+}
+
+/// Chunk-batched variant: invokes `body_range(context, start, count)` once per claimed chunk so
+/// managed thunks hoist delegate target/fn loads outside the per-iteration loop.
+void csrt_parallel_for_range(int64_t from, int64_t to, void (*body_range)(void*, int64_t, uint64_t), void* context) {
+    parallel_for_impl(from, to, NULL, body_range, context);
 }
 
 /// Parallel.Invoke(params Action[]): actions run as iterations of a parallel loop.
