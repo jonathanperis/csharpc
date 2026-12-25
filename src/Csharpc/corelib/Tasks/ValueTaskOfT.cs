@@ -105,6 +105,19 @@ namespace CsharpcCoreLib
         /// <summary>An async method's (or async iterator's MoveNextAsync's) csrt task as the ValueTask&lt;T&gt; it returns.</summary>
         internal static ValueTaskImpl<TResult> OfTask(IntPtr task) => new ValueTaskImpl<TResult>(CoreIntrinsics.PointerToObject(task), default, 0, true);
 
+        /// <summary>A synchronously completed result wrapped directly as a ValueTask&lt;T&gt; (zero allocation).</summary>
+        internal static ValueTaskImpl<TResult> OfResult(TResult result) => new ValueTaskImpl<TResult>(result);
+
+        /// <summary>
+        /// The ValueTask&lt;T&gt; of a non-pooling async coroutine: unwraps the result inline when the task completed
+        /// successfully (zero task reference retained in the returned ValueTask&lt;T&gt;), else wraps the task.
+        /// </summary>
+        internal static ValueTaskImpl<TResult> OfAsyncTask(IntPtr task)
+        {
+            Task<TResult> t = CoreIntrinsics.ReinterpretAs<Task<TResult>>(CoreIntrinsics.PointerToObject(task));
+            return t.IsCompletedSuccessfully ? new ValueTaskImpl<TResult>(t.Result) : new ValueTaskImpl<TResult>(t, default, 0, true);
+        }
+
         /// <summary>
         /// The ValueTask&lt;T&gt; of a method with PoolingAsyncValueTaskMethodBuilder: the result inline when it returned
         /// without suspending (as .NET's builder), else a pooled box over the task (one use, as .NET's boxes).

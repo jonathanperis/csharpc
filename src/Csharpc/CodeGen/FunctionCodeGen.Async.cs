@@ -35,6 +35,12 @@ public sealed partial class FunctionCodeGen
     {
         public required CoroutineKind Kind { get; init; }
         public required ITypeSymbol? ValueType { get; init; }
+        public bool IsSyncAsync { get; init; }
+        public LLVMValueRef ResultSlot { get; init; }
+        public LLVMValueRef CallerFlow { get; init; }
+        public ITypeSymbol? ValueTaskResult { get; init; }
+        public bool IsValueTask { get; init; }
+        public bool UsesPooling { get; init; }
         public LLVMValueRef Id { get; set; }
         public LLVMValueRef Handle { get; set; }
         public LLVMValueRef Promise { get; set; }
@@ -111,7 +117,7 @@ public sealed partial class FunctionCodeGen
         _b.Call(end.Type, end.Fn, [coro.Handle, L.False, TokenNone]);
         if (_fn.Type.ReturnType().IsVoid) _b.RetVoid(); // async void
         else if (kind == CoroutineKind.Async && ValueTaskResultType(S(method.ReturnType)) is { } valueTaskResult)
-            _b.Ret(CallCoreLibGeneric("ValueTaskAwait`1", Coroutines.UsesPoolingBuilder(method) ? "OfPooledTask" : "OfTask", [valueTaskResult],
+            _b.Ret(CallCoreLibGeneric("ValueTaskAwait`1", Coroutines.UsesPoolingBuilder(method) ? "OfPooledTask" : "OfAsyncTask", [valueTaskResult],
                 _b.Cast(LLVMOpcode.PtrToInt, coro.Promise, T.NativeInt))); // a struct over the task
         else _b.Ret(coro.Promise);
 
@@ -171,6 +177,75 @@ public sealed partial class FunctionCodeGen
             PopCoroutineBarrier(coro.Complete);
             PopCoroutineBarrier(coro.Fault);
         }
+    }
+
+    /// <summary>
+    /// Lowers an await-free source async method returning Task/Task&lt;T&gt;/ValueTask/ValueTask&lt;T&gt; without
+    /// LLVM coroutine intrinsics or csrt_coro_alloc_task: zero heap allocation on normal completion (except
+    /// uncached Task&lt;T&gt;), allocating a faulted task only on an escaping exception.
+    /// </summary>
+    private void BeginSyncAsync()
+    {
+        var method = _method!;
+        var returnType = S(method.ReturnType);
+        var valueType = Coroutines.AsyncResultType(returnType);
+        var valueTaskResult = ValueTaskResultType(returnType);
+        var isValueTask = valueTaskResult is not null || (returnType is INamedTypeSymbol { Name: "ValueTask" } vt
+            && vt.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks");
+        var usesPooling = valueTaskResult is not null && Coroutines.UsesPoolingBuilder(method);
+        var payloadSize = valueType is null ? 0 : (long)T.Target.SizeOf(T.Storage(valueType));
+        var callerFlow = CallRuntime("csrt_flow_get", L.Ptr, []);
+        var resultSlot = valueType is not null ? _allocas.Alloca(T.Storage(valueType), "sync.result") : default;
+        var exnSlot = _allocas.Alloca(L.Ptr, "coro.exn");
+        var current = _b.InsertBlock;
+        var complete = NewBlock("sync.complete");
+        var fault = NewBlock("sync.fault");
+        var coro = _coro = new CoroutineState
+        {
+            Kind = CoroutineKind.Async,
+            ValueType = valueType,
+            IsSyncAsync = true,
+            ResultSlot = resultSlot,
+            CallerFlow = callerFlow,
+            ValueTaskResult = valueTaskResult,
+            IsValueTask = isValueTask,
+            UsesPooling = usesPooling,
+            Complete = complete,
+            Fault = fault,
+            ExceptionSlot = exnSlot,
+        };
+
+        _b.PositionAtEnd(complete);
+        CallRuntime("csrt_flow_set", L.Void, [L.Ptr], callerFlow);
+        if (valueTaskResult is not null)
+        {
+            var result = LoadPayload(resultSlot, valueType!);
+            _b.Ret(CallCoreLibGeneric("ValueTaskAwait`1", "OfResult", [valueTaskResult], result));
+        }
+        else if (isValueTask)
+            _b.Ret(LlvmContext.Null(L.Ptr));
+        else if (valueType is null)
+            _b.Ret(CallRuntime("csrt_task_completed_task", L.Ptr, []));
+        else
+            _b.Ret(CachedOrCompletedTask(LoadPayload(resultSlot, valueType), valueType));
+
+        _b.PositionAtEnd(fault);
+        CallRuntime("csrt_flow_set", L.Void, [L.Ptr], callerFlow);
+        var escaped = _b.Load(L.Ptr, exnSlot, "exn");
+        TaskEventSources("Async");
+        var task = CallRuntime("csrt_task_new", L.Ptr, [L.I32], L.ConstInt(L.I32, payloadSize));
+        if (valueType is not null) StampTaskResult(task, valueType);
+        CallRuntime("csrt_task_fault_async", L.Void, [L.Ptr, L.Ptr], task, escaped);
+        if (valueTaskResult is not null)
+            _b.Ret(CallCoreLibGeneric("ValueTaskAwait`1", usesPooling ? "OfPooledTask" : "OfTask", [valueTaskResult],
+                _b.Cast(LLVMOpcode.PtrToInt, task, T.NativeInt)));
+        else
+            _b.Ret(task);
+
+        _b.PositionAtEnd(current);
+        PushCoroutineBarrier();
+        PopCoroutineBarrier(coro.Complete);
+        PopCoroutineBarrier(coro.Fault);
     }
 
     /// <summary>
@@ -283,7 +358,7 @@ public sealed partial class FunctionCodeGen
         {
             var v = EmitValue(value);
             if (coro.Kind == CoroutineKind.Async && coro.ValueType is { } resultType)
-                StorePayload(Coerce(v, TypeOf(value), resultType), PromisePayload, resultType);
+                StorePayload(Coerce(v, TypeOf(value), resultType), coro.IsSyncAsync ? coro.ResultSlot : PromisePayload, resultType);
         }
         _b.Br(ThroughFinally(branch, coro.Complete)); // (and out of the trys with filter records)
     }
@@ -473,7 +548,7 @@ public sealed partial class FunctionCodeGen
         var task = CallRuntime("csrt_task_new", L.Ptr, [L.I32], L.ConstInt(L.I32, (long)T.Target.SizeOf(T.Storage(resultType))));
         StampTaskResult(task, resultType);
         StorePayload(value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), resultType);
-        CallRuntime("csrt_task_complete", L.Void, [L.Ptr], task);
+        CallRuntime("csrt_task_complete_unpublished", L.Void, [L.Ptr], task);
         return task;
     }
 

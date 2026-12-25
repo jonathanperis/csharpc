@@ -35,6 +35,31 @@ public static class Coroutines
                 .OfType<YieldStatementSyntax>().Any();
         });
 
+    /// <summary>True when an async method body contains any await expression, await foreach, or await using (or lacks syntax).</summary>
+    public static bool HasAwait(IMethodSymbol method)
+    {
+        var decl = method.OriginalDefinition;
+        decl = decl.PartialImplementationPart ?? decl;
+        if (decl.DeclaringSyntaxReferences.IsDefaultOrEmpty) return true;
+        foreach (var r in decl.DeclaringSyntaxReferences)
+        {
+            var root = r.GetSyntax();
+            foreach (var node in root.DescendantNodes(n => n == root || n is not (LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)))
+            {
+                if (node is AwaitExpressionSyntax
+                    or CommonForEachStatementSyntax { AwaitKeyword.RawKind: not 0 }
+                    or LocalDeclarationStatementSyntax { AwaitKeyword.RawKind: not 0 }
+                    or UsingStatementSyntax { AwaitKeyword.RawKind: not 0 })
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>True when an async method returns Task/Task&lt;T&gt;/ValueTask/ValueTask&lt;T&gt; and has no awaits (no coroutine frame needed).</summary>
+    public static bool CanLowerSyncAsync(IMethodSymbol method, ITypeSymbol returnType) =>
+        KindOf(method) == CoroutineKind.Async && IsTaskLike(returnType) && !HasAwait(method);
+
     /// <summary>IEnumerable&lt;T&gt; / IEnumerator&lt;T&gt; -> T; non-generic -> object.</summary>
     public static ITypeSymbol IteratorElementType(IMethodSymbol method, Compilation compilation) =>
         method.ReturnType is INamedTypeSymbol { TypeArguments.Length: 1 } generic

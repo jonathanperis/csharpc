@@ -1225,6 +1225,11 @@ static void finish(csrt_Task* t, int32_t state, void* exception) {
 
 void csrt_task_complete(csrt_Task* t) { finish(t, T_DONE, NULL); }
 
+/// Marks a freshly allocated, still-unpublished task completed (no lock, waiters, or continuations).
+void csrt_task_complete_unpublished(void* task) {
+    __atomic_store_n(&((csrt_Task*)task)->state, T_DONE, __ATOMIC_RELEASE);
+}
+
 /// Stores an exception that escaped an async method (or SetException) and completes the task.
 static bool exception_given(void* exception) {
     if (exception) return true;
