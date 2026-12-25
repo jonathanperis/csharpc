@@ -50,6 +50,7 @@ CPU-bound fortunes of a fast database: "fortune,256") are sampled with perf on t
 (DIR/<build>.<test>-<level>.perf.txt and .annotate.txt).
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -216,6 +217,7 @@ def build(args):
     shutil.rmtree(work, ignore_errors=True)
     only = args.only.split(",")
     profile = args.profile or os.environ.get("PROFILE") == "1"
+    pgo = args.pgo or os.environ.get("CSHARPC_PGO") == "1"
     raw_csharpc_flags = os.environ.get("CSHARPC_FLAGS", "").strip()
     csharpc_flags = raw_csharpc_flags.split() if raw_csharpc_flags and raw_csharpc_flags != "-O2" else []
     env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
@@ -260,7 +262,7 @@ def build(args):
         if rc:
             log(tail(out / "jit.build.log"))
     if "csharpc" in only:
-        build_csharpc(app, sources, out, work, aot_props, csharpc_flags, env, finish)
+        build_csharpc(app, sources, out, work, aot_props, csharpc_flags, env, finish, pgo=pgo)
 
     if args.images:
         build_images(app, out, result)
@@ -268,7 +270,101 @@ def build(args):
     shutil.rmtree(work, ignore_errors=True)
 
 
-def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish):
+def _find_llvm_profdata():
+    for name in ("llvm-profdata-20", "llvm-profdata"):
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+def _train_pgo_server(app, binary, out, port=8199):
+    """Starts the instrumented server, exercises all configured endpoints, stops cleanly, and returns (elapsed_s, requests)."""
+    started_db = False
+    server_env = dict(os.environ)
+    server_env.update(app["urls"](port))
+    if app["settings"]:
+        shutil.copy(app["dir"] / app["settings"], binary.parent / "appsettings.json")
+    if app["database"]:
+        already_running = bool(os.environ.get("TFB_DATABASE_HOST")) or bool(
+            subprocess.run(["docker", "ps", "-q", "-f", f"name=^{DB_CONTAINER}$"], capture_output=True, text=True).stdout.strip())
+        db_host = start_database(ensure_tfb(), "0", out)
+        started_db = not already_running
+        settings = json.loads((app["dir"] / app["settings"]).read_text(encoding="utf-8-sig"))
+        server_env["ConnectionString"] = settings["ConnectionString"].replace("Server=tfb-database", f"Server={db_host}")
+    train_seconds = float(os.environ.get("CSHARPC_PGO_TRAIN_SECONDS", "15"))
+    paths = []
+    for t in app["tests"]:
+        spec = TESTS[t]
+        if spec["script"] == "query":
+            paths.append(spec["url"] + str(spec["levels"][len(spec["levels"]) // 2]))
+        else:
+            paths.append(spec["url"])
+    log_path = out / "csharpc-pgo-train.log"
+    proc = None
+    t0 = time.monotonic()
+    total_reqs = 0
+    try:
+        with open(log_path, "w") as lf:
+            proc = subprocess.Popen([str(binary)], cwd=binary.parent, env=server_env, stdout=lf, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            if http_status("127.0.0.1", port, "/plaintext", timeout=0.5) == 200:
+                break
+            if proc.poll() is not None:
+                raise RuntimeError(f"pgo training server exited ({proc.returncode}): {tail(log_path, 10)!r}")
+            time.sleep(0.01)
+        else:
+            raise RuntimeError("pgo training server did not answer within 120 s")
+
+        stop_at = time.monotonic() + train_seconds
+        counts = [0] * 4
+        errors = []
+
+        def worker(idx):
+            conn = None
+            n = 0
+            try:
+                while time.monotonic() < stop_at:
+                    if conn is None:
+                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    p = paths[(n + idx) % len(paths)]
+                    conn.request("GET", p, headers={"Host": "localhost", "Connection": "keep-alive"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    if resp.status != 200:
+                        errors.append(f"{p} -> HTTP {resp.status}")
+                        break
+                    n += 1
+            except Exception as e:
+                errors.append(str(e))
+            finally:
+                if conn is not None:
+                    conn.close()
+                counts[idx] = n
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        total_reqs = sum(counts)
+        if errors or total_reqs == 0:
+            raise RuntimeError(f"pgo training errors={errors[:3]} reqs={total_reqs}")
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        if started_db:
+            subprocess.run(["docker", "rm", "-f", DB_CONTAINER], capture_output=True)
+    return time.monotonic() - t0, total_reqs
+
+
+def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish, pgo=False):
     sys.path.insert(0, str(HERE))
     import blockers
     log("== csharpc M8 zero-ILCompiler fork SDK build")
@@ -282,11 +378,10 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish):
 
     fork_dotnet = fork_sdk / "dotnet"
     fork_env = dict(env, DOTNET_ROOT=str(fork_sdk), PATH=f"{fork_sdk}:{env.get('PATH', '')}")
-    extra_props = [f"-p:CsharpcArgs={' '.join(extra_flags)}"] if extra_flags else []
-    pub_props = aot_props + extra_props
 
     # Warm csharpc's runtime and corelib caches (~/.cache/csharpc) outside the timed build using the
-    # same PublishAot MSBuild properties as the measured publish (matching NativeAOT's pre-restore).
+    # same PublishAot MSBuild properties as the measured publish (never PGO flags).
+    warm_extra_props = [f"-p:CsharpcArgs={' '.join(extra_flags)}"] if extra_flags else []
     warm_dir = work / "warm"
     warm_dir.mkdir(parents=True, exist_ok=True)
     (warm_dir / "Warm.csproj").write_text(
@@ -299,9 +394,53 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish):
         "</Project>\n"
     )
     (warm_dir / "Program.cs").write_text('System.Console.WriteLine("hello");\n')
-    warm_props = [p for p in pub_props if not p.startswith("-p:DatabaseProvider=")]
+    warm_props = [p for p in aot_props + warm_extra_props if not p.startswith("-p:DatabaseProvider=")]
     run([fork_dotnet, "publish", warm_dir / "Warm.csproj", "-c", "Release", "-o", warm_dir / "out"] + warm_props,
         out / "csharpc-warmup.log", env=fork_env)
+
+    pgo_info = {}
+    effective_flags = list(extra_flags)
+    if pgo:
+        profdata_tool = _find_llvm_profdata()
+        if not profdata_tool:
+            finish("csharpc", False, 0, None, "llvm-profdata not found for --pgo")
+            return
+        profraw = work / "pgo.profraw"
+        profdata = work / "pgo.profdata"
+        gen_flags = extra_flags + [f"--pgo-gen={profraw}"]
+        gen_props = aot_props + [f"-p:CsharpcArgs={' '.join(gen_flags)}"]
+        log("== csharpc PGO instrumentation build")
+        gen_project = sources("csharpc-pgo-gen", gen_props, dotnet_cmd=fork_dotnet, build_env=fork_env)
+        gen_out = work / "pgo-gen-out"
+        rc_gen, gen_s = run([fork_dotnet, "publish", gen_project, "-c", "Release", "-o", gen_out] + gen_props,
+                            out / "csharpc-pgo-gen.build.log", env=fork_env)
+        if rc_gen:
+            log(tail(out / "csharpc-pgo-gen.build.log"))
+            finish("csharpc", False, gen_s, None, "PGO instrumentation build failed")
+            return
+        log("== csharpc PGO training run")
+        train_s, train_reqs = _train_pgo_server(app, gen_out / app["binary"], out)
+        if not profraw.exists():
+            finish("csharpc", False, gen_s, None, f"PGO profile not written: {profraw}")
+            return
+        rc_merge, _ = run([profdata_tool, "merge", "-output", profdata, profraw], out / "csharpc-pgo-merge.log", env=fork_env)
+        if rc_merge or not profdata.exists():
+            log(tail(out / "csharpc-pgo-merge.log"))
+            finish("csharpc", False, gen_s, None, "llvm-profdata merge failed")
+            return
+        effective_flags = extra_flags + [f"--pgo-use={profdata}"]
+        pgo_info = {
+            "pgo": True,
+            "pgo_gen_seconds": round(gen_s, 1),
+            "pgo_train_seconds": round(train_s, 1),
+            "pgo_train_requests": train_reqs,
+            "pgo_profraw_bytes": profraw.stat().st_size,
+            "pgo_profdata_bytes": profdata.stat().st_size,
+        }
+        log(f"== csharpc PGO profile ready ({train_reqs} reqs in {train_s:.1f} s, {pgo_info['pgo_profdata_bytes']} B profdata)")
+
+    extra_props = [f"-p:CsharpcArgs={' '.join(effective_flags)}"] if effective_flags else []
+    pub_props = aot_props + extra_props
 
     # Restore with the fork SDK outside the timed build, then time ordinary `dotnet publish -p:PublishAot=true`.
     project = sources("csharpc", pub_props, dotnet_cmd=fork_dotnet, build_env=fork_env)
@@ -322,9 +461,10 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish):
             lf.write("\nERROR: obj/project.assets.json missing or referenced Microsoft ILCompiler/NativeAOT packages\n")
 
     extra = {
-        "input": "dotnet publish -p:PublishAot=true (M8 zero-ILCompiler fork SDK)",
+        "input": "dotnet publish -p:PublishAot=true (M8 zero-ILCompiler fork SDK)" + (" + PGO" if pgo else ""),
         "zero_ilcompiler": zero_ilcompiler,
     }
+    extra.update(pgo_info)
     if rc == 0:
         status = f"built in {seconds:.0f} s"
     else:
@@ -1174,6 +1314,7 @@ def main():
     p.add_argument("--only", default="aot,csharpc,jit")
     p.add_argument("--images", action="store_true")
     p.add_argument("--profile", action="store_true")
+    p.add_argument("--pgo", action="store_true", help="build csharpc with 2-pass LLVM instrumentation PGO")
     p = sub.add_parser("measure")
     p.add_argument("--app", default="platform", choices=APPS)
     p.add_argument("--builds", required=True)
