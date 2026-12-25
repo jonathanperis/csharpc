@@ -1013,6 +1013,7 @@ public sealed partial class ModuleCodeGen
             || Types.Target.SizeOf(layout.InstanceType) != layout.InstanceSize)
             return false;
 
+        uint bits = 0;
         uint llvmBitmap = 0;
         for (var i = 0; i < layout.SlotOrder.Count; i++)
         {
@@ -1022,12 +1023,12 @@ public sealed partial class ModuleCodeGen
             switch (layout.SlotOrder[i])
             {
                 case IFieldSymbol field:
-                    if (!TryMarkFieldRefWords(field.Type, elemType, offset, pointerSize, ref bitmap, 0))
+                    if (!TryMarkFieldRefWords(field.Type, elemType, offset, pointerSize, ref bits, 0))
                         return false;
                     break;
                 case IEventSymbol:
                     if (Native.LLVMGetTypeKind(elemType) != LLVMTypeKind.Pointer
-                        || !MarkRefWord(offset, pointerSize, ref bitmap))
+                        || !MarkRefWord(offset, pointerSize, ref bits))
                         return false;
                     break;
                 default:
@@ -1036,8 +1037,10 @@ public sealed partial class ModuleCodeGen
             if (!TryMarkLlvmPointers(elemType, offset, pointerSize, ref llvmBitmap, 0))
                 return false;
         }
-        bitmap |= llvmBitmap;
-        return bitmap != 0;
+        bits |= llvmBitmap;
+        if (bits == 0) return false;
+        bitmap = bits;
+        return true;
     }
 
     private bool TryComputeStructRefBitmap(StructLayout layout, out uint bitmap)
@@ -1049,13 +1052,16 @@ public sealed partial class ModuleCodeGen
         var pointerSize = Types.PointerSize;
         const ulong payloadOffset = FunctionCodeGen.BoxPayloadOffset; // 8 on both 64-bit and wasm32
         if (payloadOffset + Types.Target.SizeOf(layout.LlvmType) > 33 * pointerSize) return false;
-        if (!TryMarkFieldRefWords(layout.Type, layout.LlvmType, payloadOffset, pointerSize, ref bitmap, 0))
+        uint bits = 0;
+        if (!TryMarkFieldRefWords(layout.Type, layout.LlvmType, payloadOffset, pointerSize, ref bits, 0))
             return false;
         uint llvmBitmap = 0;
         if (!TryMarkLlvmPointers(layout.LlvmType, payloadOffset, pointerSize, ref llvmBitmap, 0))
             return false;
-        bitmap |= llvmBitmap;
-        return bitmap != 0;
+        bits |= llvmBitmap;
+        if (bits == 0) return false;
+        bitmap = bits;
+        return true;
     }
 
     private bool TryMarkFieldRefWords(ITypeSymbol type, LLVMTypeRef llvmType, ulong baseOffset, ulong pointerSize, ref uint bitmap, int depth)

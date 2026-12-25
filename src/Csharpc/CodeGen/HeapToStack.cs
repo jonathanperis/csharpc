@@ -233,7 +233,7 @@ internal static class HeapToStack
         // that got stack allocas or call an inlined wrapper.
         HashSet<LLVMValueRef> inlinedWrappers = [];
         HashSet<int> inlinedKinds = [];
-        void CheckWrapper(LLVMValueRef w, string targetName, int kind, int threshold)
+        void CheckWrapper(LLVMValueRef w, int kind, int threshold)
         {
             if (w.IsNull) return;
             var insts = 0;
@@ -246,19 +246,16 @@ internal static class HeapToStack
                 inlinedWrappers.Add(w);
                 inlinedKinds.Add(kind);
             }
-            else
+            else if (LLVMGetFirstUse(w) == 0)
             {
-                if (LLVMGetFirstUse(w) != 0)
-                {
-                    var orig = NamedFunction(m, targetName);
-                    if (!orig.IsNull) LLVMReplaceAllUsesWith(w, orig);
-                }
-                if (LLVMGetFirstUse(w) == 0) LLVMDeleteFunction(w);
+                // Never RAUW(w, orig): under single-module Runtime LTO, internal `orig` may have been promoted
+                // to fastcc or had its signature rewritten by GlobalOpt/DeadArgElim, while `w` is linkonce_odr (ccc).
+                LLVMDeleteFunction(w);
             }
         }
-        CheckWrapper(allocWrapper, "csrt_alloc", 0, 20);
-        CheckWrapper(primWrapper, "csrt_new_array_primitive", 1, 5);
-        CheckWrapper(primNoClearWrapper, "csrt_new_array_primitive_noclear", 2, 5);
+        CheckWrapper(allocWrapper, 0, 20);
+        CheckWrapper(primWrapper, 1, 5);
+        CheckWrapper(primNoClearWrapper, 2, 5);
         var hasFastPath = inlinedWrappers.Count > 0;
         if (!hasFastPath && rewrittenFunctions.Count == 0) return 0;
         // The wrapper's body is csrt_alloc's inlined fast path, and the regular inliner decides per call site whether it goes into the
