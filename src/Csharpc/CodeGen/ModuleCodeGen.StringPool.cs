@@ -63,7 +63,6 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "nounwind");
         Llvm.AddFunctionAttribute(fn, "noinline");
-        Llvm.AddFunctionAttribute(fn, "willreturn");
         Llvm.AddReturnAttribute(fn, "nonnull");
         Llvm.AddReturnAttribute(fn, "noundef");
         _noThrow.Add(fn.Handle);
