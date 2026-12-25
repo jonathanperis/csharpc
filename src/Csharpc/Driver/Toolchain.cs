@@ -97,7 +97,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     private string? _resolvedCc;
 
     /// <summary>The C compiler and linker driver: --cc / $CSHARPC_CC, else clang (the WASI SDK's for wasm32, Android NDK's for Android).</summary>
-    private string CC => _resolvedCc ??= options.CC != "clang" || Environment.GetEnvironmentVariable("CSHARPC_CC") is not null ? options.CC
+    internal string CC => _resolvedCc ??= options.CC != "clang" || Environment.GetEnvironmentVariable("CSHARPC_CC") is not null ? options.CC
         : target.IsWasm ? Path.Combine(WasiSdk, "bin", OperatingSystem.IsWindows() ? "clang.exe" : "clang")
         : target.IsAndroid ? FindAndroidNdkClang(target.Triple)
         : SiblingClang() ?? HomebrewClang() ?? LinuxLlvmClang() ?? options.CC;
@@ -611,9 +611,11 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
     }
 
-    private string? FindTool(string toolName)
+    private string? FindTool(string toolName) => FindToolNextToOrOnPath(CC, toolName);
+
+    internal static string? FindToolNextToOrOnPath(string cc, string toolName)
     {
-        if (Path.GetDirectoryName(CC) is { Length: > 0 } dir)
+        if (Path.GetDirectoryName(cc) is { Length: > 0 } dir)
         {
             var sibling = Path.Combine(dir, toolName);
             if (File.Exists(sibling)) return sibling;
@@ -632,10 +634,12 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// <param name="hosting">A shared library, or an executable with exports (docs/04-runtime.md, "Native hosting").</param>
     public void Link(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn = false, IReadOnlyList<string>? weakImports = null,
         IReadOnlyList<string>? archives = null, IReadOnlyList<string>? nativeInputs = null, NativeLinkOptions? hosting = null, IReadOnlyList<string>? orderedSymbols = null,
-        string? tempDir = null)
+        string? tempDir = null, bool pgoGenerate = false, bool emitRelocs = false)
     {
         string[] runtime = [.. runtimeLinkedIn ? [] : RuntimeObjects(triple), .. archives ?? [], .. nativeInputs ?? []];
         string[] sanitize = options.Sanitize is { } list ? [$"-fsanitize={list}"] : [];
+        string[] pgoLink = pgoGenerate ? ["-fprofile-generate"] : [];
+        string[] relocFlags = emitRelocs ? ["-Wl,--emit-relocs"] : [];
         if (target.IsWasm)
         {
             if (Path.GetExtension(output).Length == 0) output += ".wasm";
@@ -678,7 +682,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
                     darwinOrderFile = WriteTempOrderFile(orderedSymbols.Select(s => "_" + s), tempDir);
                     orderFlags = ["-Xlinker", "-order_file", "-Xlinker", darwinOrderFile];
                 }
-                Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. installName, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. orderFlags, .. sanitize, "-o", output]);
+                Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. installName, .. programObjects, .. runtime, .. DarwinLinkFlags(), .. AppleShimLinkFlags(archives), .. weak, .. exports, .. exportsFile, .. orderFlags, .. pgoLink, .. sanitize, "-o", output]);
             }
             finally
             {
@@ -703,7 +707,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             string[] excludeUnlisted = hosting?.Shared == true && hosting.ExportsFile is null
                 ? ["-Xlinker", "--exclude-all-symbols"]
                 : [];
-            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. excludeUnlisted, .. exportsFile, .. implib, .. sanitize, "-o", output]);
+            Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. shimSupport, .. WindowsLinkFlags(), .. Hardening.WindowsLinkFlags(options.Hardening), .. exports, .. excludeUnlisted, .. exportsFile, .. implib, .. pgoLink, .. sanitize, "-o", output]);
             return;
         }
         var pie = !options.Static && hosting?.Shared != true;
@@ -732,7 +736,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
             }
             try
             {
-                Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, segmentOrder, pie), .. extraOrderFlags, .. exports, .. exportsFile, .. sanitize, "-o", output]);
+                Run(CC, [$"--target={triple}", .. SysrootFlags, .. shared, .. programObjects, .. runtime, .. libm, "-pthread", .. LinkFlags(triple, nativeInputs), .. Hardening.LinkFlags(options.Hardening, segmentOrder, pie), .. extraOrderFlags, .. relocFlags, .. exports, .. exportsFile, .. pgoLink, .. sanitize, "-o", output]);
             }
             catch (InvalidOperationException e)
             {
@@ -866,7 +870,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         if (options.Static) yield return StaticFlag;
         else if (lld && SupportsRelr(nativeInputs)) yield return "-Wl,-z,pack-relative-relocs";
         if (target.IsAndroid && target.IsAArch64) yield return "-Wl,-z,max-page-size=16384";
-        if (options.Strip ?? !options.Debug) yield return "-s";
+        if ((options.Strip ?? !options.Debug) && options.BoltProfile is null) yield return "-s";
         else if (lld && options.Debug && LldSupportsZstdDebug(triple)) yield return "-Wl,--compress-debug-sections=zstd";
     }
 
@@ -971,6 +975,8 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         }
         return null;
     }
+
+    public bool SupportsSymbolOrdering => target.IsDarwin || (!target.IsWindows && !target.IsWasm && HasLld);
 
     private bool? _hasLld;
 
