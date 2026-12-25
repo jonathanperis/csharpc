@@ -94,6 +94,24 @@ public sealed partial class ModuleCodeGen
         return cached;
     }
 
+    internal LLVMValueRef BranchWeightsRatio(ulong trueWeight, ulong falseWeight)
+    {
+        _ = ProfMetadataKind;
+        var max = Math.Max(trueWeight, falseWeight);
+        if (max > uint.MaxValue)
+        {
+            var shift = 64 - System.Numerics.BitOperations.LeadingZeroCount(max) - 32;
+            trueWeight >>= shift;
+            falseWeight >>= shift;
+        }
+        var t = (uint)Math.Clamp(trueWeight, 1UL, uint.MaxValue);
+        var f = (uint)Math.Clamp(falseWeight, 1UL, uint.MaxValue);
+        var tag = Native.LLVMMDStringInContext2(Llvm.Ref, "branch_weights", 14);
+        var wTrue = Native.LLVMValueAsMetadata(Llvm.ConstUInt(Llvm.I32, t));
+        var wFalse = Native.LLVMValueAsMetadata(Llvm.ConstUInt(Llvm.I32, f));
+        return Native.LLVMMetadataAsValue(Llvm.Ref, Native.LLVMMDNodeInContext2(Llvm.Ref, [tag, wTrue, wFalse], 3));
+    }
+
     /// <summary>
     /// Items of one generic interface definition indexed by <see cref="InterfaceDispatchKey"/> (#93: programs have thousands of
     /// IEnumerable&lt;T&gt; method-table entries, and every new dispatch through one instantiation used to visit all of them, each
