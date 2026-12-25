@@ -1216,18 +1216,177 @@ bool csrt_span_compare_mode(const void* a, int32_t a_length, const void* b, int3
     return memcmp(start, b, bytes) == 0;
 }
 
+#define CSRT_REV_SCALAR(name, T)                                                                               \
+    static inline void name(uint8_t* p, size_t count) {                                                        \
+        if (count < 2) return;                                                                                 \
+        size_t i = 0, j = count - 1;                                                                           \
+        while (i < j) {                                                                                        \
+            T a, b;                                                                                            \
+            memcpy(&a, p + i * sizeof(T), sizeof(T));                                                          \
+            memcpy(&b, p + j * sizeof(T), sizeof(T));                                                          \
+            memcpy(p + i * sizeof(T), &b, sizeof(T));                                                          \
+            memcpy(p + j * sizeof(T), &a, sizeof(T));                                                          \
+            i++;                                                                                               \
+            j--;                                                                                               \
+        }                                                                                                      \
+    }
+
+CSRT_REV_SCALAR(rev_scalar_u8, uint8_t)
+CSRT_REV_SCALAR(rev_scalar_u16, uint16_t)
+CSRT_REV_SCALAR(rev_scalar_u32, uint32_t)
+CSRT_REV_SCALAR(rev_scalar_u64, uint64_t)
+#undef CSRT_REV_SCALAR
+
+#define CSRT_REV_VEC16(v) __builtin_shufflevector((v), (v), 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define CSRT_REV_VEC8(v) __builtin_shufflevector((v), (v), 7, 6, 5, 4, 3, 2, 1, 0)
+#define CSRT_REV_VEC4(v) __builtin_shufflevector((v), (v), 3, 2, 1, 0)
+#define CSRT_REV_VEC2(v) __builtin_shufflevector((v), (v), 1, 0)
+#define CSRT_REV_VEC32(v)                                                                                      \
+    __builtin_shufflevector((v), (v), 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,         \
+        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define CSRT_REV_VEC16H(v)                                                                                     \
+    __builtin_shufflevector((v), (v), 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+#define CSRT_REV_VEC64(v)                                                                                      \
+    __builtin_shufflevector((v), (v), 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48,         \
+        47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,                                        \
+        31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,                                        \
+        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+
+#define CSRT_REV_SIMD_LOOP(attr, name, T, LANES, REVMAC, SCALAR_TAIL)                                          \
+    attr void name(uint8_t* p, size_t count) {                                                                 \
+        typedef T vec __attribute__((vector_size(LANES * sizeof(T))));                                         \
+        const size_t vbytes = sizeof(vec);                                                                     \
+        size_t lo = 0, hi = count * sizeof(T);                                                                 \
+        while (hi - lo >= 2 * vbytes) {                                                                        \
+            hi -= vbytes;                                                                                      \
+            vec a, b;                                                                                          \
+            memcpy(&a, p + lo, vbytes);                                                                        \
+            memcpy(&b, p + hi, vbytes);                                                                        \
+            a = REVMAC(a);                                                                                     \
+            b = REVMAC(b);                                                                                     \
+            memcpy(p + lo, &b, vbytes);                                                                        \
+            memcpy(p + hi, &a, vbytes);                                                                        \
+            lo += vbytes;                                                                                      \
+        }                                                                                                      \
+        SCALAR_TAIL(p + lo, (hi - lo) / sizeof(T));                                                            \
+    }
+
+#if defined(__SSE2__) || defined(__aarch64__) || defined(__wasm_simd128__)
+CSRT_REV_SIMD_LOOP(static inline, rev_sse_u8, uint8_t, 16, CSRT_REV_VEC16, rev_scalar_u8)
+CSRT_REV_SIMD_LOOP(static inline, rev_sse_u16, uint16_t, 8, CSRT_REV_VEC8, rev_scalar_u16)
+CSRT_REV_SIMD_LOOP(static inline, rev_sse_u32, uint32_t, 4, CSRT_REV_VEC4, rev_scalar_u32)
+CSRT_REV_SIMD_LOOP(static inline, rev_sse_u64, uint64_t, 2, CSRT_REV_VEC2, rev_scalar_u64)
+#endif
+
+#if defined(__x86_64__)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx2"), noinline)) static, rev_avx2_u8, uint8_t, 32, CSRT_REV_VEC32, rev_sse_u8)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx2"), noinline)) static, rev_avx2_u16, uint16_t, 16, CSRT_REV_VEC16H, rev_sse_u16)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx2"), noinline)) static, rev_avx2_u32, uint32_t, 8, CSRT_REV_VEC8, rev_sse_u32)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx2"), noinline)) static, rev_avx2_u64, uint64_t, 4, CSRT_REV_VEC4, rev_sse_u64)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx512f,avx512bw"), noinline)) static, rev_avx512_u8, uint8_t, 64, CSRT_REV_VEC64, rev_avx2_u8)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx512f,avx512bw"), noinline)) static, rev_avx512_u16, uint16_t, 32, CSRT_REV_VEC32, rev_avx2_u16)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx512f,avx512bw"), noinline)) static, rev_avx512_u32, uint32_t, 16, CSRT_REV_VEC16H, rev_avx2_u32)
+CSRT_REV_SIMD_LOOP(__attribute__((target("avx512f,avx512bw"), noinline)) static, rev_avx512_u64, uint64_t, 8, CSRT_REV_VEC8, rev_avx2_u64)
+
+__attribute__((noinline))
+static void rev_wide_u8(uint8_t* p, size_t n) {
+    int32_t isa = csrt_x86_isa_fast();
+    if ((isa & CSRT_X86_ISA_AVX512) && n >= 128) rev_avx512_u8(p, n);
+    else if (isa & CSRT_X86_ISA_AVX2) rev_avx2_u8(p, n);
+    else rev_sse_u8(p, n);
+}
+
+__attribute__((noinline))
+static void rev_wide_u16(uint8_t* p, size_t n) {
+    int32_t isa = csrt_x86_isa_fast();
+    if ((isa & CSRT_X86_ISA_AVX512) && n >= 64) rev_avx512_u16(p, n);
+    else if (isa & CSRT_X86_ISA_AVX2) rev_avx2_u16(p, n);
+    else rev_sse_u16(p, n);
+}
+
+__attribute__((noinline))
+static void rev_wide_u32(uint8_t* p, size_t n) {
+    int32_t isa = csrt_x86_isa_fast();
+    if ((isa & CSRT_X86_ISA_AVX512) && n >= 32) rev_avx512_u32(p, n);
+    else if (isa & CSRT_X86_ISA_AVX2) rev_avx2_u32(p, n);
+    else rev_sse_u32(p, n);
+}
+
+__attribute__((noinline))
+static void rev_wide_u64(uint8_t* p, size_t n) {
+    int32_t isa = csrt_x86_isa_fast();
+    if ((isa & CSRT_X86_ISA_AVX512) && n >= 16) rev_avx512_u64(p, n);
+    else if (isa & CSRT_X86_ISA_AVX2) rev_avx2_u64(p, n);
+    else rev_sse_u64(p, n);
+}
+#endif
+
+#undef CSRT_REV_SIMD_LOOP
+#undef CSRT_REV_VEC64
+#undef CSRT_REV_VEC32
+#undef CSRT_REV_VEC16H
+#undef CSRT_REV_VEC16
+#undef CSRT_REV_VEC8
+#undef CSRT_REV_VEC4
+#undef CSRT_REV_VEC2
+
 void csrt_span_reverse(void* data, int32_t length, int64_t element_size) {
     if (length < 2 || element_size <= 0) return;
-    char* p = data;
+    uint8_t* p = data;
+    size_t n = (size_t)length;
+    if (element_size == 1) {
+#if defined(__x86_64__)
+        if (__builtin_expect(n >= 64, 0)) { rev_wide_u8(p, n); return; }
+        rev_sse_u8(p, n);
+#elif defined(__aarch64__) || defined(__wasm_simd128__)
+        rev_sse_u8(p, n);
+#else
+        rev_scalar_u8(p, n);
+#endif
+        return;
+    }
+    if (element_size == 2) {
+#if defined(__x86_64__)
+        if (__builtin_expect(n >= 32, 0)) { rev_wide_u16(p, n); return; }
+        rev_sse_u16(p, n);
+#elif defined(__aarch64__) || defined(__wasm_simd128__)
+        rev_sse_u16(p, n);
+#else
+        rev_scalar_u16(p, n);
+#endif
+        return;
+    }
+    if (element_size == 4) {
+#if defined(__x86_64__)
+        if (__builtin_expect(n >= 16, 0)) { rev_wide_u32(p, n); return; }
+        rev_sse_u32(p, n);
+#elif defined(__aarch64__) || defined(__wasm_simd128__)
+        rev_sse_u32(p, n);
+#else
+        rev_scalar_u32(p, n);
+#endif
+        return;
+    }
+    if (element_size == 8) {
+#if defined(__x86_64__)
+        if (__builtin_expect(n >= 8, 0)) { rev_wide_u64(p, n); return; }
+        rev_sse_u64(p, n);
+#elif defined(__aarch64__) || defined(__wasm_simd128__)
+        rev_sse_u64(p, n);
+#else
+        rev_scalar_u64(p, n);
+#endif
+        return;
+    }
     char tmp[64];
     for (int32_t i = 0, j = length - 1; i < j; i++, j--) {
-        char* x = p + (size_t)i * (size_t)element_size;
-        char* y = p + (size_t)j * (size_t)element_size;
+        uint8_t* x = p + (size_t)i * (size_t)element_size;
+        uint8_t* y = p + (size_t)j * (size_t)element_size;
         for (int64_t off = 0; off < element_size; off += (int64_t)sizeof tmp) {
-            size_t n = (size_t)(element_size - off < (int64_t)sizeof tmp ? element_size - off : (int64_t)sizeof tmp);
-            memcpy(tmp, x + off, n);
-            memcpy(x + off, y + off, n);
-            memcpy(y + off, tmp, n);
+            size_t chunk = (size_t)(element_size - off < (int64_t)sizeof tmp ? element_size - off : (int64_t)sizeof tmp);
+            memcpy(tmp, x + off, chunk);
+            memcpy(x + off, y + off, chunk);
+            memcpy(y + off, tmp, chunk);
         }
     }
 }

@@ -1,0 +1,52 @@
+char cpl=17
+char cpl null=17
+char cpl ci=17
+char rep ok=True
+int cpl0=0
+int cpl15=15
+int cplLast=66
+int rep count=1 ok=True
+long cpl=33
+long rep ok=True
+sbyte cpl=19 rep=99
+short cpl=0 rep=777
+uint cpl=5 rep=888
+ulong cpl=3 rep=555
+nint cpl=12
+nuint cpl=11
+enums cpl=2,2,2,2
+bool cpl=1
+bool rep=0,0,2,0
+bool40 cpl=29
+bool40 rep true=0
+double cpl=3
+double rep0=1,9,NaN,2
+double repNaN=1,-0,7,2
+float cpl=3
+float rep0=1,9,NaN,2
+float repNaN=1,-0,7,2
+string cpl=2
+string rep=aa,ZZ,cc
+struct cpl=2
+struct rep=1:10,9:9,3:30
+same eq=9
+same longer=8
+adjacent=7
+EXC:-:This operation is invalid on overlapping buffers.
+EXC:-:This operation is invalid on overlapping buffers.
+EXC:-:This operation is invalid on overlapping buffers.
+EXC:-:This operation is invalid on overlapping buffers.
+EXC:destination:Destination is too short. (Parameter 'destination')
+EXC:-:This operation is invalid on overlapping buffers.
+excCount=6
+sums cpl=11337 rep=840048
+seqcmp sum=-225424
+sv byte=97 True False
+sv char=45 45 45
+sbyte rng=3 23 0
+short rng=19 19
+ushort rng=31 0
+int rng=27 0 -1
+uint rng=22 -1 0
+double rng=2 -1
+range sum=7697
