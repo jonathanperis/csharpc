@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Csharpc.Llvm;
 using static Csharpc.Llvm.Native;
 
@@ -18,6 +19,21 @@ internal sealed unsafe class BitcodeImage : IDisposable
     public static BitcodeImage Write(LLVMModuleRef module) => new(LLVMWriteBitcodeToMemoryBuffer(module));
 
     public long Size => (long)LLVMGetBufferSize(_buffer);
+
+    /// <summary>Feeds the raw bitcode bytes directly into <paramref name="hash"/> without allocating a managed copy.</summary>
+    public void AppendToHash(IncrementalHash hash)
+    {
+        var ptr = (byte*)LLVMGetBufferStart(_buffer);
+        var remaining = (long)LLVMGetBufferSize(_buffer);
+        const int ChunkBytes = 16 << 20;
+        while (remaining > 0)
+        {
+            var chunk = (int)Math.Min(remaining, ChunkBytes);
+            hash.AppendData(new ReadOnlySpan<byte>(ptr, chunk));
+            ptr += chunk;
+            remaining -= chunk;
+        }
+    }
 
     /// <summary>Parses the whole image into <paramref name="context"/>; <paramref name="what"/> names the step in the error.</summary>
     public LLVMModuleRef Parse(LLVMContextRef context, string what)

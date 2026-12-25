@@ -455,7 +455,7 @@ public sealed partial class FunctionCodeGen
                     _m.NoteSharedInterfaceDispatch(canonicalOwner, method, index);
                     _m.NoteSharedInterfaceDelegateSlot(canonicalOwner, itf, index);
                 }
-                var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache());
+                var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache(_fn.Fn, _icacheIndex++));
                 return _b.Load(L.Ptr, _b.InBoundsGep(L.I8, cached, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot"), "ifn");
             }
             _m.NoteInterfaceDispatch(itf, index);

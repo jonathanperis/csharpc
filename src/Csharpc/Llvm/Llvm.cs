@@ -466,8 +466,11 @@ public sealed class TargetMachine : IDisposable
     /// </summary>
     public bool FusedMultiplyAddEstimate { get; }
 
-    /// <summary>The LLVM feature string the machine was created with (the host's for native builds, else the named ones).</summary>
+    /// <summary>The LLVM CPU name and feature string the machine was created with (the host's for native builds, else the named ones).</summary>
+    public string Cpu => _settings.Cpu;
     public string Features => _settings.Features;
+    public LLVMCodeGenOptLevel OptLevel => _settings.Level;
+    public LLVMRelocMode RelocMode => _settings.Reloc;
 
     /// <summary>
     /// Which x86-64 extensions (<c>sse3</c>, <c>ssse3</c>, <c>sse4.1</c>, <c>sse4.2</c>, <c>popcnt</c>, <c>avx</c>, <c>avx2</c>, <c>fma</c>,

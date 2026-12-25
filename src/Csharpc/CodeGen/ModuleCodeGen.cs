@@ -1730,12 +1730,23 @@ public sealed partial class ModuleCodeGen
     /// <summary>A NUL-terminated UTF-8 constant (for type names in method tables).</summary>
     private readonly Dictionary<nint, string> _cStringText = [];
 
+    internal static string Fnv1a64Hex(string text)
+    {
+        var hash = 14695981039346656037UL;
+        foreach (var ch in text)
+        {
+            hash = (hash ^ (byte)ch) * 1099511628211UL;
+            hash = (hash ^ (byte)(ch >> 8)) * 1099511628211UL;
+        }
+        return hash.ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     public LLVMValueRef CString(string text)
     {
         var key = "c:" + text;
         if (_globals.TryGetValue(key, out var g)) return MarkRuntimeHandle(g);
         var init = Llvm.ConstCString(text);
-        g = Module.AddGlobal(".str.c", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        g = Module.AddGlobal(".str.c." + Fnv1a64Hex(text), Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(g, 2);
         _cStringText[g.Handle] = text;
         return _globals[key] = g;
@@ -1755,7 +1766,7 @@ public sealed partial class ModuleCodeGen
         var chars = value.Select(c => Llvm.ConstInt(Llvm.I16, c)).Append(Llvm.ConstInt(Llvm.I16, 0)).ToArray();
         var init = Llvm.ConstStruct(ExternalGlobal("csrt_String_MT"), Llvm.ConstInt(Llvm.I32, value.Length),
             LlvmContext.ConstArray(Llvm.I16, chars));
-        g = Module.AddGlobal(".str", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
+        g = Module.AddGlobal(".str." + Fnv1a64Hex(value), Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         Native.LLVMSetUnnamedAddress(g, 2);
         Native.LLVMSetAlignment(g, 8);
         return _strings[value] = g;
