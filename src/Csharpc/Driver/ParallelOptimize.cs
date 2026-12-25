@@ -1026,6 +1026,8 @@ public static class ParallelOptimize
                 var cctorPre = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false) : 0;
                 var cctorPreMs = clock.ElapsedMilliseconds;
                 var stackAllocation = isHot && heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(m);
+                var rceCloned = isHot && pipeline is "default<O2>" or "default<O3>"
+                    ? Csharpc.CodeGen.RangeCheckCloning.Run(m, machine) : 0;
                 clock.Restart();
                 LlvmModule.RunPasses(m, partPipeline, machine);
                 var optMs = clock.ElapsedMilliseconds;
@@ -1053,7 +1055,7 @@ public static class ParallelOptimize
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
                 var llcMs = clock.ElapsedMilliseconds;
-                log?.Invoke($"partition {partition} ({plan.Tier}): cctor {cctorPreMs}+{cctorPostMs} ms ({cctorPre}+{cctorPost}), opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
+                log?.Invoke($"partition {partition} ({plan.Tier}): cctor {cctorPreMs}+{cctorPostMs} ms ({cctorPre}+{cctorPost}), rce {rceCloned}, opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
             }
             finally { LLVMDisposeModule(m); }
         }

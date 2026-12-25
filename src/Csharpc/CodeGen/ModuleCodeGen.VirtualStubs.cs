@@ -54,7 +54,6 @@ public sealed partial class ModuleCodeGen
     internal bool CanUseVirtualStub(ClassLayout layout, IMethodSymbol? caller)
     {
         if (layout.IsLibrary || layout.MethodTable.IsNull || !IsUserType(layout.Type)) return false;
-        if (!IsUserCodeType(layout.Type)) return false;
         if (IsCanonDependent(layout.Type) || TypeSubstitution.IsOpen(layout.Type)) return false;
         if (LibraryBaseOf(layout) is not null || IsMemberInfoHierarchy(layout)) return false;
         return IsUserCodeMethod(caller);
@@ -111,21 +110,27 @@ public sealed partial class ModuleCodeGen
             var returnsVoid = Native.LLVMGetTypeKind(Native.LLVMGetReturnType(stub.CalleeType)) == LLVMTypeKind.Void;
             b.PositionAtEnd(b.AppendBlock(stub.Fn, "entry"));
 
+            void EmitVTableDispatch(LLVMValueRef mtVal)
+            {
+                var offset = Types.Target.SizeOf(Types.MethodTableHeader) + (ulong)stub.Slot * Types.PointerSize;
+                var slotAddress = b.InBoundsGep(Llvm.I8, mtVal, [Llvm.ConstUInt(Llvm.I64, offset)], "slot");
+                var fn = b.Load(Llvm.Ptr, slotAddress, "vfn");
+                var result = b.Call(stub.CalleeType, fn, args);
+                if (returnsVoid) b.RetVoid(); else b.Ret(result);
+            }
+
+            var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
             var (guards, defaultCallee, distinctCallees) = GuardedVirtualImplementations(stub, byBase);
             if (guards.Count == 0)
             {
                 Llvm.AddFunctionAttribute(stub.Fn, "alwaysinline");
                 var mt = b.Load(Llvm.Ptr, self, "mt");
                 Facts.MethodTableLoad(mt);
-                var offset = Types.Target.SizeOf(Types.MethodTableHeader) + (ulong)stub.Slot * Types.PointerSize;
-                var slotAddress = b.InBoundsGep(Llvm.I8, mt, [Llvm.ConstUInt(Llvm.I64, offset)], "slot");
-                var fn = b.Load(Llvm.Ptr, slotAddress, "vfn");
-                var result = b.Call(stub.CalleeType, fn, args);
-                if (returnsVoid) b.RetVoid(); else b.Ret(result);
+                EmitVTableDispatch(mt);
                 continue;
             }
 
-            if (distinctCallees == 1)
+            if (isUserHierarchy && distinctCallees == 1)
             {
                 Llvm.AddFunctionAttribute(stub.Fn, "alwaysinline");
                 var result = b.Call(stub.CalleeType, defaultCallee, args);
@@ -133,14 +138,16 @@ public sealed partial class ModuleCodeGen
                 continue;
             }
 
-            // Multi-target polymorphic stub: omit alwaysinline so LLVM's CGSCC inliner inlines tiny
-            // overrides into the stub and the stub into hot loops without bloating large multi-caller functions.
+            // Multi-target polymorphic stub (and any framework-base stub, whose _constructedLayouts set is
+            // non-exhaustive because runtime/framework code may construct subclasses outside user code):
+            // omit alwaysinline so LLVM's CGSCC inliner inlines tiny overrides into the stub and the stub
+            // into hot loops without bloating large multi-caller functions.
             var mtGuard = b.Load(Llvm.Ptr, self, "mt");
             Facts.MethodTableLoad(mtGuard);
             var calls = new Dictionary<nint, LLVMBasicBlockRef>();
             foreach (var (methodTable, callee) in guards)
             {
-                if (callee.Handle == defaultCallee.Handle) continue;
+                if (isUserHierarchy && callee.Handle == defaultCallee.Handle) continue;
                 if (!calls.TryGetValue(callee.Handle, out var hit))
                 {
                     calls[callee.Handle] = hit = b.AppendBlock(stub.Fn, "direct");
@@ -153,15 +160,25 @@ public sealed partial class ModuleCodeGen
                 b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mtGuard, methodTable), hit, next);
                 b.PositionAtEnd(next);
             }
-            var fallbackResult = b.Call(stub.CalleeType, defaultCallee, args);
-            if (returnsVoid) b.RetVoid(); else b.Ret(fallbackResult);
+            if (isUserHierarchy)
+            {
+                var fallbackResult = b.Call(stub.CalleeType, defaultCallee, args);
+                if (returnsVoid) b.RetVoid(); else b.Ret(fallbackResult);
+            }
+            else
+            {
+                EmitVTableDispatch(mtGuard);
+            }
         }
     }
 
     private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, LLVMValueRef DefaultCallee, int DistinctCallees)
         GuardedVirtualImplementations(VirtualCallStub stub, Dictionary<ClassLayout, List<PendingMethodTable>> byBase)
     {
-        if (!byBase.TryGetValue(stub.Layout, out var tables) || tables.Count == 0 || tables.Count > MaxGuardedVirtualClasses)
+        var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
+        var maxClasses = isUserHierarchy ? MaxGuardedVirtualClasses : 4;
+        var maxCallees = isUserHierarchy ? MaxGuardedVirtualCallees : 2;
+        if (!byBase.TryGetValue(stub.Layout, out var tables) || tables.Count == 0 || tables.Count > maxClasses)
             return ([], default, 0);
 
         List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> guards = [];
@@ -178,7 +195,7 @@ public sealed partial class ModuleCodeGen
             guards.Add((table.Global, callee));
             var count = calleeCounts.TryGetValue(callee.Handle, out var existing) ? existing.Count + 1 : 1;
             calleeCounts[callee.Handle] = (callee, count);
-            if (calleeCounts.Count > MaxGuardedVirtualCallees) return ([], default, 0);
+            if (calleeCounts.Count > maxCallees) return ([], default, 0);
         }
 
         if (calleeCounts.Count > 1)

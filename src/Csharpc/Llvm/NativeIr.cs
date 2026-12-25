@@ -123,4 +123,13 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial int LLVMIsConditional(LLVMValueRef branch);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetCondition(LLVMValueRef branch);
     [LibraryImport(Lib)] public static partial void LLVMSetCondition(LLVMValueRef branch, LLVMValueRef cond);
+    // Range-check loop cloning (CodeGen/RangeCheckCloning.cs)
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMInstructionClone(LLVMValueRef inst);
+    [LibraryImport(Lib)] public static partial LLVMBasicBlockRef LLVMGetLastBasicBlock(LLVMValueRef fn);
+    [LibraryImport(Lib)] public static partial void LLVMMoveBasicBlockAfter(LLVMBasicBlockRef block, LLVMBasicBlockRef movePos);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsABranchInst(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAPHINode(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAGetElementPtrInst(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsALoadInst(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsABasicBlock(LLVMValueRef value);
 }

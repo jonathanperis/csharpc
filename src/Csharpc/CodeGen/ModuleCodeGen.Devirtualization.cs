@@ -16,23 +16,30 @@ public sealed partial class ModuleCodeGen
     /// <summary>The unique implementation a virtual call to <paramref name="target"/> can reach, or null.</summary>
     public IMethodSymbol? Devirtualize(IMethodSymbol target)
     {
-        target = target.OriginalDefinition;
-        if (_devirtualized.TryGetValue(target, out var cached)) return cached;
-        return _devirtualized[target] = FindUniqueImplementation(target);
+        var key = target.ContainingType is { IsGenericType: true } gt && !TypeSubstitution.IsOpen(gt) && !IsCanonDependent(gt)
+            ? target : target.OriginalDefinition;
+        if (_devirtualized.TryGetValue(key, out var cached)) return cached;
+        return _devirtualized[key] = FindUniqueImplementation(key);
     }
 
     private IMethodSymbol? FindUniqueImplementation(IMethodSymbol target)
     {
         var receiver = target.ContainingType;
-        if (!IsUserType(receiver) || receiver.TypeKind != TypeKind.Class || receiver.IsGenericType) return null;
+        if (!IsUserType(receiver) || receiver.TypeKind != TypeKind.Class) return null;
         if (target.IsGenericMethod) return null;
-        var root = ClassLayout.RootOf(target);
+        var closedGeneric = receiver.IsGenericType;
+        if (closedGeneric && (TypeSubstitution.IsOpen(receiver) || IsCanonDependent(receiver))) return null;
+        var root = ClassLayout.RootOf(target).OriginalDefinition;
 
         IMethodSymbol? unique = null;
         foreach (var type in DescendantsServed(receiver))
         {
             if (type.TypeKind != TypeKind.Class || type.IsAbstract || type.IsStatic) continue;
-            if (type.IsGenericType || TypeSubstitution.IsGenericContext(type)) return null;
+            if (type.IsGenericType || TypeSubstitution.IsGenericContext(type))
+            {
+                if (!closedGeneric || TypeSubstitution.IsOpen(type) || IsCanonDependent(type)) return null;
+            }
+            if (closedGeneric && !DerivesFromClosed(type, receiver)) continue;
             var implementation = ResolveSlot(type, root);
             if (implementation is null) return null;
             if (unique is null) unique = implementation;
@@ -41,20 +48,28 @@ public sealed partial class ModuleCodeGen
         return unique;
     }
 
+    private static bool DerivesFromClosed(INamedTypeSymbol type, INamedTypeSymbol closedBase)
+    {
+        for (var t = type; t is not null; t = t.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(t, closedBase)) return true;
+        return false;
+    }
+
     /// <summary>
     /// The most-derived non-abstract method on <paramref name="type"/>'s base chain filling <paramref name="root"/>'s slot.
-    /// <paramref name="type"/> is not generic, so its base chain is closed: an implementation inherited from a
-    /// generic base class is that base's instantiation (Roslyn's CSharp.Emit.PEModuleBuilder derives from
-    /// PEModuleBuilder&lt;CSharpCompilation, ...&gt;), not the open definition.
+    /// <paramref name="type"/> is not generic (or is a closed non-canonical instantiation), so its base chain is closed:
+    /// an implementation inherited from a generic base class is that base's instantiation (Roslyn's CSharp.Emit.PEModuleBuilder
+    /// derives from PEModuleBuilder&lt;CSharpCompilation, ...&gt;), not the open definition.
     /// </summary>
     internal static IMethodSymbol? ResolveSlot(INamedTypeSymbol type, IMethodSymbol root)
     {
+        var rootDef = root.OriginalDefinition;
         for (var t = type; t is not null; t = t.BaseType)
         {
             foreach (var m in t.GetMembers(root.Name).OfType<IMethodSymbol>())
             {
                 if (m.IsAbstract || !(m.IsVirtual || m.IsOverride)) continue;
-                if (SymbolEqualityComparer.Default.Equals(ClassLayout.RootOf(m), root))
+                if (SymbolEqualityComparer.Default.Equals(ClassLayout.RootOf(m).OriginalDefinition, rootDef))
                     return TypeSubstitution.IsOpen(m) ? null : m;
             }
         }

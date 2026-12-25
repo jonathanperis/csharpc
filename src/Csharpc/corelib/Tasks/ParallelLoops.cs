@@ -57,6 +57,15 @@ namespace CsharpcCoreLib
             catch (Exception e) { throw new AggregateException(e); }
         }
 
+        /// <summary>
+        /// Chunk-batched runtime parallel loop (csrt_parallel_for_range: `body(context, start, count)` per chunk).
+        /// </summary>
+        public static void RunLoopRange(long from, long to, object body, object context)
+        {
+            try { CoreIntrinsics.csrt_parallel_for_range(from, to, body, context); }
+            catch (Exception e) { throw new AggregateException(e); }
+        }
+
         /// <summary>Parallel.Invoke(params Action[]): the argument checks, then the actions as a parallel loop.</summary>
         public static void Invoke(Action[] actions)
         {
