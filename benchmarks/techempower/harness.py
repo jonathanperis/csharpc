@@ -296,10 +296,8 @@ def _train_pgo_server(app, binary, out, port=8199):
     paths = []
     for t in app["tests"]:
         spec = TESTS[t]
-        if spec["script"] == "query":
-            paths.append(spec["url"] + str(spec["levels"][len(spec["levels"]) // 2]))
-        else:
-            paths.append(spec["url"])
+        path = spec["url"] + str(spec["levels"][len(spec["levels"]) // 2]) if spec["script"] == "query" else spec["url"]
+        paths.append((path, ACCEPT[spec["accept"]]))
     log_path = out / "csharpc-pgo-train.log"
     proc = None
     t0 = time.monotonic()
@@ -326,12 +324,20 @@ def _train_pgo_server(app, binary, out, port=8199):
             n = 0
             try:
                 while time.monotonic() < stop_at:
-                    if conn is None:
-                        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                    p = paths[(n + idx) % len(paths)]
-                    conn.request("GET", p, headers={"Host": "localhost", "Connection": "keep-alive"})
-                    resp = conn.getresponse()
-                    resp.read()
+                    p, accept = paths[(n + idx) % len(paths)]
+                    for attempt in range(2):
+                        if conn is None:
+                            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                        try:
+                            conn.request("GET", p, headers={"Host": "localhost", "Accept": accept, "Connection": "keep-alive"})
+                            resp = conn.getresponse()
+                            resp.read()
+                            break
+                        except http.client.RemoteDisconnected:
+                            conn.close()
+                            conn = None
+                            if attempt == 1:
+                                raise
                     if resp.status != 200:
                         errors.append(f"{p} -> HTTP {resp.status}")
                         break
