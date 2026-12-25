@@ -26,7 +26,10 @@ namespace Csharpc.CodeGen;
 internal static class HeapToStack
 {
     private const string Wrapper = "csharpc.alloc.h2s";
-    private const ulong MaxObjectBytes = 128, MaxFrameBytes = 512;
+    private const string PrimArrayWrapper = "csharpc.newarr.prim.h2s";
+    private const string PrimArrayNoClearWrapper = "csharpc.newarr.prim.nc.h2s";
+    private const ulong MaxObjectBytes = 256, MaxFrameBytes = 1024;
+    private const ulong ArrayHeaderBytes = 16;
 
     private static LLVMValueRef NamedFunction(LLVMModuleRef m, string name)
     {
@@ -34,10 +37,22 @@ internal static class HeapToStack
         return !fn.IsNull ? fn : LLVMGetNamedFunction(m, "__csp_" + name);
     }
 
-    /// <summary>Before the pipeline: managed functions call csrt_alloc through a noinline wrapper. False when nothing allocates.</summary>
-    public static bool Prepare(LLVMModuleRef m)
+    private static LLVMValueRef NamedGlobal(LLVMModuleRef m, string name)
     {
-        var alloc = NamedFunction(m, "csrt_alloc");
+        var g = LLVMGetNamedGlobal(m, name);
+        return !g.IsNull ? g : LLVMGetNamedGlobal(m, "__csp_" + name);
+    }
+
+    private static unsafe LLVMValueRef BuildByteOffsetGep(LLVMBuilderRef b, LLVMTypeRef i8, LLVMTypeRef i64, LLVMValueRef ptr, ulong offset)
+    {
+        var idx = LLVMConstInt(i64, offset, 0);
+        fixed (byte* nm = "h2s.len\0"u8)
+            return LLVMBuildInBoundsGEP2Ptr(b, i8, ptr, &idx, 1, nm);
+    }
+
+    private static bool WrapAllocator(LLVMModuleRef m, LLVMContextRef context, string targetName, string wrapperName, string? inlineCalleeName)
+    {
+        var alloc = NamedFunction(m, targetName);
         if (alloc.IsNull) return false;
         List<LLVMValueRef> calls = [];
         for (var use = LLVMGetFirstUse(alloc); use != 0; use = LLVMGetNextUse(use))
@@ -48,20 +63,19 @@ internal static class HeapToStack
             if (Managed(LLVMGetBasicBlockParent(LLVMGetInstructionParent(user)))) calls.Add(user);
         }
         if (calls.Count == 0) return false;
-        var context = LLVMGetModuleContext(m);
         // The wrapper must carry the whole fast path, as each caller did when the pipeline inlined csrt_alloc into it: with the size a
         // parameter instead of a constant, the inliner left csrt_gc_alloc a call (binarytrees and churn ran 1.5x slower). So these two
         // call sites are always inlined: the wrapper's call to csrt_alloc and csrt_alloc's call to csrt_gc_alloc. Call-site
         // attributes, not function ones: marking the functions alwaysinline forced the fast path into every runtime caller as well
         // and grew every executable by about 12 KB. Inlined into the callers afterwards, the constant size folds the size class again.
         var alwaysInline = LLVMCreateEnumAttribute(context, LLVMGetEnumAttributeKindForName("alwaysinline", 12), 0);
-        if (LLVMIsDeclaration(alloc) == 0 && NamedFunction(m, "csrt_gc_alloc") is { IsNull: false } gcAlloc)
+        if (inlineCalleeName is not null && LLVMIsDeclaration(alloc) == 0 && NamedFunction(m, inlineCalleeName) is { IsNull: false } gcAlloc)
             for (var bb = LLVMGetFirstBasicBlock(alloc); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
                 for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
                     if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.Call && LLVMGetCalledValue(inst) == gcAlloc)
                         LLVMAddCallSiteAttribute(inst, FunctionAttributeIndex, alwaysInline);
         var type = LLVMGlobalGetValueType(alloc);
-        var wrapper = LLVMAddFunction(m, Wrapper, type);
+        var wrapper = LLVMAddFunction(m, wrapperName, type);
         // Not internal: the pipeline's interprocedural passes (IPSCCP, dead-argument elimination) rewrite a local function's signature,
         // and dropped both parameters of a wrapper that every call passed the same constants. linkonce_odr keeps it as declared and
         // still lets globaldce drop it; hidden keeps it out of the dynamic symbol table (each partition makes an identical one).
@@ -91,29 +105,50 @@ internal static class HeapToStack
         return true;
     }
 
-    /// <summary>After the pipeline: rewrites the calls that qualify, then inlines the wrapper into the rest. Returns the rewrites.</summary>
+    /// <summary>Before the pipeline: managed functions call allocators through noinline wrappers. False when nothing allocates.</summary>
+    public static bool Prepare(LLVMModuleRef m)
+    {
+        var context = LLVMGetModuleContext(m);
+        var wrapped = WrapAllocator(m, context, "csrt_alloc", Wrapper, "csrt_gc_alloc");
+        wrapped |= WrapAllocator(m, context, "csrt_new_array_primitive", PrimArrayWrapper, null);
+        wrapped |= WrapAllocator(m, context, "csrt_new_array_primitive_noclear", PrimArrayNoClearWrapper, null);
+        return wrapped;
+    }
+
+    /// <summary>After the pipeline: rewrites the calls that qualify, then inlines the wrappers into the rest. Returns the rewrites.</summary>
     public static int Run(LLVMModuleRef m, TargetMachine target)
     {
-        var wrapper = LLVMGetNamedFunction(m, Wrapper);
-        if (wrapper.IsNull) return 0;
+        var allocWrapper = LLVMGetNamedFunction(m, Wrapper);
+        var primWrapper = LLVMGetNamedFunction(m, PrimArrayWrapper);
+        var primNoClearWrapper = LLVMGetNamedFunction(m, PrimArrayNoClearWrapper);
+        if (allocWrapper.IsNull && primWrapper.IsNull && primNoClearWrapper.IsNull) return 0;
         var context = LLVMGetModuleContext(m);
         var writeBarrier = NamedFunction(m, "csrt_gc_write");
         var dirtyBarrier = NamedFunction(m, "csrt_gc_cards_dirty");
+        var primMt = NamedGlobal(m, "csrt_PrimitiveArray_MT");
+        var canRewritePrimArrays = !primMt.IsNull && target.SizeOf(LLVMPointerTypeInContext(context, 0)) == 8;
         var escapes = new Escapes(LLVMGetEnumAttributeKindForName("nocapture", 9), writeBarrier, dirtyBarrier);
         var i8 = LLVMInt8TypeInContext(context);
         var i64 = LLVMInt64TypeInContext(context);
-        Dictionary<LLVMValueRef, List<LLVMValueRef>> byFunction = [];
-        for (var use = LLVMGetFirstUse(wrapper); use != 0; use = LLVMGetNextUse(use))
+        Dictionary<LLVMValueRef, List<(LLVMValueRef Call, int Kind)>> byFunction = [];
+        void CollectCalls(LLVMValueRef w, int kind)
         {
-            var user = LLVMGetUser(use);
-            if (LLVMIsAInstruction(user).IsNull
-                || LLVMGetInstructionOpcode(user) is not (LLVMOpcode.Call or LLVMOpcode.Invoke)
-                || LLVMGetCalledValue(user) != wrapper
-                || LLVMGetNumArgOperands(user) != 2) continue;
-            var fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(user));
-            if (!byFunction.TryGetValue(fn, out var list)) byFunction[fn] = list = [];
-            list.Add(user);
+            if (w.IsNull) return;
+            for (var use = LLVMGetFirstUse(w); use != 0; use = LLVMGetNextUse(use))
+            {
+                var user = LLVMGetUser(use);
+                if (LLVMIsAInstruction(user).IsNull
+                    || LLVMGetInstructionOpcode(user) is not (LLVMOpcode.Call or LLVMOpcode.Invoke)
+                    || LLVMGetCalledValue(user) != w
+                    || LLVMGetNumArgOperands(user) != 2) continue;
+                var fn = LLVMGetBasicBlockParent(LLVMGetInstructionParent(user));
+                if (!byFunction.TryGetValue(fn, out var list)) byFunction[fn] = list = [];
+                list.Add((user, kind));
+            }
         }
+        CollectCalls(allocWrapper, 0);
+        CollectCalls(primWrapper, 1);
+        CollectCalls(primNoClearWrapper, 2);
         var rewritten = 0;
         HashSet<LLVMValueRef> rewrittenFunctions = [];
         var b = LLVMCreateBuilderInContext(context);
@@ -123,12 +158,30 @@ internal static class HeapToStack
             {
                 ulong frame = 0;
                 List<LLVMValueRef> passedTo = [];
-                foreach (var call in calls)
+                foreach (var (call, kind) in calls)
                 {
-                    var size = LLVMGetOperand(call, 1);
-                    if (LLVMIsAConstantInt(size).IsNull) continue;
-                    var bytes = LLVMConstIntGetZExtValue(size);
-                    if (bytes == 0 || bytes > MaxObjectBytes || frame + bytes > MaxFrameBytes) continue;
+                    ulong bytes;
+                    long elemLen = 0;
+                    if (kind == 0)
+                    {
+                        var size = LLVMGetOperand(call, 1);
+                        if (LLVMIsAConstantInt(size).IsNull) continue;
+                        bytes = LLVMConstIntGetZExtValue(size);
+                        if (bytes == 0 || bytes > MaxObjectBytes || frame + bytes > MaxFrameBytes) continue;
+                    }
+                    else
+                    {
+                        if (!canRewritePrimArrays) continue;
+                        var elemSizeVal = LLVMGetOperand(call, 0);
+                        var lenVal = LLVMGetOperand(call, 1);
+                        if (LLVMIsAConstantInt(elemSizeVal).IsNull || LLVMIsAConstantInt(lenVal).IsNull) continue;
+                        var elemSize = LLVMConstIntGetSExtValue(elemSizeVal);
+                        elemLen = LLVMConstIntGetSExtValue(lenVal);
+                        if (elemSize < 0 || elemLen < 0 || elemLen > int.MaxValue) continue;
+                        if (elemLen > 0 && (ulong)elemSize > (MaxObjectBytes - ArrayHeaderBytes) / (ulong)elemLen) continue;
+                        bytes = ArrayHeaderBytes + (ulong)elemSize * (ulong)elemLen;
+                        if (bytes > MaxObjectBytes || frame + bytes > MaxFrameBytes) continue;
+                    }
                     List<LLVMValueRef> receivers = [];
                     if (!escapes.Contained(call, receivers, 0, inCallee: false)) continue;
                     frame += bytes;
@@ -136,14 +189,22 @@ internal static class HeapToStack
                     // The slot: in the entry block, so it is allocated once per frame (stack coloring and SROA see a static alloca).
                     var entry = LLVMGetEntryBasicBlock(fn);
                     LLVMPositionBuilderBefore(b, LLVMGetFirstInstruction(entry));
-                    var slot = LLVMBuildAlloca(b, LLVMArrayType2(i8, bytes), "h2s");
+                    var slot = LLVMBuildAlloca(b, LLVMArrayType2(i8, bytes), kind == 0 ? "h2s" : "h2s.arr");
                     LLVMSetAlignment(slot, 16);
-                    // What csrt_alloc does: zeroed memory, the method table in the first word.
+                    // What csrt_alloc / csrt_new_array_primitive does: zeroed memory (unless noclear), method table at +0, array length at +8.
                     var loc = LLVMInstructionGetDebugLoc(call);
                     LLVMPositionBuilderBefore(b, call);
-                    var memset = LLVMBuildMemSet(b, slot, LLVMConstInt(i8, 0, 0), LLVMConstInt(i64, bytes, 0), 16);
-                    LLVMInstructionSetDebugLoc(memset, loc);
-                    LLVMBuildStore(b, LLVMGetOperand(call, 0), slot);
+                    if (kind != 2)
+                    {
+                        var memset = LLVMBuildMemSet(b, slot, LLVMConstInt(i8, 0, 0), LLVMConstInt(i64, bytes, 0), 16);
+                        LLVMInstructionSetDebugLoc(memset, loc);
+                    }
+                    LLVMBuildStore(b, kind == 0 ? LLVMGetOperand(call, 0) : primMt, slot);
+                    if (kind != 0)
+                    {
+                        var lenPtr = BuildByteOffsetGep(b, i8, i64, slot, 8);
+                        LLVMBuildStore(b, LLVMConstInt(i64, (ulong)elemLen, 0), lenPtr);
+                    }
                     LLVMReplaceAllUsesWith(call, slot);
                     if (LLVMGetInstructionOpcode(call) == LLVMOpcode.Invoke)
                     {
@@ -167,21 +228,39 @@ internal static class HeapToStack
         }
         finally { LLVMDisposeBuilder(b); }
         var noinline = LLVMGetEnumAttributeKindForName("noinline", 8);
-        // When the allocator fast path was not inlined into the wrapper (e.g. a partition that only declares gc_alloc),
-        // leave the tiny linkonce_odr wrapper out of line (avoiding code bloat and redundant re-optimization of
-        // thousands of non-rewritten callers) and run the cleanup pipeline only on functions that got stack allocas.
-        var wrapperInsts = 0;
-        for (var bb = LLVMGetFirstBasicBlock(wrapper); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
-            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
-                wrapperInsts++;
-        var hasFastPath = wrapperInsts > 20;
-        if (hasFastPath)
-            LLVMRemoveEnumAttributeAtIndex(wrapper, FunctionAttributeIndex, noinline);
-        else
+        // When an allocator fast path was not inlined into its wrapper (e.g. a partition that only declares gc_alloc, or
+        // the noinline noclear array helper), leave the tiny linkonce_odr wrapper out of line and only re-optimize callers
+        // that got stack allocas or call an inlined wrapper.
+        HashSet<LLVMValueRef> inlinedWrappers = [];
+        HashSet<int> inlinedKinds = [];
+        void CheckWrapper(LLVMValueRef w, string targetName, int kind, int threshold)
         {
-            if (LLVMGetFirstUse(wrapper) == 0) { LLVMDeleteFunction(wrapper); wrapper = default; }
-            if (rewrittenFunctions.Count == 0) return 0;
+            if (w.IsNull) return;
+            var insts = 0;
+            for (var bb = LLVMGetFirstBasicBlock(w); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                    insts++;
+            if (insts > threshold)
+            {
+                LLVMRemoveEnumAttributeAtIndex(w, FunctionAttributeIndex, noinline);
+                inlinedWrappers.Add(w);
+                inlinedKinds.Add(kind);
+            }
+            else
+            {
+                if (LLVMGetFirstUse(w) != 0)
+                {
+                    var orig = NamedFunction(m, targetName);
+                    if (!orig.IsNull) LLVMReplaceAllUsesWith(w, orig);
+                }
+                if (LLVMGetFirstUse(w) == 0) LLVMDeleteFunction(w);
+            }
         }
+        CheckWrapper(allocWrapper, "csrt_alloc", 0, 20);
+        CheckWrapper(primWrapper, "csrt_new_array_primitive", 1, 5);
+        CheckWrapper(primNoClearWrapper, "csrt_new_array_primitive_noclear", 2, 5);
+        var hasFastPath = inlinedWrappers.Count > 0;
+        if (!hasFastPath && rewrittenFunctions.Count == 0) return 0;
         // The wrapper's body is csrt_alloc's inlined fast path, and the regular inliner decides per call site whether it goes into the
         // caller, as it decided for csrt_alloc: forcing it everywhere (alwaysinline) put the fast path into every cold allocation too,
         // exception construction included, and grew every executable by about 12 KB. The pipeline used to optimize the inlined path
@@ -189,8 +268,8 @@ internal static class HeapToStack
         // stores overwrite, GVN knows the fresh object's fields are zero, LICM hoists the allocation cache's TLS address out of loops.
         // Without that, allocation-heavy programs ran up to 1.7x slower (churn, binarytrees, output). So the functions that allocate
         // get those passes again (skipping cold/minsize functions that received no stack rewrites, where the inliner keeps the call).
-        // Meanwhile every other function is fenced off with optnone, and every function but the wrapper is noinline, so this inliner
-        // can only inline the wrapper and the cost stays with the code that needs it.
+        // Meanwhile every other function is fenced off with optnone, and every function but the inlined wrappers is noinline, so this
+        // inliner can only inline the wrappers and the cost stays with the code that needs it.
         var optnone = LLVMGetEnumAttributeKindForName("optnone", 7);
         var alwaysinline = LLVMGetEnumAttributeKindForName("alwaysinline", 12);
         var cold = LLVMGetEnumAttributeKindForName("cold", 4);
@@ -198,17 +277,17 @@ internal static class HeapToStack
         List<(LLVMValueRef Fn, bool HadNoinline, bool Fenced)> marked = [];
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
-            if (LLVMIsDeclaration(fn) != 0 || fn == wrapper
+            if (LLVMIsDeclaration(fn) != 0 || inlinedWrappers.Contains(fn)
                 || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, optnone).Handle != 0
                 || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, alwaysinline).Handle != 0) continue;
             var hadNoinline = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinline).Handle != 0;
             if (!hadNoinline) AddFunctionAttribute(context, fn, "noinline");
             var isCold = LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, cold).Handle != 0
                 || LLVMGetEnumAttributeAtIndex(fn, FunctionAttributeIndex, minsize).Handle != 0;
+            var hasInlinedCall = byFunction.TryGetValue(fn, out var fnCalls) && fnCalls.Any(c => inlinedKinds.Contains(c.Kind));
             var fence = !hasFastPath
                 ? !rewrittenFunctions.Contains(fn)
-                : !byFunction.TryGetValue(fn, out var fnCalls)
-                  || (!rewrittenFunctions.Contains(fn) && (isCold || IsOversizedForPostInline(fn, fnCalls.Count)));
+                : !rewrittenFunctions.Contains(fn) && (!hasInlinedCall || isCold || IsOversizedForPostInline(fn, fnCalls!.Count));
             if (fence) AddFunctionAttribute(context, fn, "optnone");
             marked.Add((fn, hadNoinline, fence));
         }
@@ -231,10 +310,13 @@ internal static class HeapToStack
             if (fence) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, optnone);
             if (!hadNoinline) LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, noinline);
         }
-        // The inliner deletes the wrapper itself once nothing calls it (linkonce_odr): look it up again rather than keep the handle.
-        // Calls the inliner kept (cold sites) still need it.
-        var left = LLVMGetNamedFunction(m, Wrapper);
-        if (!left.IsNull && LLVMGetFirstUse(left) == 0) LLVMDeleteFunction(left);
+        // The inliner deletes each wrapper itself once nothing calls it (linkonce_odr): look them up again rather than keep handles.
+        // Calls the inliner kept (cold sites) still need them.
+        foreach (var name in (string[])[Wrapper, PrimArrayWrapper, PrimArrayNoClearWrapper])
+        {
+            var left = LLVMGetNamedFunction(m, name);
+            if (!left.IsNull && LLVMGetFirstUse(left) == 0) LLVMDeleteFunction(left);
+        }
         return rewritten;
     }
 
@@ -260,7 +342,7 @@ internal static class HeapToStack
             || (!dirtyBarrier.IsNull && callee.Handle == dirtyBarrier.Handle);
 
         /// <summary>Whether <paramref name="value"/> stays in the frame; calls that receive it go to <paramref name="receivers"/>.</summary>
-        public bool Contained(LLVMValueRef value, List<LLVMValueRef>? receivers, int depth, bool inCallee)
+        public bool Contained(LLVMValueRef value, List<LLVMValueRef>? receivers, int depth, bool inCallee, bool viaSelect = false)
         {
             if (depth > 8) return false;
             for (var use = LLVMGetFirstUse(value); use != 0; use = LLVMGetNextUse(use))
@@ -284,7 +366,12 @@ internal static class HeapToStack
                             if (LLVMGetOperand(user, i) == value) return false;
                         break;
                     case LLVMOpcode.GetElementPtr:
-                        if (LLVMGetOperand(user, 0) != value || !Contained(user, receivers, depth + 1, inCallee)) return false;
+                        if (LLVMGetOperand(user, 0) != value || !Contained(user, receivers, depth + 1, inCallee, viaSelect)) return false;
+                        break;
+                    case LLVMOpcode.Select:
+                        if ((LLVMGetOperand(user, 1) == value || LLVMGetOperand(user, 2) == value)
+                            && !Contained(user, receivers, depth + 1, inCallee, viaSelect: true))
+                            return false;
                         break;
                     case LLVMOpcode.Call:
                     case LLVMOpcode.Invoke:
@@ -294,11 +381,12 @@ internal static class HeapToStack
                         var callee = LLVMGetCalledValue(user);
                         if ((isCall && LLVMGetTailCallKind(user) == 2) || callee == value) return false;
                         // Under --gc-nursery, barriers inside the allocating function itself are dropped on the promoted alloca by
-                        // NurseryBarrierElision, but barriers inside a non-inlined callee remain and would hit card_dirty_slow on a stack slot.
-                        if (inCallee && IsBarrier(callee)) return false;
+                        // NurseryBarrierElision, but barriers inside a non-inlined callee or behind a select remain and would hit
+                        // card_dirty_slow on a stack slot.
+                        if ((inCallee || viaSelect) && IsBarrier(callee)) return false;
                         var args = LLVMGetNumArgOperands(user);
                         for (var i = 0u; i < args; i++)
-                            if (LLVMGetOperand(user, i) == value && !Kept(user, callee, i, depth, inCallee)) return false;
+                            if (LLVMGetOperand(user, i) == value && !Kept(user, callee, i, depth, inCallee, viaSelect)) return false;
                         if (isCall) receivers?.Add(user);
                         break;
                     }
@@ -309,10 +397,10 @@ internal static class HeapToStack
             return true;
         }
 
-        private bool Kept(LLVMValueRef call, LLVMValueRef callee, uint index, int depth, bool inCallee)
+        private bool Kept(LLVMValueRef call, LLVMValueRef callee, uint index, int depth, bool inCallee, bool viaSelect)
         {
             if (IsBarrier(callee))
-                return !inCallee && index == 0
+                return !inCallee && !viaSelect && index == 0
                     && LLVMGetInstructionOpcode(call) == LLVMOpcode.Call
                     && (LLVMGetCallSiteEnumAttribute(call, 1, nocapture).Handle != 0
                         || (!LLVMIsAFunction(callee).IsNull && LLVMGetEnumAttributeAtIndex(callee, 1, nocapture).Handle != 0));

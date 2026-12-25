@@ -49,6 +49,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private const uint CsrtMtDynamicCastable = 1u << 21; // CSRT_MT_DYNAMIC_CASTABLE (src/runtime/csrt.h)
+    private const uint CsrtMtRefBitmap = 1u << 24; // CSRT_MT_REF_BITMAP (src/runtime/csrt.h)
 
     private readonly List<PendingMethodTable> _pendingMethodTables = [];
     private readonly List<PendingStructTable> _pendingStructTables = [];
@@ -539,12 +540,15 @@ public sealed partial class ModuleCodeGen
         }
         var (structMtName, structMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
         var structNoRefsFlag = TypeHasNoReferences(layout.Type) && !LlvmTypeContainsPointer(layout.LlvmType) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
+        uint structRefBitmap = 0;
+        var structRefBitmapFlag = structNoRefsFlag == 0 && table.Constructed && TryComputeStructRefBitmap(layout, out structRefBitmap)
+            ? CsrtMtRefBitmap : 0u;
         var mtInit = Llvm.ConstStruct(
             ExternalGlobal("csrt_Object_MT"),
             structMtName,
             Llvm.ConstInt(Llvm.I32, table.Constructed ? (long)table.Size : 0),
-            Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | structNoRefsFlag | structMtNameFlag),
-            map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstInt(Llvm.I32, 0),
+            Llvm.ConstUInt(Llvm.I32, 64u /* CSRT_MT_VALUE_TYPE */ | structNoRefsFlag | structRefBitmapFlag | structMtNameFlag),
+            map, Llvm.ConstInt(Llvm.I32, count), Llvm.ConstUInt(Llvm.I32, structRefBitmap),
             LlvmContext.ConstArray(Llvm.Ptr, entries));
         Native.LLVMSetInitializer(table.Global, mtInit);
         if (!table.Constructed && entries.Length > 0)
@@ -624,15 +628,18 @@ public sealed partial class ModuleCodeGen
         var baseMt = layout.Base?.MethodTable ?? ExternalGlobal("csrt_Object_MT");
         var (classMtName, classMtNameFlag) = MtNameField(Mangler.MetadataName(layout.Type));
         var classNoRefsFlag = ClassHasNoReferences(layout) ? 8u /* CSRT_MT_NO_REFERENCES */ : 0u;
+        uint classRefBitmap = 0;
+        var classRefBitmapFlag = classNoRefsFlag == 0 && constructed && TryComputeClassRefBitmap(layout, out classRefBitmap)
+            ? CsrtMtRefBitmap : 0u;
         var classDynFlag = ImplementsDynamicInterfaceCastable(layout.Type) ? CsrtMtDynamicCastable : 0u;
         Native.LLVMSetInitializer(table.Global, Llvm.ConstStruct(
             baseMt,
             classMtName,
             Llvm.ConstInt(Llvm.I32, constructed ? (long)layout.InstanceSize : 0),
-            Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classMtNameFlag | classDynFlag),
+            Llvm.ConstUInt(Llvm.I32, (uint)((layout.Type.IsAbstract ? 1 : 0) | (IsTrackedReference(layout) ? CsrtMtTrackedReference : 0)) | classNoRefsFlag | classRefBitmapFlag | classMtNameFlag | classDynFlag),
             map,
             Llvm.ConstInt(Llvm.I32, table.Interfaces.Count),
-            Llvm.ConstInt(Llvm.I32, 0),
+            Llvm.ConstUInt(Llvm.I32, classRefBitmap),
             LlvmContext.ConstArray(Llvm.Ptr, slots)));
 
         var trimmedSlots = 0;
@@ -960,6 +967,203 @@ public sealed partial class ModuleCodeGen
             if (!TypeHasNoReferences(field.Type) || LlvmTypeContainsPointer(layout.Elements[1 + i])) return false;
         }
         return true;
+    }
+
+    private static bool MarkRefWord(ulong byteOffset, ulong pointerSize, ref uint bitmap)
+    {
+        if (byteOffset < pointerSize || byteOffset % pointerSize != 0) return false;
+        var word = (byteOffset / pointerSize) - 1;
+        if (word >= 32) return false;
+        bitmap |= 1u << (int)word;
+        return true;
+    }
+
+    private static bool HasExplicitLayout(INamedTypeSymbol type)
+    {
+        foreach (var attr in type.GetAttributes())
+            if (attr.AttributeClass is { Name: "StructLayoutAttribute", ContainingNamespace.Name: "InteropServices" }
+                && attr.ConstructorArguments.Length > 0
+                && attr.ConstructorArguments[0].Value is int kind
+                && kind == 2 /* LayoutKind.Explicit */)
+                return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Computes a 32-word GC pointer bitmap stored in <c>csrt_MethodTable.reserved</c> for classes up to
+    /// <c>33 * PointerSize</c> bytes (0 B MT growth), verified against both Roslyn fields and lowered LLVM layout.
+    /// </summary>
+    private bool TryComputeClassRefBitmap(ClassLayout layout, out uint bitmap)
+    {
+        bitmap = 0;
+        if (layout.Type.IsAbstract || layout.IsLibrary || IsTrackedReference(layout)
+            || TypeSubstitution.IsOpen(layout.Type) || IsCanonDependent(layout.Type))
+            return false;
+        var pointerSize = Types.PointerSize;
+        if (layout.InstanceSize == 0 || layout.InstanceSize > 33 * pointerSize) return false;
+        for (var l = layout; l is not null; l = l.Base)
+        {
+            if (l.IsLibrary || l.RuntimeSlots.Count > 0 || HasExplicitLayout(l.Type)) return false;
+            if (l.Base is null && l.Type.BaseType?.SpecialType != SpecialType.System_Object) return false;
+        }
+        if (layout.ByteOffset is not null || layout.Elements.Count != 1 + layout.SlotOrder.Count) return false;
+        if (Native.LLVMGetTypeKind(layout.InstanceType) != LLVMTypeKind.Struct
+            || Native.LLVMIsOpaqueStruct(layout.InstanceType) != 0
+            || Native.LLVMCountStructElementTypes(layout.InstanceType) != (uint)layout.Elements.Count
+            || Types.Target.SizeOf(layout.InstanceType) != layout.InstanceSize)
+            return false;
+
+        uint llvmBitmap = 0;
+        for (var i = 0; i < layout.SlotOrder.Count; i++)
+        {
+            var elemIndex = (uint)(1 + i);
+            var elemType = layout.Elements[1 + i];
+            var offset = Types.Target.OffsetOf(layout.InstanceType, elemIndex);
+            switch (layout.SlotOrder[i])
+            {
+                case IFieldSymbol field:
+                    if (!TryMarkFieldRefWords(field.Type, elemType, offset, pointerSize, ref bitmap, 0))
+                        return false;
+                    break;
+                case IEventSymbol:
+                    if (Native.LLVMGetTypeKind(elemType) != LLVMTypeKind.Pointer
+                        || !MarkRefWord(offset, pointerSize, ref bitmap))
+                        return false;
+                    break;
+                default:
+                    return false;
+            }
+            if (!TryMarkLlvmPointers(elemType, offset, pointerSize, ref llvmBitmap, 0))
+                return false;
+        }
+        bitmap |= llvmBitmap;
+        return bitmap != 0;
+    }
+
+    private bool TryComputeStructRefBitmap(StructLayout layout, out uint bitmap)
+    {
+        bitmap = 0;
+        if (layout.Type.IsRefLikeType || layout.ByteOffset is not null || IsPointerLibraryStruct(layout.Type)
+            || HasExplicitLayout(layout.Type) || TypeSubstitution.IsOpen(layout.Type) || IsCanonDependent(layout.Type))
+            return false;
+        var pointerSize = Types.PointerSize;
+        const ulong payloadOffset = FunctionCodeGen.BoxPayloadOffset; // 8 on both 64-bit and wasm32
+        if (payloadOffset + Types.Target.SizeOf(layout.LlvmType) > 33 * pointerSize) return false;
+        if (!TryMarkFieldRefWords(layout.Type, layout.LlvmType, payloadOffset, pointerSize, ref bitmap, 0))
+            return false;
+        uint llvmBitmap = 0;
+        if (!TryMarkLlvmPointers(layout.LlvmType, payloadOffset, pointerSize, ref llvmBitmap, 0))
+            return false;
+        bitmap |= llvmBitmap;
+        return bitmap != 0;
+    }
+
+    private bool TryMarkFieldRefWords(ITypeSymbol type, LLVMTypeRef llvmType, ulong baseOffset, ulong pointerSize, ref uint bitmap, int depth)
+    {
+        var mapped = CoreLib.Map(type);
+        if (IsPointerFreePrimitive(mapped)) return !LlvmTypeContainsPointer(llvmType);
+        if (depth > 32 || TypeSubstitution.IsOpen(mapped) || IsCanonDependent(mapped)) return false;
+        if (mapped.IsReferenceType
+            || mapped.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr
+            || mapped is IPointerTypeSymbol or IFunctionPointerTypeSymbol)
+            return Native.LLVMGetTypeKind(llvmType) == LLVMTypeKind.Pointer && MarkRefWord(baseOffset, pointerSize, ref bitmap);
+        if (!mapped.IsValueType || mapped.IsRefLikeType) return false;
+        if (TypeMapper.IsSpan(mapped) || TypeMapper.IsSpanEnumerator(mapped)) return false;
+        if (TypeMapper.IsMemory(mapped)
+            || (mapped is INamedTypeSymbol taskLike && Coroutines.IsTaskHandleType(taskLike))
+            || (mapped is INamedTypeSymbol ptrStruct && IsPointerLibraryStruct(ptrStruct)))
+            return TryMarkLlvmPointers(llvmType, baseOffset, pointerSize, ref bitmap, depth + 1);
+        if (TypeMapper.IsNullable(mapped))
+        {
+            if (Native.LLVMGetTypeKind(llvmType) != LLVMTypeKind.Struct
+                || Native.LLVMIsOpaqueStruct(llvmType) != 0
+                || Native.LLVMCountStructElementTypes(llvmType) != 2
+                || LlvmTypeContainsPointer(Native.LLVMStructGetTypeAtIndex(llvmType, 0)))
+                return false;
+            var valueType = Native.LLVMStructGetTypeAtIndex(llvmType, 1);
+            return TryMarkFieldRefWords(TypeMapper.NullableUnderlying(mapped), valueType, baseOffset + Types.Target.OffsetOf(llvmType, 1), pointerSize, ref bitmap, depth + 1);
+        }
+        if (mapped is INamedTypeSymbol { IsTupleType: true } tuple)
+        {
+            if (Native.LLVMGetTypeKind(llvmType) != LLVMTypeKind.Struct || Native.LLVMIsOpaqueStruct(llvmType) != 0)
+                return false;
+            var slots = Types.TupleLayout(tuple).Slots;
+            if (slots.Length != tuple.TupleElements.Length) return false;
+            for (var i = 0; i < slots.Length; i++)
+            {
+                var idx = (uint)slots[i];
+                var elem = Native.LLVMStructGetTypeAtIndex(llvmType, idx);
+                if (!TryMarkFieldRefWords(tuple.TupleElements[i].Type, elem, baseOffset + Types.Target.OffsetOf(llvmType, idx), pointerSize, ref bitmap, depth + 1))
+                    return false;
+            }
+            return true;
+        }
+        if (mapped is INamedTypeSymbol named && IsUserType(named))
+        {
+            if (HasExplicitLayout(named)) return false;
+            var layout = GetStructLayout(named);
+            if (layout.ByteOffset is not null
+                || layout.LlvmType.Handle != llvmType.Handle
+                || Native.LLVMGetTypeKind(layout.LlvmType) != LLVMTypeKind.Struct
+                || Native.LLVMIsOpaqueStruct(layout.LlvmType) != 0)
+                return false;
+            HashSet<uint>? seenIndices = null;
+            foreach (var member in mapped.GetMembers())
+            {
+                if (member is IEventSymbol { IsStatic: false }) return false;
+                if (member is not IFieldSymbol { IsStatic: false, IsConst: false } field) continue;
+                if (field.IsFixedSizeBuffer)
+                {
+                    if (!TypeHasNoReferences(field.Type)) return false;
+                    continue;
+                }
+                if (!layout.FieldIndex.TryGetValue(field.OriginalDefinition, out var idx)) return false;
+                seenIndices ??= [];
+                if (!seenIndices.Add(idx)) return false;
+                var fieldLlvmType = Native.LLVMStructGetTypeAtIndex(layout.LlvmType, idx);
+                if (!TryMarkFieldRefWords(field.Type, fieldLlvmType, baseOffset + Types.Target.OffsetOf(layout.LlvmType, idx), pointerSize, ref bitmap, depth + 1))
+                    return false;
+            }
+            return true;
+        }
+        return TypeHasNoReferences(mapped) && !LlvmTypeContainsPointer(llvmType);
+    }
+
+    private bool TryMarkLlvmPointers(LLVMTypeRef type, ulong baseOffset, ulong pointerSize, ref uint bitmap, int depth)
+    {
+        if (type.IsNull || depth > 32) return false;
+        switch (Native.LLVMGetTypeKind(type))
+        {
+            case LLVMTypeKind.Pointer:
+                return MarkRefWord(baseOffset, pointerSize, ref bitmap);
+            case LLVMTypeKind.Integer or LLVMTypeKind.Half or LLVMTypeKind.Float or LLVMTypeKind.Double
+                or LLVMTypeKind.BFloat or LLVMTypeKind.FP128 or LLVMTypeKind.X86_FP80 or LLVMTypeKind.PPC_FP128:
+                return true;
+            case LLVMTypeKind.Vector:
+                return !LlvmTypeContainsPointer(Native.LLVMGetElementType(type), depth + 1);
+            case LLVMTypeKind.Array:
+            {
+                var elem = Native.LLVMGetElementType(type);
+                var len = Native.LLVMGetArrayLength2(type);
+                if (len == 0 || !LlvmTypeContainsPointer(elem, depth + 1)) return true;
+                var stride = Types.Target.SizeOf(elem);
+                for (ulong i = 0; i < len; i++)
+                    if (!TryMarkLlvmPointers(elem, baseOffset + i * stride, pointerSize, ref bitmap, depth + 1))
+                        return false;
+                return true;
+            }
+            case LLVMTypeKind.Struct:
+            {
+                if (Native.LLVMIsOpaqueStruct(type) != 0) return false;
+                var count = Native.LLVMCountStructElementTypes(type);
+                for (var i = 0u; i < count; i++)
+                    if (!TryMarkLlvmPointers(Native.LLVMStructGetTypeAtIndex(type, i), baseOffset + Types.Target.OffsetOf(type, i), pointerSize, ref bitmap, depth + 1))
+                        return false;
+                return true;
+            }
+            default:
+                return false;
+        }
     }
 
     private static bool LlvmTypeContainsPointer(LLVMTypeRef type, int depth = 0)

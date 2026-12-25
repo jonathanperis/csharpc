@@ -149,6 +149,8 @@
 #if !defined(__wasi__) && UINTPTR_MAX > 0xFFFFFFFFu && !CSRT_ASAN
 #define CSRT_HAS_ARENA 1
 #define ARENA_SIZE ((size_t)4 * 1024 * 1024 * 1024)
+#define ARENA_HUGE_SIZE ((size_t)2 * 1024 * 1024)
+#define ARENA_HUGEPAGE_MIN_BYTES ((size_t)16 * 1024 * 1024)
 #define ARENA_CHUNKS (ARENA_SIZE >> CHUNK_SHIFT)
 #define ARENA_BITMAP_WORDS (ARENA_CHUNKS / 64)
 #else
@@ -347,6 +349,10 @@ static struct {
     uintptr_t arena_base;   // CHUNK_SIZE-aligned start of the 4 GiB reserved virtual arena (0 if unavailable)
     size_t arena_used;      // committed prefix [arena_base, arena_base + arena_used); published with RELEASE
     bool arena_overflow;    // true once any chunk was mapped outside the arena
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    bool hugepage_enabled;  // disabled via CSRT_GC_HUGEPAGE=0
+    size_t hugepage_advised; // 2 MiB-aligned prefix already passed to madvise(MADV_HUGEPAGE)
+#endif
 #endif
     uintptr_t large_min, large_max;  // range of sorted large objects for this collection
     uintptr_t large_gap_lo, large_gap_hi;  // widest empty gap in sorted large objects (e.g. brk-to-mmap on Linux)
@@ -853,12 +859,17 @@ CSRT_MINSIZE static void arena_init(void) {
 #else
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #endif
-    uint8_t* raw = mmap(NULL, ARENA_SIZE + CHUNK_SIZE, PROT_NONE, flags, -1, 0);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    const size_t align = ARENA_HUGE_SIZE;
+#else
+    const size_t align = CHUNK_SIZE;
+#endif
+    uint8_t* raw = mmap(NULL, ARENA_SIZE + align, PROT_NONE, flags, -1, 0);
     if (raw == MAP_FAILED) return;
-    uintptr_t base = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+    uintptr_t base = ((uintptr_t)raw + align - 1) & ~(align - 1);
     size_t head = base - (uintptr_t)raw;
     if (head) munmap(raw, head);
-    size_t tail = (ARENA_SIZE + CHUNK_SIZE) - head - ARENA_SIZE;
+    size_t tail = (ARENA_SIZE + align) - head - ARENA_SIZE;
     if (tail) munmap((uint8_t*)base + ARENA_SIZE, tail);
     g.arena_base = base;
 #endif
@@ -932,8 +943,19 @@ static Chunk* chunk_map(void) {
     if (aligned + CHUNK_SIZE > g.chunk_max) g.chunk_max = aligned + CHUNK_SIZE;
 #endif
 #if CSRT_HAS_ARENA
-    if (from_arena) __atomic_store_n(&g.arena_used, g.arena_used + CHUNK_SIZE, __ATOMIC_RELEASE);
-    else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
+    if (from_arena) {
+        size_t new_used = g.arena_used + CHUNK_SIZE;
+        __atomic_store_n(&g.arena_used, new_used, __ATOMIC_RELEASE);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        if (g.hugepage_enabled && new_used >= ARENA_HUGEPAGE_MIN_BYTES) {
+            size_t target = new_used & ~(ARENA_HUGE_SIZE - 1);
+            if (target > g.hugepage_advised) {
+                madvise((void*)(g.arena_base + g.hugepage_advised), target - g.hugepage_advised, MADV_HUGEPAGE);
+                g.hugepage_advised = target;
+            }
+        }
+#endif
+    } else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
 #endif
     return c;
 }
@@ -1519,6 +1541,10 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     g.major_trigger = g.min_trigger;
 #endif
 #if CSRT_HAS_ARENA
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    env = getenv("CSRT_GC_HUGEPAGE");
+    g.hugepage_enabled = !(env && env[0] == '0');
+#endif
     arena_init();
 #endif
     env = getenv("CSRT_GC_STRESS");
@@ -2302,7 +2328,31 @@ static inline __attribute__((always_inline)) void scan_object(uint8_t* start, si
     // (The compiler also emits element-typed array method tables, e.g. "System.Int32[]", with the flag.)
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
     // mt == NULL: freshly allocated block whose caller has not stored the method table yet (no fields written; unzeroed noclear large blocks hold malloc data until then).
-    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    if (!mt) return;
+    uint32_t flags = mt->flags;
+    if (flags & CSRT_MT_NO_REFERENCES) return;
+    if (flags & CSRT_MT_REF_BITMAP) {
+        uint32_t bits = mt->reserved;
+        size_t max_words = size > sizeof(void*) ? (size - sizeof(void*)) / sizeof(void*) : 0;
+        if (max_words < 32) bits &= ((uint32_t)1u << max_words) - 1u;
+        const uintptr_t* words = (const uintptr_t*)start + 1;
+        while (bits) {
+            int idx = __builtin_ctz(bits);
+            bits &= bits - 1u;
+            mark_candidate(words[idx]);
+        }
+        return;
+    }
+    if ((flags & (CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_MDARRAY | CSRT_MT_SYNTHESIZED_ARRAY)) == CSRT_MT_REFERENCE_ELEMENTS
+        && mt->reserved == sizeof(void*)) {
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        int64_t len = ((const csrt_Array*)start)->length;
+        if (len <= 0) return;
+        size_t max_bytes = size > sizeof(csrt_Array) ? size - sizeof(csrt_Array) : 0;
+        size_t used = (size_t)len <= max_bytes / sizeof(void*) ? (size_t)len * sizeof(void*) : max_bytes;
+        scan_range(start + sizeof(csrt_Array), start + sizeof(csrt_Array) + used);
+        return;
+    }
     scan_range(start + sizeof(void*), start + size);
 }
 
@@ -2534,18 +2584,43 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
         return;
     }
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
-    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    if (!mt) return;
+    uint32_t flags = mt->flags;
+    if (flags & CSRT_MT_NO_REFERENCES) return;
+    if (flags & CSRT_MT_REF_BITMAP) {
+        uint32_t bits = mt->reserved;
+        size_t max_words = size > sizeof(void*) ? (size - sizeof(void*)) / sizeof(void*) : 0;
+        if (max_words < 32) bits &= ((uint32_t)1u << max_words) - 1u;
+        const uintptr_t* words = (const uintptr_t*)start + 1;
+        while (bits) {
+            int idx = __builtin_ctz(bits);
+            bits &= bits - 1u;
+            consider(b, words[idx]);
+        }
+        return;
+    }
+    uintptr_t scan_from = (uintptr_t)(start + sizeof(void*));
+    uintptr_t scan_to = (uintptr_t)start + size;
+    if ((flags & (CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_MDARRAY | CSRT_MT_SYNTHESIZED_ARRAY)) == CSRT_MT_REFERENCE_ELEMENTS
+        && mt->reserved == sizeof(void*)) {
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        int64_t len = ((const csrt_Array*)start)->length;
+        if (len <= 0) return;
+        size_t max_bytes = size > sizeof(csrt_Array) ? size - sizeof(csrt_Array) : 0;
+        size_t used = (size_t)len <= max_bytes / sizeof(void*) ? (size_t)len * sizeof(void*) : max_bytes;
+        scan_from = (uintptr_t)(start + sizeof(csrt_Array));
+        scan_to = scan_from + used;
+    }
     // One worker walking a multi-megabyte reference array is the serial bottleneck (every element
     // is a pointer into some other chunk). Hand each worker an aligned slice of the word range.
     if (size >= 8192 && g_nworkers > 1) {
-        uintptr_t from = ((uintptr_t)(start + sizeof(void*)) + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
-        uintptr_t to = (uintptr_t)start + size;
-        size_t bytes = to > from ? to - from : 0;
+        uintptr_t from = (scan_from + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
+        size_t bytes = scan_to > from ? scan_to - from : 0;
         size_t slice = (bytes / (size_t)g_nworkers) & ~(sizeof(void*) - 1);
         if (slice >= 4096) {
             for (int w = 0; w < g_nworkers; w++) {
                 uintptr_t s = from + (size_t)w * slice;
-                uintptr_t e = w == g_nworkers - 1 ? to : s + slice;
+                uintptr_t e = w == g_nworkers - 1 ? scan_to : s + slice;
                 size_t n = e - s;
                 if (!n) continue;
                 if (w == b->id) local_push(b, (uint8_t*)s, n | RAW_SCAN);
@@ -2554,7 +2629,7 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
             return;
         }
     }
-    scan_range_owned(b, start + sizeof(void*), start + size);
+    scan_range_owned(b, (const void*)scan_from, (const void*)scan_to);
 }
 
 /// An inbox entry is an object the sender did not mark. The owner sets the bit, once. A raw slice

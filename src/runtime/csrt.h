@@ -69,7 +69,8 @@ enum { CSRT_MT_ABSTRACT = 1, CSRT_MT_INTERFACE = 2, CSRT_MT_ITERATOR = 4 /* src/
        CSRT_MT_TRACKED_REFERENCE = 1 << 17 /* [ObjectiveCTrackedType] (inherited) and a finalizer: ObjectiveCMarshal tracking (gc.c) */,
        CSRT_MT_DYNAMIC_CASTABLE = 1 << 21 /* class/struct implements IDynamicInterfaceCastable, or [DynamicInterfaceCastableImplementation] interface */,
        CSRT_MT_FUNCTION_POINTER = 1 << 22 /* a function pointer type (typeof(delegate*<...>)): no instances */,
-       CSRT_MT_UNMANAGED_FUNCTION_POINTER = 1 << 23 /* with CSRT_MT_FUNCTION_POINTER: unmanaged calling convention */ };
+       CSRT_MT_UNMANAGED_FUNCTION_POINTER = 1 << 23 /* with CSRT_MT_FUNCTION_POINTER: unmanaged calling convention */,
+       CSRT_MT_REF_BITMAP = 1 << 24 /* reserved holds a 32-word GC pointer bitmap for words 1..32 after mt */ };
 // Array types of integers and enums: the ECMA-335 reduced element type (4 bits: 1 int8, 2 int16, 3 int32,
 // 4 int64, 5 native int), so int[] and uint[] (and an enum's array) are cast-compatible like in the CLR.
 #define CSRT_MT_ELEMENT_CLASS_SHIFT 12
@@ -81,7 +82,7 @@ struct csrt_MethodTable {
     uint32_t flags;                 // CSRT_MT_*
     const csrt_InterfaceMapEntry* interfaces;  // all implemented interfaces (flattened)
     uint32_t interface_count;
-    uint32_t reserved;              // CSRT_MT_MDARRAY: rank | (header_bytes << 16); a one-dimensional array type: its element size
+    uint32_t reserved;              // CSRT_MT_MDARRAY: rank | (header_bytes << 16); 1D array: element size; CSRT_MT_REF_BITMAP: 32-word pointer bitmap
     // void* vtable[] follows — the compiler emits it as part of the same global.
 };
 
