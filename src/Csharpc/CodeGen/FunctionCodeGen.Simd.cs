@@ -194,7 +194,8 @@ public sealed partial class FunctionCodeGen
         {
             var predicate = kind switch
             {
-                "eq" => LLVMRealPredicate.OEQ, "gt" => LLVMRealPredicate.OGT, "ge" => LLVMRealPredicate.OGE,
+                "eq" => LLVMRealPredicate.OEQ, "ne" => LLVMRealPredicate.UNE,
+                "gt" => LLVMRealPredicate.OGT, "ge" => LLVMRealPredicate.OGE,
                 "lt" => LLVMRealPredicate.OLT, _ => LLVMRealPredicate.OLE,
             };
             lanes = _b.FCmp(predicate, a, b);
@@ -204,6 +205,7 @@ public sealed partial class FunctionCodeGen
             var predicate = kind switch
             {
                 "eq" => LLVMIntPredicate.EQ,
+                "ne" => LLVMIntPredicate.NE,
                 "gt" => e.IsSigned ? LLVMIntPredicate.SGT : LLVMIntPredicate.UGT,
                 "ge" => e.IsSigned ? LLVMIntPredicate.SGE : LLVMIntPredicate.UGE,
                 "lt" => e.IsSigned ? LLVMIntPredicate.SLT : LLVMIntPredicate.ULT,
@@ -222,10 +224,10 @@ public sealed partial class FunctionCodeGen
     }
 
     private LLVMValueRef AllSet(LLVMValueRef rawMask, SimdElement e) =>
-        ArmMaskTest(rawMask, e, all: true) ?? _b.ICmp(LLVMIntPredicate.EQ, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), -1));
+        ArmMaskTest(rawMask, e, all: true) ?? WasmMaskTest(rawMask, e, all: true) ?? _b.ICmp(LLVMIntPredicate.EQ, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), -1));
 
     private LLVMValueRef AnySet(LLVMValueRef rawMask, SimdElement e) =>
-        ArmMaskTest(rawMask, e, all: false) ?? _b.ICmp(LLVMIntPredicate.NE, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), 0));
+        ArmMaskTest(rawMask, e, all: false) ?? WasmMaskTest(rawMask, e, all: false) ?? _b.ICmp(LLVMIntPredicate.NE, MaskBits(rawMask, e), L.ConstInt(L.IntType(e.Count), 0));
 
     /// <summary>
     /// On arm64, AllSet/AnySet as RyuJIT emits them: the 128-bit mask folded to 64 bits by a pairwise min (all) or max (any) of
@@ -250,6 +252,13 @@ public sealed partial class FunctionCodeGen
         }
         else return null;
         return _b.ICmp(all ? LLVMIntPredicate.EQ : LLVMIntPredicate.NE, word, L.ConstInt(L.I64, all ? -1 : 0));
+    }
+
+    private LLVMValueRef? WasmMaskTest(LLVMValueRef rawMask, SimdElement e, bool all)
+    {
+        if (!s_isaWasmSimd128 || e.Width != 128) return null;
+        var f = _m.Intrinsic(all ? "llvm.wasm.alltrue.v16i8" : "llvm.wasm.anytrue.v16i8", L.I32, RawVector);
+        return _b.ICmp(LLVMIntPredicate.NE, _b.Call(f.Type, f.Fn, [rawMask]), L.ConstInt(L.I32, 0));
     }
 
     private LLVMValueRef Load128(LLVMValueRef address) => LoadRaw(address, RawVector);
@@ -751,9 +760,12 @@ public sealed partial class FunctionCodeGen
             // arm64, bytes by run-time indices: TBL, which also gives zero for an index outside the table
             case "Shuffle" when Vector64Accelerated && e.Width <= 128 && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
                 return ArmIntrinsic($"neon.tbl1.v{e.Count}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], a[1]);
+            // wasm32 +simd128, bytes by run-time indices: i8x16.swizzle, which also gives zero for an index outside 0..15
+            case "Shuffle" when s_isaWasmSimd128 && e.Width == 128 && e.Bits == 8 && Native.LLVMIsConstant(a[1]) == 0:
+                return WasmIntrinsic("swizzle", raw, a[0], a[1]);
             // The platform's instruction, as NativeAOT: each lane's low index byte scaled to bytes, plus the byte's place in its lane. x64's PSHUFB then
-            // gives zero for a byte with its high bit set and wraps the others; arm64's TBL gives zero past the table.
-            case "ShuffleNative" when e.Width <= 128 && (Vector64Accelerated || e.Width == 128 && _m.Types.Target.HasX86Feature("ssse3")):
+            // gives zero for a byte with its high bit set and wraps the others; arm64's TBL and wasm's swizzle give zero past the table.
+            case "ShuffleNative" when e.Width <= 128 && (Vector64Accelerated || e.Width == 128 && (s_isaWasmSimd128 || _m.Types.Target.HasX86Feature("ssse3"))):
             {
                 var (size, bytes) = (e.Bits / 8, e.Width / 8);
                 var control = a[1];
@@ -767,6 +779,7 @@ public sealed partial class FunctionCodeGen
                     control = _b.BinOp(LLVMOpcode.Or, control, Bytes(i => i % size));
                 }
                 return Vector64Accelerated ? ArmIntrinsic($"neon.tbl1.v{bytes}i8", raw, e.Width == 64 ? ArmToVector128(a[0]) : a[0], control)
+                    : s_isaWasmSimd128 ? WasmIntrinsic("swizzle", raw, a[0], control)
                     : X86Intrinsic("llvm.x86.ssse3.pshuf.b.128", raw, a[0], control);
             }
             case "Shuffle" or "ShuffleNative":

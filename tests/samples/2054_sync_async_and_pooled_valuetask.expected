@@ -1,0 +1,16 @@
+box=15 sameVoid=True sameCached=True sameBool=True
+vals=3,1234,True,False,hi!,33,vt:ok,22,True
+errT=False/False/True/boom-task|False/True/False/-
+errTi=False/False/True/boom-tint|False/True/False/-
+errVt=False/False/True/boom-vt|False/True/False/-
+errVti=False/False/True/boom-vtint|False/True/False/-
+errPvti=False/False/True/boom-pvt|False/True/False/-
+fin=False/False/True/from-finally:1,2
+ctx=inner,outer
+nested=99,8
+awaitUsing=0
+awaitForeach=10
+vtSync=True,105
+vtPend=False,209
+vtId=True
+vtSusp=True,True,False,True,42,True,False,42
