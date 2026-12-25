@@ -1490,6 +1490,9 @@ public sealed partial class FunctionCodeGen
             : "csrt_new_array";
         var array = CallRuntime(helper, L.Ptr, [L.I64, L.I64], L.ConstInt(L.I64, (long)elementSize), length);
         TagArray(array, elementType); // "System.Int32[]" for GetType()/ToString(); keeps the no-references flag
+        var lenLoad = LoadArrayLength(array);
+        var assume = _m.Intrinsic("llvm.assume", L.Void, L.I1);
+        _b.Call(assume.Type, assume.Fn, [_b.ICmp(LLVMIntPredicate.EQ, lenLoad, length)]);
         return array;
     }
 
@@ -1546,7 +1549,8 @@ public sealed partial class FunctionCodeGen
         var raw = isIndex ? ArrayIndexFromIndex(array, EmitValue(index)) : EmitValue(index);
         if (raw.Type.IntWidth == 64) raw = ToIndex(raw, indexType!); // the ulong overflow check precedes the null check, as in IL
         NullCheck(array);
-        var storage = T.Storage(TypeOf(element)!);
+        var elementType = TypeOf(element)!;
+        var storage = T.Storage(elementType);
         var header = T.ArrayHeader(storage);
         var length = LoadArrayLength(array);
         // One unsigned compare also catches negative (or, for uint/ulong, too large) indices. int/uint
@@ -1566,9 +1570,9 @@ public sealed partial class FunctionCodeGen
         if (T.Target.IsAArch64 && _m.IsUserCodeMethod(_method))
         {
             var data = _b.StructGep(header, array, 2);
-            return DataAddress(_b.InBoundsGep(storage, data, [i]), DataKind.ArrayElement);
+            return DataAddress(_b.InBoundsGep(storage, data, [i]), DataKind.ArrayElement, elementType: elementType);
         }
-        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), i]), DataKind.ArrayElement);
+        return DataAddress(_b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), i]), DataKind.ArrayElement, elementType: elementType);
     }
 
     /// <summary>
@@ -1611,7 +1615,7 @@ public sealed partial class FunctionCodeGen
     {
         var data = _b.Load(L.Ptr, _b.StructGep(ArrayEnumeratorType, enumerator, 0));
         var index = _b.Load(L.I64, _b.StructGep(ArrayEnumeratorType, enumerator, 1));
-        var address = DataAddress(_b.InBoundsGep(T.Storage(elementType), data, [index]), DataKind.ArrayElement);
+        var address = DataAddress(_b.InBoundsGep(T.Storage(elementType), data, [index]), DataKind.ArrayElement, elementType: elementType);
         return LoadValue(address, elementType);
     }
 

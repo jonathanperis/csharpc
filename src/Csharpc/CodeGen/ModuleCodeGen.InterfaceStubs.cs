@@ -405,17 +405,21 @@ public sealed partial class ModuleCodeGen
             Native.LLVMSetOrdering(word, LLVMAtomicOrdering.Monotonic);
             Native.LLVMSetAlignment(word, 8);
             var mt = b.Load(Llvm.Ptr, args[0], "mt");
+            Facts.MethodTableLoad(mt);
             var mtBits = b.Cast(LLVMOpcode.PtrToInt, mt, Llvm.I64);
             var cached = b.BinOp(LLVMOpcode.And, word, Llvm.ConstInt(Llvm.I64, (1L << 48) - 1));
             var hit = b.AppendBlock(function, "icache.hit");
             var miss = b.AppendBlock(function, "icache.miss");
             var done = b.AppendBlock(function, "icache.done");
-            b.CondBr(b.ICmp(LLVMIntPredicate.EQ, cached, mtBits), hit, miss);
+            var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, cached, mtBits), hit, miss);
+            Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
             b.PositionAtEnd(hit);
             var map = b.Load(Llvm.Ptr, b.StructGep(Types.MethodTableHeader, mt, 4), "imap");
+            Facts.InvariantLoad(map);
             var index = b.BinOp(LLVMOpcode.LShr, word, Llvm.ConstInt(Llvm.I64, 48));
             var entry = b.InBoundsGep(Llvm.Struct(Llvm.Ptr, Llvm.Ptr), map, [index], "ientry");
             var fast = b.Load(Llvm.Ptr, b.StructGep(Llvm.Struct(Llvm.Ptr, Llvm.Ptr), entry, 1), "islots");
+            Facts.InvariantLoad(fast);
             b.Br(done);
             b.PositionAtEnd(miss);
             var slow = b.Call(lookup.Type, lookup.Fn, [args[0], stub.Interface, site]);
@@ -427,6 +431,7 @@ public sealed partial class ModuleCodeGen
         }
         var slot = b.InBoundsGep(Llvm.I8, slots, [Llvm.ConstInt(Llvm.I64, (long)((ulong)stub.Index * Types.PointerSize))], "islot");
         var fn = b.Load(Llvm.Ptr, slot, "ifn");
+        Facts.InvariantLoad(fn);
         return b.Call(stub.CalleeType, fn, args);
     }
 

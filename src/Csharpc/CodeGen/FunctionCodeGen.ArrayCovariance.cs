@@ -46,7 +46,8 @@ public sealed partial class FunctionCodeGen
         _m.Facts.MethodTableLoad(mt);
         var slow = NewBlock("array.covariant");
         var done = NewBlock("array.checked");
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, mt, expected), done, slow);
+        var br = _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, mt, expected), done, slow);
+        MarkBranchUnlikely(br, trueIsCold: false);
         _b.PositionAtEnd(slow);
         CallRuntime(helper, L.Void, parameters, args);
         _b.Br(done);

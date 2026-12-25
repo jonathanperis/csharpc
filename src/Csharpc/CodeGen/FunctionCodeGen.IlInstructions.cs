@@ -1722,7 +1722,7 @@ public sealed partial class FunctionCodeGen
         {
             var constant = (int)index.Constant!;
             var header = T.ArrayHeader(T.Storage(S(elementType)));
-            return DataAddress(_b.InBoundsGep(header, IlRef(array), [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), L.ConstInt(L.I64, constant)]), DataKind.ArrayElement);
+            return DataAddress(_b.InBoundsGep(header, IlRef(array), [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), L.ConstInt(L.I64, constant)]), DataKind.ArrayElement, elementType: S(elementType));
         }
         var arrayType = array.Type as IArrayTypeSymbol ?? _m.Compilation.CreateArrayTypeSymbol(elementType);
         var i = IlInt(index);

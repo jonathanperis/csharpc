@@ -22,13 +22,14 @@ internal static class Optimizations
     }
 
     /// <summary>
-    /// Programs with coroutines (async methods, iterators): keeps out of the inliner every function that puts the address of one of its
-    /// own stack slots into an aggregate value, the way `new ReadOnlySpan&lt;char&gt;(ref separator)` does in string.Split(char)'s IL. Inlined
-    /// into a coroutine before CoroSplit, such a slot carries the inliner's lifetime markers, so LLVM 18's coroutine frame builder keeps it
-    /// on the stack when its lifetime does not cross a suspension; but the span holding its address is a plain SSA value, which it does not
-    /// count as an escape, and LICM hoists that span out of the loop, across the await: spilled to the frame and reloaded after the resume,
-    /// it points into the stack of the call that started the coroutine (`s.Split(' ')` after an `await` in a loop returned the whole
-    /// string). Not inlined, the slot lives in the callee's own frame. Returns how many functions were marked.
+    /// Programs with coroutines (async methods, iterators): prevents inlining into coroutines any function that puts the address of one
+    /// of its own stack slots into an aggregate value, the way `new ReadOnlySpan&lt;char&gt;(ref separator)` does in string.Split(char)'s IL.
+    /// Inlined into a coroutine before CoroSplit, such a slot carries the inliner's lifetime markers, so LLVM's coroutine frame builder
+    /// keeps it on the stack when its lifetime does not cross a suspension; but the span holding its address is a plain SSA value, which
+    /// it does not count as an escape, and LICM hoists that span out of the loop, across the await: spilled to the frame and reloaded
+    /// after the resume, it points into the stack of the call that started the coroutine (`s.Split(' ')` after an `await` in a loop
+    /// returned the whole string). Not inlined into the coroutine, the slot lives in the callee's own frame; synchronous callers still
+    /// inline normally unless a direct stack-address-aggregate callee has non-direct-call uses. Returns how many call sites/functions were marked.
     /// </summary>
     public static int KeepStackAddressAggregatesOutOfInliner(LlvmModule module, LlvmContext llvm)
     {
@@ -44,9 +45,25 @@ internal static class Optimizations
             }
             return false;
         }
+        var coroId = Native.LLVMGetNamedFunction(module.Ref, "llvm.coro.id");
+        if (coroId.Handle == 0) return 0;
+        var coroFns = new HashSet<nint>();
+        for (var use = Native.LLVMGetFirstUse(coroId); use != 0; use = Native.LLVMGetNextUse(use))
+        {
+            var user = Native.LLVMGetUser(use);
+            if (Native.LLVMIsAInstruction(user).Handle == 0) continue;
+            var op = Native.LLVMGetInstructionOpcode(user);
+            if (op is LLVMOpcode.Call or LLVMOpcode.Invoke && Native.LLVMGetCalledValue(user).Handle == coroId.Handle)
+                coroFns.Add(Native.LLVMGetBasicBlockParent(Native.LLVMGetInstructionParent(user)).Handle);
+        }
+        if (coroFns.Count == 0) return 0;
+
         var noinline = Native.LLVMGetEnumAttributeKindForName("noinline", 8);
         var alwaysinline = Native.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
-        var marked = 0;
+        var noinlineAttr = Native.LLVMCreateEnumAttribute(llvm.Ref, noinline, 0);
+        var stackAggFns = new HashSet<nint>();
+        var reachesStackAgg = new HashSet<nint>();
+        var worklist = new Queue<LLVMValueRef>();
         for (var fn = Native.LLVMGetFirstFunction(module.Ref); fn.Handle != 0; fn = Native.LLVMGetNextFunction(fn))
         {
             if (Native.LLVMIsDeclaration(fn) != 0 || Native.LLVMGetEnumAttributeAtIndex(fn, uint.MaxValue, alwaysinline).Handle != 0
@@ -56,8 +73,53 @@ internal static class Optimizations
             for (var inst = Native.LLVMGetFirstInstruction(entry); inst.Handle != 0 && !found; inst = Native.LLVMGetNextInstruction(inst))
                 found = Native.LLVMIsAAllocaInst(inst).Handle != 0 && FlowsIntoAggregate(inst, 0);
             if (!found) continue;
-            llvm.AddFunctionAttribute(fn, "noinline");
-            marked++;
+            stackAggFns.Add(fn.Handle);
+            reachesStackAgg.Add(fn.Handle);
+            worklist.Enqueue(fn);
+        }
+
+        // Scope noinline to call sites inside coroutines (propagating backward through non-coroutine callers),
+        // keeping synchronous callers eligible for inlining. Fall back to function-level noinline only when a
+        // stack-address-aggregate callee has non-direct-call uses that could bypass call-site tagging.
+        var marked = 0;
+        var markedCallSites = new HashSet<nint>();
+        while (worklist.Count > 0)
+        {
+            var fn = worklist.Dequeue();
+            var isDirectStackAgg = stackAggFns.Contains(fn.Handle);
+            var needsFnNoinline = false;
+            for (var use = Native.LLVMGetFirstUse(fn); use != 0; use = Native.LLVMGetNextUse(use))
+            {
+                var user = Native.LLVMGetUser(use);
+                if (Native.LLVMIsAInstruction(user).Handle == 0)
+                {
+                    if (isDirectStackAgg) needsFnNoinline = true;
+                    continue;
+                }
+                var op = Native.LLVMGetInstructionOpcode(user);
+                if (op is not (LLVMOpcode.Call or LLVMOpcode.Invoke) || Native.LLVMGetCalledValue(user).Handle != fn.Handle)
+                {
+                    if (isDirectStackAgg) needsFnNoinline = true;
+                    continue;
+                }
+                var caller = Native.LLVMGetBasicBlockParent(Native.LLVMGetInstructionParent(user));
+                if (coroFns.Contains(caller.Handle))
+                {
+                    if (markedCallSites.Add(user.Handle))
+                    {
+                        Native.LLVMAddCallSiteAttribute(user, uint.MaxValue, noinlineAttr);
+                        marked++;
+                    }
+                    continue;
+                }
+                if (Native.LLVMGetEnumAttributeAtIndex(caller, uint.MaxValue, noinline).Handle == 0 && reachesStackAgg.Add(caller.Handle))
+                    worklist.Enqueue(caller);
+            }
+            if (needsFnNoinline && Native.LLVMGetEnumAttributeAtIndex(fn, uint.MaxValue, noinline).Handle == 0)
+            {
+                llvm.AddFunctionAttribute(fn, "noinline");
+                marked++;
+            }
         }
         return marked;
     }
