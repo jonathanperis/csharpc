@@ -95,6 +95,12 @@ struct csrt_MethodTable {
 
 typedef struct { const csrt_MethodTable* mt; } csrt_Object;
 typedef struct { const csrt_MethodTable* mt; int32_t length; uint16_t chars[]; } csrt_String;
+// offsetof(csrt_String, chars) is 12 on 64-bit targets (sizeof is padded to 16), so using sizeof would
+// over-allocate every string by 4 bytes and push power-of-2 lengths up a GC size class.
+static inline size_t csrt_string_bytes(size_t length) {
+    size_t n = offsetof(csrt_String, chars) + sizeof(uint16_t) * (length + 1);
+    return n < sizeof(csrt_String) ? sizeof(csrt_String) : n;
+}
 typedef struct { const csrt_MethodTable* mt; int64_t length; uint8_t data[]; } csrt_Array;
 // Rectangular arrays (T[,]...): the total element count where csrt_Array has its length, then one
 // length per dimension, then the row-major data (FunctionCodeGen.MultiDim.cs).

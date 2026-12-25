@@ -43,7 +43,7 @@ csrt_String* csrt_enum_format_flags(uint64_t value, const uint64_t* values, csrt
     static csrt_String* separator;
     csrt_String* sep = __atomic_load_n(&separator, __ATOMIC_ACQUIRE);
     if (!sep) {
-        sep = csrt_alloc(&csrt_String_MT.header, (int64_t)(sizeof(csrt_String) + 6));  // + the terminator
+        sep = csrt_alloc(&csrt_String_MT.header, (int64_t)csrt_string_bytes(2));
         if (!sep) { if (used != used_stack) free(used); return NULL; }
         sep->length = 2; sep->chars[0] = ','; sep->chars[1] = ' ';
         csrt_String* expected = NULL;
@@ -74,7 +74,7 @@ csrt_String* csrt_enum_format(uint64_t value, int64_t signed_value, csrt_String*
         case 'D': case 'd': return is_signed ? (signed_value < 0 ? CSRT_ENUM_NEGATIVE_NUMBER : csrt_string_from_i64(signed_value)) : csrt_string_from_u64(value);
         case 'X': case 'x': {
             int digits = bits / 4;
-            csrt_String* s = csrt_alloc(&csrt_String_MT.header, (int64_t)(sizeof(csrt_String) + 2 * ((size_t)digits + 1)));  // + the terminator
+            csrt_String* s = csrt_alloc(&csrt_String_MT.header, (int64_t)csrt_string_bytes((size_t)digits));
             if (!s) return NULL;
             s->length = digits;
             for (int i = digits - 1; i >= 0; i--) { s->chars[i] = (uint16_t)"0123456789ABCDEF"[value & 15]; value >>= 4; }

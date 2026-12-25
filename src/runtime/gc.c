@@ -205,10 +205,10 @@ typedef struct { uintptr_t ptr_inv; size_t size; } LargeCacheEntry;
 #endif
 
 // 8-byte steps through 64 keep distinct small-object sizes (e.g. 24 B objects, 40 B StringBuilder
-// chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; larger classes stay
-// 16-byte-aligned through 65552 B so 4 KiB..64 KiB byte[] I/O slabs fit exactly in chunks instead
-// of falling through to per-allocation malloc'd large objects.
-static const uint32_t k_size_classes[30] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 1536, 2048, 3072, 4112, 6160, 8208, 12304, 16400, 24592, 32784, 49168, 65552};
+// chunks, 48 B char[16] buffers, 56 B Tasks) from aliasing in the same slabs; classes 12..29 add the
+// 16-byte array header (16-byte-aligned, 272..65552 B) so 256 B..64 KiB byte[]/char[]/string slabs
+// fit their exact classes instead of rounding up 18-49 % or falling through to malloc'd large objects.
+static const uint32_t k_size_classes[30] = {16, 24, 32, 40, 48, 56, 64, 80, 96, 128, 160, 192, 272, 336, 400, 528, 784, 1040, 1552, 2064, 3088, 4112, 6160, 8208, 12304, 16400, 24592, 32784, 49168, 65552};
 #define NUM_CLASSES (sizeof k_size_classes / sizeof k_size_classes[0])
 _Static_assert(NUM_CLASSES == CSRT_GC_NUM_CLASSES, "size class count mismatch");
 
@@ -447,10 +447,10 @@ static inline uint32_t size_class_of(size_t size) {
     uint32_t s = (uint32_t)size;
     if (s <= 64) return s <= 16 ? 0 : ((s + 7) >> 3) - 2;
     if (s <= 192) return s <= 96 ? (s <= 80 ? 7 : 8) : 9 + ((s - 97) >> 5);
-    if (s <= 384) return 12 + ((s - 193) >> 6);
-    // Classes 15..29 step by 0.5x per power of two (512..65552), shifted by 16 above 4096 so
-    // 4 KiB..64 KiB byte[] slabs (4112..65552 B) stay in their exact classes without extra branches.
-    uint32_t u = s - (s > 4096 ? 17u : 1u);
+    if (s <= 400) return s <= 272 ? 12 : 13 + ((s - 273) >> 6);
+    // Classes 15..29 step by 0.5x per power of two (528..65552), shifted by 16 so
+    // 512 B..64 KiB array/string slabs stay in their exact classes without extra branches.
+    uint32_t u = s - 17u;
     uint32_t b = 30u - (uint32_t)__builtin_clz(u);
     return (b << 1) + ((u >> b) & 1u);
 }
