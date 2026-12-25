@@ -95,6 +95,7 @@ internal static class ObjectCache
         AppendBool(hash, emitAddrsig);
         AppendBool(hash, sectionPerGlobal);
         AppendBool(hash, NanFolding.NegativeDefaultFor(target.Triple));
+        AppendBool(hash, TargetMachine.OrderedReductionsEnabled);
         AppendString(hash, sanitize ?? "");
 
         AppendBool(hash, detached is not null);
