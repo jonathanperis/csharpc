@@ -127,6 +127,7 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_DYNAMIC_TRACE=1` | Traces compile-time `dynamic` binding (`2` also logs generated dispatch cases). |
 | `CSHARPC_TRACE_REFLECTION=1` | Traces `[DynamicallyAccessedMembers]` reflection rooting. |
 | `CSHARPC_DUMP_GENERATED=<dir>` | Writes files emitted by Roslyn source generators into `<dir>`. |
+| `CSHARPC_NO_GENERATORS=1` | Disables Roslyn source generators during source compilation. |
 | `CSHARPC_KEEP_OBJ=<path>` | Saves intermediate `.o` object files to `<path>` instead of deleting them after linking. |
 | `CSHARPC_KEEP_VALUE_NAMES=1` | Retains readable local value names in emitted LLVM IR. |
 | `CSHARPC_LIBLLVM` | Overrides the path to the host `libLLVM` shared library. |

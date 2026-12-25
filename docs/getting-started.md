@@ -83,11 +83,14 @@ On Windows, write to `hello.exe` and run `.\hello.exe`. On Linux x86-64, that pr
 | Workflow | Command | When to use it |
 |---|---|---|
 | **Single `.cs` file** | `csharpc hello.cs -o hello` | Quick tools, scripts, and standalone apps. Pass `-r Lib.dll` to reference precompiled libraries. Uses file-based AOT defaults. |
-| **`.csproj` project** | `csharpc App.csproj -c Release -o app` | Full MSBuild projects with `PackageReference`, `ProjectReference`, and built-in SDK source generators (`[JsonSerializable]`, `[LibraryImport]`, `[GeneratedRegex]`). Standalone NativeAOT `csharpc` cannot dynamically load third-party NuGet source generators (`CS8034`); use `Csharpc.Sdk` (`dotnet build -p:UseCsharpc=true` / `dotnet publish -p:PublishCsharpc=true` / `-p:PublishAot=true -p:UseCsharpcPublishAot=true`) or compile `csc`'s output IL (`dotnet build && csharpc bin/Release/net11.0/App.dll -o app`). |
+| **`.csproj` project** | `csharpc App.csproj -c Release -o app` | Full MSBuild projects with `PackageReference`, `ProjectReference`, and built-in SDK source generators (`[JsonSerializable]`, `[LibraryImport]`, `[GeneratedRegex]`). |
 | **Precompiled `.dll`** | `dotnet build App.csproj -c Release && csharpc bin/Release/net11.0/App.dll -o app` | When you already have compiled IL assemblies. `csharpc` lowers `Main` and its reachable dependencies straight from IL. |
 | **WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm`)** | `csharpc --target wasm32-wasip2 app.cs -o app.wasm` | Requires WASI SDK 27 (`WASI_SDK_PATH`) and `wasmtime` (`v48+`) or Node/browser. See [WebAssembly (WASI & Browser)](webassembly.md) for command modules, `--nativelib` reactors, WIT exports, and `browser-wasm` `[JSImport]`/`[JSExport]`. |
-| **Android (`aarch64-linux-android`)** | `csharpc --target aarch64-linux-android app.cs -o app` | Auto-detects the NDK via `ANDROID_NDK_HOME` or `ANDROID_HOME/ndk`, or uses `CSHARPC_CC`. Defaults to API 28 (`android24` and `android30` also supported). Add `--nativelib` to emit a shared `.so`. |
+| **Android (`aarch64-linux-android`, `x86_64-linux-android`)** | `csharpc --target aarch64-linux-android app.cs -o app` | Auto-detects the NDK via `ANDROID_NDK_HOME` or `ANDROID_HOME/ndk`, or uses `CSHARPC_CC`. Defaults to API 28 (`android24` and `android30` also supported), includes the `JavaMarshal` GC bridge, and runs `x86_64-linux-android` on an API 34 KVM emulator in CI. Add `--nativelib` to emit a shared `.so`. |
 | **Drop-in `PublishAot=true`** | `dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true` | Replaces NativeAOT's `ilc` step with `csharpc` via `Csharpc.Sdk`. On the zero-ILCompiler fork SDK, plain `dotnet publish -p:PublishAot=true` works without extra flags. |
+
+> [!NOTE]
+> **Third-party source generators:** The standalone NativeAOT `csharpc` binary runs only built-in SDK generators and reports `CS8034` on third-party NuGet source generators. Use `Csharpc.Sdk` (`dotnet build -p:UseCsharpc=true`, `dotnet publish -p:PublishCsharpc=true`, or `-p:PublishAot=true -p:UseCsharpcPublishAot=true`) or compile `csc`'s output IL (`dotnet build && csharpc bin/Release/net11.0/App.dll -o app`).
 
 ## Next steps
 

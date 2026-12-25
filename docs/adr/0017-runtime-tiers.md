@@ -14,8 +14,8 @@ Current source footprint across the runtime layers:
 
 | Layer | Location | Footprint | Contents |
 |---|---|---|---|
-| **Managed library** | `src/Csharpc/corelib/**/*.cs` + sliced framework IL | `204` files / `58,984` lines (`~59.0k`) | Contracts, shadows, collections, `System.Number`, reflection readers, `Dynamic/`, `Globalization/`, OS interop wrappers |
-| **Native runtime floor** | `src/runtime/*.{c,h}` (excl. `globalization/`) | `23,835` lines (`~23.8k`) | GC (`gc.c`), unwinding (`eh.c`), threads/sync/IOCP/scheduler (`threads.c`, `async.c`, `iocp.c`), startup/ABI (`csrt.c`, `csrt.h`), type/event primitives (`type.c`, `events.c`) |
+| **Managed library** | `src/Csharpc/corelib/**/*.cs` + sliced framework IL | `204` files / `58,170` lines (`~58.2k`) | Contracts, shadows, collections, `System.Number`, reflection readers, `Dynamic/`, `Globalization/`, OS interop wrappers |
+| **Native runtime floor** | `src/runtime/*.{c,h}` (excl. `globalization/`) | `24,910` lines (`~24.9k`) | GC (`gc.c`), unwinding (`eh.c`), threads/sync/IOCP/scheduler (`threads.c`, `async.c`, `iocp.c`), startup/ABI (`csrt.c`, `csrt.h`), type/event primitives (`type.c`, `events.c`) |
 | **Globalization shim** | `src/runtime/globalization/*.{c,h}` | `6,347` lines (`~6.3k`) | Platform ICU/locale/timezone PAL shims |
 
 - **Policy:** Speed and safety outrank C-free purity. New library logic belongs in C# corelib or framework IL; C stays wherever it is the right tool for GC, unwinding, threading, OS boundaries, or measured performance.

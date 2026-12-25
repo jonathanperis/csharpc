@@ -6,7 +6,7 @@
 
 ## Rationale
 
-With [ADR 0023](0023-framework-il-first.md) delegating higher libraries to framework IL, the native runtime stays small: `~23.8k` lines of C/headers in `src/runtime/` plus `~6.3k` lines of ICU shim in `src/runtime/globalization/`. Owning `csrt` enables whole-program LLVM bitcode LTO, headerless objects, uniform compiler hardening, and full reach across all eight targets — including Android, `wasm32-wasip1`, and `wasm32-wasip2`.
+With [ADR 0023](0023-framework-il-first.md) delegating higher libraries to framework IL, the native runtime stays small: `~24.9k` lines of C/headers in `src/runtime/` plus `~6.3k` lines of ICU shim in `src/runtime/globalization/`. Owning `csrt` enables whole-program LLVM bitcode LTO, headerless objects, uniform compiler hardening, and full reach across all nine targets — including Android, `wasm32-wasip1`, `wasm32-wasip2`, and `browser-wasm`.
 
 ## Current Design
 
@@ -21,7 +21,7 @@ Roslyn / IL  -->  csharpc CodeGen  -->  csrt (bitcode LTO)
 | **EH & async lowering** | LLVM `invoke`/`landingpad` (`src/runtime/eh.c`) + LLVM coroutines (`src/runtime/async.c`) | Outlined funclets, P/Invoke transition frames, `AsyncHelpers` continuations |
 | **Binary floor & LTO** | Bitcode LTO dead-strips unused subsystems into minimal executables | Prebuilt static runtime archive imposes a large binary floor |
 | **Security & hardening** | Small C surface; PIE/RELRO/CET/BTI compiled uniformly across runtime and program | Prebuilt archives lack matching compiler hardening unless rebuilt |
-| **Platform reach** | 8 targets: Linux x64/ARM64, macOS ARM64, Windows x64 (MinGW-w64), Android ARM64/x64, `wasm32-wasip1`, `wasm32-wasip2` | No NativeAOT `wasm32` pack |
+| **Platform reach** | 9 targets: Linux x64/ARM64, macOS ARM64, Windows x64 (MinGW-w64), Android ARM64/x64, `wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm` | No NativeAOT `wasm32` pack |
 
 ### Runtime events
 
