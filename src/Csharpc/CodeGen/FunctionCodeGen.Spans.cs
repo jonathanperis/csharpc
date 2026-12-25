@@ -23,6 +23,34 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef SpanPointer(LLVMValueRef span) => _b.ExtractValue(span, 0, "span.ptr");
     private LLVMValueRef SpanLength(LLVMValueRef span) => _b.ExtractValue(span, 1, "span.len");
 
+    /// <summary>Copies (pointer, length) to a T[], returning the singleton Array.Empty&lt;T&gt;() when length is zero (matching .NET).</summary>
+    private LLVMValueRef EmitSpanToArray(LLVMValueRef pointer, LLVMValueRef length, ITypeSymbol element)
+    {
+        var emptyBb = NewBlock("span.toarray.empty");
+        var nonEmptyBb = NewBlock("span.toarray.nonempty");
+        var doneBb = NewBlock("span.toarray.done");
+        var isEmpty = _b.ICmp(LLVMIntPredicate.EQ, length, L.ConstInt(L.I32, 0));
+        MarkBranchUnlikely(_b.CondBr(isEmpty, emptyBb, nonEmptyBb));
+
+        _b.PositionAtEnd(emptyBb);
+        var emptyArr = EmitEmptyArray(element);
+        var emptyEnd = _b.InsertBlock;
+        _b.Br(doneBb);
+
+        _b.PositionAtEnd(nonEmptyBb);
+        var helper = _m.TypeHasNoReferences(element) ? "csrt_span_to_array_primitive" : "csrt_span_to_array";
+        var array = CallRuntime(helper, L.Ptr, [L.Ptr, L.I32, L.I64], pointer, length, ElementSize(element));
+        TagArray(array, element);
+        var nonEmptyEnd = _b.InsertBlock;
+        _b.Br(doneBb);
+
+        _b.PositionAtEnd(doneBb);
+        var phi = _b.Phi(L.Ptr, "toarray");
+        IrBuilder.AddIncoming(phi, emptyArr, emptyEnd);
+        IrBuilder.AddIncoming(phi, array, nonEmptyEnd);
+        return phi;
+    }
+
     private static ITypeSymbol SpanElement(ITypeSymbol spanType) => ((INamedTypeSymbol)spanType).TypeArguments[0];
 
     private LLVMValueRef ElementSize(ITypeSymbol element) => L.ConstInt(L.I64, (long)T.Target.SizeOf(T.Storage(element)));
@@ -384,13 +412,8 @@ public sealed partial class FunctionCodeGen
                 // `fixed (T* p = span)` in IL: element 0, or a null reference for an empty span (as in .NET).
                 return _b.Select(_b.ICmp(LLVMIntPredicate.EQ, SpanLength(span), L.ConstInt(L.I32, 0)), LlvmContext.Null(L.Ptr), SpanPointer(span));
             case ("ToArray", 0):
-            {
                 // A T[] (its GetType(), casts and covariance checks), as NewArray makes them.
-                var helper = _m.TypeHasNoReferences(element) ? "csrt_span_to_array_primitive" : "csrt_span_to_array";
-                var array = CallRuntime(helper, L.Ptr, [L.Ptr, L.I32, L.I64], SpanPointer(span), SpanLength(span), ElementSize(element));
-                TagArray(array, element);
-                return array;
-            }
+                return EmitSpanToArray(SpanPointer(span), SpanLength(span), element);
             case ("Clear", 0):
                 MemSet(SpanPointer(span), SpanByteCount(span, element));
                 return default;

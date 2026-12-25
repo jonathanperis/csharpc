@@ -250,7 +250,7 @@ public sealed partial class FunctionCodeGen
         var length = _b.Cast(LLVMOpcode.Trunc, LoadArrayLength(array), L.I32);
         var (start, count) = ResolveRange(EmitValue(op.Indices[0]), length, parameterName: "length");
         var data = _b.InBoundsGep(header, array, [L.ConstInt(L.I32, 0), L.ConstInt(L.I32, 2), _b.Cast(LLVMOpcode.ZExt, start, L.I64)]);
-        return CallRuntime("csrt_span_to_array", L.Ptr, [L.Ptr, L.I32, L.I64], data, count, ElementSize(element));
+        return EmitSpanToArray(data, count, element);
     }
 
     /// <summary>Index.Value / IsFromEnd / GetOffset, Range.Start / End.</summary>
