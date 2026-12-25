@@ -563,8 +563,18 @@ public sealed partial class FunctionCodeGen
                     if (method.TypeArguments is [var t]) element = S(t);
                     return ArraySpan(EmitValue(source.Value), element, start, length, writable: true);
                 }
-                var str = EmitValue(source.Value);
-                var span = StringSpan(str);
+                LLVMValueRef str;
+                LLVMValueRef span;
+                if (method.Name == "AsSpan" && source.Value.ConstantValue is { HasValue: true, Value: string lit } && lit.Length <= 512)
+                {
+                    str = _m.StringLiteral(lit);
+                    span = MakeSpan(StringFirstChar(str), L.ConstInt(L.I32, lit.Length));
+                }
+                else
+                {
+                    str = EmitValue(source.Value);
+                    span = StringSpan(str);
+                }
                 if (start is not null)
                 {
                     var len = length ?? _b.BinOp(LLVMOpcode.Sub, SpanLength(span), start.Value);
