@@ -118,7 +118,7 @@ public sealed partial class FunctionCodeGen
         void EmitWrappedDefaultFastPath(ITypeSymbol eqType)
         {
             var wrappedFast = NewBlock("defcmp.wrapped.fast");
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow);
+            MarkBranchUnlikely(_b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "WrappedDefault")), wrappedFast, slow), trueIsCold: false);
             _b.PositionAtEnd(wrappedFast);
             _b.Store(target.Name == "Equals" ? EqualsOf(eqType, args[1], args[2], invocation) : CallCoreLib("UpstreamNonRandomizedStringEqualityComparer", "HashDefault", args[1]), result);
             _b.Br(done);
@@ -134,7 +134,8 @@ public sealed partial class FunctionCodeGen
         {
             var fast = NewBlock("defcmp.fast");
             var wrapped = isString ? NewBlock("defcmp.wrapped") : default;
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallMethod(getter!, [])), fast, isString ? wrapped : slow);
+            var br = _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, self, CallMethod(getter!, [])), fast, isString ? wrapped : slow);
+            if (!isString) MarkBranchUnlikely(br, trueIsCold: false);
 
             _b.PositionAtEnd(fast);
             _b.Store(target.Name == "Equals" ? EqualsOf(element, args[1], args[2], invocation) : HashOf(element, args[1], invocation), result);
