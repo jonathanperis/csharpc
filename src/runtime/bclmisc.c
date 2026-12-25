@@ -682,7 +682,7 @@ int32_t csrt_x86_isa(void) {
 
 // arm64: the instruction sets NativeAOT's default arm64 target tests at run time, with the bits and the queries of its own
 // minipal_getcpufeatures (cpufeatures.c). AdvSimd is every arm64's; on macOS NativeAOT also fixes Crc32, Dp and Rdm at compile time.
-// Bit 0: Aes, 1: Crc32, 2: Dp, 3: Rdm, 4: Sha1, 5: Sha256; bit 31 marks the cached answer.
+// Bit 0: Aes, 1: Crc32, 2: Dp, 3: Rdm, 4: Sha1, 5: Sha256, 6: Sha3, 7: Sm4; bit 31 marks the cached answer.
 #if defined(__aarch64__)
 #if defined(__linux__)
 #include <sys/auxv.h>
@@ -710,6 +710,8 @@ int32_t csrt_arm64_isa(void) {
     if (caps & (1ul << 12)) isa |= 8;         // HWCAP_ASIMDRDM
     if (caps & (1ul << 5)) isa |= 16;         // HWCAP_SHA1
     if (caps & (1ul << 6)) isa |= 32;         // HWCAP_SHA2
+    if (caps & (1ul << 17)) isa |= 64;        // HWCAP_SHA3
+    if (caps & (1ul << 19)) isa |= 128;       // HWCAP_SM4
 #elif defined(__APPLE__)
     if (sysctl_flag("hw.optional.arm.FEAT_AES")) isa |= 1;
     if (sysctl_flag("hw.optional.armv8_crc32")) isa |= 2;
@@ -717,6 +719,8 @@ int32_t csrt_arm64_isa(void) {
     if (sysctl_flag("hw.optional.arm.FEAT_RDM")) isa |= 8;
     if (sysctl_flag("hw.optional.arm.FEAT_SHA1")) isa |= 16;
     if (sysctl_flag("hw.optional.arm.FEAT_SHA256")) isa |= 32;
+    if (sysctl_flag("hw.optional.arm.FEAT_SHA3")) isa |= 64;
+    if (sysctl_flag("hw.optional.arm.FEAT_SM4")) isa |= 128;
 #endif
     __atomic_store_n(&s_arm64_isa, isa, __ATOMIC_RELEASE);
     return isa;
