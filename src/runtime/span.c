@@ -1198,7 +1198,7 @@ bool csrt_span_compare_mode(const void* a, int32_t a_length, const void* b, int3
         const uint8_t* pa = (const uint8_t*)start;
         const uint8_t* pb = (const uint8_t*)b;
         size_t i = 0;
-        for (; i + 16 <= bytes; i += 16) {
+        for (; bytes - i >= 16; i += 16) {
             u8x16 va, vb;
             memcpy(&va, pa + i, sizeof va);
             memcpy(&vb, pb + i, sizeof vb);
