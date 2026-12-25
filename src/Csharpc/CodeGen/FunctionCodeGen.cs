@@ -288,7 +288,13 @@ public sealed partial class FunctionCodeGen
     /// <summary>Lowers <paramref name="prologue"/> graphs (field initializers) in sequence, then the body.</summary>
     public void Emit(IReadOnlyList<ControlFlowGraph> prologue, ControlFlowGraph body)
     {
-        if (_method is not null && Coroutines.KindOf(_method) is var kind and not CoroutineKind.None) BeginCoroutine(kind);
+        if (_method is not null && Coroutines.KindOf(_method) is var kind and not CoroutineKind.None)
+        {
+            if (kind == CoroutineKind.Async && Coroutines.CanLowerSyncAsync(_method, S(_method.ReturnType)))
+                BeginSyncAsync();
+            else
+                BeginCoroutine(kind);
+        }
         LowerPrologue(prologue);
         LowerCfg(body, continuation: null);
         Finish();

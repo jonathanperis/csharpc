@@ -1883,7 +1883,7 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private void MarkIfCoroutine(IMethodSymbol method, LLVMValueRef fn)
     {
-        if (Coroutines.KindOf(method) == CoroutineKind.None
+        if ((Coroutines.KindOf(method) == CoroutineKind.None || Coroutines.CanLowerSyncAsync(method, method.ReturnType))
             && !(Il.OwnerOf(method) is { } owner && FunctionCodeGen.IsRuntimeAsync(owner, method))) return;
         Llvm.AddFunctionAttribute(fn, "presplitcoroutine"); // async/iterator: split by CoroSplit
         EnsureCoroutineSupport();

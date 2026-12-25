@@ -732,6 +732,7 @@ void csrt_os_random(void* buffer, size_t count);   // OS entropy; stops the prog
 // Atomic Task<T> result claim + payload write + completion (CF-P0-13).
 bool csrt_task_try_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs);
 void csrt_task_complete_with_result(void* task, const void* payload, int32_t bytes, bool has_refs);
+void csrt_task_complete_unpublished(void* task);
 bool csrt_string_is_null_or_empty(csrt_String* s);
 csrt_String* csrt_string_from_i32(int32_t v);
 csrt_String* csrt_string_from_i64(int64_t v);
