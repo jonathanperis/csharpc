@@ -685,12 +685,12 @@ public sealed partial class FunctionCodeGen
         }
         if (receiver is null && IlTargetPlatformCallConstant(method, args) is { } platformConst)
             return I4(platformConst ? 1 : 0) with { Constant = platformConst ? 1 : 0 };
-        // Vector<T>.Count: framework IL reads it next to its Vector.IsHardwareAccelerated test. 16 bytes, NativeAOT's default
-        // for x64 and arm64 (Vector<T> is Vector128<T> here, FunctionCodeGen.Simd.cs).
+        // Vector<T>.Count: framework IL reads it next to its Vector.IsHardwareAccelerated test. Matches VectorWidthBits
+        // (16 bytes default, 32 bytes on explicit AVX2/AVX-512 x86-64 targets, FunctionCodeGen.Simd.cs).
         if (method is { Name: "get_Count", Parameters.IsEmpty: true } && receiver is null
             && owner is { Name: "Vector", Arity: 1, ContainingNamespace: { Name: "Numerics", ContainingNamespace.Name: "System" } })
         {
-            int count = 16 / Math.Max(1, (int)_m.Types.Target.SizeOf(T.Storage(S(owner.TypeArguments[0]))));
+            int count = (VectorWidthBits / 8) / Math.Max(1, (int)_m.Types.Target.SizeOf(T.Storage(S(owner.TypeArguments[0]))));
             return I4(count) with { Constant = count };
         }
         // Vector<T>.IsSupported: framework IL tests it in the same condition as Vector.IsHardwareAccelerated, and lowering the

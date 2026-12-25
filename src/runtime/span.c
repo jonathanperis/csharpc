@@ -79,8 +79,333 @@ static inline uint64_t hit_bits_u16(u16x8 hit) { return __builtin_bit_cast(uint8
 #define CSRT_NO_ASAN
 #endif
 
-CSRT_NO_ASAN int32_t csrt_span_index_of_any_u8(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
-    if (length <= 0) return -1;
+#if defined(__x86_64__)
+typedef uint8_t u8x32 __attribute__((vector_size(32), aligned(32)));
+typedef uint16_t u16x16 __attribute__((vector_size(32), aligned(32)));
+typedef uint32_t u32x8u __attribute__((vector_size(32)));
+typedef uint64_t u64x4u __attribute__((vector_size(32)));
+typedef uint8_t u8x64 __attribute__((vector_size(64), aligned(64)));
+typedef uint16_t u16x32 __attribute__((vector_size(64), aligned(64)));
+typedef uint32_t u32x16u __attribute__((vector_size(64)));
+typedef uint64_t u64x8u __attribute__((vector_size(64)));
+typedef bool b32 __attribute__((ext_vector_type(32)));
+typedef bool b64 __attribute__((ext_vector_type(64)));
+
+#define hit_bits_u8_32(hit) ((uint64_t)__builtin_bit_cast(uint32_t, __builtin_convertvector((hit), b32)))
+#define hit_bits_u16_16(hit) ((uint64_t)__builtin_bit_cast(uint16_t, __builtin_convertvector((hit), b16)))
+#define hit_bits_u8_64(hit) ((uint64_t)__builtin_bit_cast(uint64_t, __builtin_convertvector((hit), b64)))
+#define hit_bits_u16_32(hit) ((uint64_t)__builtin_bit_cast(uint32_t, __builtin_convertvector((hit), b32)))
+
+__attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
+static int32_t index_of_any_u8_avx2(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+    const uint8_t* block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)31);
+    uint32_t first = (uint32_t)(p - block);
+    for (const uint8_t* end = p + length; block < end; block += 32) {
+        u8x32 v = *(const u8x32*)block;
+        u8x32 hit = (u8x32)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        uint64_t mask = (hit_bits_u8_32(hit) >> first) << first;
+        first = 0;
+        if (mask) {
+            int64_t index = block - p + __builtin_ctzll(mask);
+            return index < length ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline)) CSRT_NO_ASAN
+static int32_t index_of_any_u8_avx512(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+    const uint8_t* block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)63);
+    uint32_t first = (uint32_t)(p - block);
+    for (const uint8_t* end = p + length; block < end; block += 64) {
+        u8x64 v = *(const u8x64*)block;
+        u8x64 hit = (u8x64)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        uint64_t mask = (hit_bits_u8_64(hit) >> first) << first;
+        first = 0;
+        if (mask) {
+            int64_t index = block - p + __builtin_ctzll(mask);
+            return index < length ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
+static int32_t index_of_any_u16_avx2(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    const uint16_t* block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)31);
+    uint32_t first = (uint32_t)(p - block);
+    for (const uint16_t* end = p + length; block < end; block += 16) {
+        u16x16 v = *(const u16x16*)block;
+        u16x16 hit = (u16x16)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        uint64_t mask = (hit_bits_u16_16(hit) >> first) << first;
+        first = 0;
+        if (mask) {
+            int64_t index = block - p + __builtin_ctzll(mask);
+            return index < length ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline)) CSRT_NO_ASAN
+static int32_t index_of_any_u16_avx512(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    const uint16_t* block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)63);
+    uint32_t first = (uint32_t)(p - block);
+    for (const uint16_t* end = p + length; block < end; block += 32) {
+        u16x32 v = *(const u16x32*)block;
+        u16x32 hit = (u16x32)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        uint64_t mask = (hit_bits_u16_32(hit) >> first) << first;
+        first = 0;
+        if (mask) {
+            int64_t index = block - p + __builtin_ctzll(mask);
+            return index < length ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_u8_avx2(const uint8_t* p, int32_t length, uint8_t val) {
+    const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)31);
+    const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)31);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u8x32 v = *(const u8x32*)block;
+    uint64_t mask = hit_bits_u8_32((u8x32)(v == val)) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 32;
+        v = *(const u8x32*)block;
+        mask = hit_bits_u8_32((u8x32)(v == val));
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_u8_avx512(const uint8_t* p, int32_t length, uint8_t val) {
+    const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)63);
+    const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)63);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u8x64 v = *(const u8x64*)block;
+    uint64_t mask = hit_bits_u8_64((u8x64)(v == val)) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while ((size_t)(block - p_block) >= 128) {
+        block -= 128;
+        u8x64 h1 = (u8x64)(*(const u8x64*)(block + 64) == val);
+        u8x64 h0 = (u8x64)(*(const u8x64*)block == val);
+        if (hit_bits_u8_64(h1 | h0)) {
+            uint64_t m = hit_bits_u8_64(h1);
+            if (m) return (int32_t)((block + 64) - p + (63 - __builtin_clzll(m)));
+            m = hit_bits_u8_64(h0);
+            int64_t index = block - p + (63 - __builtin_clzll(m));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    while (block != p_block) {
+        block -= 64;
+        v = *(const u8x64*)block;
+        mask = hit_bits_u8_64((u8x64)(v == val));
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_u16_avx2(const uint16_t* p, int32_t length, uint16_t val) {
+    const uint16_t* p_block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)31);
+    const uint16_t* block = (const uint16_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)31);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u16x16 v = *(const u16x16*)block;
+    uint64_t mask = hit_bits_u16_16((u16x16)(v == val)) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 16;
+        v = *(const u16x16*)block;
+        mask = hit_bits_u16_16((u16x16)(v == val));
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_u16_avx512(const uint16_t* p, int32_t length, uint16_t val) {
+    const uint16_t* p_block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)63);
+    const uint16_t* block = (const uint16_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)63);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u16x32 v = *(const u16x32*)block;
+    uint64_t mask = hit_bits_u16_32((u16x32)(v == val)) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 32;
+        v = *(const u16x32*)block;
+        mask = hit_bits_u16_32((u16x32)(v == val));
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline))
+static int32_t index_of_u32_avx2(const uint8_t* p, int32_t length, uint32_t v) {
+    int32_t i = 0;
+    for (; i <= length - 16; i += 16) {
+        u32x8u x, y;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        memcpy(&y, p + 4 * (size_t)i + 32, sizeof y);
+        if (__builtin_reduce_or((x == v) | (y == v))) break;
+    }
+    for (; i < length; i++) {
+        uint32_t x;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t index_of_u32_avx512(const uint8_t* p, int32_t length, uint32_t v) {
+    int32_t i = 0;
+    for (; i <= length - 16; i += 16) {
+        u32x16u x;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        if (__builtin_reduce_or(x == v)) break;
+    }
+    for (; i < length; i++) {
+        uint32_t x;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline))
+static int32_t index_of_u64_avx2(const uint8_t* p, int32_t length, uint64_t v) {
+    int32_t i = 0;
+    for (; i <= length - 8; i += 8) {
+        u64x4u x, y;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        memcpy(&y, p + 8 * (size_t)i + 32, sizeof y);
+        if (__builtin_reduce_or((x == v) | (y == v))) break;
+    }
+    for (; i < length; i++) {
+        uint64_t x;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t index_of_u64_avx512(const uint8_t* p, int32_t length, uint64_t v) {
+    int32_t i = 0;
+    for (; i <= length - 8; i += 8) {
+        u64x8u x;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        if (__builtin_reduce_or(x == v)) break;
+    }
+    for (; i < length; i++) {
+        uint64_t x;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline))
+static int32_t last_index_of_u32_avx2(const uint8_t* p, int32_t length, uint32_t v) {
+    int32_t i = length;
+    for (; i >= 16; i -= 16) {
+        u32x8u x, y;
+        memcpy(&x, p + 4 * (size_t)(i - 16), sizeof x);
+        memcpy(&y, p + 4 * (size_t)(i - 8), sizeof y);
+        if (__builtin_reduce_or((x == v) | (y == v))) break;
+    }
+    for (i--; i >= 0; i--) {
+        uint32_t x;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t last_index_of_u32_avx512(const uint8_t* p, int32_t length, uint32_t v) {
+    int32_t i = length;
+    for (; i >= 16; i -= 16) {
+        u32x16u x;
+        memcpy(&x, p + 4 * (size_t)(i - 16), sizeof x);
+        if (__builtin_reduce_or(x == v)) break;
+    }
+    for (i--; i >= 0; i--) {
+        uint32_t x;
+        memcpy(&x, p + 4 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline))
+static int32_t last_index_of_u64_avx2(const uint8_t* p, int32_t length, uint64_t v) {
+    int32_t i = length;
+    for (; i >= 8; i -= 8) {
+        u64x4u x, y;
+        memcpy(&x, p + 8 * (size_t)(i - 8), sizeof x);
+        memcpy(&y, p + 8 * (size_t)(i - 4), sizeof y);
+        if (__builtin_reduce_or((x == v) | (y == v))) break;
+    }
+    for (i--; i >= 0; i--) {
+        uint64_t x;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t last_index_of_u64_avx512(const uint8_t* p, int32_t length, uint64_t v) {
+    int32_t i = length;
+    for (; i >= 8; i -= 8) {
+        u64x8u x;
+        memcpy(&x, p + 8 * (size_t)(i - 8), sizeof x);
+        if (__builtin_reduce_or(x == v)) break;
+    }
+    for (i--; i >= 0; i--) {
+        uint64_t x;
+        memcpy(&x, p + 8 * (size_t)i, sizeof x);
+        if (x == v) return i;
+    }
+    return -1;
+}
+#endif
+
+static inline CSRT_NO_ASAN int32_t index_of_any_u8_base(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
     const uint8_t* block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)15);
     uint32_t first = (uint32_t)(p - block);  // lanes of the first block before the span
     for (const uint8_t* end = p + length; block < end; block += 16) {
@@ -97,16 +422,28 @@ CSRT_NO_ASAN int32_t csrt_span_index_of_any_u8(const uint8_t* p, int32_t length,
     return -1;
 }
 
-CSRT_NO_ASAN int32_t csrt_span_index_of_any_u16(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+#if defined(__x86_64__)
+__attribute__((noinline)) CSRT_NO_ASAN
+static int32_t index_of_any_u8_wide(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
     if (length <= 0) return -1;
-    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
-        for (int32_t i = 0; i < length; i++) {
-            uint16_t x;
-            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
-            if ((x == a || x == b || x == c) != (except != 0)) return i;
-        }
-        return -1;
-    }
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return index_of_any_u8_avx512(p, length, a, b, c, except);
+    if (isa & CSRT_X86_ISA_AVX2) return index_of_any_u8_avx2(p, length, a, b, c, except);
+    return index_of_any_u8_base(p, length, a, b, c, except);
+}
+#endif
+
+CSRT_NO_ASAN int32_t csrt_span_index_of_any_u8(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 127u, 0))
+        return index_of_any_u8_wide(p, length, a, b, c, except);
+#else
+    if (length <= 0) return -1;
+#endif
+    return index_of_any_u8_base(p, length, a, b, c, except);
+}
+
+static inline CSRT_NO_ASAN int32_t index_of_any_u16_base(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
     const uint16_t* block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)15);
     uint32_t first = (uint32_t)(p - block);
     for (const uint16_t* end = p + length; block < end; block += 8) {
@@ -123,13 +460,49 @@ CSRT_NO_ASAN int32_t csrt_span_index_of_any_u16(const uint16_t* p, int32_t lengt
     return -1;
 }
 
+#if defined(__x86_64__)
+__attribute__((noinline)) CSRT_NO_ASAN
+static int32_t index_of_any_u16_wide(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    if (length <= 0) return -1;
+    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
+        for (int32_t i = 0; i < length; i++) {
+            uint16_t x;
+            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
+            if ((x == a || x == b || x == c) != (except != 0)) return i;
+        }
+        return -1;
+    }
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return index_of_any_u16_avx512(p, length, a, b, c, except);
+    if (isa & CSRT_X86_ISA_AVX2) return index_of_any_u16_avx2(p, length, a, b, c, except);
+    return index_of_any_u16_base(p, length, a, b, c, except);
+}
+#endif
+
+CSRT_NO_ASAN int32_t csrt_span_index_of_any_u16(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+#if defined(__x86_64__)
+    if (__builtin_expect((((uint32_t)length - 1u) >= 63u) | ((uintptr_t)p & 1u), 0))
+        return index_of_any_u16_wide(p, length, a, b, c, except);
+#else
+    if (length <= 0) return -1;
+    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
+        for (int32_t i = 0; i < length; i++) {
+            uint16_t x;
+            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
+            if ((x == a || x == b || x == c) != (except != 0)) return i;
+        }
+        return -1;
+    }
+#endif
+    return index_of_any_u16_base(p, length, a, b, c, except);
+}
+
 // 4- and 8-byte elements (int, uint, float bits, long, ...: MemoryExtensions.IndexOf/Contains, Enumerable.Contains
 // over arrays and lists), 16 bytes at a time through unaligned loads, then the tail one element at a time.
 typedef uint32_t u32x4u __attribute__((vector_size(16)));
 typedef uint64_t u64x2u __attribute__((vector_size(16)));
 
-static int32_t index_of_u32(const void* data, int32_t length, uint32_t v) {
-    const uint8_t* p = data;
+static inline int32_t index_of_u32_base(const uint8_t* p, int32_t length, uint32_t v) {
     int32_t i = 0;
     for (; i + 8 <= length; i += 8) {
         u32x4u x, y;
@@ -145,8 +518,27 @@ static int32_t index_of_u32(const void* data, int32_t length, uint32_t v) {
     return -1;
 }
 
-static int32_t index_of_u64(const void* data, int32_t length, uint64_t v) {
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t index_of_u32_wide(const uint8_t* p, int32_t length, uint32_t v) {
+    if (length <= 0) return -1;
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return index_of_u32_avx512(p, length, v);
+    if (isa & CSRT_X86_ISA_AVX2) return index_of_u32_avx2(p, length, v);
+    return index_of_u32_base(p, length, v);
+}
+#endif
+
+static int32_t index_of_u32(const void* data, int32_t length, uint32_t v) {
     const uint8_t* p = data;
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 31u, 0))
+        return index_of_u32_wide(p, length, v);
+#endif
+    return index_of_u32_base(p, length, v);
+}
+
+static inline int32_t index_of_u64_base(const uint8_t* p, int32_t length, uint64_t v) {
     int32_t i = 0;
     for (; i + 4 <= length; i += 4) {
         u64x2u x, y;
@@ -159,6 +551,34 @@ static int32_t index_of_u64(const void* data, int32_t length, uint64_t v) {
         memcpy(&x, p + 8 * (size_t)i, sizeof x);
         if (x == v) return i;
     }
+    return -1;
+}
+
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t index_of_u64_wide(const uint8_t* p, int32_t length, uint64_t v) {
+    if (length <= 0) return -1;
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return index_of_u64_avx512(p, length, v);
+    if (isa & CSRT_X86_ISA_AVX2) return index_of_u64_avx2(p, length, v);
+    return index_of_u64_base(p, length, v);
+}
+#endif
+
+static int32_t index_of_u64(const void* data, int32_t length, uint64_t v) {
+    const uint8_t* p = data;
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 31u, 0))
+        return index_of_u64_wide(p, length, v);
+#endif
+    return index_of_u64_base(p, length, v);
+}
+
+__attribute__((noinline))
+static int32_t index_of_generic(const void* data, int32_t length, int64_t element_size, const void* value) {
+    const char* p = data;
+    for (int32_t i = 0; i < length; i++)
+        if (memcmp(p + (size_t)i * (size_t)element_size, value, (size_t)element_size) == 0) return i;
     return -1;
 }
 
@@ -182,14 +602,10 @@ int32_t csrt_span_index_of(const void* data, int32_t length, int64_t element_siz
         memcpy(&v, value, sizeof v);
         return index_of_u64(data, length, v);
     }
-    const char* p = data;
-    for (int32_t i = 0; i < length; i++)
-        if (memcmp(p + (size_t)i * (size_t)element_size, value, (size_t)element_size) == 0) return i;
-    return -1;
+    return index_of_generic(data, length, element_size, value);
 }
 
-static int32_t last_index_of_u32(const void* data, int32_t length, uint32_t v) {
-    const uint8_t* p = data;
+static inline int32_t last_index_of_u32_base(const uint8_t* p, int32_t length, uint32_t v) {
     int32_t i = length;
 #if !defined(__wasm__) || defined(__wasm_simd128__)
     for (; i >= 8; i -= 8) {
@@ -207,8 +623,27 @@ static int32_t last_index_of_u32(const void* data, int32_t length, uint32_t v) {
     return -1;
 }
 
-static int32_t last_index_of_u64(const void* data, int32_t length, uint64_t v) {
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t last_index_of_u32_wide(const uint8_t* p, int32_t length, uint32_t v) {
+    if (length <= 0) return -1;
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return last_index_of_u32_avx512(p, length, v);
+    if (isa & CSRT_X86_ISA_AVX2) return last_index_of_u32_avx2(p, length, v);
+    return last_index_of_u32_base(p, length, v);
+}
+#endif
+
+static int32_t last_index_of_u32(const void* data, int32_t length, uint32_t v) {
     const uint8_t* p = data;
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 31u, 0))
+        return last_index_of_u32_wide(p, length, v);
+#endif
+    return last_index_of_u32_base(p, length, v);
+}
+
+static inline int32_t last_index_of_u64_base(const uint8_t* p, int32_t length, uint64_t v) {
     int32_t i = length;
 #if !defined(__wasm__) || defined(__wasm_simd128__)
     for (; i >= 4; i -= 4) {
@@ -226,8 +661,27 @@ static int32_t last_index_of_u64(const void* data, int32_t length, uint64_t v) {
     return -1;
 }
 
-static CSRT_NO_ASAN int32_t last_index_of_u8(const uint8_t* p, int32_t length, uint8_t val) {
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t last_index_of_u64_wide(const uint8_t* p, int32_t length, uint64_t v) {
     if (length <= 0) return -1;
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return last_index_of_u64_avx512(p, length, v);
+    if (isa & CSRT_X86_ISA_AVX2) return last_index_of_u64_avx2(p, length, v);
+    return last_index_of_u64_base(p, length, v);
+}
+#endif
+
+static int32_t last_index_of_u64(const void* data, int32_t length, uint64_t v) {
+    const uint8_t* p = data;
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 31u, 0))
+        return last_index_of_u64_wide(p, length, v);
+#endif
+    return last_index_of_u64_base(p, length, v);
+}
+
+static inline CSRT_NO_ASAN int32_t last_index_of_u8_base(const uint8_t* p, int32_t length, uint8_t val) {
 #if defined(__wasm__) && !defined(__wasm_simd128__)
     for (int32_t i = length - 1; i >= 0; i--)
         if (p[i] == val) return i;
@@ -271,16 +725,28 @@ static CSRT_NO_ASAN int32_t last_index_of_u8(const uint8_t* p, int32_t length, u
 #endif
 }
 
-static CSRT_NO_ASAN int32_t last_index_of_u16(const uint16_t* p, int32_t length, uint16_t val) {
+#if defined(__x86_64__)
+__attribute__((noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_u8_wide(const uint8_t* p, int32_t length, uint8_t val) {
     if (length <= 0) return -1;
-    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
-        for (int32_t i = length - 1; i >= 0; i--) {
-            uint16_t x;
-            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
-            if (x == val) return i;
-        }
-        return -1;
-    }
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return last_index_of_u8_avx512(p, length, val);
+    if (isa & CSRT_X86_ISA_AVX2) return last_index_of_u8_avx2(p, length, val);
+    return last_index_of_u8_base(p, length, val);
+}
+#endif
+
+static CSRT_NO_ASAN int32_t last_index_of_u8(const uint8_t* p, int32_t length, uint8_t val) {
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 127u, 0))
+        return last_index_of_u8_wide(p, length, val);
+#else
+    if (length <= 0) return -1;
+#endif
+    return last_index_of_u8_base(p, length, val);
+}
+
+static inline CSRT_NO_ASAN int32_t last_index_of_u16_base(const uint16_t* p, int32_t length, uint16_t val) {
 #if defined(__wasm__) && !defined(__wasm_simd128__)
     for (int32_t i = length - 1; i >= 0; i--)
         if (p[i] == val) return i;
@@ -324,6 +790,51 @@ static CSRT_NO_ASAN int32_t last_index_of_u16(const uint16_t* p, int32_t length,
 #endif
 }
 
+#if defined(__x86_64__)
+__attribute__((noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_u16_wide(const uint16_t* p, int32_t length, uint16_t val) {
+    if (length <= 0) return -1;
+    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
+        for (int32_t i = length - 1; i >= 0; i--) {
+            uint16_t x;
+            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
+            if (x == val) return i;
+        }
+        return -1;
+    }
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return last_index_of_u16_avx512(p, length, val);
+    if (isa & CSRT_X86_ISA_AVX2) return last_index_of_u16_avx2(p, length, val);
+    return last_index_of_u16_base(p, length, val);
+}
+#endif
+
+static CSRT_NO_ASAN int32_t last_index_of_u16(const uint16_t* p, int32_t length, uint16_t val) {
+#if defined(__x86_64__)
+    if (__builtin_expect((((uint32_t)length - 1u) >= 63u) | ((uintptr_t)p & 1u), 0))
+        return last_index_of_u16_wide(p, length, val);
+#else
+    if (length <= 0) return -1;
+    if ((uintptr_t)p & 1) {  // not char-aligned (a span over unaligned memory): plain loop
+        for (int32_t i = length - 1; i >= 0; i--) {
+            uint16_t x;
+            memcpy(&x, (const uint8_t*)p + 2 * (size_t)i, 2);
+            if (x == val) return i;
+        }
+        return -1;
+    }
+#endif
+    return last_index_of_u16_base(p, length, val);
+}
+
+__attribute__((noinline))
+static int32_t last_index_of_generic(const void* data, int32_t length, int64_t element_size, const void* value) {
+    const char* p = data;
+    for (int32_t i = length - 1; i >= 0; i--)
+        if (memcmp(p + (size_t)i * (size_t)element_size, value, (size_t)element_size) == 0) return i;
+    return -1;
+}
+
 int32_t csrt_span_last_index_of(const void* data, int32_t length, int64_t element_size, const void* value) {
     if (length <= 0) return -1;
     if (element_size == 1) return last_index_of_u8(data, length, *(const uint8_t*)value);
@@ -342,10 +853,7 @@ int32_t csrt_span_last_index_of(const void* data, int32_t length, int64_t elemen
         memcpy(&v, value, sizeof v);
         return last_index_of_u64(data, length, v);
     }
-    const char* p = data;
-    for (int32_t i = length - 1; i >= 0; i--)
-        if (memcmp(p + (size_t)i * (size_t)element_size, value, (size_t)element_size) == 0) return i;
-    return -1;
+    return last_index_of_generic(data, length, element_size, value);
 }
 
 #if !defined(__wasm__) || defined(__wasm_simd128__)
@@ -375,9 +883,121 @@ static int32_t match_span_u16_mask(const uint8_t* p, const uint8_t* n, int32_t n
 }
 #endif
 
-static int32_t index_of_span_u8(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+#if defined(__x86_64__)
+__attribute__((target("avx2"), noinline))
+static int32_t index_of_span_u8_avx2(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
     uint8_t n0 = n[0];
+    uint8_t n_last = n[needle_length - 1];
+    size_t tail_off = (size_t)(needle_length - 1);
     size_t limit = (size_t)(length - needle_length) + 1;
+    size_t i = 0;
+    for (; i + 32 <= limit; i += 32) {
+        u8x32 v0, v1;
+        memcpy(&v0, p + i, sizeof v0);
+        memcpy(&v1, p + i + tail_off, sizeof v1);
+        uint64_t mask = hit_bits_u8_32((u8x32)((v0 == n0) & (v1 == n_last)));
+        if (__builtin_expect(mask != 0, 0)) {
+            int32_t hit = match_span_u8_mask(p, n, needle_length, i, mask);
+            if (hit >= 0) return hit;
+        }
+    }
+    size_t rem_bytes = (size_t)(needle_length - 1);
+    while (i < limit) {
+        const uint8_t* hit = memchr(p + i, n0, limit - i);
+        if (!hit) return -1;
+        size_t pos = (size_t)(hit - p);
+        if (memcmp(hit + 1, n + 1, rem_bytes) == 0) return (int32_t)pos;
+        i = pos + 1;
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t index_of_span_u8_avx512(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint8_t n0 = n[0];
+    uint8_t n_last = n[needle_length - 1];
+    size_t tail_off = (size_t)(needle_length - 1);
+    size_t limit = (size_t)(length - needle_length) + 1;
+    size_t i = 0;
+    for (; i + 64 <= limit; i += 64) {
+        u8x64 v0, v1;
+        memcpy(&v0, p + i, sizeof v0);
+        memcpy(&v1, p + i + tail_off, sizeof v1);
+        uint64_t mask = hit_bits_u8_64((u8x64)((v0 == n0) & (v1 == n_last)));
+        if (__builtin_expect(mask != 0, 0)) {
+            int32_t hit = match_span_u8_mask(p, n, needle_length, i, mask);
+            if (hit >= 0) return hit;
+        }
+    }
+    size_t rem_bytes = (size_t)(needle_length - 1);
+    while (i < limit) {
+        const uint8_t* hit = memchr(p + i, n0, limit - i);
+        if (!hit) return -1;
+        size_t pos = (size_t)(hit - p);
+        if (memcmp(hit + 1, n + 1, rem_bytes) == 0) return (int32_t)pos;
+        i = pos + 1;
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline))
+static int32_t index_of_span_u16_avx2(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint16_t n0, n_last;
+    size_t tail_off = 2 * (size_t)(needle_length - 1);
+    memcpy(&n0, n, sizeof n0);
+    memcpy(&n_last, n + tail_off, sizeof n_last);
+    size_t limit = (size_t)(length - needle_length) + 1;
+    size_t i = 0;
+    for (; i + 16 <= limit; i += 16) {
+        u16x16 v0, v1;
+        memcpy(&v0, p + 2 * i, sizeof v0);
+        memcpy(&v1, p + 2 * i + tail_off, sizeof v1);
+        uint64_t mask = hit_bits_u16_16((u16x16)((v0 == n0) & (v1 == n_last)));
+        if (__builtin_expect(mask != 0, 0)) {
+            int32_t hit = match_span_u16_mask(p, n, needle_length, i, mask);
+            if (hit >= 0) return hit;
+        }
+    }
+    size_t rem_bytes = 2 * (size_t)(needle_length - 1);
+    for (; i < limit; i++) {
+        uint16_t x;
+        memcpy(&x, p + 2 * i, sizeof x);
+        if (x == n0 && memcmp(p + 2 * (i + 1), n + 2, rem_bytes) == 0) return (int32_t)i;
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t index_of_span_u16_avx512(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    uint16_t n0, n_last;
+    size_t tail_off = 2 * (size_t)(needle_length - 1);
+    memcpy(&n0, n, sizeof n0);
+    memcpy(&n_last, n + tail_off, sizeof n_last);
+    size_t limit = (size_t)(length - needle_length) + 1;
+    size_t i = 0;
+    for (; i + 32 <= limit; i += 32) {
+        u16x32 v0, v1;
+        memcpy(&v0, p + 2 * i, sizeof v0);
+        memcpy(&v1, p + 2 * i + tail_off, sizeof v1);
+        uint64_t mask = hit_bits_u16_32((u16x32)((v0 == n0) & (v1 == n_last)));
+        if (__builtin_expect(mask != 0, 0)) {
+            int32_t hit = match_span_u16_mask(p, n, needle_length, i, mask);
+            if (hit >= 0) return hit;
+        }
+    }
+    size_t rem_bytes = 2 * (size_t)(needle_length - 1);
+    for (; i < limit; i++) {
+        uint16_t x;
+        memcpy(&x, p + 2 * i, sizeof x);
+        if (x == n0 && memcmp(p + 2 * (i + 1), n + 2, rem_bytes) == 0) return (int32_t)i;
+    }
+    return -1;
+}
+#endif
+
+static inline int32_t index_of_span_u8_base(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    size_t limit = (size_t)(length - needle_length) + 1;
+    uint8_t n0 = n[0];
     size_t i = 0;
 #if !defined(__wasm__) || defined(__wasm_simd128__)
     uint8_t n_last = n[needle_length - 1];
@@ -425,10 +1045,29 @@ static int32_t index_of_span_u8(const uint8_t* p, int32_t length, const uint8_t*
     return -1;
 }
 
-static int32_t index_of_span_u16(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t index_of_span_u8_wide(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return index_of_span_u8_avx512(p, length, n, needle_length);
+    if (isa & CSRT_X86_ISA_AVX2) return index_of_span_u8_avx2(p, length, n, needle_length);
+    return index_of_span_u8_base(p, length, n, needle_length);
+}
+#endif
+
+static int32_t index_of_span_u8(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+#if defined(__x86_64__)
+    size_t limit = (size_t)(length - needle_length) + 1;
+    if (__builtin_expect(limit >= 128, 0))
+        return index_of_span_u8_wide(p, length, n, needle_length);
+#endif
+    return index_of_span_u8_base(p, length, n, needle_length);
+}
+
+static inline int32_t index_of_span_u16_base(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    size_t limit = (size_t)(length - needle_length) + 1;
     uint16_t n0;
     memcpy(&n0, n, sizeof n0);
-    size_t limit = (size_t)(length - needle_length) + 1;
     size_t i = 0;
 #if !defined(__wasm__) || defined(__wasm_simd128__)
     uint16_t n_last;
@@ -475,6 +1114,26 @@ static int32_t index_of_span_u16(const uint8_t* p, int32_t length, const uint8_t
     return -1;
 }
 
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t index_of_span_u16_wide(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return index_of_span_u16_avx512(p, length, n, needle_length);
+    if (isa & CSRT_X86_ISA_AVX2) return index_of_span_u16_avx2(p, length, n, needle_length);
+    return index_of_span_u16_base(p, length, n, needle_length);
+}
+#endif
+
+static int32_t index_of_span_u16(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
+#if defined(__x86_64__)
+    size_t limit = (size_t)(length - needle_length) + 1;
+    if (__builtin_expect(limit >= 64, 0))
+        return index_of_span_u16_wide(p, length, n, needle_length);
+#endif
+    return index_of_span_u16_base(p, length, n, needle_length);
+}
+
+__attribute__((noinline))
 static int32_t index_of_span_u32(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
     uint32_t n0;
     memcpy(&n0, n, sizeof n0);
@@ -490,6 +1149,7 @@ static int32_t index_of_span_u32(const uint8_t* p, int32_t length, const uint8_t
     return -1;
 }
 
+__attribute__((noinline))
 static int32_t index_of_span_u64(const uint8_t* p, int32_t length, const uint8_t* n, int32_t needle_length) {
     uint64_t n0;
     memcpy(&n0, n, sizeof n0);
@@ -505,6 +1165,15 @@ static int32_t index_of_span_u64(const uint8_t* p, int32_t length, const uint8_t
     return -1;
 }
 
+__attribute__((noinline))
+static int32_t index_of_span_generic(const void* data, int32_t length, const void* needle, int32_t needle_length, int64_t element_size) {
+    const char* p = data;
+    size_t bytes = (size_t)needle_length * (size_t)element_size;
+    for (int32_t i = 0; i <= length - needle_length; i++)
+        if (memcmp(p + (size_t)i * (size_t)element_size, needle, bytes) == 0) return i;
+    return -1;
+}
+
 int32_t csrt_span_index_of_span(const void* data, int32_t length, const void* needle, int32_t needle_length, int64_t element_size) {
     if (needle_length <= 0) return 0;
     if (needle_length > length) return -1;
@@ -513,11 +1182,7 @@ int32_t csrt_span_index_of_span(const void* data, int32_t length, const void* ne
     if (element_size == 2) return index_of_span_u16(data, length, needle, needle_length);
     if (element_size == 4) return index_of_span_u32(data, length, needle, needle_length);
     if (element_size == 8) return index_of_span_u64(data, length, needle, needle_length);
-    const char* p = data;
-    size_t bytes = (size_t)needle_length * (size_t)element_size;
-    for (int32_t i = 0; i <= length - needle_length; i++)
-        if (memcmp(p + (size_t)i * (size_t)element_size, needle, bytes) == 0) return i;
-    return -1;
+    return index_of_span_generic(data, length, needle, needle_length, element_size);
 }
 
 /// mode 0: SequenceEqual, 1: StartsWith, 2: EndsWith
@@ -563,19 +1228,58 @@ void csrt_span_trim(const uint16_t* chars, int32_t length, int32_t mode, CharSpa
 // ---------------------------------------------------------------------------------------------
 
 /// Min (max = 0) or max (max = 1) of a non-empty span of ints or longs: plain reductions clang vectorizes.
+#define LINQ_MIN_MAX_INT(attr, name, T)                                                                      \
+    attr T name(const T* p, int32_t length, int32_t max) {                                                   \
+        T m = p[0];                                                                                          \
+        if (max) { for (int32_t i = 1; i < length; i++) m = p[i] > m ? p[i] : m; }                           \
+        else { for (int32_t i = 1; i < length; i++) m = p[i] < m ? p[i] : m; }                               \
+        return m;                                                                                            \
+    }
+
+#if defined(__x86_64__)
+LINQ_MIN_MAX_INT(__attribute__((target("avx2"), noinline)) static, linq_min_max_i32_avx2, int32_t)
+LINQ_MIN_MAX_INT(__attribute__((target("avx512f,avx512bw"), noinline)) static, linq_min_max_i32_avx512, int32_t)
+LINQ_MIN_MAX_INT(__attribute__((target("avx2"), noinline)) static, linq_min_max_i64_avx2, int64_t)
+LINQ_MIN_MAX_INT(__attribute__((target("avx512f,avx512bw"), noinline)) static, linq_min_max_i64_avx512, int64_t)
+#endif
+
+static inline LINQ_MIN_MAX_INT(, linq_min_max_i32_base, int32_t)
+static inline LINQ_MIN_MAX_INT(, linq_min_max_i64_base, int64_t)
+
+#if defined(__x86_64__)
+__attribute__((noinline))
+static int32_t linq_min_max_i32_wide(const int32_t* p, int32_t length, int32_t max) {
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return linq_min_max_i32_avx512(p, length, max);
+    if (isa & CSRT_X86_ISA_AVX2) return linq_min_max_i32_avx2(p, length, max);
+    return linq_min_max_i32_base(p, length, max);
+}
+
+__attribute__((noinline))
+static int64_t linq_min_max_i64_wide(const int64_t* p, int32_t length, int32_t max) {
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return linq_min_max_i64_avx512(p, length, max);
+    if (isa & CSRT_X86_ISA_AVX2) return linq_min_max_i64_avx2(p, length, max);
+    return linq_min_max_i64_base(p, length, max);
+}
+#endif
+
 int32_t csrt_linq_min_max_i32(const int32_t* p, int32_t length, int32_t max) {
-    int32_t m = p[0];
-    if (max) { for (int32_t i = 1; i < length; i++) m = p[i] > m ? p[i] : m; }
-    else { for (int32_t i = 1; i < length; i++) m = p[i] < m ? p[i] : m; }
-    return m;
+#if defined(__x86_64__)
+    if (__builtin_expect(length >= 128, 0))
+        return linq_min_max_i32_wide(p, length, max);
+#endif
+    return linq_min_max_i32_base(p, length, max);
 }
 
 int64_t csrt_linq_min_max_i64(const int64_t* p, int32_t length, int32_t max) {
-    int64_t m = p[0];
-    if (max) { for (int32_t i = 1; i < length; i++) m = p[i] > m ? p[i] : m; }
-    else { for (int32_t i = 1; i < length; i++) m = p[i] < m ? p[i] : m; }
-    return m;
+#if defined(__x86_64__)
+    if (__builtin_expect(length >= 32, 0))
+        return linq_min_max_i64_wide(p, length, max);
+#endif
+    return linq_min_max_i64_base(p, length, max);
 }
+#undef LINQ_MIN_MAX_INT
 
 /// Enumerable.Min (max = 0) / Max (max = 1) over a non-empty span of doubles or floats, with .NET's span
 /// MinFloat / MaxFloat results: Min returns the first NaN after the first element, else the first element
@@ -682,7 +1386,51 @@ int64_t csrt_linq_min_max_i64(const int64_t* p, int32_t length, int32_t max) {
         }                                                                                                    \
     }
 
-#if defined(__AVX__)
+#if defined(__x86_64__)
+__attribute__((target("avx2"), noinline)) static
+LINQ_MIN_MAX_FLOAT(linq_min_max_f64_avx2, double, int64_t, 4)
+__attribute__((target("avx512f,avx512bw"), noinline)) static
+LINQ_MIN_MAX_FLOAT(linq_min_max_f64_avx512, double, int64_t, 8)
+__attribute__((target("avx2"), noinline)) static
+LINQ_MIN_MAX_FLOAT(linq_min_max_f32_avx2, float, int32_t, 8)
+__attribute__((target("avx512f,avx512bw"), noinline)) static
+LINQ_MIN_MAX_FLOAT(linq_min_max_f32_avx512, float, int32_t, 16)
+#if defined(__AVX2__)
+static inline LINQ_MIN_MAX_FLOAT(linq_min_max_f64_base, double, int64_t, 4)
+static inline LINQ_MIN_MAX_FLOAT(linq_min_max_f32_base, float, int32_t, 8)
+#else
+static inline LINQ_MIN_MAX_FLOAT(linq_min_max_f64_base, double, int64_t, 2)
+static inline LINQ_MIN_MAX_FLOAT(linq_min_max_f32_base, float, int32_t, 4)
+#endif
+
+__attribute__((noinline))
+static double linq_min_max_f64_wide(const double* p, int32_t length, int32_t max, int32_t all_nan_first) {
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return linq_min_max_f64_avx512(p, length, max, all_nan_first);
+    if (isa & CSRT_X86_ISA_AVX2) return linq_min_max_f64_avx2(p, length, max, all_nan_first);
+    return linq_min_max_f64_base(p, length, max, all_nan_first);
+}
+
+__attribute__((noinline))
+static float linq_min_max_f32_wide(const float* p, int32_t length, int32_t max, int32_t all_nan_first) {
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return linq_min_max_f32_avx512(p, length, max, all_nan_first);
+    if (isa & CSRT_X86_ISA_AVX2) return linq_min_max_f32_avx2(p, length, max, all_nan_first);
+    return linq_min_max_f32_base(p, length, max, all_nan_first);
+}
+
+double csrt_linq_min_max_f64(const double* p, int32_t length, int32_t max, int32_t all_nan_first) {
+    if (__builtin_expect(length >= 32, 0))
+        return linq_min_max_f64_wide(p, length, max, all_nan_first);
+    return linq_min_max_f64_base(p, length, max, all_nan_first);
+}
+
+float csrt_linq_min_max_f32(const float* p, int32_t length, int32_t max, int32_t all_nan_first) {
+    if (__builtin_expect(length >= 128, 0))
+        return linq_min_max_f32_wide(p, length, max, all_nan_first);
+    return linq_min_max_f32_base(p, length, max, all_nan_first);
+}
+#elif defined(__AVX__)
 LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f64, double, int64_t, 4)
 LINQ_MIN_MAX_FLOAT(csrt_linq_min_max_f32, float, int32_t, 8)
 #else

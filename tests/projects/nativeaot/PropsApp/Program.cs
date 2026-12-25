@@ -1,6 +1,8 @@
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
 var hasStackSwitch = AppContext.TryGetSwitch("System.Diagnostics.StackTrace.IsSupported", out var stackSupported);
@@ -26,6 +28,7 @@ Console.WriteLine($"aes={Aes.IsSupported}");
 Console.WriteLine($"pclmul={Pclmulqdq.IsSupported}");
 Console.WriteLine($"sse42={Sse42.IsSupported}");
 Console.WriteLine($"popcnt={Popcnt.IsSupported}");
+Console.WriteLine($"v256={Vector256.IsHardwareAccelerated} v512={Vector512.IsHardwareAccelerated} vecB={Vector<byte>.Count} avx={Avx.IsSupported} avx2={Avx2.IsSupported} avx512f={Avx512F.IsSupported} avx512bw={Avx512BW.IsSupported} avx512vl={Avx512F.VL.IsSupported} bmi1={Bmi1.IsSupported} bmi2={Bmi2.IsSupported} lzcnt={Lzcnt.IsSupported}");
 Console.WriteLine($"work={RunWork()}");
 
 [MethodImpl(MethodImplOptions.NoInlining)]

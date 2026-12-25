@@ -209,7 +209,8 @@ public sealed partial class FunctionCodeGen
         var element = lanes == 0 ? type : Native.LLVMGetElementType(type);
         var isDouble = element.Kind == LLVMTypeKind.Double;
         var target = _m.Types.Target;
-        if (lanes > 0 && lanes * (isDouble ? 64u : 32u) > 128u)
+        var widthBits = lanes * (isDouble ? 64u : 32u);
+        if (lanes > 0 && widthBits > 128u && !(target.IsX86_64 && (widthBits == 256u && target.HasX86Fma || widthBits == 512u && target.HasX86Feature("avx512f") && target.HasX86Feature("fma"))))
         {
             var half = lanes / 2;
             var loMask = Native.LLVMConstVector([.. Enumerable.Range(0, (int)half).Select(i => L.ConstInt(L.I32, i))], half);
@@ -241,7 +242,8 @@ public sealed partial class FunctionCodeGen
         if (target.HasX86Fma)
         {
             var suffix = (lanes == 0 ? "s" : "p") + (isDouble ? "d" : "s");
-            return PureAsm($"vfmadd213{suffix} $3, $2, $0", "=x,0,x,x", [x, y, z]);
+            var reg = widthBits == 512u ? "v" : "x";
+            return PureAsm($"vfmadd213{suffix} $3, $2, $0", $"={reg},0,{reg},{reg}", [x, y, z]);
         }
         if (NanFolding.TryFoldFma(x, y, z) is var folded && !folded.IsNull)
             return folded;

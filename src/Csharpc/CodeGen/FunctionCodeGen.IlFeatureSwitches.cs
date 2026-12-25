@@ -163,11 +163,12 @@ public sealed partial class FunctionCodeGen
             // Sse2.IsSupported, AdvSimd.Arm64.IsSupported...: what NativeAOT compiles for the target (FunctionCodeGen.X86Isa.cs); null for
             // the classes it tests at run time (Aes, Gfni...), whose getter is then lowered to that test.
             "get_IsSupported" when IsHardwareIntrinsicClass(owner) => IsaSupportedConstant(owner),
-            // Vector128 and Vector<T> (16 bytes, NativeAOT's default) are on LLVM vectors where the target has a 128-bit unit
-            // (FunctionCodeGen.Simd.cs), and Vector64 on arm64; Vector256/512 are not.
+            // Vector128 and Vector<T> (16 bytes default, 32 on explicit AVX2 x86-64 targets) are on LLVM vectors where the target
+            // has a 128-bit unit (FunctionCodeGen.Simd.cs); Vector64 on arm64; Vector256/512 on explicit AVX2/AVX-512 x86-64 targets.
             "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector128") || ModuleCodeGen.IsType(owner, "System.Numerics", "Vector") => Vector128Accelerated,
             "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector64") => Vector64Accelerated,
-            "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector256") || ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector512") => false,
+            "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector256") => Vector256Accelerated,
+            "get_IsHardwareAccelerated" when ModuleCodeGen.IsType(owner, "System.Runtime.Intrinsics", "Vector512") => Vector512Accelerated,
             _ => null,
         };
     }
@@ -485,7 +486,7 @@ public sealed partial class FunctionCodeGen
                             "Vector128" when InIntrinsicsNamespace(named) => 128,
                             "Vector256" when InIntrinsicsNamespace(named) => 256,
                             "Vector512" when InIntrinsicsNamespace(named) => 512,
-                            "Vector" when InNumericsNamespace(named) => 128,
+                            "Vector" when InNumericsNamespace(named) => VectorWidthBits,
                             _ => null,
                         };
                         int? elemBits = totalBits is not null

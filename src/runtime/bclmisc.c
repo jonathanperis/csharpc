@@ -616,8 +616,8 @@ void csrt_array_introsort(csrt_Array* a, int64_t index, int64_t length, int64_t 
 static int32_t kind_cmp(void* ctx, const void* a, const void* b) { return ((CmpFn)ctx)(a, b); }
 
 // x86 CPU identification: X86Base.CpuId, and the instruction sets NativeAOT's default x64 target tests at run time rather than
-// assuming (its g_cpuFeatures bits): AES with PCLMULQDQ (one bit, as minipal's cpufeatures.c sets it), GFNI and SERIALIZE. The
-// rest of what csharpc reports (SSE through SSE4.2, POPCNT) is fixed at compile time from the target, as NativeAOT does.
+// assuming (its g_cpuFeatures bits): AES with PCLMULQDQ (one bit, as minipal's cpufeatures.c sets it), GFNI and SERIALIZE, plus
+// OSXSAVE/XCR0-gated AVX/AVX2/FMA/AVX-512 and BMI1/BMI2/LZCNT bits used by runtime-dispatched kernels (span.c).
 #if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
 
@@ -627,30 +627,62 @@ void csrt_x86_cpuid(int32_t leaf, int32_t subleaf, int32_t* out) {
     out[0] = (int32_t)a; out[1] = (int32_t)b; out[2] = (int32_t)c; out[3] = (int32_t)d;
 }
 
-// Bit 0: AES and PCLMULQDQ, 1: GFNI, 2: SERIALIZE; bit 31 marks the cached answer.
-static int32_t s_x86_isa;
+static uint64_t read_xcr0(void) {
+    uint32_t eax, edx;
+    // Encode xgetbv directly so this builds without -mxsave (including MinGW targets).
+    __asm__ __volatile__(".byte 0x0f, 0x01, 0xd0" : "=a"(eax), "=d"(edx) : "c"(0));
+    return ((uint64_t)edx << 32) | eax;
+}
+
+// Bits defined in csrt.h (CSRT_X86_ISA_*); bit 31 marks the cached answer.
+int32_t csrt_x86_isa_cache;
 
 int32_t csrt_x86_isa(void) {
-    int32_t isa = __atomic_load_n(&s_x86_isa, __ATOMIC_ACQUIRE);
+    int32_t isa = __atomic_load_n(&csrt_x86_isa_cache, __ATOMIC_ACQUIRE);
     if (isa) return isa;
-    unsigned a, b, c, d, max;
+    unsigned a, b, c, d, max, ext_max;
     __cpuid(0, max, b, c, d);
     isa = (int32_t)0x80000000u;
     __cpuid(1, a, b, c, d);
-    if ((c & (1u << 25)) && (c & (1u << 1))) isa |= 1;
+    unsigned l1c = c;
+    if ((l1c & (1u << 25)) && (l1c & (1u << 1))) isa |= CSRT_X86_ISA_AES_PCLMUL;
+    bool osxsave = (l1c & (1u << 27)) != 0;
+    uint64_t xcr0 = osxsave ? read_xcr0() : 0;
+    bool os_ymm = (xcr0 & 0x6u) == 0x6u;
+    bool os_zmm = (xcr0 & 0xE6u) == 0xE6u;
+    bool has_avx = os_ymm && (l1c & (1u << 28)) != 0;
+    bool has_fma = os_ymm && (l1c & (1u << 12)) != 0;
+    bool has_f16c = os_ymm && (l1c & (1u << 29)) != 0;
+    if (has_avx) isa |= CSRT_X86_ISA_AVX;
+    if (has_fma) isa |= CSRT_X86_ISA_FMA;
     if (max >= 7) {
         __cpuid_count(7, 0, a, b, c, d);
-        if (c & (1u << 8)) isa |= 2;
-        if (d & (1u << 14)) isa |= 4;
+        if (c & (1u << 8)) isa |= CSRT_X86_ISA_GFNI;
+        if (d & (1u << 14)) isa |= CSRT_X86_ISA_SERIALIZE;
+        if (b & (1u << 3)) isa |= CSRT_X86_ISA_BMI1;
+        if (b & (1u << 8)) isa |= CSRT_X86_ISA_BMI2;
+        bool has_avx2 = has_avx && (b & (1u << 5)) != 0;
+        if (has_avx2) isa |= CSRT_X86_ISA_AVX2;
+        // AVX-512 baseline matches x86-64-v4: F(16), DQ(17), CD(28), BW(30), VL(31) plus AVX2/FMA/F16C and OS ZMM state.
+        const unsigned avx512_base = (1u << 16) | (1u << 17) | (1u << 28) | (1u << 30) | (1u << 31);
+        if (os_zmm && has_avx2 && has_fma && has_f16c && (b & avx512_base) == avx512_base) {
+            isa |= CSRT_X86_ISA_AVX512;
+            if (c & (1u << 1)) isa |= CSRT_X86_ISA_AVX512_VBMI;
+        }
     }
-    __atomic_store_n(&s_x86_isa, isa, __ATOMIC_RELEASE);
+    __cpuid(0x80000000u, ext_max, b, c, d);
+    if (ext_max >= 0x80000001u) {
+        __cpuid(0x80000001u, a, b, c, d);
+        if (c & (1u << 5)) isa |= CSRT_X86_ISA_LZCNT;
+    }
+    __atomic_store_n(&csrt_x86_isa_cache, isa, __ATOMIC_RELEASE);
     return isa;
 }
 #endif
 
 // arm64: the instruction sets NativeAOT's default arm64 target tests at run time, with the bits and the queries of its own
 // minipal_getcpufeatures (cpufeatures.c). AdvSimd is every arm64's; on macOS NativeAOT also fixes Crc32, Dp and Rdm at compile time.
-// Bit 0: Aes, 1: Crc32, 2: Dp, 3: Rdm, 4: Sha1, 5: Sha256; bit 31 marks the cached answer.
+// Bit 0: Aes, 1: Crc32, 2: Dp, 3: Rdm, 4: Sha1, 5: Sha256, 6: Sha3, 7: Sm4; bit 31 marks the cached answer.
 #if defined(__aarch64__)
 #if defined(__linux__)
 #include <sys/auxv.h>
@@ -678,6 +710,8 @@ int32_t csrt_arm64_isa(void) {
     if (caps & (1ul << 12)) isa |= 8;         // HWCAP_ASIMDRDM
     if (caps & (1ul << 5)) isa |= 16;         // HWCAP_SHA1
     if (caps & (1ul << 6)) isa |= 32;         // HWCAP_SHA2
+    if (caps & (1ul << 17)) isa |= 64;        // HWCAP_SHA3
+    if (caps & (1ul << 19)) isa |= 128;       // HWCAP_SM4
 #elif defined(__APPLE__)
     if (sysctl_flag("hw.optional.arm.FEAT_AES")) isa |= 1;
     if (sysctl_flag("hw.optional.armv8_crc32")) isa |= 2;
@@ -685,6 +719,8 @@ int32_t csrt_arm64_isa(void) {
     if (sysctl_flag("hw.optional.arm.FEAT_RDM")) isa |= 8;
     if (sysctl_flag("hw.optional.arm.FEAT_SHA1")) isa |= 16;
     if (sysctl_flag("hw.optional.arm.FEAT_SHA256")) isa |= 32;
+    if (sysctl_flag("hw.optional.arm.FEAT_SHA3")) isa |= 64;
+    if (sysctl_flag("hw.optional.arm.FEAT_SM4")) isa |= 128;
 #endif
     __atomic_store_n(&s_arm64_isa, isa, __ATOMIC_RELEASE);
     return isa;

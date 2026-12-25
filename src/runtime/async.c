@@ -77,6 +77,8 @@ _Static_assert(offsetof(csrt_Task, payload) == (sizeof(void*) == 8 ? 56 : 40), "
 // The bits from TF_TRACE_SHIFT up: the number of stack-trace frames the exception of a faulted task had
 // when it faulted it (csrt_trace_await).
 // TF_HAS_STATE: csrt_task_new_with_state appended a pointer-aligned AsyncState slot after payload.
+// TF_CONTINUATION: ContinueWith's task.
+// TF_SUSPENDED: set before an async coroutine hands its frame out to suspend, so ValueTask<T> stays task/box-backed.
 // TF_OPTIONS_SHIFT..+7: TaskCreationOptions stored inline (7 bits, up to 0x40 RunContinuationsAsynchronously).
 // TF_TRACE_SHIFT up: exception stack-trace frame depth (csrt_trace_await).
 enum {
@@ -87,6 +89,7 @@ enum {
     TF_HAS_STATE = 16,
     TF_WAIT_CHILDREN = 32,
     TF_CONTINUATION = 64,
+    TF_SUSPENDED = 128,
     TF_OPTIONS_SHIFT = 8,
     TF_OPTIONS_MASK = 0x7F,
     TF_TRACE_SHIFT = 16
@@ -1053,6 +1056,8 @@ void csrt_task_clear_created(csrt_Task* t) { if (t) __atomic_and_fetch(&t->flags
 /// ContinueWith's task: Start and RunSynchronously refuse it with a message of its own (ColdTasks.cs).
 void csrt_task_mark_continuation(csrt_Task* t) { if (t) __atomic_or_fetch(&t->flags, TF_CONTINUATION, __ATOMIC_RELEASE); }
 int32_t csrt_task_is_continuation(csrt_Task* t) { return t && (__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) & TF_CONTINUATION) ? 1 : 0; }
+void csrt_task_mark_suspended(csrt_Task* t) { if (t) __atomic_or_fetch(&t->flags, TF_SUSPENDED, __ATOMIC_RELEASE); }
+int32_t csrt_task_was_suspended(csrt_Task* t) { return t && (__atomic_load_n(&t->flags, __ATOMIC_ACQUIRE) & TF_SUSPENDED) ? 1 : 0; }
 void csrt_task_mark_running(csrt_Task* t) { if (t) __atomic_or_fetch(&t->flags, TF_DELEGATE | TF_RUNNING, __ATOMIC_RELEASE); }
 
 static int32_t s_task_id_counter;
@@ -1224,6 +1229,11 @@ static void finish(csrt_Task* t, int32_t state, void* exception) {
 }
 
 void csrt_task_complete(csrt_Task* t) { finish(t, T_DONE, NULL); }
+
+/// Marks a freshly allocated, still-unpublished task completed (no lock, waiters, or continuations).
+void csrt_task_complete_unpublished(void* task) {
+    __atomic_store_n(&((csrt_Task*)task)->state, T_DONE, __ATOMIC_RELEASE);
+}
 
 /// Stores an exception that escaped an async method (or SetException) and completes the task.
 static bool exception_given(void* exception) {
