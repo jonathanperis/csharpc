@@ -14,3 +14,5 @@ par_ex_ok
 int:14
 str:HI
 [devirt]
+sw_line
+console_line

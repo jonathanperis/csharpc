@@ -343,6 +343,7 @@ internal static unsafe class RangeCheckCloning
         var outsidePreds = cfg.Preds[headerIdx].Where(p => !loop.BlockSet.Contains(cfg.Blocks[p].Handle)).ToList();
         if (outsidePreds.Count != 1) return false;
         var preheader = cfg.Blocks[outsidePreds[0]];
+        if (mutatedBlocks.Contains(preheader.Handle)) return false;
         var preTerm = LLVMGetBasicBlockTerminator(preheader);
         if (preTerm.IsNull || LLVMIsABranchInst(preTerm).IsNull || LLVMIsConditional(preTerm) != 0) return false;
 
@@ -379,6 +380,7 @@ internal static unsafe class RangeCheckCloning
             if (exits) exitingBlocks.Add(bb);
         }
         if (exitBlock.IsNull || exitingBlocks.Count != 1) return false;
+        if (mutatedBlocks.Contains(exitBlock.Handle)) return false;
         var exitingBlock = exitingBlocks[0];
 
         // Require LCSSA: every value defined inside loopBlocks and used outside must only feed exitBlock PHIs.

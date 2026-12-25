@@ -56,6 +56,9 @@ sealed class Program
     [MethodImpl(MethodImplOptions.NoInlining)]
     static string CallStringBase(GenericBase<string> g, string v) => g.Describe(v);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void WriteViaTextWriter(TextWriter w, string s) => w.WriteLine(s);
+
     static void Main()
     {
         double[] a = [1, 2, 3, 4];
@@ -105,5 +108,10 @@ sealed class Program
         using TextWriter tw = new MiniWriter();
         tw.Write("devirt");
         Console.WriteLine(tw.ToString());
+
+        using var sw = new StringWriter();
+        WriteViaTextWriter(sw, "sw_line");
+        Console.WriteLine(sw.ToString().Trim());
+        WriteViaTextWriter(Console.Out, "console_line");
     }
 }

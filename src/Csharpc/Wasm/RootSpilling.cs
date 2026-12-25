@@ -166,7 +166,7 @@ public static class RootSpilling
             }
             else if (Ir.Opcode(value) == LLVMOpcode.Invoke)
             {
-                SpillInvokeResult(llvm, b, value, slot);
+                SpillInvokeResult(llvm, b, value, slot, index, values);
             }
             else
             {
@@ -177,7 +177,8 @@ public static class RootSpilling
         }
     }
 
-    private static unsafe void SpillInvokeResult(LlvmContext llvm, IrBuilder b, LLVMValueRef invoke, LLVMValueRef slot)
+    private static unsafe void SpillInvokeResult(LlvmContext llvm, IrBuilder b, LLVMValueRef invoke, LLVMValueRef slot,
+        Dictionary<nint, int> index, List<LLVMValueRef> trackedValues)
     {
         var invokeBB = LLVMGetInstructionParent(invoke);
         var normalDest = LLVMGetNormalDest(invoke);
@@ -233,6 +234,11 @@ public static class RootSpilling
                 LLVMAddIncomingPtr(newPhi, pv, pb, count);
             if (!phiLoc.IsNull) LLVMInstructionSetDebugLoc(newPhi, phiLoc);
             LLVMReplaceAllUsesWith(oldPhi, newPhi);
+            if (index.Remove(oldPhi.Handle, out var phiIdx))
+            {
+                trackedValues[phiIdx] = newPhi;
+                index[newPhi.Handle] = phiIdx;
+            }
             LLVMInstructionEraseFromParent(oldPhi);
             if (name.Length > 0) newPhi.SetName(name);
         }
