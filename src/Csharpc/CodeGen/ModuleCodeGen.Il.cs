@@ -432,6 +432,33 @@ public sealed partial class ModuleCodeGen
 
     private readonly List<(IMethodSymbol Method, string Message)> _ilBoundaries = [];
 
+    private bool TryEmitAsciiSimdStub(IMethodSymbol method)
+    {
+        if (method is not { IsStatic: true, IsGenericMethod: false, Parameters.Length: 3, ReturnType.SpecialType: SpecialType.System_UIntPtr })
+            return false;
+        if (method.ContainingType is not { Name: "Ascii", ContainingNamespace: { Name: "Text", ContainingNamespace: { Name: "System", ContainingNamespace: { Name: "Upstream", ContainingNamespace: { Name: "CsharpcCoreLib", ContainingNamespace.IsGlobalNamespace: true } } } } })
+            return false;
+        if (method.Parameters[2].Type.SpecialType != SpecialType.System_UIntPtr) return false;
+        string? runtimeName = (method.Name, method.Parameters[0].Type, method.Parameters[1].Type) switch
+        {
+            ("NarrowUtf16ToAscii", IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Char }, IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Byte }) => "csrt_narrow_utf16_to_ascii",
+            ("WidenAsciiToUtf16", IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Byte }, IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Char }) => "csrt_widen_ascii_to_utf16",
+            _ => null,
+        };
+        if (runtimeName is null) return false;
+        var nintType = Types.PointerSize == 8 ? Llvm.I64 : Llvm.I32;
+        var rt = Runtime(runtimeName, nintType, Llvm.Ptr, Llvm.Ptr, nintType);
+        Llvm.AddFunctionAttribute(rt.Fn, "nounwind");
+        _noThrow.Add(rt.Fn.Handle);
+        var fn = _functions[method].Fn;
+        using var b = new IrBuilder(Llvm);
+        b.PositionAtEnd(b.AppendBlock(fn, "entry"));
+        b.Ret(b.Call(rt.Type, rt.Fn, [fn.Param(0), fn.Param(1), fn.Param(2)]));
+        Llvm.AddFunctionAttribute(fn, "nounwind");
+        _noThrow.Add(fn.Handle);
+        return true;
+    }
+
     private void EmitIlMethod(IlAssembly assembly, IMethodSymbol method)
     {
         if (method.IsAbstract || IsExternal(method)) return;
@@ -441,6 +468,7 @@ public sealed partial class ModuleCodeGen
             ReplaceWithStub(method, boundary);
             return;
         }
+        if (TryEmitAsciiSimdStub(method)) return;
         var location = IlSyntax(assembly).Plain.GetLocation();
         try
         {
