@@ -53,7 +53,9 @@ public static class ParallelOptimize
     /// </summary>
     public static List<string>? TryRun(LlvmModule module, TypeDataDetach.Detached detached, string pipeline, TargetMachine target,
         string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false, bool gcNursery = false,
-        string? cacheDir = null, int optLevel = 2, int sizeLevel = 0, string? sanitize = null)
+        string? cacheDir = null, int optLevel = 2, int sizeLevel = 0, string? sanitize = null,
+        bool pgoGenerate = false, bool pgoUse = false, bool sampleProfile = false, PgoProfile? pgoProfile = null,
+        byte[]? extraFingerprint = null)
     {
         if (Disabled) return null;
         var m = module.Ref;
@@ -93,7 +95,7 @@ public static class ParallelOptimize
                 var i = schedule[slot];
                 try
                 {
-                    if (RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate, cacheDir, optLevel, sizeLevel, sanitize))
+                    if (RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate, cacheDir, optLevel, sizeLevel, sanitize, pgoGenerate, pgoUse, sampleProfile, pgoProfile, extraFingerprint))
                         Interlocked.Increment(ref cacheHits);
                 }
                 catch (Exception e) { failures.Enqueue(e); }
@@ -1101,7 +1103,8 @@ public static class ParallelOptimize
 
     private static bool RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate, string? cacheDir, int optLevel, int sizeLevel, string? sanitize)
+        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate, string? cacheDir, int optLevel, int sizeLevel, string? sanitize,
+        bool pgoGenerate, bool pgoUse, bool sampleProfile, PgoProfile? pgoProfile, byte[]? extraFingerprint)
     {
         var context = LLVMContextCreate();
         try
@@ -1129,7 +1132,7 @@ public static class ParallelOptimize
             {
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
                 var isHot = plan.Tier == PartitionTier.Hot;
-                var partPipeline = isHot ? pipeline : ColdPipeline;
+                var partPipeline = Pgo.BuildPipeline(isHot ? pipeline : ColdPipeline, pgoGenerate, pgoUse, sampleProfile);
                 var linux = target.Triple.Contains("linux", StringComparison.Ordinal);
                 string? cacheKey = null;
                 if (cacheDir is not null)
@@ -1139,7 +1142,8 @@ public static class ParallelOptimize
                         isHot && heapToStack, gcConcurrent, gcNursery, deferCoroutines: false,
                         sectionPerFunction: linux, emitAddrsig: linux, sectionPerGlobal: linux, sanitize,
                         partition == 0 ? detached : null,
-                        partition == 0 ? detachedShared : null);
+                        partition == 0 ? detachedShared : null,
+                        extraFingerprint);
                     if (ObjectCache.TryLoad(cacheDir, cacheKey, path))
                     {
                         log?.Invoke($"partition {partition} ({plan.Tier}): cache hit ({cacheKey[..12]}) in {clock.ElapsedMilliseconds} ms");
@@ -1170,10 +1174,12 @@ public static class ParallelOptimize
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
                 Csharpc.CodeGen.NanFolding.LowerConstantDivisorFRem(m);
+                Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(m, machine);
                 DropUnusedDeclarations(m);
                 if (linux)
                 {
                     EmitAddrsig(m);
+                    if (pgoProfile is not null) Pgo.ApplyHotColdSections(m, pgoProfile, isElf: true);
                     SectionPerFunction(m);
                     SectionPerGlobal(m);
                 }

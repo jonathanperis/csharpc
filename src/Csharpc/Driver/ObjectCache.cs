@@ -44,6 +44,16 @@ internal static class ObjectCache
         return hash.GetHashAndReset();
     }
 
+    internal static byte[] HashFile(string path)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var stream = File.OpenRead(path);
+        Span<byte> buf = stackalloc byte[65536];
+        int read;
+        while ((read = stream.Read(buf)) > 0) hash.AppendData(buf[..read]);
+        return hash.GetHashAndReset();
+    }
+
     internal static string ComputeKey(
         LLVMModuleRef module,
         TargetMachine target,
@@ -60,7 +70,8 @@ internal static class ObjectCache
         bool sectionPerGlobal,
         string? sanitize,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed)? detached = null,
-        IReadOnlyCollection<string>? detachedShared = null)
+        IReadOnlyCollection<string>? detachedShared = null,
+        byte[]? extraFingerprint = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendString(hash, FormatTag);
@@ -106,6 +117,10 @@ internal static class ObjectCache
             }
         }
 
+        AppendInt32(hash, extraFingerprint?.Length ?? 0);
+        if (extraFingerprint is { Length: > 0 })
+            hash.AppendData(extraFingerprint);
+
         using (var bitcode = BitcodeImage.Write(module))
         {
             AppendInt64(hash, bitcode.Size);
@@ -124,7 +139,7 @@ internal static class ObjectCache
             File.Copy(cachedPath, outputPath, overwrite: true);
             return true;
         }
-        catch (IOException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     internal static List<string>? TryLoadSet(string cacheDir, string key, string outputPathBase)
@@ -133,7 +148,7 @@ internal static class ObjectCache
         if (!File.Exists(metaPath)) return null;
         string text;
         try { text = File.ReadAllText(metaPath).Trim(); }
-        catch (IOException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         if (!int.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var count) || count < 1)
             return null;
         var outputs = new List<string>(count);
@@ -146,9 +161,9 @@ internal static class ObjectCache
                 File.Copy(src, dst, overwrite: true);
                 outputs.Add(dst);
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                foreach (var created in outputs) try { File.Delete(created); } catch (IOException) { }
+                foreach (var created in outputs) try { File.Delete(created); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
                 return null;
             }
         }
@@ -174,13 +189,13 @@ internal static class ObjectCache
                 File.WriteAllText(tmp, objectPaths.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 File.Move(tmp, metaPath, overwrite: true);
             }
-            catch (IOException) when (File.Exists(metaPath))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(metaPath))
             {
-                try { File.Delete(tmp); } catch (IOException) { }
+                try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
             }
             catch
             {
-                try { File.Delete(tmp); } catch (IOException) { }
+                try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
                 throw;
             }
         }
@@ -203,13 +218,13 @@ internal static class ObjectCache
             File.Copy(objectPath, tmp, overwrite: true);
             File.Move(tmp, dest, overwrite: true);
         }
-        catch (IOException) when (File.Exists(dest))
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(dest))
         {
-            try { File.Delete(tmp); } catch (IOException) { }
+            try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
         }
         catch
         {
-            try { File.Delete(tmp); } catch (IOException) { }
+            try { File.Delete(tmp); } catch (Exception ex2) when (ex2 is IOException or UnauthorizedAccessException) { }
             throw;
         }
     }

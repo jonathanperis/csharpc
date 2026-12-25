@@ -69,6 +69,13 @@ public sealed class Compiler(CompilerOptions options)
             return Fail("--static is not supported on macOS: Apple does not support statically linked executables (libSystem is always linked dynamically)");
         if (android && !(triple.StartsWith("aarch64-", StringComparison.Ordinal) || triple.StartsWith("x86_64-", StringComparison.Ordinal)))
             return Fail($"target '{triple}': Android on this architecture is not supported by csharpc yet (aarch64 / arm64 and x86_64 only)");
+        if (Pgo.Validate(options, triple, wasm) is { } pgoError) return Fail(pgoError);
+        using var pgoUseScope = Pgo.PrepareUseProfile(options, out var effectivePgoUsePath, out var pgoPrepError);
+        if (pgoPrepError is not null) return Fail(pgoPrepError);
+        Pgo.ConfigureLlvmOptions(effectivePgoUsePath, options.SampleProfile);
+        var pgoProfile = Pgo.LoadProfile(options, options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null);
+        if (pgoProfile is not null)
+            Phase($"load PGO profile ({pgoProfile.Format}, {pgoProfile.CountsBySymbol.Count} function(s))");
         string[] coreLibDefines =
         [
             wasm ? "CSHARPC_TARGET_WASI" : windows ? "CSHARPC_TARGET_WINDOWS" : darwin ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX",
@@ -76,7 +83,7 @@ public sealed class Compiler(CompilerOptions options)
             // The architecture (RuntimeInformation.ProcessArchitecture, the runtime identifier).
             wasm ? "CSHARPC_TARGET_WASM32" : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "CSHARPC_TARGET_ARM64" : "CSHARPC_TARGET_X64",
         ];
-        var lowered = Lower(triple, darwin, windows, wasm, coreLibDefines, out var exitCode);
+        var lowered = Lower(triple, darwin, windows, wasm, coreLibDefines, pgoProfile, out var exitCode);
         if (lowered is null) return exitCode;
         using var llvm = lowered.Llvm;
         using var target = lowered.Target;
@@ -210,8 +217,12 @@ public sealed class Compiler(CompilerOptions options)
             var minMax = NanFolding.KeepMinMaxOrder(module.Ref);
             Phase($"keep {minMax} min/max NaN order(s) (Arm64)");
         }
-        var orderedSymbols = orderEntries.Count > 0
-            ? SymbolOrder.ResolveAndPrepare(module, target, orderEntries, assemblyNames)
+        var effectiveOrderEntries = orderEntries.Count > 0 ? orderEntries
+            : pgoProfile is { HotSymbolsOrdered.Count: > 0 } && !wasm && options.Emit == EmitKind.Exe && options.NativeLib != NativeLibKind.Static && toolchain.SupportsSymbolOrdering
+                ? pgoProfile.HotSymbolsOrdered
+                : [];
+        var orderedSymbols = effectiveOrderEntries.Count > 0
+            ? SymbolOrder.ResolveAndPrepare(module, target, effectiveOrderEntries, assemblyNames)
             : [];
         var sectionPerFunction = orderedSymbols.Count > 0 && !darwin && !windows && !wasm;
         var output = options.OutputPath;
@@ -222,8 +233,13 @@ public sealed class Compiler(CompilerOptions options)
             List<string>? cachedSingleObjects = null;
             string? singleModuleCacheKey = null;
             var canSingleModuleCache = options.Emit == EmitKind.Exe && !options.Debug && !wasm && options.CacheDir is not null;
+            byte[]? pgoCacheFingerprint = options.CacheDir is not null && (options.PgoUseProfile ?? options.SampleProfile) is { } pgoProfPath
+                ? ObjectCache.HashFile(pgoProfPath)
+                : null;
             if (options.OptLevel > 0)
             {
+                if (options.PgoGenerate && options.PgoGenOutputPath is { Length: > 0 } pgoOutPath)
+                    Pgo.InjectProfileFilenameGlobal(module, llvm, pgoOutPath, windows);
                 // Escape analysis (#457): not on WebAssembly (its GC roots are spilled by RootSpilling, after this point).
                 // Safe under --gc-nursery (csrt_gc_write / csrt_gc_cards_dirty mark param 0 nocapture, and
                 // NurseryBarrierElision drops barriers on promoted allocas afterwards) and under --gc-concurrent
@@ -232,6 +248,7 @@ public sealed class Compiler(CompilerOptions options)
                 var gcConcurrent = options.GcConcurrent && !options.GcNursery && !wasm;
                 var gcNursery = options.GcNursery;
                 var pipeline = options.SizeLevel switch { 1 => "default<Os>", 2 => "default<Oz>", _ => $"default<O{options.OptLevel}>" };
+                var optPipeline = Pgo.BuildPipeline(pipeline, options.PgoGenerate, options.PgoUseProfile is not null, options.SampleProfile is not null);
                 if (options.SizeLevel > 0) Optimizations.MarkOptimizeForSize(module, llvm, minimize: options.SizeLevel == 2);
                 if (hasCoroutines) Optimizations.KeepStackAddressAggregatesOutOfInliner(module, llvm);
                 // Operations the optimizer may fold to a NaN keep the target's NaN rules (#538).
@@ -250,17 +267,19 @@ public sealed class Compiler(CompilerOptions options)
                     var prebuiltObjectBase = Path.Combine(tempDir!, "program");
                     prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
                         options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery,
-                        options.CacheDir, options.OptLevel, options.SizeLevel, options.Sanitize);
+                        options.CacheDir, options.OptLevel, options.SizeLevel, options.Sanitize,
+                        pgoGenerate: options.PgoGenerate, pgoUse: options.PgoUseProfile is not null, sampleProfile: options.SampleProfile is not null, pgoProfile: pgoProfile,
+                        extraFingerprint: pgoCacheFingerprint);
                 }
                 if (prebuiltObjects is null)
                 {
                     if (canSingleModuleCache)
                     {
                         prebuiltWeakImports ??= WeakImports(module);
-                        singleModuleCacheKey = ObjectCache.ComputeKey(module.Ref, target, pipeline, options.OptLevel, options.SizeLevel,
+                        singleModuleCacheKey = ObjectCache.ComputeKey(module.Ref, target, optPipeline, options.OptLevel, options.SizeLevel,
                             isHot: true, heapToStack, gcConcurrent, gcNursery, deferCoroutines: false,
                             sectionPerFunction, emitAddrsig: sectionPerFunction, sectionPerGlobal: false, options.Sanitize,
-                            detached.Names());
+                            detached.Names(), extraFingerprint: pgoCacheFingerprint);
                         cachedSingleObjects = ObjectCache.TryLoadSet(options.CacheDir!, singleModuleCacheKey, Path.Combine(tempDir!, "program"));
                         if (cachedSingleObjects is not null)
                             Phase($"cache hit ({singleModuleCacheKey[..12]}), skipped optimize and codegen ({cachedSingleObjects.Count} object(s))");
@@ -271,30 +290,35 @@ public sealed class Compiler(CompilerOptions options)
                         var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
                         var rceCloned = options.OptLevel >= 2 && options.SizeLevel == 0
                             ? Csharpc.CodeGen.RangeCheckCloning.Run(module.Ref, target) : 0;
-                        module.RunPasses(pipeline, target);
+                        module.RunPasses(optPipeline, target);
                         var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                         if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                         if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
                         TypeDataDetach.Reattach(module, detached, target);
                         var cctorElided = Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: true);
                         module.RunPasses("mergefunc,constmerge,globaldce", target);
-                        Phase($"optimize ({pipeline}){(rceCloned > 0 ? $", {rceCloned} loop(s) cloned" : "")}{(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
+                        Phase($"optimize ({optPipeline}){(rceCloned > 0 ? $", {rceCloned} loop(s) cloned" : "")}{(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
                     }
                 }
-                else Phase($"optimize ({pipeline}) and codegen, {prebuiltObjects.Count} partitions");
+                else Phase($"optimize ({optPipeline}) and codegen, {prebuiltObjects.Count} partitions");
             }
             else if (canSingleModuleCache)
             {
                 prebuiltWeakImports = WeakImports(module);
                 singleModuleCacheKey = ObjectCache.ComputeKey(module.Ref, target, "O0", options.OptLevel, options.SizeLevel,
                     isHot: false, heapToStack: false, gcConcurrent: false, gcNursery: false, deferCoroutines,
-                    sectionPerFunction, emitAddrsig: sectionPerFunction, sectionPerGlobal: false, options.Sanitize);
+                    sectionPerFunction, emitAddrsig: sectionPerFunction, sectionPerGlobal: false, options.Sanitize,
+                    extraFingerprint: pgoCacheFingerprint);
                 cachedSingleObjects = ObjectCache.TryLoadSet(options.CacheDir!, singleModuleCacheKey, Path.Combine(tempDir!, "program"));
                 if (cachedSingleObjects is not null)
                     Phase($"cache hit ({singleModuleCacheKey[..12]}), skipped codegen ({cachedSingleObjects.Count} object(s))");
             }
             if (prebuiltObjects is null && cachedSingleObjects is null)
+            {
                 NanFolding.LowerConstantDivisorFRem(module.Ref);
+                if (options.OptLevel > 0 && !wasm)
+                    Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(module.Ref, target);
+            }
 
             if (wasm)
             {
@@ -368,7 +392,13 @@ public sealed class Compiler(CompilerOptions options)
                         {
                             objects = prebuiltObjects;
                             if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
-                            else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir);
+                            else if (options.BoltProfile is { } boltProf1)
+                            {
+                                var preBolt = Path.Combine(tempDir!, "program.prebolt");
+                                toolchain.Link(target.Triple, objects, preBolt, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir, pgoGenerate: options.PgoGenerate, emitRelocs: true);
+                                Pgo.RunBolt(toolchain, preBolt, output, boltProf1, options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null);
+                            }
+                            else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, prebuiltWeakImports!, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir, pgoGenerate: options.PgoGenerate);
                             Phase("link");
                             break;
                         }
@@ -379,6 +409,8 @@ public sealed class Compiler(CompilerOptions options)
                         }
                         else
                         {
+                            if (!darwin && !windows && !wasm && pgoProfile is not null)
+                                Pgo.ApplyHotColdSections(module.Ref, pgoProfile, isElf: true);
                             // Large programs: the backend runs on several threads, one object per partition
                             // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it). WebAssembly too: its
                             // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
@@ -412,7 +444,13 @@ public sealed class Compiler(CompilerOptions options)
                             Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
                         }
                         if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
-                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir);
+                        else if (options.BoltProfile is { } boltProf2)
+                        {
+                            var preBolt = Path.Combine(tempDir!, "program.prebolt");
+                            toolchain.Link(target.Triple, objects, preBolt, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir, pgoGenerate: options.PgoGenerate, emitRelocs: true);
+                            Pgo.RunBolt(toolchain, preBolt, output, boltProf2, options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null);
+                        }
+                        else toolchain.Link(target.Triple, objects, output, runtimeLinkedIn: runtimeLto, weakImports, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, hosting, orderedSymbols, tempDir, pgoGenerate: options.PgoGenerate);
                         if (browserWasm)
                         {
                             var wasmPath = Path.GetExtension(output).Length == 0 ? output + ".wasm" : output;
@@ -475,7 +513,7 @@ public sealed class Compiler(CompilerOptions options)
     /// or code-generates the module (#667).
     /// </summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private LoweredProgram? Lower(string triple, bool darwin, bool windows, bool wasm, string[] coreLibDefines, out int exitCode)
+    private LoweredProgram? Lower(string triple, bool darwin, bool windows, bool wasm, string[] coreLibDefines, PgoProfile? pgoProfile, out int exitCode)
     {
         exitCode = 0;
         FrontendSettings settings;
@@ -906,6 +944,7 @@ public sealed class Compiler(CompilerOptions options)
                 ProgramCompilation = mainIl is null ? compilation : null,
                 SourceOptimized = settings.Symbols?.Optimize ?? options.Configuration.Equals("Release", StringComparison.OrdinalIgnoreCase),
                 Optimized = options.OptLevel > 0,
+                PgoProfile = pgoProfile,
                 CfgDump = options.DumpCfg ? Console.Out : null,
                 IlDump = options.DumpIl ? Console.Out : null,
                 Il = il,

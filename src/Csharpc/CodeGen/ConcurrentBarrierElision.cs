@@ -22,7 +22,7 @@ public static class ConcurrentBarrierElision
     private static readonly HashSet<string> s_allocators =
         ["csrt_alloc", "csrt_alloc_noclear", "csrt_new_array", "csrt_new_array_primitive",
          "csrt_new_array_primitive_noclear", "csrt_string_alloc_checked", "csrt_string_alloc_zeroed",
-         "csharpc.alloc.h2s"];
+         "csharpc.alloc.h2s", "csharpc.newarr.prim.h2s", "csharpc.newarr.prim.nc.h2s"];
 
     private static LLVMValueRef NamedFunction(LLVMModuleRef module, string name)
     {

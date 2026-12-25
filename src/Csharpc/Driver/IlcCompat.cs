@@ -40,6 +40,10 @@ public static class IlcCompat
           --exportsfile <file>                   Write linker exports file
           --export-dynamic-symbol:<sym>          Retain and dynamically export a symbol
           --order <file>                         Order functions according to a symbol-order file (<IlcOrderFile>)
+          --pgo-gen[=<path>]                     Instrument with LLVM IR PGO counters
+          --pgo-use <profdata>                   Optimize using an LLVM IR profile (.profdata or text :ir)
+          --sample-profile <file>                Optimize using an LLVM SamplePGO profile
+          --bolt <profile>                       Run post-link llvm-bolt layout optimization (ELF targets)
           --export-unmanaged-entrypoints         Export [UnmanagedCallersOnly] methods in exports file
           --generateunmanagedentrypoints:<asm>[,HIDDEN]
           --directpinvoke:<name> | --directpinvokelist:<file>
@@ -648,6 +652,47 @@ public static class IlcCompat
                     var dir = TakeValue();
                     if (string.IsNullOrWhiteSpace(dir)) throw new InvalidOperationException("missing value for '--cache-dir'");
                     o.CacheDir = Path.GetFullPath(dir);
+                    break;
+                }
+                case "--pgo-gen":
+                    o.PgoGenerate = true;
+                    break;
+                case var _ when a.StartsWith("--pgo-gen=", StringComparison.Ordinal) || a.StartsWith("--pgo-gen:", StringComparison.Ordinal):
+                {
+                    var pgoOut = a["--pgo-gen=".Length..];
+                    if (string.IsNullOrWhiteSpace(pgoOut)) throw new ArgumentException("missing value for '--pgo-gen'");
+                    o.PgoGenerate = true;
+                    o.PgoGenOutputPath = Pgo.NormalizeGenOutputPath(pgoOut);
+                    break;
+                }
+                case "--pgo-use":
+                    o.PgoUseProfile = Path.GetFullPath(TakeValue());
+                    break;
+                case var _ when a.StartsWith("--pgo-use=", StringComparison.Ordinal) || a.StartsWith("--pgo-use:", StringComparison.Ordinal):
+                {
+                    var pgoUse = a["--pgo-use=".Length..];
+                    if (string.IsNullOrWhiteSpace(pgoUse)) throw new ArgumentException("missing value for '--pgo-use'");
+                    o.PgoUseProfile = Path.GetFullPath(pgoUse);
+                    break;
+                }
+                case "--sample-profile":
+                    o.SampleProfile = Path.GetFullPath(TakeValue());
+                    break;
+                case var _ when a.StartsWith("--sample-profile=", StringComparison.Ordinal) || a.StartsWith("--sample-profile:", StringComparison.Ordinal):
+                {
+                    var sampleProf = a["--sample-profile=".Length..];
+                    if (string.IsNullOrWhiteSpace(sampleProf)) throw new ArgumentException("missing value for '--sample-profile'");
+                    o.SampleProfile = Path.GetFullPath(sampleProf);
+                    break;
+                }
+                case "--bolt":
+                    o.BoltProfile = Path.GetFullPath(TakeValue());
+                    break;
+                case var _ when a.StartsWith("--bolt=", StringComparison.Ordinal) || a.StartsWith("--bolt:", StringComparison.Ordinal):
+                {
+                    var boltProf = a["--bolt=".Length..];
+                    if (string.IsNullOrWhiteSpace(boltProf)) throw new ArgumentException("missing value for '--bolt'");
+                    o.BoltProfile = Path.GetFullPath(boltProf);
                     break;
                 }
                 case "--method-layout":

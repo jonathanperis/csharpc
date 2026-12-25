@@ -72,6 +72,12 @@
       <_CsharpcRspArg Include="&quot;-p:AutoreleasePoolSupport=$([MSBuild]::Escape($(AutoreleasePoolSupport)))&quot;" Condition="'$(AutoreleasePoolSupport)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:IlcExportUnmanagedEntrypoints=$([MSBuild]::Escape($(IlcExportUnmanagedEntrypoints)))&quot;" Condition="'$(IlcExportUnmanagedEntrypoints)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:IlcOrderFile=$([MSBuild]::Escape($(IlcOrderFile)))&quot;" Condition="'$(IlcOrderFile)' != ''" />
+      <_CsharpcRspArg Include="--pgo-gen" Condition="'$(CsharpcPgoGenerate)' == 'true'" />
+      <_CsharpcRspArg Include="&quot;--pgo-gen=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcPgoGenerate)))))&quot;" Condition="'$(CsharpcPgoGenerate)' != '' and '$(CsharpcPgoGenerate)' != 'true' and '$(CsharpcPgoGenerate)' != 'false'" />
+      <_CsharpcRspArg Include="&quot;--pgo-use=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(PgoDataFile)))))&quot;" Condition="'$(PgoDataFile)' != ''" />
+      <_CsharpcRspArg Include="&quot;--pgo-use=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcPgoUse)))))&quot;" Condition="'$(PgoDataFile)' == '' and '$(CsharpcPgoUse)' != ''" />
+      <_CsharpcRspArg Include="&quot;--sample-profile=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcSampleProfile)))))&quot;" Condition="'$(CsharpcSampleProfile)' != ''" />
+      <_CsharpcRspArg Include="&quot;--bolt=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcBoltProfile)))))&quot;" Condition="'$(CsharpcBoltProfile)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:ServerGarbageCollection=$([MSBuild]::Escape($(ServerGarbageCollection)))&quot;" Condition="'$(ServerGarbageCollection)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:UseSystemResourceKeys=$([MSBuild]::Escape($(UseSystemResourceKeys)))&quot;" Condition="'$(UseSystemResourceKeys)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:InvariantGlobalization=$([MSBuild]::Escape($(InvariantGlobalization)))&quot;" Condition="'$(InvariantGlobalization)' != ''" />

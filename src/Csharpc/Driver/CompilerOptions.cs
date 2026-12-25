@@ -67,6 +67,16 @@ public sealed record CompilerOptions
     public string? ExportsFile { get; set; }
     /// <summary>--order (MSBuild IlcOrderFile): file listing symbol order for the linked binary.</summary>
     public string? OrderFile { get; set; }
+    /// <summary>--pgo-gen[=&lt;path&gt;] (MSBuild CsharpcPgoGenerate): instrument the binary with LLVM IR PGO counters.</summary>
+    public bool PgoGenerate { get; set; }
+    /// <summary>Optional default output path passed to <c>__llvm_profile_set_filename</c> when <c>LLVM_PROFILE_FILE</c> is unset.</summary>
+    public string? PgoGenOutputPath { get; set; }
+    /// <summary>--pgo-use=&lt;profdata&gt; (MSBuild PgoDataFile / CsharpcPgoUse): optimize using an indexed or text LLVM IR profile.</summary>
+    public string? PgoUseProfile { get; set; }
+    /// <summary>--sample-profile=&lt;prof&gt; (MSBuild CsharpcSampleProfile): optimize using an LLVM SamplePGO profile.</summary>
+    public string? SampleProfile { get; set; }
+    /// <summary>--bolt=&lt;profile&gt; (MSBuild CsharpcBoltProfile): run post-link llvm-bolt layout optimization on ELF targets.</summary>
+    public string? BoltProfile { get; set; }
     /// <summary>--descriptor (MSBuild TrimmerRootDescriptor): ILLink descriptor XML paths.</summary>
     public List<string> Descriptors { get; } = [];
     /// <summary>--root (MSBuild TrimmerRootAssembly): assembly simple names whose types are rooted for reflection.</summary>
@@ -218,6 +228,10 @@ public sealed record CompilerOptions
                                  int __managed__Main(int argc, char** argv), linked with the host's objects (--native-library)
           --exportsfile:<file>   Write the exported symbols there (version script / exported-symbols list) and link with it
           --order <file>         Order functions in the output according to a symbol-order file (<IlcOrderFile>)
+          --pgo-gen[=<path>]     Instrument with LLVM IR PGO counters (writes <path> or $LLVM_PROFILE_FILE)
+          --pgo-use <profdata>   Optimize using an LLVM IR profile (.profdata or text :ir)
+          --sample-profile <f>   Optimize using an LLVM SamplePGO profile
+          --bolt <profile>       Run post-link llvm-bolt layout optimization (ELF targets)
           --descriptor <file>    Keep types and members matched by an ILLink XML descriptor (<TrimmerRootDescriptor>)
           --substitution <file>  Apply an ILLink substitution XML (stub methods/fields, remove resources)
           --rdxml <file>         Apply NativeAOT runtime directives (rd.xml, <RdXmlFile>): keep types, members and generic
@@ -351,6 +365,39 @@ public sealed record CompilerOptions
                 case var _ when a.StartsWith("--exportsfile:", StringComparison.Ordinal): o.ExportsFile = Path.GetFullPath(a["--exportsfile:".Length..]); break;
                 case "--order": o.OrderFile = Path.GetFullPath(Next()); break;
                 case var _ when a.StartsWith("--order:", StringComparison.Ordinal): o.OrderFile = Path.GetFullPath(a["--order:".Length..]); break;
+                case "--pgo-gen": o.PgoGenerate = true; break;
+                case var _ when a.StartsWith("--pgo-gen=", StringComparison.Ordinal) || a.StartsWith("--pgo-gen:", StringComparison.Ordinal):
+                {
+                    var pgoOut = a["--pgo-gen=".Length..];
+                    if (string.IsNullOrWhiteSpace(pgoOut)) throw new ArgumentException("missing value for '--pgo-gen'");
+                    o.PgoGenerate = true;
+                    o.PgoGenOutputPath = Pgo.NormalizeGenOutputPath(pgoOut);
+                    break;
+                }
+                case "--pgo-use": o.PgoUseProfile = Path.GetFullPath(Next()); break;
+                case var _ when a.StartsWith("--pgo-use=", StringComparison.Ordinal) || a.StartsWith("--pgo-use:", StringComparison.Ordinal):
+                {
+                    var pgoUse = a["--pgo-use=".Length..];
+                    if (string.IsNullOrWhiteSpace(pgoUse)) throw new ArgumentException("missing value for '--pgo-use'");
+                    o.PgoUseProfile = Path.GetFullPath(pgoUse);
+                    break;
+                }
+                case "--sample-profile": o.SampleProfile = Path.GetFullPath(Next()); break;
+                case var _ when a.StartsWith("--sample-profile=", StringComparison.Ordinal) || a.StartsWith("--sample-profile:", StringComparison.Ordinal):
+                {
+                    var sampleProf = a["--sample-profile=".Length..];
+                    if (string.IsNullOrWhiteSpace(sampleProf)) throw new ArgumentException("missing value for '--sample-profile'");
+                    o.SampleProfile = Path.GetFullPath(sampleProf);
+                    break;
+                }
+                case "--bolt": o.BoltProfile = Path.GetFullPath(Next()); break;
+                case var _ when a.StartsWith("--bolt=", StringComparison.Ordinal) || a.StartsWith("--bolt:", StringComparison.Ordinal):
+                {
+                    var boltProf = a["--bolt=".Length..];
+                    if (string.IsNullOrWhiteSpace(boltProf)) throw new ArgumentException("missing value for '--bolt'");
+                    o.BoltProfile = Path.GetFullPath(boltProf);
+                    break;
+                }
                 case "--descriptor": o.Descriptors.Add(Path.GetFullPath(Next())); break;
                 case var _ when a.StartsWith("--descriptor:", StringComparison.Ordinal): o.Descriptors.Add(Path.GetFullPath(a["--descriptor:".Length..])); break;
                 case "--substitution": o.Substitutions.Add(Path.GetFullPath(Next())); break;

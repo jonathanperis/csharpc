@@ -18,6 +18,7 @@ namespace Csharpc.CodeGen;
 public sealed partial class ModuleCodeGen
 {
     private const int MaxGuardedVirtualClasses = 8, MaxGuardedVirtualCallees = 4, MaxGuardedCalleeInstructions = 64;
+    private const int MaxPgoGuardedVirtualClasses = 16, MaxPgoGuardedVirtualCallees = 8;
 
     private sealed class VirtualCallStub
     {
@@ -120,7 +121,7 @@ public sealed partial class ModuleCodeGen
             }
 
             var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
-            var (guards, defaultCallee, distinctCallees) = GuardedVirtualImplementations(stub, byBase);
+            var (guards, defaultCallee, distinctCallees, profileCounts) = GuardedVirtualImplementations(stub, byBase);
             if (guards.Count == 0)
             {
                 Llvm.AddFunctionAttribute(stub.Fn, "alwaysinline");
@@ -138,6 +139,13 @@ public sealed partial class ModuleCodeGen
                 continue;
             }
 
+            // Prevent pgo-instr-use from matching stale gen-time counters onto the PGO-reordered stub (see InterfaceStubs).
+            if (profileCounts is not null)
+            {
+                var pgoName = Native.TakeName(stub.Fn) + ".pgo";
+                Native.LLVMSetValueName2(stub.Fn, pgoName, (nuint)System.Text.Encoding.UTF8.GetByteCount(pgoName));
+            }
+
             // Multi-target polymorphic stub (and any framework-base stub, whose _constructedLayouts set is
             // non-exhaustive because runtime/framework code may construct subclasses outside user code):
             // omit alwaysinline so LLVM's CGSCC inliner inlines tiny overrides into the stub and the stub
@@ -145,9 +153,12 @@ public sealed partial class ModuleCodeGen
             var mtGuard = b.Load(Llvm.Ptr, self, "mt");
             Facts.MethodTableLoad(mtGuard);
             var calls = new Dictionary<nint, LLVMBasicBlockRef>();
-            foreach (var (methodTable, callee) in guards)
+            static ulong PerMtWeight((ulong ProfileCount, int ClassCount) entry) =>
+                entry.ProfileCount == 0 ? 0 : Math.Max(1UL, entry.ProfileCount / (ulong)Math.Max(1, entry.ClassCount));
+            var guardList = isUserHierarchy ? guards.Where(g => g.Callee.Handle != defaultCallee.Handle).ToList() : guards;
+            for (var i = 0; i < guardList.Count; i++)
             {
-                if (isUserHierarchy && callee.Handle == defaultCallee.Handle) continue;
+                var (methodTable, callee) = guardList[i];
                 if (!calls.TryGetValue(callee.Handle, out var hit))
                 {
                     calls[callee.Handle] = hit = b.AppendBlock(stub.Fn, "direct");
@@ -157,7 +168,16 @@ public sealed partial class ModuleCodeGen
                     if (returnsVoid) hb.RetVoid(); else hb.Ret(direct);
                 }
                 var next = b.AppendBlock(stub.Fn, "next");
-                b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mtGuard, methodTable), hit, next);
+                var br = b.CondBr(b.ICmp(LLVMIntPredicate.EQ, mtGuard, methodTable), hit, next);
+                if (profileCounts is not null)
+                {
+                    var hits = profileCounts.TryGetValue(callee.Handle, out var hEntry) ? PerMtWeight(hEntry) : 0;
+                    var rest = isUserHierarchy && profileCounts.TryGetValue(defaultCallee.Handle, out var defEntry) ? defEntry.ProfileCount : 0;
+                    for (var k = i + 1; k < guardList.Count; k++)
+                        if (profileCounts.TryGetValue(guardList[k].Callee.Handle, out var rk)) rest += PerMtWeight(rk);
+                    if (hits > 0 || rest > 0)
+                        Native.LLVMSetMetadata(br, ProfMetadataKind, BranchWeightsRatio(hits, rest));
+                }
                 b.PositionAtEnd(next);
             }
             if (isUserHierarchy)
@@ -172,51 +192,83 @@ public sealed partial class ModuleCodeGen
         }
     }
 
-    private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, LLVMValueRef DefaultCallee, int DistinctCallees)
+    private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, LLVMValueRef DefaultCallee, int DistinctCallees, Dictionary<nint, (ulong ProfileCount, int ClassCount)>? ProfileCounts)
         GuardedVirtualImplementations(VirtualCallStub stub, Dictionary<ClassLayout, List<PendingMethodTable>> byBase)
     {
         var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
-        var maxClasses = isUserHierarchy ? MaxGuardedVirtualClasses : 4;
-        var maxCallees = isUserHierarchy ? MaxGuardedVirtualCallees : 2;
+        var baseMaxClasses = isUserHierarchy ? MaxGuardedVirtualClasses : 4;
+        var baseMaxCallees = isUserHierarchy ? MaxGuardedVirtualCallees : 2;
+        var maxClasses = PgoProfile is not null ? (isUserHierarchy ? MaxPgoGuardedVirtualClasses : 8) : baseMaxClasses;
+        var maxCallees = PgoProfile is not null ? (isUserHierarchy ? MaxPgoGuardedVirtualCallees : 4) : baseMaxCallees;
         if (!byBase.TryGetValue(stub.Layout, out var tables) || tables.Count == 0 || tables.Count > maxClasses)
-            return ([], default, 0);
+            return ([], default, 0, null);
 
         List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> guards = [];
-        var calleeCounts = new Dictionary<nint, (LLVMValueRef Callee, int Count)>();
+        var calleeCounts = new Dictionary<nint, (LLVMValueRef Callee, int Count, ulong ProfileCount)>();
+        var hasProfileData = false;
+        var hasHotProfile = false;
         foreach (var table in tables)
         {
             if (stub.Slot >= table.Layout.VTable.Count || !table.RequestedSlots.Contains(stub.Slot))
-                return ([], default, 0);
+                return ([], default, 0, null);
             var impl = table.Layout.VTable[stub.Slot];
-            if (impl is null || impl.IsAbstract) return ([], default, 0);
+            if (impl is null || impl.IsAbstract) return ([], default, 0, null);
             var callee = SlotFunction(impl);
             if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle)
-                return ([], default, 0);
+                return ([], default, 0, null);
             guards.Add((table.Global, callee));
-            var count = calleeCounts.TryGetValue(callee.Handle, out var existing) ? existing.Count + 1 : 1;
-            calleeCounts[callee.Handle] = (callee, count);
-            if (calleeCounts.Count > maxCallees) return ([], default, 0);
+            if (calleeCounts.TryGetValue(callee.Handle, out var existing))
+                calleeCounts[callee.Handle] = (callee, existing.Count + 1, existing.ProfileCount);
+            else
+            {
+                ulong pcount = 0;
+                if (PgoProfile is { } prof && Native.TakeName(callee) is { Length: > 0 } cname && prof.TryGetFunctionCount(cname, out pcount) && pcount > 0)
+                {
+                    hasProfileData = true;
+                    if (prof.IsHot(pcount)) hasHotProfile = true;
+                }
+                calleeCounts[callee.Handle] = (callee, 1, pcount);
+            }
+            if (calleeCounts.Count > maxCallees) return ([], default, 0, null);
         }
+
+        if ((tables.Count > baseMaxClasses || calleeCounts.Count > baseMaxCallees) && !hasHotProfile)
+            return ([], default, 0, null);
 
         if (calleeCounts.Count > 1)
         {
-            foreach (var (callee, _) in calleeCounts.Values)
+            foreach (var (callee, _, _) in calleeCounts.Values)
                 if (!IsSmallCallee(callee, MaxGuardedCalleeInstructions))
-                    return ([], default, 0);
+                    return ([], default, 0, null);
+        }
+
+        Dictionary<nint, (ulong ProfileCount, int ClassCount)>? profileCounts = null;
+        if (hasProfileData)
+        {
+            profileCounts = new Dictionary<nint, (ulong, int)>(calleeCounts.Count);
+            foreach (var (handle, entry) in calleeCounts) profileCounts[handle] = (entry.ProfileCount, entry.Count);
+            ulong PerMt((ulong ProfileCount, int ClassCount) e) => e.ProfileCount == 0 ? 0 : Math.Max(1UL, e.ProfileCount / (ulong)Math.Max(1, e.ClassCount));
+            guards = [.. guards.Select((g, idx) => (g, idx)).OrderByDescending(x => PerMt(profileCounts[x.g.Callee.Handle])).ThenBy(x => x.idx).Select(x => x.g)];
         }
 
         LLVMValueRef defaultCallee = default;
         var bestCount = -1;
+        var pickColdest = hasProfileData && isUserHierarchy && guards.Count > 2;
+        ulong bestProf = pickColdest ? ulong.MaxValue : 0;
         foreach (var (_, callee) in guards)
         {
-            var count = calleeCounts[callee.Handle].Count;
-            if (count >= bestCount)
+            var entry = calleeCounts[callee.Handle];
+            var better = hasProfileData && entry.ProfileCount != bestProf
+                ? (pickColdest ? entry.ProfileCount < bestProf : entry.ProfileCount > bestProf)
+                : entry.Count >= bestCount;
+            if (better)
             {
-                bestCount = count;
+                bestCount = entry.Count;
+                bestProf = entry.ProfileCount;
                 defaultCallee = callee;
             }
         }
-        return (guards, defaultCallee, calleeCounts.Count);
+        return (guards, defaultCallee, calleeCounts.Count, profileCounts);
     }
 
     private static bool IsSmallCallee(LLVMValueRef fn, int limit)
