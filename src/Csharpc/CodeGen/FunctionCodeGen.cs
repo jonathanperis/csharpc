@@ -21,6 +21,8 @@ public sealed partial class FunctionCodeGen
     private readonly ModuleCodeGen _m;
     private readonly IMethodSymbol? _method;
     private readonly LoweredFunction _fn;
+    private int _icacheIndex;
+    private int _ehTryIndex;
     private readonly IrBuilder _b;
     private readonly IrBuilder _allocas;
     private readonly LLVMBasicBlockRef _entry;

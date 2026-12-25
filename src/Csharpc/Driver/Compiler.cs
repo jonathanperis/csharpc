@@ -230,6 +230,12 @@ public sealed class Compiler(CompilerOptions options)
         try
         {
             List<string>? prebuiltObjects = null, prebuiltWeakImports = null;
+            List<string>? cachedSingleObjects = null;
+            string? singleModuleCacheKey = null;
+            var canSingleModuleCache = options.Emit == EmitKind.Exe && !options.Debug && !wasm && options.CacheDir is not null;
+            byte[]? pgoCacheFingerprint = options.CacheDir is not null && (options.PgoUseProfile ?? options.SampleProfile) is { } pgoProfPath
+                ? ObjectCache.HashFile(pgoProfPath)
+                : null;
             if (options.OptLevel > 0)
             {
                 if (options.PgoGenerate && options.PgoGenOutputPath is { Length: > 0 } pgoOutPath)
@@ -261,26 +267,53 @@ public sealed class Compiler(CompilerOptions options)
                     var prebuiltObjectBase = Path.Combine(tempDir!, "program");
                     prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
                         options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery,
-                        pgoGenerate: options.PgoGenerate, pgoUse: options.PgoUseProfile is not null, sampleProfile: options.SampleProfile is not null, pgoProfile: pgoProfile);
+                        options.CacheDir, options.OptLevel, options.SizeLevel, options.Sanitize,
+                        pgoGenerate: options.PgoGenerate, pgoUse: options.PgoUseProfile is not null, sampleProfile: options.SampleProfile is not null, pgoProfile: pgoProfile,
+                        extraFingerprint: pgoCacheFingerprint);
                 }
                 if (prebuiltObjects is null)
                 {
-                    Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: false);
-                    var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
-                    var rceCloned = options.OptLevel >= 2 && options.SizeLevel == 0
-                        ? Csharpc.CodeGen.RangeCheckCloning.Run(module.Ref, target) : 0;
-                    module.RunPasses(optPipeline, target);
-                    var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
-                    if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
-                    if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
-                    TypeDataDetach.Reattach(module, detached, target);
-                    var cctorElided = Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: true);
-                    module.RunPasses("mergefunc,constmerge,globaldce", target);
-                    Phase($"optimize ({optPipeline}){(rceCloned > 0 ? $", {rceCloned} loop(s) cloned" : "")}{(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
+                    if (canSingleModuleCache)
+                    {
+                        prebuiltWeakImports ??= WeakImports(module);
+                        singleModuleCacheKey = ObjectCache.ComputeKey(module.Ref, target, optPipeline, options.OptLevel, options.SizeLevel,
+                            isHot: true, heapToStack, gcConcurrent, gcNursery, deferCoroutines: false,
+                            sectionPerFunction, emitAddrsig: sectionPerFunction, sectionPerGlobal: false, options.Sanitize,
+                            detached.Names(), extraFingerprint: pgoCacheFingerprint);
+                        cachedSingleObjects = ObjectCache.TryLoadSet(options.CacheDir!, singleModuleCacheKey, Path.Combine(tempDir!, "program"));
+                        if (cachedSingleObjects is not null)
+                            Phase($"cache hit ({singleModuleCacheKey[..12]}), skipped optimize and codegen ({cachedSingleObjects.Count} object(s))");
+                    }
+                    if (cachedSingleObjects is null)
+                    {
+                        Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: false);
+                        var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
+                        var rceCloned = options.OptLevel >= 2 && options.SizeLevel == 0
+                            ? Csharpc.CodeGen.RangeCheckCloning.Run(module.Ref, target) : 0;
+                        module.RunPasses(optPipeline, target);
+                        var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
+                        if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
+                        if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
+                        TypeDataDetach.Reattach(module, detached, target);
+                        var cctorElided = Csharpc.CodeGen.ClassInitElision.Run(module.Ref, target, interprocedural: true);
+                        module.RunPasses("mergefunc,constmerge,globaldce", target);
+                        Phase($"optimize ({optPipeline}){(rceCloned > 0 ? $", {rceCloned} loop(s) cloned" : "")}{(stackAllocation ? $", {onStack} allocation(s) on the stack" : "")}{(cctorElided > 0 ? $", {cctorElided} cctor check(s) elided" : "")}");
+                    }
                 }
                 else Phase($"optimize ({optPipeline}) and codegen, {prebuiltObjects.Count} partitions");
             }
-            if (prebuiltObjects is null)
+            else if (canSingleModuleCache)
+            {
+                prebuiltWeakImports = WeakImports(module);
+                singleModuleCacheKey = ObjectCache.ComputeKey(module.Ref, target, "O0", options.OptLevel, options.SizeLevel,
+                    isHot: false, heapToStack: false, gcConcurrent: false, gcNursery: false, deferCoroutines,
+                    sectionPerFunction, emitAddrsig: sectionPerFunction, sectionPerGlobal: false, options.Sanitize,
+                    extraFingerprint: pgoCacheFingerprint);
+                cachedSingleObjects = ObjectCache.TryLoadSet(options.CacheDir!, singleModuleCacheKey, Path.Combine(tempDir!, "program"));
+                if (cachedSingleObjects is not null)
+                    Phase($"cache hit ({singleModuleCacheKey[..12]}), skipped codegen ({cachedSingleObjects.Count} object(s))");
+            }
+            if (prebuiltObjects is null && cachedSingleObjects is null)
             {
                 NanFolding.LowerConstantDivisorFRem(module.Ref);
                 if (options.OptLevel > 0 && !wasm)
@@ -369,38 +402,47 @@ public sealed class Compiler(CompilerOptions options)
                             Phase("link");
                             break;
                         }
-                        var weakImports = WeakImports(module);
-                        // Large programs: the backend runs on several threads, one object per partition
-                        // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it). WebAssembly too: its
-                        // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
-                        // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
-                        if (!darwin && !windows && !wasm && pgoProfile is not null)
-                            Pgo.ApplyHotColdSections(module.Ref, pgoProfile, isElf: true);
-                        var parallel = !options.Debug
-                            ? ParallelCodegen.TryEmit(module, target, Path.Combine(tempDir!, "program"), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines, sectionPerFunction: sectionPerFunction)
-                            : null;
-                        if (parallel is not null) objects = parallel;
+                        var weakImports = prebuiltWeakImports ?? WeakImports(module);
+                        if (cachedSingleObjects is not null)
+                        {
+                            objects = cachedSingleObjects;
+                        }
                         else
                         {
-                            if (deferCoroutines)
+                            if (!darwin && !windows && !wasm && pgoProfile is not null)
+                                Pgo.ApplyHotColdSections(module.Ref, pgoProfile, isElf: true);
+                            // Large programs: the backend runs on several threads, one object per partition
+                            // (not with -g: one compile unit per program keeps the DWARF as gdb/lldb expect it). WebAssembly too: its
+                            // whole-program passes ran above, and one object for a closed world of reflection-based serializers took
+                            // the backend past 5 GB at -O0 (325_json_types, #590), where the partitions run in a memory budget.
+                            var parallel = !options.Debug
+                                ? ParallelCodegen.TryEmit(module, target, Path.Combine(tempDir!, "program"), options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, lowerCoroutines: deferCoroutines, sectionPerFunction: sectionPerFunction)
+                                : null;
+                            if (parallel is not null) objects = parallel;
+                            else
                             {
-                                module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
-                                if (!NanFolding.NegativeDefaultFor(target.Triple))
+                                if (deferCoroutines)
                                 {
-                                    NanFolding.KeepNegationBeforeProduct(module.Ref);
-                                    NanFolding.KeepMinMaxOrder(module.Ref);
+                                    module.RunPasses("coro-early,cgscc(coro-split),coro-cleanup,globaldce", target);
+                                    if (!NanFolding.NegativeDefaultFor(target.Triple))
+                                    {
+                                        NanFolding.KeepNegationBeforeProduct(module.Ref);
+                                        NanFolding.KeepMinMaxOrder(module.Ref);
+                                    }
+                                    Phase("coroutine lowering");
                                 }
-                                Phase("coroutine lowering");
+                                if (sectionPerFunction)
+                                {
+                                    ParallelOptimize.EmitAddrsig(module.Ref);
+                                    ParallelOptimize.SectionPerFunction(module.Ref);
+                                }
+                                objects = [obj];
+                                target.Emit(module, obj, LLVMCodeGenFileType.Object);
                             }
-                            if (sectionPerFunction)
-                            {
-                                ParallelOptimize.EmitAddrsig(module.Ref);
-                                ParallelOptimize.SectionPerFunction(module.Ref);
-                            }
-                            objects = [obj];
-                            target.Emit(module, obj, LLVMCodeGenFileType.Object);
+                            if (singleModuleCacheKey is not null)
+                                ObjectCache.StoreSet(options.CacheDir!, singleModuleCacheKey, objects);
+                            Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
                         }
-                        Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
                         if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
                         else if (options.BoltProfile is { } boltProf2)
                         {

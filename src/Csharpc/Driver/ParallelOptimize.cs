@@ -53,7 +53,9 @@ public static class ParallelOptimize
     /// </summary>
     public static List<string>? TryRun(LlvmModule module, TypeDataDetach.Detached detached, string pipeline, TargetMachine target,
         string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false, bool gcNursery = false,
-        bool pgoGenerate = false, bool pgoUse = false, bool sampleProfile = false, PgoProfile? pgoProfile = null)
+        string? cacheDir = null, int optLevel = 2, int sizeLevel = 0, string? sanitize = null,
+        bool pgoGenerate = false, bool pgoUse = false, bool sampleProfile = false, PgoProfile? pgoProfile = null,
+        byte[]? extraFingerprint = null)
     {
         if (Disabled) return null;
         var m = module.Ref;
@@ -61,7 +63,8 @@ public static class ParallelOptimize
 
         var detachedNames = detached.Names();
         var planClock = System.Diagnostics.Stopwatch.StartNew();
-        if (BuildPlans(m, detachedNames.Globals, TieredEnabled(pipeline)) is not var (plans, count, total, importedCount, detachedShared)) return null;
+        var stablePartition = cacheDir is not null;
+        if (BuildPlans(m, detachedNames.Globals, TieredEnabled(pipeline), stablePartition) is not var (plans, count, total, importedCount, detachedShared)) return null;
         var threads = Math.Min(count, Parallelism.Threads);
         log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions, planned in {planClock.ElapsedMilliseconds} ms), {threads} thread(s)");
 
@@ -83,13 +86,18 @@ public static class ParallelOptimize
         // Schedule heaviest partitions first so slow ones never become a tail straggler; link order stays 0..count-1.
         var schedule = Enumerable.Range(0, count).OrderByDescending(i => plans[i].Weight).ThenBy(i => i).ToArray();
         var nextSlot = -1;
+        var cacheHits = 0;
         var failures = new ConcurrentQueue<Exception>();
         void Work()
         {
             for (int slot; (slot = Interlocked.Increment(ref nextSlot)) < count && failures.IsEmpty;)
             {
                 var i = schedule[slot];
-                try { RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate, pgoGenerate, pgoUse, sampleProfile, pgoProfile); }
+                try
+                {
+                    if (RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate, cacheDir, optLevel, sizeLevel, sanitize, pgoGenerate, pgoUse, sampleProfile, pgoProfile, extraFingerprint))
+                        Interlocked.Increment(ref cacheHits);
+                }
                 catch (Exception e) { failures.Enqueue(e); }
             }
         }
@@ -104,12 +112,14 @@ public static class ParallelOptimize
             foreach (var o in objects) File.Delete(o);
             throw failure;
         }
+        if (cacheDir is not null)
+            log?.Invoke($"cache: {cacheHits}/{count} partition(s) hit");
         return objects;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static (PartitionPlan[] Plans, int Count, long Total, int ImportedCount, HashSet<string> DetachedShared)? BuildPlans(
-        LLVMModuleRef m, List<(string Name, LLVMLinkage Linkage)> detachedGlobals, bool tiered)
+        LLVMModuleRef m, List<(string Name, LLVMLinkage Linkage)> detachedGlobals, bool tiered, bool stablePartition)
     {
         // 0. Partitions refer to symbols by name: unnamed definitions get one (they stay internal).
         var unnamed = 0;
@@ -179,21 +189,34 @@ public static class ParallelOptimize
         // Weight each function by a small per-function constant in addition to its instructions: partitions full of
         // tiny wrappers/runtime helpers otherwise take ~40 % longer in LLVM's per-function passes and SelectionDAG.
         const int PerFunctionWeight = 12;
+        var hotPartitionCount = count;
 
         if (!tiered || count < 3)
         {
-            var order = Enumerable.Range(0, functions.Count)
-                .OrderBy(i => PartitionSortKey(names[i]), StringComparer.Ordinal)
-                .ThenBy(i => i)
-                .ToArray();
-            long totalWeight = total + (long)functions.Count * PerFunctionWeight;
-            long done = 0;
-            foreach (var i in order)
+            if (stablePartition)
             {
-                var p = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
-                fnOwner[i] = p;
-                ownedByPartition[p].Add(i);
-                done += size[i] + PerFunctionWeight;
+                for (var i = 0; i < functions.Count; i++)
+                {
+                    var p = pinned.Contains(functions[i]) ? 0 : (int)(Fnv1a64(StableHashKey(names[i])) % (ulong)count);
+                    fnOwner[i] = p;
+                    ownedByPartition[p].Add(i);
+                }
+            }
+            else
+            {
+                var order = Enumerable.Range(0, functions.Count)
+                    .OrderBy(i => PartitionSortKey(names[i]), StringComparer.Ordinal)
+                    .ThenBy(i => i)
+                    .ToArray();
+                long totalWeight = total + (long)functions.Count * PerFunctionWeight;
+                long done = 0;
+                foreach (var i in order)
+                {
+                    var p = pinned.Contains(functions[i]) ? 0 : (int)Math.Min(count - 1, done * count / totalWeight);
+                    fnOwner[i] = p;
+                    ownedByPartition[p].Add(i);
+                    done += size[i] + PerFunctionWeight;
+                }
             }
         }
         else
@@ -219,17 +242,30 @@ public static class ParallelOptimize
             if (coldWeight < MinColdWeight) { hotFns.AddRange(coldFns); hotWeight += coldWeight; coldFns.Clear(); coldWeight = 0; }
 
             var hasCold = coldFns.Count > 0;
-            // Allocate partitions proportionally to measured (opt + llc) cost per weight unit.
+            // Allocate partitions proportionally to full weight: measured Platform.csproj profiles showed Cold
+            // partitions spend comparable/greater wall time in llc (even at CodeGenOptLevel.Less) than Hot ones.
             long hotCost = hotWeight;
-            long coldCost = coldWeight * 75 / 100;
+            long coldCost = coldWeight;
             long totalCost = Math.Max(1, hotCost + coldCost);
             int coldParts = hasCold ? Math.Clamp((int)Math.Round(count * (double)coldCost / totalCost), 1, Math.Max(1, count - 1)) : 0;
             int hotParts = Math.Max(1, count - coldParts);
+            hotPartitionCount = hotParts;
 
             void AssignTier(List<int> list, long weight, int firstPart, int partCount, PartitionTier tier, bool pinToZero)
             {
                 for (var k = 0; k < partCount; k++) partitionTier[firstPart + k] = tier;
                 if (list.Count == 0) return;
+                if (stablePartition)
+                {
+                    foreach (var i in list)
+                    {
+                        var p = pinToZero && pinned.Contains(functions[i]) ? 0
+                            : firstPart + (int)(Fnv1a64(StableHashKey(names[i])) % (ulong)partCount);
+                        fnOwner[i] = p;
+                        ownedByPartition[p].Add(i);
+                    }
+                    return;
+                }
                 list.Sort((a, b) =>
                 {
                     var cmp = StringComparer.Ordinal.Compare(PartitionSortKey(names[a]), PartitionSortKey(names[b]));
@@ -281,12 +317,42 @@ public static class ParallelOptimize
             if (LLVMIsDeclaration(g) == 0)
                 CollectGlobals(LLVMGetInitializer(g), referencedByInitializers, constantRefs);
         var globalOwner = new Dictionary<LLVMValueRef, int>(globals.Count);
-        foreach (var g in globals) if (LLVMIsDeclaration(g) == 0) globalOwner[g] = referencedByInitializers.Contains(g) || IsLlvmGlobal(g) ? 0 : int.MaxValue;
-        for (var i = 0; i < functions.Count; i++)
+        if (stablePartition)
         {
-            var p = fnOwner[i];
-            foreach (var r in refs[i])
-                if (globalOwner.TryGetValue(r, out var o) && p < o) globalOwner[r] = p;
+            var refPart = new Dictionary<LLVMValueRef, int>(globals.Count);
+            for (var i = 0; i < functions.Count; i++)
+            {
+                var p = fnOwner[i];
+                foreach (var r in refs[i])
+                {
+                    if (!refPart.TryGetValue(r, out var prev)) refPart[r] = p;
+                    else if (prev != p) refPart[r] = -2;
+                }
+            }
+            foreach (var g in globals)
+            {
+                if (LLVMIsDeclaration(g) != 0) continue;
+                if (referencedByInitializers.Contains(g) || IsLlvmGlobal(g))
+                {
+                    globalOwner[g] = 0;
+                    continue;
+                }
+                var gName = TakeName(g);
+                if (!gName.StartsWith("_CN", StringComparison.Ordinal) && refPart.TryGetValue(g, out var onlyPart) && onlyPart >= 0)
+                    globalOwner[g] = onlyPart;
+                else
+                    globalOwner[g] = (int)(Fnv1a64(StableHashKey(gName)) % (ulong)hotPartitionCount);
+            }
+        }
+        else
+        {
+            foreach (var g in globals) if (LLVMIsDeclaration(g) == 0) globalOwner[g] = referencedByInitializers.Contains(g) || IsLlvmGlobal(g) ? 0 : int.MaxValue;
+            for (var i = 0; i < functions.Count; i++)
+            {
+                var p = fnOwner[i];
+                foreach (var r in refs[i])
+                    if (globalOwner.TryGetValue(r, out var o) && p < o) globalOwner[r] = p;
+            }
         }
         var globalsByPartition = new List<LLVMValueRef>[count];
         for (var p = 0; p < count; p++) globalsByPartition[p] = [];
@@ -391,7 +457,7 @@ public static class ParallelOptimize
                 plan.Imported.Add(functions[i]);
                 weight += size[i] + PerFunctionWeight;
             }
-            plan.Weight = tier == PartitionTier.Cold ? weight * 75 / 100 : weight;
+            plan.Weight = weight;
             foreach (var g in globalsByPartition[p]) plan.Owned.Add(g);
             foreach (var g in copies[p]) plan.Imported.Add(g);
         }
@@ -991,10 +1057,54 @@ public static class ParallelOptimize
         return segs > 0 ? name[..end] : name;
     }
 
-    private static void RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
+    private static string StableHashKey(string name)
+    {
+        // Hash by declaring type (dropping the final method segment and skipping the Upstream wrapper),
+        // keeping every method and generic instantiation of a type together without lumping all of System.* into one bucket.
+        var def = MangledDefSpan(name);
+        if (def.IsEmpty || !TrySplitAssemblyAndPath(def, out var assembly, out var path)) return name;
+        if (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib8Upstream"))
+            path = path["14CsharpcCoreLib8Upstream".Length..];
+        int pos = 0, lastStart = 0, segs = 0;
+        while (pos < path.Length && path[pos] != 'E')
+        {
+            var segStart = pos;
+            if (char.IsAsciiDigit(path[pos]))
+            {
+                if (!TryReadLengthPrefixed(path, ref pos, out _)) break;
+                if (pos < path.Length && path[pos] == 'I')
+                {
+                    if (!SkipGenericArgs(path, ref pos, depth: 0)) break;
+                }
+                lastStart = segStart;
+                segs++;
+            }
+            else if (path[pos] == 'I')
+            {
+                if (!SkipGenericArgs(path, ref pos, depth: 0)) break;
+            }
+            else break;
+        }
+        if (segs >= 2 && lastStart > 0)
+            return assembly.IsEmpty ? path[..lastStart].ToString() : string.Concat(assembly, "/", path[..lastStart]);
+        return def.ToString();
+    }
+
+    private static ulong Fnv1a64(string text)
+    {
+        var hash = 14695981039346656037UL;
+        foreach (var ch in text)
+        {
+            hash = (hash ^ (byte)ch) * 1099511628211UL;
+            hash = (hash ^ (byte)(ch >> 8)) * 1099511628211UL;
+        }
+        return hash;
+    }
+
+    private static bool RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
         (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
-        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate,
-        bool pgoGenerate, bool pgoUse, bool sampleProfile, PgoProfile? pgoProfile)
+        bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate, string? cacheDir, int optLevel, int sizeLevel, string? sanitize,
+        bool pgoGenerate, bool pgoUse, bool sampleProfile, PgoProfile? pgoProfile, byte[]? extraFingerprint)
     {
         var context = LLVMContextCreate();
         try
@@ -1022,8 +1132,26 @@ public static class ParallelOptimize
             {
                 // Per partition: the wrapper is private to each one, so it survives elim-avail-extern where csrt_alloc is only imported.
                 var isHot = plan.Tier == PartitionTier.Hot;
-                if (!isHot) MarkColdOptSize(m, context);
                 var partPipeline = Pgo.BuildPipeline(isHot ? pipeline : ColdPipeline, pgoGenerate, pgoUse, sampleProfile);
+                var linux = target.Triple.Contains("linux", StringComparison.Ordinal);
+                string? cacheKey = null;
+                if (cacheDir is not null)
+                {
+                    clock.Restart();
+                    cacheKey = ObjectCache.ComputeKey(m, machine, partPipeline, optLevel, sizeLevel, isHot,
+                        isHot && heapToStack, gcConcurrent, gcNursery, deferCoroutines: false,
+                        sectionPerFunction: linux, emitAddrsig: linux, sectionPerGlobal: linux, sanitize,
+                        partition == 0 ? detached : null,
+                        partition == 0 ? detachedShared : null,
+                        extraFingerprint);
+                    if (ObjectCache.TryLoad(cacheDir, cacheKey, path))
+                    {
+                        log?.Invoke($"partition {partition} ({plan.Tier}): cache hit ({cacheKey[..12]}) in {clock.ElapsedMilliseconds} ms");
+                        return true;
+                    }
+                    log?.Invoke($"partition {partition} ({plan.Tier}): cache miss ({cacheKey[..12]}) hashed in {clock.ElapsedMilliseconds} ms");
+                }
+                if (!isHot) MarkColdOptSize(m, context);
                 clock.Restart();
                 var cctorPre = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false) : 0;
                 var cctorPreMs = clock.ElapsedMilliseconds;
@@ -1048,7 +1176,7 @@ public static class ParallelOptimize
                 Csharpc.CodeGen.NanFolding.LowerConstantDivisorFRem(m);
                 Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(m, machine);
                 DropUnusedDeclarations(m);
-                if (target.Triple.Contains("linux", StringComparison.Ordinal))
+                if (linux)
                 {
                     EmitAddrsig(m);
                     if (pgoProfile is not null) Pgo.ApplyHotColdSections(m, pgoProfile, isElf: true);
@@ -1059,7 +1187,10 @@ public static class ParallelOptimize
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
                 var llcMs = clock.ElapsedMilliseconds;
+                if (cacheDir is not null && cacheKey is not null)
+                    ObjectCache.Store(cacheDir, cacheKey, path);
                 log?.Invoke($"partition {partition} ({plan.Tier}): cctor {cctorPreMs}+{cctorPostMs} ms ({cctorPre}+{cctorPost}), rce {rceCloned}, opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
+                return false;
             }
             finally { LLVMDisposeModule(m); }
         }

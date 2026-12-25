@@ -100,6 +100,12 @@ runs:
       shell: bash
       run: tests/reproducible.sh
 
+    # Deterministic content-addressed object cache (--cache-dir).
+    - name: Object cache
+      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
+      shell: bash
+      run: tests/cache.sh
+
     # Instrumentation/sample PGO, profile-ordered devirtualization, and hot/cold layout.
     - name: Profile-guided optimization (PGO)
       if: ${{ (success() || failure()) && inputs.os == 'linux' }}
