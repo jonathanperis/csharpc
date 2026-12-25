@@ -422,7 +422,12 @@ public sealed partial class FunctionCodeGen
             if (TypeMapper.IsSpan(from)) return IlPush(IlTyped(arg, method.Parameters[0].Type), method.ReturnType);
             if (from is IArrayTypeSymbol { Rank: 1 } array)
                 return IlPush(ArraySpan(IlTyped(arg, method.Parameters[0].Type), array.ElementType, writable: IsWritableSpan(to)), method.ReturnType);
-            if (from.SpecialType == SpecialType.System_String) return IlPush(StringSpan(IlTyped(arg, method.Parameters[0].Type)), method.ReturnType);
+            if (from.SpecialType == SpecialType.System_String)
+            {
+                if (arg.Constant is string lit && lit.Length <= 512)
+                    return IlPush(StaticStringSpan(arg, lit), method.ReturnType);
+                return IlPush(StringSpan(IlTyped(arg, method.Parameters[0].Type)), method.ReturnType);
+            }
             // Span<T>/ReadOnlySpan<T>.op_Implicit(ArraySegment<T>): MemoryExtensions.AsSpan(segment) (the corelib's).
             if (method.Parameters[0].Type is INamedTypeSymbol { Name: "ArraySegment", Arity: 1 } segment
                 && _m.Compilation.GetTypeByMetadataName("System.MemoryExtensions") is { } extensions
@@ -648,11 +653,44 @@ public sealed partial class FunctionCodeGen
         };
     }
 
+    private static bool IsUpstreamSystem(INamespaceSymbol? ns) =>
+        ns is { Name: "System", ContainingNamespace: { Name: "Upstream", ContainingNamespace: { Name: "CsharpcCoreLib", ContainingNamespace.IsGlobalNamespace: true } } };
+
+    private LLVMValueRef StaticStringFirstChar(IlEntry arg, string lit)
+    {
+        var staticStr = _m.StringLiteral(lit);
+        var getter = _m.StringPoolGetterFn;
+        if (!getter.IsNull && !arg.Value.IsNull
+            && Native.LLVMIsAInstruction(arg.Value).Handle != 0
+            && Native.LLVMGetInstructionOpcode(arg.Value) == LLVMOpcode.Call
+            && Native.LLVMGetCalledValue(arg.Value) == getter
+            && !_eraseIfUnused.Contains(arg.Value))
+            _eraseIfUnused.Add(arg.Value);
+        return StringFirstChar(staticStr);
+    }
+
+    private LLVMValueRef StaticStringSpan(IlEntry arg, string lit) =>
+        MakeSpan(StaticStringFirstChar(arg, lit), L.ConstInt(L.I32, lit.Length));
+
     /// <summary>Calls whose meaning is an IL idiom rather than a library member (ldtoken consumers...); null if not one.</summary>
     private IlEntry? IlSpecialCall(IMethodSymbol method, IlEntry? receiver, IlEntry[] args)
     {
         var owner = method.ContainingType;
         var ownerShortName = owner.Name;
+        if (method.Name == "AsSpan" && receiver is null && args.Length == 1
+            && args[0].Constant is string asSpanLit && asSpanLit.Length <= 512
+            && ((ownerShortName == "MemoryExtensions" && owner.ContainingNamespace is { Name: "System", ContainingNamespace.IsGlobalNamespace: true })
+                || (ownerShortName == "MemoryExtensionsInterfaceMembers" && IsUpstreamSystem(owner.ContainingNamespace)))
+            && S(method.Parameters[0].Type).SpecialType == SpecialType.System_String
+            && TypeMapper.IsSpan(S(method.ReturnType)))
+            return IlPush(StaticStringSpan(args[0], asSpanLit), method.ReturnType);
+        if (ownerShortName == "StringInterfaceMembers" && method.Name == "GetRawStringData" && receiver is null && args.Length == 1
+            && args[0].Constant is string rawLit && rawLit.Length <= 512
+            && IsUpstreamSystem(owner.ContainingNamespace)
+            && S(method.Parameters[0].Type).SpecialType == SpecialType.System_String
+            && (method.ReturnsByRef || method.ReturnsByRefReadonly)
+            && S(method.ReturnType).SpecialType == SpecialType.System_Char)
+            return new IlEntry(IlKind.ByRef, StaticStringFirstChar(args[0], rawLit), S(method.ReturnType));
         if (method.Name == "CreateInstanceForAnotherGenericParameter" && IlCreateInstanceForAnotherGenericParameter(method, args) is { } created) return created;
         if (ownerShortName == "Unsafe" && owner.ContainingNamespace is { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }
             && IlUnsafeCall(method, args) is { } unsafeResult) return unsafeResult;
