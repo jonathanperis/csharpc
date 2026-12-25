@@ -188,14 +188,14 @@ internal static class InstructionSet
         "adx" => ["adx"],
         "crc32" => ["crc32"],
         "avx512" => enable
-            ? ["avx", "avx2", "fma", "bmi", "bmi2", "lzcnt", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"]
+            ? ["avx", "avx2", "fma", "bmi", "bmi2", "lzcnt", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl", "evex512"]
             : ["avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl"],
         "avx512v2" => enable
-            ? ["avx", "avx2", "fma", "bmi", "bmi2", "lzcnt", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl",
+            ? ["avx", "avx2", "fma", "bmi", "bmi2", "lzcnt", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl", "evex512",
                "avx512vbmi", "avx512vbmi2", "avx512bitalg", "avx512vpopcntdq", "avx512vnni", "gfni", "vpclmulqdq"]
             : ["avx512vbmi", "avx512vbmi2", "avx512bitalg", "avx512vpopcntdq", "avx512vnni", "gfni", "vpclmulqdq"],
         "avx512v3" => enable
-            ? ["avx", "avx2", "fma", "bmi", "bmi2", "lzcnt", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl",
+            ? ["avx", "avx2", "fma", "bmi", "bmi2", "lzcnt", "avx512f", "avx512cd", "avx512bw", "avx512dq", "avx512vl", "evex512",
                "avx512vbmi", "avx512vbmi2", "avx512bitalg", "avx512vpopcntdq", "avx512vnni", "gfni", "vpclmulqdq",
                "avx512bf16", "avx512fp16"]
             : ["avx512bf16", "avx512fp16"],

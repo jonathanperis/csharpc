@@ -130,7 +130,7 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef? EmitArmIsa(IMethodSymbol target, LLVMValueRef[] a, IOperation at)
     {
-        var (isa, _) = IsaOf(target.ContainingType);
+        var (isa, _, _) = IsaOf(target.ContainingType);
         var name = target.Name;
         var parameters = target.Parameters;
         SimdElement? VectorAt(ITypeSymbol type) =>

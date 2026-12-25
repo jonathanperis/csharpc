@@ -470,9 +470,9 @@ public sealed class TargetMachine : IDisposable
     public string Features => _settings.Features;
 
     /// <summary>
-    /// Which of x86-64-v2's extensions (<c>sse3</c>, <c>ssse3</c>, <c>sse4.1</c>, <c>sse4.2</c>, <c>popcnt</c>) the target has: its CPU's, then the
-    /// feature string's <c>+f</c>/<c>-f</c> in order (a later SSE level implies the earlier ones, removing one removes the later ones, as in LLVM).
-    /// The Sse3..Sse42/Popcnt classes report these; SSE and SSE2 are every x86-64's.
+    /// Which x86-64 extensions (<c>sse3</c>, <c>ssse3</c>, <c>sse4.1</c>, <c>sse4.2</c>, <c>popcnt</c>, <c>avx</c>, <c>avx2</c>, <c>fma</c>,
+    /// <c>bmi</c>, <c>bmi2</c>, <c>lzcnt</c>, <c>avx512f</c>, <c>avx512cd</c>, <c>avx512bw</c>, <c>avx512dq</c>, <c>avx512vl</c>, <c>avx512vbmi</c>)
+    /// the target has: its CPU's baseline, then the feature string's <c>+f</c>/<c>-f</c> in order with LLVM-style prerequisite propagation.
     /// </summary>
     public bool HasX86Feature(string feature)
     {
@@ -480,17 +480,91 @@ public sealed class TargetMachine : IDisposable
         var (_, cpu, features, _, _) = _settings;
         string[] chain = ["sse3", "ssse3", "sse4.1", "sse4.2"];
         var (level, popcnt) = s_x86OldCpus.TryGetValue(cpu, out var old) ? old : (4, true);
+        var ext = new HashSet<string>(StringComparer.Ordinal);
+        if (s_x86AvxCpus.Contains(cpu)) ext.Add("avx");
+        if (s_x86Avx2Cpus.Contains(cpu))
+        {
+            ext.Add("avx"); ext.Add("avx2"); ext.Add("fma");
+            ext.Add("bmi"); ext.Add("bmi2"); ext.Add("lzcnt");
+        }
+        if (s_x86Avx512Cpus.Contains(cpu))
+        {
+            ext.Add("avx"); ext.Add("avx2"); ext.Add("fma");
+            ext.Add("bmi"); ext.Add("bmi2"); ext.Add("lzcnt");
+            ext.Add("avx512f"); ext.Add("avx512cd"); ext.Add("avx512bw"); ext.Add("avx512dq"); ext.Add("avx512vl");
+        }
+        if (s_x86Avx512VbmiCpus.Contains(cpu)) ext.Add("avx512vbmi");
+        if (cpu is "bdver1") { ext.Add("avx"); ext.Add("lzcnt"); }
+        else if (cpu is "bdver2" or "bdver3") { ext.Add("avx"); ext.Add("fma"); ext.Add("bmi"); ext.Add("lzcnt"); }
+        else if (cpu is "bdver4") { ext.Add("avx"); ext.Add("avx2"); ext.Add("fma"); ext.Add("bmi"); ext.Add("bmi2"); ext.Add("lzcnt"); }
+
+        void DisableAvx512()
+        {
+            ext.Remove("avx512f"); ext.Remove("avx512cd"); ext.Remove("avx512bw");
+            ext.Remove("avx512dq"); ext.Remove("avx512vl"); ext.Remove("avx512vbmi");
+        }
+
         foreach (var f in features.Split(',', StringSplitOptions.RemoveEmptyEntries))
         {
+            var enable = f[0] == '+';
             var name = f[1..];
             var at = Array.IndexOf(chain, name) + 1;
-            if (f[0] == '+' && at > 0) level = Math.Max(level, at);
-            else if (f == "+avx") level = Math.Max(level, 4);
-            else if (f[0] == '-' && at > 0) level = Math.Min(level, at - 1);
-            else if (name == "popcnt") popcnt = f[0] == '+';
-            else if (f[0] == '-' && name is "sse" or "sse2") level = 0;
+            if (enable && at > 0) level = Math.Max(level, at);
+            else if (!enable && at > 0)
+            {
+                level = Math.Min(level, at - 1);
+                if (at <= 4) { ext.Remove("avx"); ext.Remove("avx2"); ext.Remove("fma"); DisableAvx512(); }
+            }
+            else if (name == "popcnt") popcnt = enable;
+            else if (!enable && name is "sse" or "sse2")
+            {
+                level = 0;
+                ext.Remove("avx"); ext.Remove("avx2"); ext.Remove("fma"); DisableAvx512();
+            }
+            else if (name == "avx")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); }
+                else { ext.Remove("avx"); ext.Remove("avx2"); ext.Remove("fma"); DisableAvx512(); }
+            }
+            else if (name == "avx2")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); ext.Add("avx2"); }
+                else { ext.Remove("avx2"); DisableAvx512(); }
+            }
+            else if (name == "fma")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); ext.Add("fma"); }
+                else ext.Remove("fma");
+            }
+            else if (name is "bmi" or "bmi2" or "lzcnt")
+            {
+                if (enable) ext.Add(name);
+                else ext.Remove(name);
+            }
+            else if (name == "avx512f")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); ext.Add("avx2"); ext.Add("avx512f"); }
+                else DisableAvx512();
+            }
+            else if (name is "avx512cd" or "avx512dq" or "avx512vl")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); ext.Add("avx2"); ext.Add("avx512f"); ext.Add(name); }
+                else ext.Remove(name);
+            }
+            else if (name == "avx512bw")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); ext.Add("avx2"); ext.Add("avx512f"); ext.Add("avx512bw"); }
+                else { ext.Remove("avx512bw"); ext.Remove("avx512vbmi"); }
+            }
+            else if (name == "avx512vbmi")
+            {
+                if (enable) { level = Math.Max(level, 4); ext.Add("avx"); ext.Add("avx2"); ext.Add("avx512f"); ext.Add("avx512bw"); ext.Add("avx512vbmi"); }
+                else ext.Remove("avx512vbmi");
+            }
         }
-        return feature == "popcnt" ? popcnt : Array.IndexOf(chain, feature) is var i and >= 0 && i < level;
+        return feature == "popcnt" ? popcnt
+            : Array.IndexOf(chain, feature) is var i and >= 0 ? i < level
+            : ext.Contains(feature);
     }
 
     /// <summary>Whether the target x86-64 CPU and feature string include FMA3 (so LLVM can emit <c>vfmadd*</c> directly).</summary>
@@ -539,6 +613,30 @@ public sealed class TargetMachine : IDisposable
         ["c3"] = (0, false), ["c3-2"] = (0, false), ["yonah"] = (1, false), ["prescott"] = (1, false), ["nocona"] = (1, false),
         ["k8-sse3"] = (1, false), ["opteron-sse3"] = (1, false), ["athlon64-sse3"] = (1, false), ["amdfam10"] = (1, true), ["barcelona"] = (1, true),
         ["core2"] = (2, false), ["bonnell"] = (2, false), ["atom"] = (2, false), ["btver1"] = (2, true), ["penryn"] = (3, false),
+    };
+
+    private static readonly HashSet<string> s_x86AvxCpus = new(StringComparer.Ordinal)
+    {
+        "sandybridge", "corei7-avx", "ivybridge", "core-avx-i", "btver2",
+    };
+
+    private static readonly HashSet<string> s_x86Avx2Cpus = new(StringComparer.Ordinal)
+    {
+        "x86-64-v3", "haswell", "core-avx2", "broadwell", "skylake", "alderlake", "raptorlake", "meteorlake",
+        "znver1", "znver2", "znver3",
+    };
+
+    private static readonly HashSet<string> s_x86Avx512Cpus = new(StringComparer.Ordinal)
+    {
+        "x86-64-v4", "skylake-avx512", "skx", "cascadelake", "cooperlake",
+        "cannonlake", "icelake-client", "icelake-server", "tigerlake", "rocketlake",
+        "sapphirerapids", "emeraldrapids", "graniterapids", "znver4", "znver5",
+    };
+
+    private static readonly HashSet<string> s_x86Avx512VbmiCpus = new(StringComparer.Ordinal)
+    {
+        "cannonlake", "icelake-client", "icelake-server", "tigerlake", "rocketlake",
+        "sapphirerapids", "emeraldrapids", "graniterapids", "znver4", "znver5",
     };
 
     /// <summary>The x86-64 CPUs LLVM knows that lack FMA (everything from Haswell and Piledriver on, and x86-64-v3/v4, has it).</summary>
@@ -669,7 +767,15 @@ public sealed class TargetMachine : IDisposable
             : triple.StartsWith("x86_64", StringComparison.Ordinal) ? "x86-64-v2"
             : IsDarwinArm64Triple(triple) ? "apple-m1"
             : "generic";
-        features ??= host && cpu == hostCpu ? TakeMessage(LLVMGetHostCPUFeatures())! : "";
+        if (host && cpu == hostCpu)
+        {
+            var hostFeatures = TakeMessage(LLVMGetHostCPUFeatures())!;
+            features = string.IsNullOrEmpty(features) ? hostFeatures : hostFeatures + "," + features;
+        }
+        else
+        {
+            features ??= "";
+        }
         if (IsWasmTriple(triple) && Csharpc.Wasm.ExnRefLowering.IsEnabled)
         {
             EnsureWasmExnRefOptions();

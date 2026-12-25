@@ -820,6 +820,30 @@ void csrt_console_newline(void);
 int64_t csrt_environment_tick_count64(void);
 _Noreturn void csrt_environment_exit(int32_t code);
 
+// x86-64 runtime ISA flags returned by csrt_x86_isa() (bclmisc.c).
+// Bits 0..2 match FunctionCodeGen.X86Isa.cs; bit 31 marks the cached result.
+enum {
+    CSRT_X86_ISA_AES_PCLMUL  = 1 << 0,
+    CSRT_X86_ISA_GFNI        = 1 << 1,
+    CSRT_X86_ISA_SERIALIZE   = 1 << 2,
+    CSRT_X86_ISA_AVX         = 1 << 3,
+    CSRT_X86_ISA_AVX2        = 1 << 4,
+    CSRT_X86_ISA_FMA         = 1 << 5,
+    CSRT_X86_ISA_BMI1        = 1 << 6,
+    CSRT_X86_ISA_BMI2        = 1 << 7,
+    CSRT_X86_ISA_LZCNT       = 1 << 8,
+    CSRT_X86_ISA_AVX512      = 1 << 9,   // F + CD + BW + DQ + VL (+ AVX2 + FMA + F16C + OS ZMM state)
+    CSRT_X86_ISA_AVX512_VBMI = 1 << 10,
+};
+#if defined(__x86_64__) || defined(_M_X64)
+extern int32_t csrt_x86_isa_cache;
+int32_t csrt_x86_isa(void);
+static inline int32_t csrt_x86_isa_fast(void) {
+    int32_t isa = __atomic_load_n(&csrt_x86_isa_cache, __ATOMIC_RELAXED);
+    return __builtin_expect(isa != 0, 1) ? isa : csrt_x86_isa();
+}
+#endif
+
 #ifdef _WIN32
 /// The I/O completion port as the thread pool uses it (iocp.c, async.c): `run` runs a packet (true: it moved many bytes), `wait` sleeps
 /// until a packet arrives (true: a completion for `run`; false: the pool's own wake-up), `wake` posts a wake-up.
