@@ -29,6 +29,8 @@ internal static class HeapToStack
     private const string PrimArrayWrapper = "csharpc.newarr.prim.h2s";
     private const string PrimArrayNoClearWrapper = "csharpc.newarr.prim.nc.h2s";
     private const ulong MaxObjectBytes = 256, MaxFrameBytes = 1024;
+    private const ulong MaxPrimArrayBytes = 528;
+    private const ulong MaxLeafPrimArrayBytes = 2064, MaxLeafFrameBytes = 4096;
     private const ulong ArrayHeaderBytes = 16;
 
     private static LLVMValueRef NamedFunction(LLVMModuleRef m, string name)
@@ -156,6 +158,9 @@ internal static class HeapToStack
         {
             foreach (var (fn, calls) in byFunction)
             {
+                var isLeaf = IsLeafForStackArrays(fn, calls);
+                var frameCap = isLeaf ? MaxLeafFrameBytes : MaxFrameBytes;
+                var primCap = isLeaf ? MaxLeafPrimArrayBytes : MaxPrimArrayBytes;
                 ulong frame = 0;
                 List<LLVMValueRef> passedTo = [];
                 foreach (var (call, kind) in calls)
@@ -178,9 +183,9 @@ internal static class HeapToStack
                         var elemSize = LLVMConstIntGetSExtValue(elemSizeVal);
                         elemLen = LLVMConstIntGetSExtValue(lenVal);
                         if (elemSize < 0 || elemLen < 0 || elemLen > int.MaxValue) continue;
-                        if (elemLen > 0 && (ulong)elemSize > (MaxObjectBytes - ArrayHeaderBytes) / (ulong)elemLen) continue;
+                        if (elemLen > 0 && (ulong)elemSize > (primCap - ArrayHeaderBytes) / (ulong)elemLen) continue;
                         bytes = ArrayHeaderBytes + (ulong)elemSize * (ulong)elemLen;
-                        if (bytes > MaxObjectBytes || frame + bytes > MaxFrameBytes) continue;
+                        if (bytes > primCap || frame + bytes > frameCap) continue;
                     }
                     List<LLVMValueRef> receivers = [];
                     if (!escapes.Contained(call, receivers, 0, inCallee: false)) continue;
@@ -546,6 +551,29 @@ internal static class HeapToStack
             LLVMInstructionEraseFromParent(inst);
             inst = next;
         }
+    }
+
+    private static bool IsLeafForStackArrays(LLVMValueRef fn, List<(LLVMValueRef Call, int Kind)> allocCalls)
+    {
+        HashSet<nint> ignoredCalls = [];
+        foreach (var (call, _) in allocCalls) ignoredCalls.Add(call.Handle);
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+        {
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                var op = LLVMGetInstructionOpcode(inst);
+                if (op is not (LLVMOpcode.Call or LLVMOpcode.Invoke)) continue;
+                if (ignoredCalls.Contains(inst.Handle)) continue;
+                var callee = LLVMGetCalledValue(inst);
+                if (LLVMIsAFunction(callee).IsNull) return false;
+                if (LLVMGetIntrinsicID(callee) != 0) continue;
+                var name = TakeName(callee);
+                if (name.StartsWith("__csp_", StringComparison.Ordinal)) name = name[6..];
+                if (name.StartsWith("csrt_throw_", StringComparison.Ordinal)) continue;
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool Managed(LLVMValueRef fn)
