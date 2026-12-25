@@ -42,7 +42,12 @@ namespace CsharpcCoreLib
             new IgnoreCase(ordinalIgnoreCase);
 
         /// <summary>The guard's operand: the wrapper of the default comparer, as an object.</summary>
-        public static object WrappedDefault() => s_default ??= new(System.Collections.Generic.EqualityComparer<string>.Default);
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public static object WrappedDefault() => s_default ?? CreateWrappedDefault();
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static UpstreamNonRandomizedStringEqualityComparer CreateWrappedDefault() =>
+            s_default ??= new(System.Collections.Generic.EqualityComparer<string>.Default);
 
         /// <summary>
         /// string.GetNonRandomizedHashCode (dotnet/runtime String.Comparison.cs), for the guard's inline path and the wrapper: two lanes over the chars
