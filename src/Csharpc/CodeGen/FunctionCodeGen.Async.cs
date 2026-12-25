@@ -342,9 +342,11 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private LLVMValueRef CoroSave()
     {
+        if (_coro!.Kind == CoroutineKind.Async && !_coro.Promise.IsNull)
+            CallRuntime("csrt_task_mark_suspended", L.Void, [L.Ptr], _coro.Promise);
         UnlinkEhRecordsForSuspend(); // exception filter records (FunctionCodeGen.Filters.cs) stay with the thread
         var save = CoroIntrinsic("llvm.coro.save", L.Token, L.Ptr);
-        return _b.Call(save.Type, save.Fn, [_coro!.Handle], "coro.save");
+        return _b.Call(save.Type, save.Fn, [_coro.Handle], "coro.save");
     }
 
     private LLVMValueRef PromisePayload => _b.InBoundsGep(L.I8, _coro!.Promise,

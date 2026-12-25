@@ -44,6 +44,11 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_coro_resume_token")]
         internal static extern IntPtr ResumeToken(IntPtr frame);
 
+        [DllImport("__Internal", EntryPoint = "csrt_task_was_suspended")]
+        private static extern int WasSuspendedRaw(IntPtr task);
+
+        internal static bool WasSuspended(IntPtr task) => WasSuspendedRaw(task) != 0;
+
         /// <summary>`await` of a pending source-backed ValueTask: the source resumes the coroutine (csrt_coro_resume_token).</summary>
         internal static readonly Action<object> s_resume = static state => ResumeState(CoreIntrinsics.ObjectToPointer(state));
     }
@@ -109,23 +114,26 @@ namespace CsharpcCoreLib
         internal static ValueTaskImpl<TResult> OfResult(TResult result) => new ValueTaskImpl<TResult>(result);
 
         /// <summary>
-        /// The ValueTask&lt;T&gt; of a non-pooling async coroutine: unwraps the result inline when the task completed
-        /// successfully (zero task reference retained in the returned ValueTask&lt;T&gt;), else wraps the task.
+        /// The ValueTask&lt;T&gt; of a non-pooling async coroutine: unwraps the result inline only when the coroutine
+        /// completed synchronously without suspending (zero task reference retained), else wraps the task even if it
+        /// already completed before the ramp returned (matching .NET's AsyncValueTaskMethodBuilder&lt;T&gt;).
         /// </summary>
         internal static ValueTaskImpl<TResult> OfAsyncTask(IntPtr task)
         {
             Task<TResult> t = CoreIntrinsics.ReinterpretAs<Task<TResult>>(CoreIntrinsics.PointerToObject(task));
-            return t.IsCompletedSuccessfully ? new ValueTaskImpl<TResult>(t.Result) : new ValueTaskImpl<TResult>(t, default, 0, true);
+            return !ValueTaskSupport.WasSuspended(task) && t.IsCompletedSuccessfully
+                ? new ValueTaskImpl<TResult>(t.Result)
+                : new ValueTaskImpl<TResult>(t, default, 0, true);
         }
 
         /// <summary>
-        /// The ValueTask&lt;T&gt; of a method with PoolingAsyncValueTaskMethodBuilder: the result inline when it returned
-        /// without suspending (as .NET's builder), else a pooled box over the task (one use, as .NET's boxes).
+        /// The ValueTask&lt;T&gt; of a method with PoolingAsyncValueTaskMethodBuilder: the result inline only when it
+        /// returned without suspending (as .NET's builder), else a pooled box over the task (one use, as .NET's boxes).
         /// </summary>
         internal static ValueTaskImpl<TResult> OfPooledTask(IntPtr task)
         {
             Task<TResult> t = CoreIntrinsics.ReinterpretAs<Task<TResult>>(CoreIntrinsics.PointerToObject(task));
-            if (t.IsCompletedSuccessfully) return new ValueTaskImpl<TResult>(t.Result);
+            if (!ValueTaskSupport.WasSuspended(task) && t.IsCompletedSuccessfully) return new ValueTaskImpl<TResult>(t.Result);
             PoolingBox<TResult> box = PooledTask<TResult>.For(t);
             return new ValueTaskImpl<TResult>(box, box.Version);
         }

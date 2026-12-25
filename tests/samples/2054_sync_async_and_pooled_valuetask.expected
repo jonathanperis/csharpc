@@ -13,3 +13,4 @@ awaitForeach=10
 vtSync=True,105
 vtPend=False,209
 vtId=True
+vtSusp=True,True,False,True,42,True,False,42

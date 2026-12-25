@@ -3,8 +3,23 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Threading.Tasks.Sources;
 
 #pragma warning disable CS1998
+
+internal sealed class SyncCompleteSource : IValueTaskSource<int>
+{
+    private bool _done;
+    private readonly int _value;
+    public SyncCompleteSource(int value) => _value = value;
+    public int GetResult(short token) => _value;
+    public ValueTaskSourceStatus GetStatus(short token) => _done ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Pending;
+    public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
+    {
+        _done = true;
+        continuation(state);
+    }
+}
 
 internal sealed class DummyAsyncDisposable : IAsyncDisposable
 {
@@ -136,6 +151,19 @@ internal static class Program
         return a + 200;
     }
 
+    private static async ValueTask<int> AwaitInlineResumeValueTaskAsync(int v)
+    {
+        int a = await new ValueTask<int>(new SyncCompleteSource(v), 0);
+        return a + 1;
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private static async ValueTask<int> AwaitInlineResumePooledValueTaskAsync(int v)
+    {
+        int a = await new ValueTask<int>(new SyncCompleteSource(v), 0);
+        return a + 2;
+    }
+
     private static string StatusOf(Task t) =>
         $"{t.IsCompletedSuccessfully}/{t.IsCanceled}/{t.IsFaulted}/{(t.Exception?.InnerException?.Message ?? "-")}";
 
@@ -204,6 +232,16 @@ internal static class Program
         var rawTask = Task.FromResult(5555);
         var wrapped = new ValueTask<int>(rawTask);
         Console.WriteLine($"vtId={ReferenceEquals(wrapped.AsTask(), rawTask)}");
+
+        // A ValueTask<T> coroutine that completes without suspending unwraps inline; one that suspends and completes
+        // synchronously inside OnCompleted stays task/source-backed (matching .NET).
+        var vtSyncEq = vtSync.Equals(new ValueTask<int>(105));
+        var vtInline = AwaitInlineResumeValueTaskAsync(41);
+        var vtInlineEq = vtInline.Equals(new ValueTask<int>(42));
+        var vtInlineSameTask = ReferenceEquals(vtInline.AsTask(), vtInline.AsTask());
+        var pvtInline = AwaitInlineResumePooledValueTaskAsync(40);
+        var pvtInlineEq = pvtInline.Equals(new ValueTask<int>(42));
+        Console.WriteLine($"vtSusp={vtSyncEq},{vtInline.IsCompletedSuccessfully},{vtInlineEq},{vtInlineSameTask},{vtInline.Result},{pvtInline.IsCompletedSuccessfully},{pvtInlineEq},{pvtInline.Result}");
     }
 }
 #pragma warning restore CS1998
