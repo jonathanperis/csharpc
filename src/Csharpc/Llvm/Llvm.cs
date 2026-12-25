@@ -698,15 +698,17 @@ public sealed class TargetMachine : IDisposable
     }
 
     private static bool s_initialized;
-    private static readonly Lock s_wasmEhLock = new();
+    private static readonly Lock s_llvmOptLock = new();
     private static bool s_wasmExnRefConfigured;
+    private static bool s_orderedReductionsConfigured;
+    public static bool OrderedReductionsEnabled => Environment.GetEnvironmentVariable("CSHARPC_ORDERED_REDUCTIONS") != "0";
     private const string WasmExnRefFeatures =
         "+exception-handling,+reference-types,+multivalue,+bulk-memory,+mutable-globals,+nontrapping-fptoint,+sign-ext";
 
     private static unsafe void EnsureWasmExnRefOptions()
     {
         if (s_wasmExnRefConfigured) return;
-        lock (s_wasmEhLock)
+        lock (s_llvmOptLock)
         {
             if (s_wasmExnRefConfigured) return;
             fixed (byte* a0 = "csharpc\0"u8, a1 = "-exception-model=wasm\0"u8, a2 = "-wasm-enable-eh\0"u8, a3 = "-wasm-use-legacy-eh=false\0"u8)
@@ -716,6 +718,22 @@ public sealed class TargetMachine : IDisposable
                 LLVMParseCommandLineOptions(4, argv, null);
             }
             s_wasmExnRefConfigured = true;
+        }
+    }
+
+    private static unsafe void EnsureOrderedReductionsOptions()
+    {
+        if (!OrderedReductionsEnabled || s_orderedReductionsConfigured) return;
+        lock (s_llvmOptLock)
+        {
+            if (s_orderedReductionsConfigured) return;
+            fixed (byte* a0 = "csharpc\0"u8, a1 = "-force-ordered-reductions\0"u8)
+            {
+                byte** argv = stackalloc byte*[2];
+                argv[0] = a0; argv[1] = a1;
+                LLVMParseCommandLineOptions(2, argv, null);
+            }
+            s_orderedReductionsConfigured = true;
         }
     }
 
@@ -791,6 +809,7 @@ public sealed class TargetMachine : IDisposable
         {
             features ??= "";
         }
+        EnsureOrderedReductionsOptions();
         if (IsWasmTriple(triple) && Csharpc.Wasm.ExnRefLowering.IsEnabled)
         {
             EnsureWasmExnRefOptions();
