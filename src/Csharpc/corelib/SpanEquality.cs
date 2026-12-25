@@ -146,6 +146,7 @@ namespace CsharpcCoreLib
 
         public static int CommonPrefixLength<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> other, IEqualityComparer<T> comparer)
         {
+            if (comparer == null) return MemoryExtensions.CommonPrefixLength(span, other);
             int length = Math.Min(span.Length, other.Length);
             for (int i = 0; i < length; i++)
                 if (!SpanEqualityOps.Equal(span[i], other[i], comparer)) return i;

@@ -421,25 +421,8 @@ namespace CsharpcCoreLib
             if (n == 0) return firstLength - secondLength;
             int d0 = first - second;
             if (d0 != 0) return d0;
-            nuint i = 0;
-            while (n - i >= 8)
-            {
-                ulong a = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref first, i));
-                ulong b = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref second, i));
-                if (a != b)
-                {
-                    int shift = BitOperations.TrailingZeroCount(a ^ b) & ~7;
-                    return (int)((a >> shift) & 0xFF) - (int)((b >> shift) & 0xFF);
-                }
-                i += 8;
-            }
-            while (i < n)
-            {
-                int d = Unsafe.Add(ref first, i) - Unsafe.Add(ref second, i);
-                if (d != 0) return d;
-                i++;
-            }
-            return firstLength - secondLength;
+            nuint idx = CommonPrefixBytes(ref first, ref second, n);
+            return idx < n ? Unsafe.Add(ref first, idx) - Unsafe.Add(ref second, idx) : firstLength - secondLength;
         }
 
         private static int SequenceCompareToChars(ref char first, int firstLength, ref char second, int secondLength)
@@ -449,25 +432,78 @@ namespace CsharpcCoreLib
             if (n == 0) return firstLength - secondLength;
             int d0 = first - second;
             if (d0 != 0) return d0;
-            nuint i = 0;
-            while (n - i >= 4)
+            nuint byteLen = n * 2;
+            nuint matched = CommonPrefixBytes(ref Unsafe.As<char, byte>(ref first), ref Unsafe.As<char, byte>(ref second), byteLen);
+            if (matched < byteLen)
             {
-                ulong a = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref first, i)));
-                ulong b = Unsafe.ReadUnaligned<ulong>(ref Unsafe.As<char, byte>(ref Unsafe.Add(ref second, i)));
-                if (a != b)
-                {
-                    int shift = BitOperations.TrailingZeroCount(a ^ b) & ~15;
-                    return (int)((a >> shift) & 0xFFFF) - (int)((b >> shift) & 0xFFFF);
-                }
-                i += 4;
-            }
-            while (i < n)
-            {
-                int d = Unsafe.Add(ref first, i) - Unsafe.Add(ref second, i);
-                if (d != 0) return d;
-                i++;
+                nuint idx = matched >> 1;
+                return Unsafe.Add(ref first, idx) - Unsafe.Add(ref second, idx);
             }
             return firstLength - secondLength;
+        }
+
+        private static nuint CommonPrefixBytes(ref byte bA, ref byte bB, nuint byteLength)
+        {
+            if (Vector256.IsHardwareAccelerated && byteLength >= 32)
+            {
+                nuint offset = 0;
+                nuint last = byteLength - 32;
+                while (offset < last)
+                {
+                    Vector256<byte> va = Vector256.LoadUnsafe(ref bA, offset);
+                    Vector256<byte> vb = Vector256.LoadUnsafe(ref bB, offset);
+                    if (va != vb)
+                    {
+                        uint diff = ~Vector256.ExtractMostSignificantBits(Vector256.Equals(va, vb));
+                        return offset + (nuint)BitOperations.TrailingZeroCount(diff);
+                    }
+                    offset += 32;
+                }
+                Vector256<byte> ta = Vector256.LoadUnsafe(ref bA, last);
+                Vector256<byte> tb = Vector256.LoadUnsafe(ref bB, last);
+                if (ta != tb)
+                {
+                    uint diff = ~Vector256.ExtractMostSignificantBits(Vector256.Equals(ta, tb));
+                    return last + (nuint)BitOperations.TrailingZeroCount(diff);
+                }
+                return byteLength;
+            }
+            if (Vector128.IsHardwareAccelerated && byteLength >= 16)
+            {
+                nuint offset = 0;
+                nuint last = byteLength - 16;
+                while (offset < last)
+                {
+                    Vector128<byte> va = Vector128.LoadUnsafe(ref bA, offset);
+                    Vector128<byte> vb = Vector128.LoadUnsafe(ref bB, offset);
+                    if (va != vb)
+                    {
+                        uint diff = ~Vector128.ExtractMostSignificantBits(Vector128.Equals(va, vb));
+                        return offset + (nuint)BitOperations.TrailingZeroCount(diff);
+                    }
+                    offset += 16;
+                }
+                Vector128<byte> ta = Vector128.LoadUnsafe(ref bA, last);
+                Vector128<byte> tb = Vector128.LoadUnsafe(ref bB, last);
+                if (ta != tb)
+                {
+                    uint diff = ~Vector128.ExtractMostSignificantBits(Vector128.Equals(ta, tb));
+                    return last + (nuint)BitOperations.TrailingZeroCount(diff);
+                }
+                return byteLength;
+            }
+            nuint i = 0;
+            while (byteLength - i >= 8)
+            {
+                ulong a = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref bA, i));
+                ulong b = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref bB, i));
+                if (a != b)
+                    return i + (nuint)(BitOperations.TrailingZeroCount(a ^ b) >> 3);
+                i += 8;
+            }
+            for (; i < byteLength; i++)
+                if (Unsafe.Add(ref bA, i) != Unsafe.Add(ref bB, i)) return i;
+            return byteLength;
         }
 
         public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value) where T : IEquatable<T>
@@ -689,6 +725,8 @@ namespace CsharpcCoreLib
 
         public static int IndexOfAnyInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive)
         {
+            if (span.IsEmpty) return -1;
+            if (TryIndexOfAnyInRangeFast(span, lowInclusive, highInclusive, except: false, out int index)) return index;
             for (int i = 0; i < span.Length; i++)
                 if (CoreIntrinsics.Compare(span[i], lowInclusive) >= 0 && CoreIntrinsics.Compare(span[i], highInclusive) <= 0) return i;
             return -1;
@@ -698,12 +736,325 @@ namespace CsharpcCoreLib
 
         public static int IndexOfAnyExceptInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive)
         {
+            if (span.IsEmpty) return -1;
+            if (TryIndexOfAnyInRangeFast(span, lowInclusive, highInclusive, except: true, out int index)) return index;
             for (int i = 0; i < span.Length; i++)
                 if (CoreIntrinsics.Compare(span[i], lowInclusive) < 0 || CoreIntrinsics.Compare(span[i], highInclusive) > 0) return i;
             return -1;
         }
 
         public static int IndexOfAnyExceptInRange<T>(Span<T> span, T lowInclusive, T highInclusive) => IndexOfAnyExceptInRange((ReadOnlySpan<T>)span, lowInclusive, highInclusive);
+
+        private static bool TryIndexOfAnyInRangeFast<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive, bool except, out int index)
+        {
+            nuint length = (nuint)(uint)span.Length;
+            ref T r = ref MemoryMarshal.GetReference(span);
+            if (typeof(T) == typeof(byte))
+            {
+                byte lo = Unsafe.As<T, byte>(ref lowInclusive), hi = Unsafe.As<T, byte>(ref highInclusive);
+                if (lo > hi) { index = except ? 0 : -1; return true; }
+                byte range = unchecked((byte)(hi - lo));
+                if (range == byte.MaxValue) { index = except ? -1 : 0; return true; }
+                index = IndexOfAnyInRangeU8(ref Unsafe.As<T, byte>(ref r), length, lo, range, except);
+                return true;
+            }
+            if (typeof(T) == typeof(sbyte))
+            {
+                sbyte lo = Unsafe.As<T, sbyte>(ref lowInclusive), hi = Unsafe.As<T, sbyte>(ref highInclusive);
+                if (lo > hi) { index = except ? 0 : -1; return true; }
+                byte range = unchecked((byte)((byte)hi - (byte)lo));
+                if (range == byte.MaxValue) { index = except ? -1 : 0; return true; }
+                index = IndexOfAnyInRangeU8(ref Unsafe.As<T, byte>(ref r), length, (byte)lo, range, except);
+                return true;
+            }
+            if (typeof(T) == typeof(char) || typeof(T) == typeof(ushort))
+            {
+                ushort lo = Unsafe.As<T, ushort>(ref lowInclusive), hi = Unsafe.As<T, ushort>(ref highInclusive);
+                if (lo > hi) { index = except ? 0 : -1; return true; }
+                ushort range = unchecked((ushort)(hi - lo));
+                if (range == ushort.MaxValue) { index = except ? -1 : 0; return true; }
+                index = IndexOfAnyInRangeU16(ref Unsafe.As<T, ushort>(ref r), length, lo, range, except);
+                return true;
+            }
+            if (typeof(T) == typeof(short))
+            {
+                short lo = Unsafe.As<T, short>(ref lowInclusive), hi = Unsafe.As<T, short>(ref highInclusive);
+                if (lo > hi) { index = except ? 0 : -1; return true; }
+                ushort range = unchecked((ushort)((ushort)hi - (ushort)lo));
+                if (range == ushort.MaxValue) { index = except ? -1 : 0; return true; }
+                index = IndexOfAnyInRangeU16(ref Unsafe.As<T, ushort>(ref r), length, (ushort)lo, range, except);
+                return true;
+            }
+            if (typeof(T) == typeof(uint))
+            {
+                uint lo = Unsafe.As<T, uint>(ref lowInclusive), hi = Unsafe.As<T, uint>(ref highInclusive);
+                if (lo > hi) { index = except ? 0 : -1; return true; }
+                uint range = unchecked(hi - lo);
+                if (range == uint.MaxValue) { index = except ? -1 : 0; return true; }
+                index = IndexOfAnyInRangeU32(ref Unsafe.As<T, uint>(ref r), length, lo, range, except);
+                return true;
+            }
+            if (typeof(T) == typeof(int))
+            {
+                int lo = Unsafe.As<T, int>(ref lowInclusive), hi = Unsafe.As<T, int>(ref highInclusive);
+                if (lo > hi) { index = except ? 0 : -1; return true; }
+                uint range = unchecked((uint)hi - (uint)lo);
+                if (range == uint.MaxValue) { index = except ? -1 : 0; return true; }
+                index = IndexOfAnyInRangeU32(ref Unsafe.As<T, uint>(ref r), length, (uint)lo, range, except);
+                return true;
+            }
+            index = -1;
+            return false;
+        }
+
+        private static int IndexOfAnyInRangeU8(ref byte r, nuint length, byte low, byte range, bool except)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 32)
+            {
+                Vector256<byte> vLow = Vector256.Create(low);
+                Vector256<byte> vRange = Vector256.Create(range);
+                nuint last = length - 32;
+                nuint i = 0;
+                if (!except)
+                {
+                    while (i < last)
+                    {
+                        Vector256<byte> mask = Vector256.LessThanOrEqual(Vector256.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector256<byte>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(mask)));
+                        i += 32;
+                    }
+                    Vector256<byte> tail = Vector256.LessThanOrEqual(Vector256.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector256<byte>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(tail)));
+                }
+                else
+                {
+                    while (i < last)
+                    {
+                        Vector256<byte> mask = Vector256.GreaterThan(Vector256.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector256<byte>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(mask)));
+                        i += 32;
+                    }
+                    Vector256<byte> tail = Vector256.GreaterThan(Vector256.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector256<byte>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(tail)));
+                }
+                return -1;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 16)
+            {
+                Vector128<byte> vLow = Vector128.Create(low);
+                Vector128<byte> vRange = Vector128.Create(range);
+                nuint last = length - 16;
+                nuint i = 0;
+                if (!except)
+                {
+                    while (i < last)
+                    {
+                        Vector128<byte> mask = Vector128.LessThanOrEqual(Vector128.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector128<byte>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(mask)));
+                        i += 16;
+                    }
+                    Vector128<byte> tail = Vector128.LessThanOrEqual(Vector128.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector128<byte>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(tail)));
+                }
+                else
+                {
+                    while (i < last)
+                    {
+                        Vector128<byte> mask = Vector128.GreaterThan(Vector128.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector128<byte>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(mask)));
+                        i += 16;
+                    }
+                    Vector128<byte> tail = Vector128.GreaterThan(Vector128.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector128<byte>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(tail)));
+                }
+                return -1;
+            }
+            if (!except)
+            {
+                for (nuint i = 0; i < length; i++)
+                    if (unchecked((byte)(Unsafe.Add(ref r, i) - low)) <= range) return (int)i;
+            }
+            else
+            {
+                for (nuint i = 0; i < length; i++)
+                    if (unchecked((byte)(Unsafe.Add(ref r, i) - low)) > range) return (int)i;
+            }
+            return -1;
+        }
+
+        private static int IndexOfAnyInRangeU16(ref ushort r, nuint length, ushort low, ushort range, bool except)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 16)
+            {
+                Vector256<ushort> vLow = Vector256.Create(low);
+                Vector256<ushort> vRange = Vector256.Create(range);
+                nuint last = length - 16;
+                nuint i = 0;
+                if (!except)
+                {
+                    while (i < last)
+                    {
+                        Vector256<ushort> mask = Vector256.LessThanOrEqual(Vector256.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector256<ushort>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(mask)));
+                        i += 16;
+                    }
+                    Vector256<ushort> tail = Vector256.LessThanOrEqual(Vector256.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector256<ushort>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(tail)));
+                }
+                else
+                {
+                    while (i < last)
+                    {
+                        Vector256<ushort> mask = Vector256.GreaterThan(Vector256.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector256<ushort>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(mask)));
+                        i += 16;
+                    }
+                    Vector256<ushort> tail = Vector256.GreaterThan(Vector256.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector256<ushort>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(tail)));
+                }
+                return -1;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 8)
+            {
+                Vector128<ushort> vLow = Vector128.Create(low);
+                Vector128<ushort> vRange = Vector128.Create(range);
+                nuint last = length - 8;
+                nuint i = 0;
+                if (!except)
+                {
+                    while (i < last)
+                    {
+                        Vector128<ushort> mask = Vector128.LessThanOrEqual(Vector128.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector128<ushort>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(mask)));
+                        i += 8;
+                    }
+                    Vector128<ushort> tail = Vector128.LessThanOrEqual(Vector128.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector128<ushort>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(tail)));
+                }
+                else
+                {
+                    while (i < last)
+                    {
+                        Vector128<ushort> mask = Vector128.GreaterThan(Vector128.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector128<ushort>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(mask)));
+                        i += 8;
+                    }
+                    Vector128<ushort> tail = Vector128.GreaterThan(Vector128.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector128<ushort>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(tail)));
+                }
+                return -1;
+            }
+            if (!except)
+            {
+                for (nuint i = 0; i < length; i++)
+                    if (unchecked((ushort)(Unsafe.Add(ref r, i) - low)) <= range) return (int)i;
+            }
+            else
+            {
+                for (nuint i = 0; i < length; i++)
+                    if (unchecked((ushort)(Unsafe.Add(ref r, i) - low)) > range) return (int)i;
+            }
+            return -1;
+        }
+
+        private static int IndexOfAnyInRangeU32(ref uint r, nuint length, uint low, uint range, bool except)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 8)
+            {
+                Vector256<uint> vLow = Vector256.Create(low);
+                Vector256<uint> vRange = Vector256.Create(range);
+                nuint last = length - 8;
+                nuint i = 0;
+                if (!except)
+                {
+                    while (i < last)
+                    {
+                        Vector256<uint> mask = Vector256.LessThanOrEqual(Vector256.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector256<uint>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(mask)));
+                        i += 8;
+                    }
+                    Vector256<uint> tail = Vector256.LessThanOrEqual(Vector256.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector256<uint>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(tail)));
+                }
+                else
+                {
+                    while (i < last)
+                    {
+                        Vector256<uint> mask = Vector256.GreaterThan(Vector256.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector256<uint>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(mask)));
+                        i += 8;
+                    }
+                    Vector256<uint> tail = Vector256.GreaterThan(Vector256.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector256<uint>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector256.ExtractMostSignificantBits(tail)));
+                }
+                return -1;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 4)
+            {
+                Vector128<uint> vLow = Vector128.Create(low);
+                Vector128<uint> vRange = Vector128.Create(range);
+                nuint last = length - 4;
+                nuint i = 0;
+                if (!except)
+                {
+                    while (i < last)
+                    {
+                        Vector128<uint> mask = Vector128.LessThanOrEqual(Vector128.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector128<uint>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(mask)));
+                        i += 4;
+                    }
+                    Vector128<uint> tail = Vector128.LessThanOrEqual(Vector128.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector128<uint>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(tail)));
+                }
+                else
+                {
+                    while (i < last)
+                    {
+                        Vector128<uint> mask = Vector128.GreaterThan(Vector128.LoadUnsafe(ref r, i) - vLow, vRange);
+                        if (mask != Vector128<uint>.Zero)
+                            return (int)(i + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(mask)));
+                        i += 4;
+                    }
+                    Vector128<uint> tail = Vector128.GreaterThan(Vector128.LoadUnsafe(ref r, last) - vLow, vRange);
+                    if (tail != Vector128<uint>.Zero)
+                        return (int)(last + (nuint)BitOperations.TrailingZeroCount(Vector128.ExtractMostSignificantBits(tail)));
+                }
+                return -1;
+            }
+            if (!except)
+            {
+                for (nuint i = 0; i < length; i++)
+                    if (unchecked(Unsafe.Add(ref r, i) - low) <= range) return (int)i;
+            }
+            else
+            {
+                for (nuint i = 0; i < length; i++)
+                    if (unchecked(Unsafe.Add(ref r, i) - low) > range) return (int)i;
+            }
+            return -1;
+        }
 
         public static bool ContainsAnyInRange<T>(ReadOnlySpan<T> span, T lowInclusive, T highInclusive) => IndexOfAnyInRange(span, lowInclusive, highInclusive) >= 0;
         public static bool ContainsAnyInRange<T>(Span<T> span, T lowInclusive, T highInclusive) => IndexOfAnyInRange((ReadOnlySpan<T>)span, lowInclusive, highInclusive) >= 0;
@@ -854,6 +1205,44 @@ namespace CsharpcCoreLib
         public static void Replace<T>(ReadOnlySpan<T> source, Span<T> destination, T oldValue, T newValue) where T : IEquatable<T>
         {
             if (source.Length > destination.Length) throw new ArgumentException("Destination is too short.", "destination");
+            ref T srcRef = ref MemoryMarshal.GetReference(source);
+            ref T dstRef = ref MemoryMarshal.GetReference(destination);
+            bool same = Unsafe.AreSame(ref srcRef, ref dstRef);
+            if (!same && source.Overlaps(destination)) throw new ArgumentException("This operation is invalid on overlapping buffers.");
+            if (source.IsEmpty) return;
+            if (CoreIntrinsics.IsBitwiseEquatable<T>())
+            {
+                nuint length = (nuint)(uint)source.Length;
+                int size = Unsafe.SizeOf<T>();
+                if (size == 1)
+                {
+                    byte ov = Unsafe.As<T, byte>(ref oldValue), nv = Unsafe.As<T, byte>(ref newValue);
+                    if (ov == nv) { if (!same) source.CopyTo(destination); return; }
+                    ReplaceBytes(ref Unsafe.As<T, byte>(ref srcRef), ref Unsafe.As<T, byte>(ref dstRef), length, ov, nv);
+                    return;
+                }
+                if (size == 2)
+                {
+                    ushort ov = Unsafe.As<T, ushort>(ref oldValue), nv = Unsafe.As<T, ushort>(ref newValue);
+                    if (ov == nv) { if (!same) source.CopyTo(destination); return; }
+                    ReplaceUInt16(ref Unsafe.As<T, ushort>(ref srcRef), ref Unsafe.As<T, ushort>(ref dstRef), length, ov, nv);
+                    return;
+                }
+                if (size == 4)
+                {
+                    uint ov = Unsafe.As<T, uint>(ref oldValue), nv = Unsafe.As<T, uint>(ref newValue);
+                    if (ov == nv) { if (!same) source.CopyTo(destination); return; }
+                    ReplaceUInt32(ref Unsafe.As<T, uint>(ref srcRef), ref Unsafe.As<T, uint>(ref dstRef), length, ov, nv);
+                    return;
+                }
+                if (size == 8)
+                {
+                    ulong ov = Unsafe.As<T, ulong>(ref oldValue), nv = Unsafe.As<T, ulong>(ref newValue);
+                    if (ov == nv) { if (!same) source.CopyTo(destination); return; }
+                    ReplaceUInt64(ref Unsafe.As<T, ulong>(ref srcRef), ref Unsafe.As<T, ulong>(ref dstRef), length, ov, nv);
+                    return;
+                }
+            }
             for (int i = 0; i < source.Length; i++)
             {
                 T value = source[i];
@@ -863,8 +1252,209 @@ namespace CsharpcCoreLib
 
         public static void Replace<T>(Span<T> span, T oldValue, T newValue) where T : IEquatable<T>
         {
+            if (span.IsEmpty) return;
+            if (CoreIntrinsics.IsBitwiseEquatable<T>())
+            {
+                ref T r = ref MemoryMarshal.GetReference(span);
+                nuint length = (nuint)(uint)span.Length;
+                int size = Unsafe.SizeOf<T>();
+                if (size == 1)
+                {
+                    byte ov = Unsafe.As<T, byte>(ref oldValue), nv = Unsafe.As<T, byte>(ref newValue);
+                    if (ov == nv) return;
+                    ReplaceBytes(ref Unsafe.As<T, byte>(ref r), ref Unsafe.As<T, byte>(ref r), length, ov, nv);
+                    return;
+                }
+                if (size == 2)
+                {
+                    ushort ov = Unsafe.As<T, ushort>(ref oldValue), nv = Unsafe.As<T, ushort>(ref newValue);
+                    if (ov == nv) return;
+                    ReplaceUInt16(ref Unsafe.As<T, ushort>(ref r), ref Unsafe.As<T, ushort>(ref r), length, ov, nv);
+                    return;
+                }
+                if (size == 4)
+                {
+                    uint ov = Unsafe.As<T, uint>(ref oldValue), nv = Unsafe.As<T, uint>(ref newValue);
+                    if (ov == nv) return;
+                    ReplaceUInt32(ref Unsafe.As<T, uint>(ref r), ref Unsafe.As<T, uint>(ref r), length, ov, nv);
+                    return;
+                }
+                if (size == 8)
+                {
+                    ulong ov = Unsafe.As<T, ulong>(ref oldValue), nv = Unsafe.As<T, ulong>(ref newValue);
+                    if (ov == nv) return;
+                    ReplaceUInt64(ref Unsafe.As<T, ulong>(ref r), ref Unsafe.As<T, ulong>(ref r), length, ov, nv);
+                    return;
+                }
+            }
             for (int i = 0; i < span.Length; i++)
                 if (CoreIntrinsics.AreEqual(span[i], oldValue)) span[i] = newValue;
+        }
+
+        // Precondition: src and dst are either disjoint or the exact same start with oldValue != newValue,
+        // so the overlapping final SIMD vector at (length - step) is safe and idempotent.
+        private static void ReplaceBytes(ref byte src, ref byte dst, nuint length, byte oldValue, byte newValue)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 32)
+            {
+                Vector256<byte> vOld = Vector256.Create(oldValue);
+                Vector256<byte> vNew = Vector256.Create(newValue);
+                nuint last = length - 32;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector256<byte> v = Vector256.LoadUnsafe(ref src, i);
+                    Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 32;
+                }
+                Vector256<byte> vt = Vector256.LoadUnsafe(ref src, last);
+                Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 16)
+            {
+                Vector128<byte> vOld = Vector128.Create(oldValue);
+                Vector128<byte> vNew = Vector128.Create(newValue);
+                nuint last = length - 16;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector128<byte> v = Vector128.LoadUnsafe(ref src, i);
+                    Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 16;
+                }
+                Vector128<byte> vt = Vector128.LoadUnsafe(ref src, last);
+                Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            for (nuint i = 0; i < length; i++)
+            {
+                byte v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = v == oldValue ? newValue : v;
+            }
+        }
+
+        private static void ReplaceUInt16(ref ushort src, ref ushort dst, nuint length, ushort oldValue, ushort newValue)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 16)
+            {
+                Vector256<ushort> vOld = Vector256.Create(oldValue);
+                Vector256<ushort> vNew = Vector256.Create(newValue);
+                nuint last = length - 16;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector256<ushort> v = Vector256.LoadUnsafe(ref src, i);
+                    Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 16;
+                }
+                Vector256<ushort> vt = Vector256.LoadUnsafe(ref src, last);
+                Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 8)
+            {
+                Vector128<ushort> vOld = Vector128.Create(oldValue);
+                Vector128<ushort> vNew = Vector128.Create(newValue);
+                nuint last = length - 8;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector128<ushort> v = Vector128.LoadUnsafe(ref src, i);
+                    Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 8;
+                }
+                Vector128<ushort> vt = Vector128.LoadUnsafe(ref src, last);
+                Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            for (nuint i = 0; i < length; i++)
+            {
+                ushort v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = v == oldValue ? newValue : v;
+            }
+        }
+
+        private static void ReplaceUInt32(ref uint src, ref uint dst, nuint length, uint oldValue, uint newValue)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 8)
+            {
+                Vector256<uint> vOld = Vector256.Create(oldValue);
+                Vector256<uint> vNew = Vector256.Create(newValue);
+                nuint last = length - 8;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector256<uint> v = Vector256.LoadUnsafe(ref src, i);
+                    Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 8;
+                }
+                Vector256<uint> vt = Vector256.LoadUnsafe(ref src, last);
+                Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 4)
+            {
+                Vector128<uint> vOld = Vector128.Create(oldValue);
+                Vector128<uint> vNew = Vector128.Create(newValue);
+                nuint last = length - 4;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector128<uint> v = Vector128.LoadUnsafe(ref src, i);
+                    Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 4;
+                }
+                Vector128<uint> vt = Vector128.LoadUnsafe(ref src, last);
+                Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            for (nuint i = 0; i < length; i++)
+            {
+                uint v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = v == oldValue ? newValue : v;
+            }
+        }
+
+        private static void ReplaceUInt64(ref ulong src, ref ulong dst, nuint length, ulong oldValue, ulong newValue)
+        {
+            if (Vector256.IsHardwareAccelerated && length >= 4)
+            {
+                Vector256<ulong> vOld = Vector256.Create(oldValue);
+                Vector256<ulong> vNew = Vector256.Create(newValue);
+                nuint last = length - 4;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector256<ulong> v = Vector256.LoadUnsafe(ref src, i);
+                    Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 4;
+                }
+                Vector256<ulong> vt = Vector256.LoadUnsafe(ref src, last);
+                Vector256.StoreUnsafe(Vector256.ConditionalSelect(Vector256.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            if (Vector128.IsHardwareAccelerated && length >= 2)
+            {
+                Vector128<ulong> vOld = Vector128.Create(oldValue);
+                Vector128<ulong> vNew = Vector128.Create(newValue);
+                nuint last = length - 2;
+                nuint i = 0;
+                while (i < last)
+                {
+                    Vector128<ulong> v = Vector128.LoadUnsafe(ref src, i);
+                    Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(v, vOld), vNew, v), ref dst, i);
+                    i += 2;
+                }
+                Vector128<ulong> vt = Vector128.LoadUnsafe(ref src, last);
+                Vector128.StoreUnsafe(Vector128.ConditionalSelect(Vector128.Equals(vt, vOld), vNew, vt), ref dst, last);
+                return;
+            }
+            for (nuint i = 0; i < length; i++)
+            {
+                ulong v = Unsafe.Add(ref src, i);
+                Unsafe.Add(ref dst, i) = v == oldValue ? newValue : v;
+            }
         }
 
         public static Span<T> Trim<T>(Span<T> span, T trimElement) where T : IEquatable<T>
@@ -903,6 +1493,17 @@ namespace CsharpcCoreLib
         public static int CommonPrefixLength<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> other)
         {
             int length = Math.Min(span.Length, other.Length);
+            if (length == 0) return 0;
+            if (CoreIntrinsics.IsBitwiseEquatable<T>())
+            {
+                ref T rA = ref MemoryMarshal.GetReference(span);
+                ref T rB = ref MemoryMarshal.GetReference(other);
+                if (Unsafe.AreSame(ref rA, ref rB)) return length;
+                nuint elemSize = (nuint)Unsafe.SizeOf<T>();
+                nuint byteLength = (nuint)(uint)length * elemSize;
+                nuint matched = CommonPrefixBytes(ref Unsafe.As<T, byte>(ref rA), ref Unsafe.As<T, byte>(ref rB), byteLength);
+                return (int)(matched / elemSize);
+            }
             for (int i = 0; i < length; i++)
                 if (!CoreIntrinsics.AreEqual(span[i], other[i])) return i;
             return length;
