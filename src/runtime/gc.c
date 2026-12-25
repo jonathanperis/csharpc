@@ -149,6 +149,8 @@
 #if !defined(__wasi__) && UINTPTR_MAX > 0xFFFFFFFFu && !CSRT_ASAN
 #define CSRT_HAS_ARENA 1
 #define ARENA_SIZE ((size_t)4 * 1024 * 1024 * 1024)
+#define ARENA_HUGE_SIZE ((size_t)2 * 1024 * 1024)
+#define ARENA_HUGEPAGE_MIN_BYTES ((size_t)16 * 1024 * 1024)
 #define ARENA_CHUNKS (ARENA_SIZE >> CHUNK_SHIFT)
 #define ARENA_BITMAP_WORDS (ARENA_CHUNKS / 64)
 #else
@@ -347,6 +349,10 @@ static struct {
     uintptr_t arena_base;   // CHUNK_SIZE-aligned start of the 4 GiB reserved virtual arena (0 if unavailable)
     size_t arena_used;      // committed prefix [arena_base, arena_base + arena_used); published with RELEASE
     bool arena_overflow;    // true once any chunk was mapped outside the arena
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    bool hugepage_enabled;  // disabled via CSRT_GC_HUGEPAGE=0
+    size_t hugepage_advised; // 2 MiB-aligned prefix already passed to madvise(MADV_HUGEPAGE)
+#endif
 #endif
     uintptr_t large_min, large_max;  // range of sorted large objects for this collection
     uintptr_t large_gap_lo, large_gap_hi;  // widest empty gap in sorted large objects (e.g. brk-to-mmap on Linux)
@@ -853,12 +859,17 @@ CSRT_MINSIZE static void arena_init(void) {
 #else
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #endif
-    uint8_t* raw = mmap(NULL, ARENA_SIZE + CHUNK_SIZE, PROT_NONE, flags, -1, 0);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    const size_t align = ARENA_HUGE_SIZE;
+#else
+    const size_t align = CHUNK_SIZE;
+#endif
+    uint8_t* raw = mmap(NULL, ARENA_SIZE + align, PROT_NONE, flags, -1, 0);
     if (raw == MAP_FAILED) return;
-    uintptr_t base = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+    uintptr_t base = ((uintptr_t)raw + align - 1) & ~(align - 1);
     size_t head = base - (uintptr_t)raw;
     if (head) munmap(raw, head);
-    size_t tail = (ARENA_SIZE + CHUNK_SIZE) - head - ARENA_SIZE;
+    size_t tail = (ARENA_SIZE + align) - head - ARENA_SIZE;
     if (tail) munmap((uint8_t*)base + ARENA_SIZE, tail);
     g.arena_base = base;
 #endif
@@ -932,8 +943,19 @@ static Chunk* chunk_map(void) {
     if (aligned + CHUNK_SIZE > g.chunk_max) g.chunk_max = aligned + CHUNK_SIZE;
 #endif
 #if CSRT_HAS_ARENA
-    if (from_arena) __atomic_store_n(&g.arena_used, g.arena_used + CHUNK_SIZE, __ATOMIC_RELEASE);
-    else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
+    if (from_arena) {
+        size_t new_used = g.arena_used + CHUNK_SIZE;
+        __atomic_store_n(&g.arena_used, new_used, __ATOMIC_RELEASE);
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+        if (g.hugepage_enabled && new_used >= ARENA_HUGEPAGE_MIN_BYTES) {
+            size_t target = new_used & ~(ARENA_HUGE_SIZE - 1);
+            if (target > g.hugepage_advised) {
+                madvise((void*)(g.arena_base + g.hugepage_advised), target - g.hugepage_advised, MADV_HUGEPAGE);
+                g.hugepage_advised = target;
+            }
+        }
+#endif
+    } else __atomic_store_n(&g.arena_overflow, true, __ATOMIC_RELEASE);
 #endif
     return c;
 }
@@ -1519,6 +1541,10 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     g.major_trigger = g.min_trigger;
 #endif
 #if CSRT_HAS_ARENA
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    env = getenv("CSRT_GC_HUGEPAGE");
+    g.hugepage_enabled = !(env && env[0] == '0');
+#endif
     arena_init();
 #endif
     env = getenv("CSRT_GC_STRESS");
@@ -1593,14 +1619,16 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void large_cache_drain(void)
 #endif
 
 static inline size_t large_alloc_size(size_t size) {
+    // Keep at least one trailing slack byte so an interior pointer folded to obj+size-1 with a
+    // negative offset (e.g. AArch64 ldurb [x20, #-1]) stays strictly inside [start, start+size).
 #if CSRT_HAS_LARGE_CACHE
-    if (size > SIZE_MAX - LARGE_CACHE_ALIGN) return 0;
+    if (size >= SIZE_MAX - LARGE_CACHE_ALIGN) return 0;
     if (size >= LARGE_CACHE_MIN && size <= LARGE_CACHE_MAX)
-        return (size + LARGE_CACHE_ALIGN - 1) & ~(LARGE_CACHE_ALIGN - 1);
+        return (size + LARGE_CACHE_ALIGN) & ~(LARGE_CACHE_ALIGN - 1);
 #else
-    if (size > SIZE_MAX - 15) return 0;
+    if (size >= SIZE_MAX - 16) return 0;
 #endif
-    return (size + 15) & ~(size_t)15;
+    return (size + 16) & ~(size_t)15;
 }
 
 #if CSRT_HAS_LARGE_CACHE
@@ -2302,7 +2330,31 @@ static inline __attribute__((always_inline)) void scan_object(uint8_t* start, si
     // (The compiler also emits element-typed array method tables, e.g. "System.Int32[]", with the flag.)
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
     // mt == NULL: freshly allocated block whose caller has not stored the method table yet (no fields written; unzeroed noclear large blocks hold malloc data until then).
-    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    if (!mt) return;
+    uint32_t flags = mt->flags;
+    if (flags & CSRT_MT_NO_REFERENCES) return;
+    if (flags & CSRT_MT_REF_BITMAP) {
+        uint32_t bits = mt->reserved;
+        size_t max_words = size > sizeof(void*) ? (size - sizeof(void*)) / sizeof(void*) : 0;
+        if (max_words < 32) bits &= ((uint32_t)1u << max_words) - 1u;
+        const uintptr_t* words = (const uintptr_t*)start + 1;
+        while (bits) {
+            int idx = __builtin_ctz(bits);
+            bits &= bits - 1u;
+            mark_candidate(words[idx]);
+        }
+        return;
+    }
+    if ((flags & (CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_MDARRAY | CSRT_MT_SYNTHESIZED_ARRAY)) == CSRT_MT_REFERENCE_ELEMENTS
+        && mt->reserved == sizeof(void*)) {
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        int64_t len = ((const csrt_Array*)start)->length;
+        if (len <= 0) return;
+        size_t max_bytes = size > sizeof(csrt_Array) ? size - sizeof(csrt_Array) : 0;
+        size_t used = (size_t)len <= max_bytes / sizeof(void*) ? (size_t)len * sizeof(void*) : max_bytes;
+        scan_range(start + sizeof(csrt_Array), start + sizeof(csrt_Array) + used);
+        return;
+    }
     scan_range(start + sizeof(void*), start + size);
 }
 
@@ -2534,18 +2586,43 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
         return;
     }
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
-    if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) return;
+    if (!mt) return;
+    uint32_t flags = mt->flags;
+    if (flags & CSRT_MT_NO_REFERENCES) return;
+    if (flags & CSRT_MT_REF_BITMAP) {
+        uint32_t bits = mt->reserved;
+        size_t max_words = size > sizeof(void*) ? (size - sizeof(void*)) / sizeof(void*) : 0;
+        if (max_words < 32) bits &= ((uint32_t)1u << max_words) - 1u;
+        const uintptr_t* words = (const uintptr_t*)start + 1;
+        while (bits) {
+            int idx = __builtin_ctz(bits);
+            bits &= bits - 1u;
+            consider(b, words[idx]);
+        }
+        return;
+    }
+    uintptr_t scan_from = (uintptr_t)(start + sizeof(void*));
+    uintptr_t scan_to = (uintptr_t)start + size;
+    if ((flags & (CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_MDARRAY | CSRT_MT_SYNTHESIZED_ARRAY)) == CSRT_MT_REFERENCE_ELEMENTS
+        && mt->reserved == sizeof(void*)) {
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        int64_t len = ((const csrt_Array*)start)->length;
+        if (len <= 0) return;
+        size_t max_bytes = size > sizeof(csrt_Array) ? size - sizeof(csrt_Array) : 0;
+        size_t used = (size_t)len <= max_bytes / sizeof(void*) ? (size_t)len * sizeof(void*) : max_bytes;
+        scan_from = (uintptr_t)(start + sizeof(csrt_Array));
+        scan_to = scan_from + used;
+    }
     // One worker walking a multi-megabyte reference array is the serial bottleneck (every element
     // is a pointer into some other chunk). Hand each worker an aligned slice of the word range.
     if (size >= 8192 && g_nworkers > 1) {
-        uintptr_t from = ((uintptr_t)(start + sizeof(void*)) + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
-        uintptr_t to = (uintptr_t)start + size;
-        size_t bytes = to > from ? to - from : 0;
+        uintptr_t from = (scan_from + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
+        size_t bytes = scan_to > from ? scan_to - from : 0;
         size_t slice = (bytes / (size_t)g_nworkers) & ~(sizeof(void*) - 1);
         if (slice >= 4096) {
             for (int w = 0; w < g_nworkers; w++) {
                 uintptr_t s = from + (size_t)w * slice;
-                uintptr_t e = w == g_nworkers - 1 ? to : s + slice;
+                uintptr_t e = w == g_nworkers - 1 ? scan_to : s + slice;
                 size_t n = e - s;
                 if (!n) continue;
                 if (w == b->id) local_push(b, (uint8_t*)s, n | RAW_SCAN);
@@ -2554,7 +2631,7 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
             return;
         }
     }
-    scan_range_owned(b, start + sizeof(void*), start + size);
+    scan_range_owned(b, (const void*)scan_from, (const void*)scan_to);
 }
 
 /// An inbox entry is an object the sender did not mark. The owner sets the bit, once. A raw slice
@@ -5110,6 +5187,44 @@ static bool x86_has_avx_state(void) {
 }
 #endif
 #if defined(__x86_64__)
+#if !defined(__AVX512F__)
+static bool x86_has_avx512_state(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
+    if (eax < 7) return false;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    if ((ecx & (1u << 27)) == 0) return false;  // OSXSAVE
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+    if ((ebx & (1u << 16)) == 0) return false;  // AVX-512F
+    uint32_t xlo, xhi;
+    __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(xlo), "=d"(xhi) : "c"(0));  // xgetbv
+    return (xlo & 0xe6u) == 0xe6u;  // XMM + YMM + opmask + ZMM_Hi256 + Hi16_ZMM
+}
+#endif
+CSRT_GC_NO_SANITIZE __attribute__((noinline, target("avx512f"))) static void fin_scrub_zmm16_31(void) {
+    // zmm16..zmm31 are volatile on both SysV x86-64 and Win64 ABIs and are not cleared by vzeroupper.
+    __asm__ volatile(
+        "vpxord %%zmm16, %%zmm16, %%zmm16\n"
+        "vpxord %%zmm17, %%zmm17, %%zmm17\n"
+        "vpxord %%zmm18, %%zmm18, %%zmm18\n"
+        "vpxord %%zmm19, %%zmm19, %%zmm19\n"
+        "vpxord %%zmm20, %%zmm20, %%zmm20\n"
+        "vpxord %%zmm21, %%zmm21, %%zmm21\n"
+        "vpxord %%zmm22, %%zmm22, %%zmm22\n"
+        "vpxord %%zmm23, %%zmm23, %%zmm23\n"
+        "vpxord %%zmm24, %%zmm24, %%zmm24\n"
+        "vpxord %%zmm25, %%zmm25, %%zmm25\n"
+        "vpxord %%zmm26, %%zmm26, %%zmm26\n"
+        "vpxord %%zmm27, %%zmm27, %%zmm27\n"
+        "vpxord %%zmm28, %%zmm28, %%zmm28\n"
+        "vpxord %%zmm29, %%zmm29, %%zmm29\n"
+        "vpxord %%zmm30, %%zmm30, %%zmm30\n"
+        "vpxord %%zmm31, %%zmm31, %%zmm31\n"
+        ::: "zmm16", "zmm17", "zmm18", "zmm19", "zmm20", "zmm21", "zmm22", "zmm23",
+            "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "memory");
+}
+#endif
+#if defined(__x86_64__)
 #ifdef __AVX__
 #define CSRT_ZERO_XMM(n) "vxorps %%xmm" #n ", %%xmm" #n ", %%xmm" #n "\n"
 #else
@@ -5124,6 +5239,11 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
     __asm__ volatile("" : "+r"(p) :: "memory");
     for (size_t i = 0; i < 128; i++) p[i] = 0;
 #if defined(__x86_64__)
+#ifdef __AVX512F__
+    fin_scrub_zmm16_31();
+#else
+    if (x86_has_avx512_state()) fin_scrub_zmm16_31();
+#endif
 #ifdef __AVX__
     __asm__ volatile("vzeroupper\n" ::: "memory");
 #else
@@ -5198,7 +5318,10 @@ static void finalizer_loop(void) {
     uint32_t finalized = 0;  // in this pass: GCFinalizersBegin_V1 before its first finalizer, GCFinalizersEnd_V1 (with the count) once the queue is empty
     bool in_pass = false;
 #endif
-    bool ran = false;
+    // Scrub on initial entry too: on Linux x86-64, clone(2) inherits the creator's caller-saved/SIMD
+    // registers (potentially holding the first finalizable object pointer), so SIG_SUSPEND would
+    // otherwise spill it into rt_sigframe xstate and pin the object alive during the first sleep.
+    bool ran = true;
     for (;;) {
         while (!fin.q_len) {
 #if CSRT_HAS_RUNTIME_EVENTS

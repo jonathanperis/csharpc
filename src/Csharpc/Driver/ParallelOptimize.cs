@@ -1046,6 +1046,7 @@ public static class ParallelOptimize
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
                 Csharpc.CodeGen.NanFolding.LowerConstantDivisorFRem(m);
+                Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(m, machine);
                 DropUnusedDeclarations(m);
                 if (target.Triple.Contains("linux", StringComparison.Ordinal))
                 {
