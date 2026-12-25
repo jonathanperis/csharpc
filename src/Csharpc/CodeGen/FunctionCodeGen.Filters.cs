@@ -95,8 +95,9 @@ public sealed partial class FunctionCodeGen
     /// <summary>The descriptor, clause constants, filter function declarations and record of a try statement.</summary>
     private EhTry NewEhTry(object key, ControlFlowGraph? graph, List<(object Handler, bool HasFilter, LLVMValueRef Type)> handlers)
     {
-        var id = _m.NextEhTryId();
+        var id = _ehTryIndex++;
         var owner = Native.TakeName(_fn.Fn);
+        var ownerHash = ModuleCodeGen.Fnv1a64Hex(owner);
         List<(object, LLVMValueRef, LoweredFunction?)> entries = [];
         var index = 0;
         foreach (var (handler, hasFilter, _) in handlers)
@@ -110,14 +111,14 @@ public sealed partial class FunctionCodeGen
                 L.AddFunctionAttribute(fn, "cold"); // only the throw path calls it
                 filter = new LoweredFunction(fn, FilterFunctionType);
             }
-            var clause = _m.Module.AddGlobal($"csharpc.eh{(hasFilter ? "filter" : "clause")}.{id}.{index}", EhClauseType, constant: true, linkage: LLVMLinkage.Internal);
+            var clause = _m.Module.AddGlobal($"csharpc.eh{(hasFilter ? "filter" : "clause")}.{ownerHash}.{id}.{index}", EhClauseType, constant: true, linkage: LLVMLinkage.Internal);
             Native.LLVMSetAlignment(clause, 8);
             entries.Add((handler, clause, filter));
             index++;
         }
         var clauses = entries.Select(e => e.Item2).ToArray();
         var init = L.ConstStruct(L.ConstInt(L.I64, clauses.Length), LlvmContext.ConstArray(L.Ptr, clauses));
-        var descriptor = _m.Module.AddGlobal($"csharpc.ehtry.{id}", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
+        var descriptor = _m.Module.AddGlobal($"csharpc.ehtry.{ownerHash}.{id}", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetAlignment(descriptor, 8);
         for (var i = 0; i < entries.Count; i++)
             Native.LLVMSetInitializer(entries[i].Item2, L.ConstStruct(

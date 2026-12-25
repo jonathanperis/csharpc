@@ -34,6 +34,15 @@ public sealed partial class ModuleCodeGen
         return cache;
     }
 
+    /// <summary>A call site's receiver cache scoped to its owning function so edits elsewhere never renumber it.</summary>
+    public LLVMValueRef NewInterfaceCallSiteCache(LLVMValueRef ownerFn, int localIndex)
+    {
+        var ownerHash = Fnv1a64Hex(Native.TakeName(ownerFn));
+        var cache = Module.AddGlobal($"csrt.icache.{ownerHash}.{localIndex}", Llvm.I64, Llvm.ConstInt(Llvm.I64, 0), linkage: LLVMLinkage.Private);
+        Native.LLVMSetAlignment(cache, 8);
+        return cache;
+    }
+
     public LLVMValueRef InterfaceMethodTable(INamedTypeSymbol itf)
     {
         if (IsCanonDependent(itf)) return CanonMethodTable; // shared generic code: the exact table comes from a dictionary
@@ -853,7 +862,7 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>The slot table of <paramref name="itf"/> in the receiver's interface map, through this call site's cache.</summary>
     internal LLVMValueRef InterfaceSlotTable(LLVMValueRef self, INamedTypeSymbol itf) =>
-        CallRuntime("csrt_interface_slots_cached", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, _m.InterfaceMethodTable(itf), _m.NewInterfaceCallSiteCache());
+        CallRuntime("csrt_interface_slots_cached", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, _m.InterfaceMethodTable(itf), _m.NewInterfaceCallSiteCache(_fn.Fn, _icacheIndex++));
 
     private LLVMValueRef InterfaceDispatch(IMethodSymbol target, LLVMValueRef self, LLVMValueRef[] args)
     {
@@ -872,7 +881,7 @@ public sealed partial class FunctionCodeGen
             var handle = SharedHandleOf(SharedHandle.Interface, itf)!.Value;
             if (!_instantiatingArgument.IsNull) _m.NoteSharedMethodInterfaceDispatch(_method!, target, index);
             else _m.NoteSharedInterfaceDispatch(_m.GetLayout(_method!.ContainingType).Type, target, index);
-            var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache());
+            var cached = CallRuntime("csrt_interface_slots_cached_shared", L.Ptr, [L.Ptr, L.Ptr, L.Ptr], self, handle, _m.NewInterfaceCallSiteCache(_fn.Fn, _icacheIndex++));
             var sharedSlot = _b.InBoundsGep(L.I8, cached, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot");
             var sharedFn = _b.Load(L.Ptr, sharedSlot, "ifn");
             return _b.Call(_m.FunctionTypeOf(target), sharedFn, args);
@@ -886,7 +895,7 @@ public sealed partial class FunctionCodeGen
         if (_method is null || !CoreLib.IsCoreLib(_method))
         {
             var stub = _m.InterfaceCallStubFor(itf, index, target, _m.FunctionTypeOf(target));
-            return _b.Call(stub.Type, stub.Fn, [.. args, _m.NewInterfaceCallSiteCache()]);
+            return _b.Call(stub.Type, stub.Fn, [.. args, _m.NewInterfaceCallSiteCache(_fn.Fn, _icacheIndex++)]);
         }
         var slots = InterfaceSlotTable(self, itf);
         var slotAddress = _b.InBoundsGep(L.I8, slots, [L.ConstUInt(L.I64, (ulong)index * T.PointerSize)], "islot");
