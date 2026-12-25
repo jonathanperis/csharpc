@@ -591,23 +591,21 @@ namespace CsharpcCoreLib
 
         public static int Count<T>(ReadOnlySpan<T> span, T value)
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte) || typeof(T) == typeof(char) || typeof(T) == typeof(ushort) || typeof(T) == typeof(short) || typeof(T) == typeof(int) || typeof(T) == typeof(uint))
+                return SpanSearch.Count(span, value);
             int n = 0;
             for (int i = 0; i < span.Length; i++) if (CoreIntrinsics.AreEqual(span[i], value)) n++;
             return n;
         }
 
-        public static int Count<T>(Span<T> span, T value)
-        {
-            int n = 0;
-            for (int i = 0; i < span.Length; i++) if (CoreIntrinsics.AreEqual(span[i], value)) n++;
-            return n;
-        }
+        public static int Count<T>(Span<T> span, T value) => Count((ReadOnlySpan<T>)span, value);
 
         public static int Count<T>(ReadOnlySpan<T> span, T value, IEqualityComparer<T> comparer)
         {
+            if (comparer == null) return Count(span, value);
             int n = 0;
             for (int i = 0; i < span.Length; i++)
-                if (comparer != null ? comparer.Equals(span[i], value) : CoreIntrinsics.AreEqual(span[i], value)) n++;
+                if (comparer.Equals(span[i], value)) n++;
             return n;
         }
 
@@ -635,6 +633,13 @@ namespace CsharpcCoreLib
 
         public static int IndexOfAny<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
+            if (values.Length == 0) return -1;
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char))
+            {
+                if (values.Length == 1) return SpanSearch.IndexOfAny(span, values[0], values[0], values[0], false);
+                if (values.Length == 2) return SpanSearch.IndexOfAny(span, values[0], values[1], values[1], false);
+                if (values.Length == 3) return SpanSearch.IndexOfAny(span, values[0], values[1], values[2], false);
+            }
             for (int i = 0; i < span.Length; i++)
                 if (Contains(values, span[i])) return i;
             return -1;
