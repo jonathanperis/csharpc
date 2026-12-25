@@ -560,4 +560,96 @@ internal static class HeapToStack
         var kind = LLVMGetEnumAttributeKindForName(name, (nuint)name.Length);
         LLVMAddAttributeAtIndex(fn, FunctionAttributeIndex, LLVMCreateEnumAttribute(context, kind, 0));
     }
+
+    /// <summary>
+    /// Folds <c>gep T, (gep T, base, off), negConst</c> into <c>gep T, base, (off + negConst)</c> after LLVM optimization
+    /// so backends such as AArch64 do not materialize a one-past-the-end GC interior pointer across safepoints for
+    /// negative-displacement loads (e.g. <c>ldurb w0, [x20, #-1]</c> from <c>array + 16 + len</c>).
+    /// </summary>
+    public static unsafe int FoldNegativeOffsetGeps(LLVMModuleRef m)
+    {
+        var context = LLVMGetModuleContext(m);
+        var b = LLVMCreateBuilderInContext(context);
+        var folded = 0;
+        try
+        {
+            for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            {
+                if (LLVMIsDeclaration(fn) != 0) continue;
+                HashSet<LLVMValueRef> deadCandidates = [];
+                for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                {
+                    for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull;)
+                    {
+                        var next = LLVMGetNextInstruction(inst);
+                        if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.GetElementPtr || LLVMGetNumOperands(inst) != 2)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var p = LLVMGetOperand(inst, 0);
+                        var negIdx = LLVMGetOperand(inst, 1);
+                        if (LLVMIsAConstantInt(negIdx).IsNull || LLVMConstIntGetSExtValue(negIdx) >= 0)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        if (LLVMIsAInstruction(p).IsNull
+                            || LLVMGetInstructionOpcode(p) != LLVMOpcode.GetElementPtr
+                            || LLVMGetNumOperands(p) != 2)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var elemType = LLVMGetGEPSourceElementType(inst);
+                        if (elemType.Handle != LLVMGetGEPSourceElementType(p).Handle)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var basePtr = LLVMGetOperand(p, 0);
+                        var off = LLVMGetOperand(p, 1);
+                        var idxType = LLVMTypeOf(negIdx);
+                        if (LLVMGetTypeKind(idxType) != LLVMTypeKind.Integer || LLVMTypeOf(off).Handle != idxType.Handle)
+                        {
+                            inst = next;
+                            continue;
+                        }
+                        var loc = LLVMInstructionGetDebugLoc(inst);
+                        LLVMPositionBuilderBefore(b, inst);
+                        LLVMValueRef adj, rep;
+                        fixed (byte* nm = "\0"u8)
+                        {
+                            adj = LLVMBuildBinOpPtr(b, LLVMOpcode.Add, off, negIdx, nm);
+                            rep = LLVMBuildGEP2Ptr(b, elemType, basePtr, &adj, 1, nm);
+                        }
+                        if (!LLVMIsAInstruction(adj).IsNull) LLVMInstructionSetDebugLoc(adj, loc);
+                        if (!LLVMIsAInstruction(rep).IsNull) LLVMInstructionSetDebugLoc(rep, loc);
+                        LLVMReplaceAllUsesWith(inst, rep);
+                        deadCandidates.Remove(inst);
+                        LLVMInstructionEraseFromParent(inst);
+                        deadCandidates.Add(p);
+                        folded++;
+                        inst = next;
+                    }
+                }
+                bool erased;
+                do
+                {
+                    erased = false;
+                    foreach (var c in deadCandidates.ToArray())
+                    {
+                        if (LLVMGetFirstUse(c) == 0)
+                        {
+                            deadCandidates.Remove(c);
+                            LLVMInstructionEraseFromParent(c);
+                            erased = true;
+                        }
+                    }
+                } while (erased);
+            }
+        }
+        finally { LLVMDisposeBuilder(b); }
+        return folded;
+    }
 }

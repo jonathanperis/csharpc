@@ -156,6 +156,33 @@ internal static class Program
         return -1;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long ChurnBytes(int length, int count)
+    {
+        long sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var junk = new byte[length];
+            junk[length - 1] = 1;
+            sum += junk.Length;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int BoundaryLastByteInterior(int length)
+    {
+        var arr = new byte[length];
+        for (int i = 0; i < length; i++) arr[i] = (byte)(i * 7 + length);
+        ref byte last = ref arr[length - 1];
+        arr = null!;
+        long c = ChurnBytes(length, 2000);
+        GC.Collect();
+        c += ChurnBytes(length + 1, 2000);
+        GC.Collect();
+        return last + (int)(c * 0);
+    }
+
     public static void Main()
     {
         var buf = new byte[16];
@@ -218,5 +245,7 @@ internal static class Program
         Console.WriteLine($"arr={arr0.Length},{arrSmall[0]},{arrSmall[5]},{arrLarge[0]},{arrLarge[1199]},{md[0, 2]},{md[1, 1]},{kvps[0].Key}:{kvps[0].Value},{kvps[63].Key}:{kvps[63].Value}");
         Console.WriteLine($"box={ReadBoxed(boxSmall)},{ReadBoxed(boxBig)},{ReadBoxed(boxExp)}");
         Console.WriteLine($"h2s={UseSmallArrays(3)},{CheckLoopRezero()},{escaped[0]},{escaped[5]},{SelectNonEscaping(true, 10)},{SelectNonEscaping(false, 10)},{SelectMixed(true, heapObj, "t1")},{SelectMixed(false, heapObj, "tag2")},{heapObj.Tag},{CheckNegativeArray(-1)}");
+        int[] boundarySizes = [8, 80, 240, 70000];
+        Console.WriteLine($"iref={BoundaryLastByteInterior(boundarySizes[0])},{BoundaryLastByteInterior(boundarySizes[1])},{BoundaryLastByteInterior(boundarySizes[2])},{BoundaryLastByteInterior(boundarySizes[3])}");
     }
 }

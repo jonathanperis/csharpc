@@ -1619,14 +1619,16 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void large_cache_drain(void)
 #endif
 
 static inline size_t large_alloc_size(size_t size) {
+    // Keep at least one trailing slack byte so an interior pointer folded to obj+size-1 with a
+    // negative offset (e.g. AArch64 ldurb [x20, #-1]) stays strictly inside [start, start+size).
 #if CSRT_HAS_LARGE_CACHE
-    if (size > SIZE_MAX - LARGE_CACHE_ALIGN) return 0;
+    if (size >= SIZE_MAX - LARGE_CACHE_ALIGN) return 0;
     if (size >= LARGE_CACHE_MIN && size <= LARGE_CACHE_MAX)
-        return (size + LARGE_CACHE_ALIGN - 1) & ~(LARGE_CACHE_ALIGN - 1);
+        return (size + LARGE_CACHE_ALIGN) & ~(LARGE_CACHE_ALIGN - 1);
 #else
-    if (size > SIZE_MAX - 15) return 0;
+    if (size >= SIZE_MAX - 16) return 0;
 #endif
-    return (size + 15) & ~(size_t)15;
+    return (size + 16) & ~(size_t)15;
 }
 
 #if CSRT_HAS_LARGE_CACHE
