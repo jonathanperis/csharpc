@@ -1191,7 +1191,29 @@ bool csrt_span_compare_mode(const void* a, int32_t a_length, const void* b, int3
     if (b_length > a_length) return false;
     if (b_length == 0 || element_size == 0) return true;
     const char* start = (const char*)a + (mode == 2 ? (size_t)(a_length - b_length) * (size_t)element_size : 0);
-    return memcmp(start, b, (size_t)b_length * (size_t)element_size) == 0;
+    size_t bytes = (size_t)b_length * (size_t)element_size;
+#if defined(__wasm_simd128__)
+    // wasi-libc's memcmp is scalar even under -msimd128; compare 16 bytes at a time directly.
+    if (bytes >= 16) {
+        const uint8_t* pa = (const uint8_t*)start;
+        const uint8_t* pb = (const uint8_t*)b;
+        size_t i = 0;
+        for (; i + 16 <= bytes; i += 16) {
+            u8x16 va, vb;
+            memcpy(&va, pa + i, sizeof va);
+            memcpy(&vb, pb + i, sizeof vb);
+            if (hit_bits_u8((u8x16)(va != vb)) != 0) return false;
+        }
+        if (i < bytes) {
+            u8x16 va, vb;
+            memcpy(&va, pa + bytes - 16, sizeof va);
+            memcpy(&vb, pb + bytes - 16, sizeof vb);
+            if (hit_bits_u8((u8x16)(va != vb)) != 0) return false;
+        }
+        return true;
+    }
+#endif
+    return memcmp(start, b, bytes) == 0;
 }
 
 void csrt_span_reverse(void* data, int32_t length, int64_t element_size) {
