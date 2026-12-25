@@ -85,7 +85,8 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
             // The others are bytes with .NET's alignment, which a struct holding one lays out by (#586): Vector64 is <8 x i8> (8 bytes, aligned to 8);
             // Vector256/512 are vectors aligned to their size on x64, as NativeAOT lays them out there, and 16-byte vectors elsewhere (aligned to 16,
             // as on arm64).
-            INamedTypeSymbol n when SimdVectorBytes(n) is { } bytes => n.Name is "Vector128" or "Vector" ? Native.LLVMVectorType(Llvm.I8, 16)
+            INamedTypeSymbol n when SimdVectorBytes(n) is { } bytes => n.Name == "Vector128" ? Native.LLVMVectorType(Llvm.I8, 16)
+                : n.Name == "Vector" ? Native.LLVMVectorType(Llvm.I8, bytes)
                 : bytes == 8 ? Native.LLVMVectorType(Llvm.I8, 8)
                 : Target.IsX86_64 ? Native.LLVMVectorType(Llvm.I8, bytes) : LlvmContext.Array(Native.LLVMVectorType(Llvm.I8, 16), bytes / 16),
             { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'", type),
@@ -272,7 +273,7 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     }
 
     private static uint? SimdVectorBytes(INamedTypeSymbol type) =>
-        type is { Name: "Vector", Arity: 1, ContainingType: null } && FunctionCodeGen.InNumericsNamespace(type) ? 16u : // Vector<T>: NativeAOT's default size
+        type is { Name: "Vector", Arity: 1, ContainingType: null } && FunctionCodeGen.InNumericsNamespace(type) ? (uint)(FunctionCodeGen.VectorWidthBits / 8) :
         type is { Arity: 1, ContainingNamespace: { Name: "Intrinsics", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }
             ? type.Name switch { "Vector64" => 8u, "Vector128" => 16u, "Vector256" => 32u, "Vector512" => 64u, _ => null }
             : null;

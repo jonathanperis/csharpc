@@ -11,8 +11,9 @@ namespace Csharpc.CodeGen;
 /// <item>x86-64: NativeAOT's default instruction set is x86-64-v2, fixed at compile time: X86Base, Sse, Sse2, Sse3, Ssse3, Sse41, Sse42 and Popcnt
 /// (and their X64 classes) are supported where the target has them (every x86-64-v2 CPU; csharpc's x86-64 targets are at least that unless
 /// <c>--cpu</c>/<c>--features</c> name less). Aes with Pclmulqdq, Gfni and X86Serialize are tested at run time (NativeAOT's g_cpuFeatures; here
-/// <c>csrt_x86_isa</c>). Everything AVX-encoded (Avx, Avx2, Fma, Bmi1/2, Lzcnt, the Avx512 and Avx10 families, the V256/V512/VL classes) is
-/// unsupported, as is Vector256/512's acceleration: what NativeAOT's default reports.</item>
+/// <c>csrt_x86_isa</c>). Default builds (no explicit <c>--cpu</c>/<c>--features</c>) keep AVX-encoded classes and Vector256/512 disabled to match
+/// NativeAOT's default x86-64-v2 observability; explicit wide targets (<c>x86-64-v3</c>, <c>x86-64-v4</c>, <c>native</c>, <c>IlcInstructionSet</c>)
+/// enable the matching classes (FunctionCodeGen.X86Avx.cs) and Vector256/512 acceleration.</item>
 /// <item>arm64 (FunctionCodeGen.Arm64Isa.cs): AdvSimd and ArmBase (and their Arm64 classes) are supported, and Vector64 is accelerated; Aes, Sha1 and
 /// Sha256 are tested at run time (<c>csrt_arm64_isa</c>), as are Crc32, Dp and Rdm on Linux, which NativeAOT's macOS baseline (Apple M1) fixes as
 /// supported. Sve, Sve2 and the rest are unsupported.</item>
@@ -41,6 +42,11 @@ public sealed partial class FunctionCodeGen
         Vector64Accelerated = TargetHasVector64(target.Triple);
         (s_isaArm64, s_isaDarwin) = (target.IsAArch64, target.IsDarwin);
         s_isaX86 = target.IsX86_64;
+        var wide = s_isaX86 && target.HasExplicitCpuOrFeatures;
+        Vector256Accelerated = wide && target.HasX86Feature("avx2");
+        Vector512Accelerated = wide && target.HasX86Feature("avx512f") && target.HasX86Feature("avx512cd")
+            && target.HasX86Feature("avx512bw") && target.HasX86Feature("avx512dq") && target.HasX86Feature("avx512vl");
+        VectorWidthBits = Vector256Accelerated ? 256 : 128;
         s_isaX86Static = !s_isaX86 ? [] :
         [
             "X86Base", "Sse", "Sse2",
@@ -49,6 +55,18 @@ public sealed partial class FunctionCodeGen
             .. target.HasX86Feature("sse4.1") ? ["Sse41"] : Array.Empty<string>(),
             .. target.HasX86Feature("sse4.2") ? ["Sse42"] : Array.Empty<string>(),
             .. target.HasX86Feature("popcnt") ? ["Popcnt"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("lzcnt") ? ["Lzcnt"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("bmi") ? ["Bmi1"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("bmi2") ? ["Bmi2"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("fma") ? ["Fma"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx") ? ["Avx"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx2") ? ["Avx2"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx512f") ? ["Avx512F"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx512cd") ? ["Avx512CD"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx512bw") ? ["Avx512BW"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx512dq") ? ["Avx512DQ"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx512vl") ? ["Avx512VL"] : Array.Empty<string>(),
+            .. wide && target.HasX86Feature("avx512vbmi") ? ["Avx512Vbmi"] : Array.Empty<string>(),
         ];
         s_isaRuntimeOverride = [];
         if (!target.HasExplicitCpuOrFeatures) return;
@@ -66,16 +84,18 @@ public sealed partial class FunctionCodeGen
         }
     }
 
-    /// <summary>The outermost class of an ISA class (Sse2 for Sse2.X64) and whether no nested class other than X64 (Arm64) is in between.</summary>
-    private static (string Isa, bool OnlyX64) IsaOf(INamedTypeSymbol type)
+    /// <summary>The outermost class of an ISA class (Sse2 for Sse2.X64), whether only X64/Arm64/VL nested classes sit in between, and whether VL is present.</summary>
+    private static (string Isa, bool OnlySupportedNested, bool HasVl) IsaOf(INamedTypeSymbol type)
     {
-        var onlyX64 = true;
+        var onlySupported = true;
+        var hasVl = false;
         while (type.ContainingType is { } outer)
         {
-            if (type.Name is not ("X64" or "Arm64")) onlyX64 = false;
+            if (type.Name == "VL") hasVl = true;
+            else if (type.Name is not ("X64" or "Arm64")) onlySupported = false;
             type = outer;
         }
-        return (type.Name, onlyX64);
+        return (type.Name, onlySupported, hasVl);
     }
 
     private static IsaSupport IsaSupportOf(INamedTypeSymbol type)
@@ -84,13 +104,15 @@ public sealed partial class FunctionCodeGen
         var outer = type;
         while (outer.ContainingType is { } containing) outer = containing;
         if (outer.ContainingNamespace?.Name != (s_isaX86 ? "X86" : "Arm")) return IsaSupport.No;
-        var (isa, onlyX64) = IsaOf(type);
+        var (isa, onlySupported, hasVl) = IsaOf(type);
         if (s_isaArm64)
-            return !onlyX64 ? IsaSupport.No
+            return !onlySupported || hasVl ? IsaSupport.No
                 : s_isaRuntimeOverride.TryGetValue(isa, out var armOverride) ? armOverride
                 : isa is "AdvSimd" or "ArmBase" || s_isaDarwin && isa is "Crc32" or "Dp" or "Rdm" ? IsaSupport.Yes
                 : Arm64RuntimeIsaBit(isa) != 0 ? IsaSupport.AtRunTime : IsaSupport.No;
-        if (!onlyX64) return IsaSupport.No; // VL / V256 / V512: AVX-encoded
+        if (!onlySupported) return IsaSupport.No; // V256 / V512 nested classes stay unsupported
+        if (hasVl)
+            return s_isaX86Static.Contains(isa) && s_isaX86Static.Contains("Avx512VL") ? IsaSupport.Yes : IsaSupport.No;
         if (s_isaX86Static.Contains(isa)) return IsaSupport.Yes;
         if (s_isaRuntimeOverride.TryGetValue(isa, out var x86Override)) return x86Override;
         return X86RuntimeIsaBit(isa) != 0 ? IsaSupport.AtRunTime : IsaSupport.No;
@@ -153,7 +175,14 @@ public sealed partial class FunctionCodeGen
 
     private LLVMValueRef? EmitX86Isa(IMethodSymbol target, LLVMValueRef[] a, IOperation at)
     {
-        var (isa, _) = IsaOf(target.ContainingType);
+        var (isa, _, _) = IsaOf(target.ContainingType);
+        if (isa is "Lzcnt" or "Bmi1" or "Bmi2" or "Fma")
+            return EmitX86WideIsa(isa, target, a, at);
+        if (isa is "Avx" or "Avx2" or "Avx512F" or "Avx512CD" or "Avx512BW" or "Avx512DQ" or "Avx512Vbmi")
+        {
+            if (EmitX86WideIsa(isa, target, a, at) is { } wideRes) return wideRes;
+            // 128-bit .VL / Avx / Avx2 calls without a wide-specific lowering reuse the existing 128-bit SSE lowering below.
+        }
         var name = target.Name;
         var parameters = target.Parameters;
         SimdElement? ElementAt(ITypeSymbol type) => S(type) is INamedTypeSymbol { Name: "Vector128", Arity: 1 } v && InIntrinsicsNamespace(v) ? ElementOf(v.TypeArguments[0], at) : null;

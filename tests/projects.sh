@@ -420,17 +420,24 @@ if [[ $TARGET_ARCH == x86-64 ]]; then
   if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=x86-64-v3 -o "$naot/isa-v3/" > "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet="x86-64-v3%2C-avx2" -o "$naot/isa-v3noavx2/" >> "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=avx -o "$naot/isa-avx/" >> "$WORK/log" 2>&1 \
+     && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=x86-64-v4 -o "$naot/isa-v4/" >> "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet="base%2C-optimistic%2C-sse42%2C-popcnt" -o "$naot/isa-base/" >> "$WORK/log" 2>&1; then
     "$naot/isa-v3/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v3"
     "$naot/isa-v3noavx2/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v3noavx2"
     "$naot/isa-avx/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-avx"
+    "$naot/isa-v4/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v4"
     "$naot/isa-base/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-base"
     check_contains "IlcInstructionSet=x86-64-v3 enables FMA" "$naot/out-v3" "fma_est=1.4210855E-14"
+    check_contains "IlcInstructionSet=x86-64-v3 enables wide SIMD and AVX2" "$naot/out-v3" "v256=True v512=False vecB=32 avx=True avx2=True avx512f=False avx512bw=False avx512vl=False bmi1=True bmi2=True lzcnt=True"
     check_contains "IlcInstructionSet=x86-64-v3,-avx2 preserves FMA" "$naot/out-v3noavx2" "fma_est=1.4210855E-14"
+    check_contains "IlcInstructionSet=x86-64-v3,-avx2 disables Vector256 and Avx2" "$naot/out-v3noavx2" "v256=False v512=False vecB=16 avx=True avx2=False avx512f=False"
     check_contains "IlcInstructionSet=avx keeps MultiplyAddEstimate unfused" "$naot/out-avx" "fma_est=0"
+    check_contains "IlcInstructionSet=avx enables Avx only" "$naot/out-avx" "v256=False v512=False vecB=16 avx=True avx2=False"
+    check_contains "IlcInstructionSet=x86-64-v4 enables AVX-512 and Vector512 with 32B Vector<T>" "$naot/out-v4" "v256=True v512=True vecB=32 avx=True avx2=True avx512f=True avx512bw=True avx512vl=True bmi1=True bmi2=True lzcnt=True"
     check_contains "IlcInstructionSet=base,-optimistic disables optimistic Aes" "$naot/out-base" "aes=False"
     check_contains "IlcInstructionSet=base,-optimistic,-sse42,-popcnt disables Sse42" "$naot/out-base" "sse42=False"
     check_contains "IlcInstructionSet=base,-optimistic,-sse42,-popcnt disables Popcnt" "$naot/out-base" "popcnt=False"
+    check_contains "IlcInstructionSet=base keeps wide SIMD off" "$naot/out-base" "v256=False v512=False vecB=16 avx=False avx2=False avx512f=False"
   else echo "FAIL IlcInstructionSet x86-64 variants"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 isa_x64_target="x86_64-pc-linux-gnu"
