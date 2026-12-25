@@ -271,17 +271,40 @@ def build(args):
 
 
 def _find_llvm_profdata():
-    for name in ("llvm-profdata-20", "llvm-profdata"):
-        path = shutil.which(name)
-        if path:
-            return path
+    env_tool = os.environ.get("CSHARPC_LLVM_PROFDATA")
+    if env_tool:
+        if os.path.isfile(env_tool) and os.access(env_tool, os.X_OK):
+            return env_tool
+        found = shutil.which(env_tool)
+        if found:
+            return found
+    for candidate in ("/usr/lib/llvm-20/bin/llvm-profdata", "llvm-profdata-20", "llvm-profdata-19", "llvm-profdata-18", "llvm-profdata"):
+        if os.path.isabs(candidate):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        else:
+            path = shutil.which(candidate)
+            if path:
+                return path
     return None
+
+
+def _quote_csharpc_arg(arg):
+    quoted = "'" + arg.replace("'", "'\"'\"'") + "'"
+    return (quoted
+            .replace("%", "%25")
+            .replace(";", "%3B")
+            .replace("$", "%24")
+            .replace("@", "%40")
+            .replace("(", "%28")
+            .replace(")", "%29"))
 
 
 def _train_pgo_server(app, binary, out, port=8199):
     """Starts the instrumented server, exercises all configured endpoints, stops cleanly, and returns (elapsed_s, requests)."""
     started_db = False
     server_env = dict(os.environ)
+    server_env.pop("LLVM_PROFILE_FILE", None)
     server_env.update(app["urls"](port))
     if app["settings"]:
         shutil.copy(app["dir"] / app["settings"], binary.parent / "appsettings.json")
@@ -414,7 +437,7 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish, 
         profraw = work / "pgo.profraw"
         profdata = work / "pgo.profdata"
         gen_flags = extra_flags + [f"--pgo-gen={profraw}"]
-        gen_props = aot_props + [f"-p:CsharpcArgs={' '.join(gen_flags)}"]
+        gen_props = aot_props + [f"-p:CsharpcArgs={' '.join(_quote_csharpc_arg(a) for a in gen_flags)}"]
         log("== csharpc PGO instrumentation build")
         gen_project = sources("csharpc-pgo-gen", gen_props, dotnet_cmd=fork_dotnet, build_env=fork_env)
         gen_out = work / "pgo-gen-out"
@@ -425,27 +448,32 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish, 
             finish("csharpc", False, gen_s, None, "PGO instrumentation build failed")
             return
         log("== csharpc PGO training run")
-        train_s, train_reqs = _train_pgo_server(app, gen_out / app["binary"], out)
-        if not profraw.exists():
-            finish("csharpc", False, gen_s, None, f"PGO profile not written: {profraw}")
+        try:
+            train_s, train_reqs = _train_pgo_server(app, gen_out / app["binary"], out)
+        except Exception as exc:
+            finish("csharpc", False, gen_s, None, f"PGO training run failed: {exc}")
             return
-        rc_merge, _ = run([profdata_tool, "merge", "-output", profdata, profraw], out / "csharpc-pgo-merge.log", env=fork_env)
+        if not profraw.exists():
+            finish("csharpc", False, gen_s + train_s, None, f"PGO profile not written: {profraw}")
+            return
+        rc_merge, merge_s = run([profdata_tool, "merge", "-output", profdata, profraw], out / "csharpc-pgo-merge.log", env=fork_env)
         if rc_merge or not profdata.exists():
             log(tail(out / "csharpc-pgo-merge.log"))
-            finish("csharpc", False, gen_s, None, "llvm-profdata merge failed")
+            finish("csharpc", False, gen_s + train_s + merge_s, None, "llvm-profdata merge failed")
             return
         effective_flags = extra_flags + [f"--pgo-use={profdata}"]
         pgo_info = {
             "pgo": True,
             "pgo_gen_seconds": round(gen_s, 1),
             "pgo_train_seconds": round(train_s, 1),
+            "pgo_merge_seconds": round(merge_s, 1),
             "pgo_train_requests": train_reqs,
             "pgo_profraw_bytes": profraw.stat().st_size,
             "pgo_profdata_bytes": profdata.stat().st_size,
         }
         log(f"== csharpc PGO profile ready ({train_reqs} reqs in {train_s:.1f} s, {pgo_info['pgo_profdata_bytes']} B profdata)")
 
-    extra_props = [f"-p:CsharpcArgs={' '.join(effective_flags)}"] if effective_flags else []
+    extra_props = [f"-p:CsharpcArgs={' '.join(_quote_csharpc_arg(a) for a in effective_flags)}"] if effective_flags else []
     pub_props = aot_props + extra_props
 
     # Restore with the fork SDK outside the timed build, then time ordinary `dotnet publish -p:PublishAot=true`.
@@ -470,9 +498,15 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish, 
         "input": "dotnet publish -p:PublishAot=true (M8 zero-ILCompiler fork SDK)" + (" + PGO" if pgo else ""),
         "zero_ilcompiler": zero_ilcompiler,
     }
+    total_seconds = seconds
+    if pgo:
+        pgo_info["pgo_use_seconds"] = round(seconds, 1)
+        total_seconds = pgo_info["pgo_gen_seconds"] + pgo_info["pgo_train_seconds"] + pgo_info["pgo_merge_seconds"] + seconds
     extra.update(pgo_info)
     if rc == 0:
-        status = f"built in {seconds:.0f} s"
+        status = f"built in {total_seconds:.0f} s" + (
+            f" (gen {pgo_info['pgo_gen_seconds']:.0f} + train {pgo_info['pgo_train_seconds']:.0f} + merge {pgo_info['pgo_merge_seconds']:.0f} + use {seconds:.0f})"
+            if pgo else "")
     else:
         ranked = blockers.rank(open(log_path, errors="replace").read())
         (out / "csharpc-blockers.md").write_text(blockers.markdown(ranked) + "\n")
@@ -481,7 +515,7 @@ def build_csharpc(app, sources, out, work, aot_props, extra_flags, env, finish, 
         status = f"does not compile yet ({ranked['methods']} methods fail, {len(ranked['items'])} items)" if ranked["items"] \
             else "does not compile yet (" + (ranked["other"][0][-160:] if ranked["other"] else "see csharpc.build.log") + ")"
         log(blockers.markdown(ranked)[:4000])
-    finish("csharpc", rc == 0, seconds, binary, status, extra)
+    finish("csharpc", rc == 0, total_seconds, binary, status, extra)
 
 
 def build_images(app, out, result):
