@@ -5187,6 +5187,44 @@ static bool x86_has_avx_state(void) {
 }
 #endif
 #if defined(__x86_64__)
+#if !defined(__AVX512F__)
+static bool x86_has_avx512_state(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0), "c"(0));
+    if (eax < 7) return false;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    if ((ecx & (1u << 27)) == 0) return false;  // OSXSAVE
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(7), "c"(0));
+    if ((ebx & (1u << 16)) == 0) return false;  // AVX-512F
+    uint32_t xlo, xhi;
+    __asm__ volatile(".byte 0x0f, 0x01, 0xd0" : "=a"(xlo), "=d"(xhi) : "c"(0));  // xgetbv
+    return (xlo & 0xe6u) == 0xe6u;  // XMM + YMM + opmask + ZMM_Hi256 + Hi16_ZMM
+}
+#endif
+CSRT_GC_NO_SANITIZE __attribute__((noinline, target("avx512f"))) static void fin_scrub_zmm16_31(void) {
+    // zmm16..zmm31 are volatile on both SysV x86-64 and Win64 ABIs and are not cleared by vzeroupper.
+    __asm__ volatile(
+        "vpxord %%zmm16, %%zmm16, %%zmm16\n"
+        "vpxord %%zmm17, %%zmm17, %%zmm17\n"
+        "vpxord %%zmm18, %%zmm18, %%zmm18\n"
+        "vpxord %%zmm19, %%zmm19, %%zmm19\n"
+        "vpxord %%zmm20, %%zmm20, %%zmm20\n"
+        "vpxord %%zmm21, %%zmm21, %%zmm21\n"
+        "vpxord %%zmm22, %%zmm22, %%zmm22\n"
+        "vpxord %%zmm23, %%zmm23, %%zmm23\n"
+        "vpxord %%zmm24, %%zmm24, %%zmm24\n"
+        "vpxord %%zmm25, %%zmm25, %%zmm25\n"
+        "vpxord %%zmm26, %%zmm26, %%zmm26\n"
+        "vpxord %%zmm27, %%zmm27, %%zmm27\n"
+        "vpxord %%zmm28, %%zmm28, %%zmm28\n"
+        "vpxord %%zmm29, %%zmm29, %%zmm29\n"
+        "vpxord %%zmm30, %%zmm30, %%zmm30\n"
+        "vpxord %%zmm31, %%zmm31, %%zmm31\n"
+        ::: "zmm16", "zmm17", "zmm18", "zmm19", "zmm20", "zmm21", "zmm22", "zmm23",
+            "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "memory");
+}
+#endif
+#if defined(__x86_64__)
 #ifdef __AVX__
 #define CSRT_ZERO_XMM(n) "vxorps %%xmm" #n ", %%xmm" #n ", %%xmm" #n "\n"
 #else
@@ -5201,6 +5239,11 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
     __asm__ volatile("" : "+r"(p) :: "memory");
     for (size_t i = 0; i < 128; i++) p[i] = 0;
 #if defined(__x86_64__)
+#ifdef __AVX512F__
+    fin_scrub_zmm16_31();
+#else
+    if (x86_has_avx512_state()) fin_scrub_zmm16_31();
+#endif
 #ifdef __AVX__
     __asm__ volatile("vzeroupper\n" ::: "memory");
 #else
@@ -5275,7 +5318,10 @@ static void finalizer_loop(void) {
     uint32_t finalized = 0;  // in this pass: GCFinalizersBegin_V1 before its first finalizer, GCFinalizersEnd_V1 (with the count) once the queue is empty
     bool in_pass = false;
 #endif
-    bool ran = false;
+    // Scrub on initial entry too: on Linux x86-64, clone(2) inherits the creator's caller-saved/SIMD
+    // registers (potentially holding the first finalizable object pointer), so SIG_SUSPEND would
+    // otherwise spill it into rt_sigframe xstate and pin the object alive during the first sleep.
+    bool ran = true;
     for (;;) {
         while (!fin.q_len) {
 #if CSRT_HAS_RUNTIME_EVENTS
