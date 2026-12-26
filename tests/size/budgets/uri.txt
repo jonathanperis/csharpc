@@ -3,8 +3,11 @@
 # measured + 3 %, rounded up to 1 KiB. The other platforms measured on #546's CI (head 7f1ba134), budget = measured + max(4 KiB, 3 %), rounded up to 1 KiB:
 # linux-aarch64 417 328, windows-x86_64 443 392, macos-arm64 434 960, wasi-wasm32 486 215 B.
 # PR #1197: windows-x86_64 measured 457 216 B (+512 B) after runtime-dispatched AVX2/AVX-512 span.c kernels; raised +2 KiB.
-linux-x86_64 uri 455680
+# PRs #1231/#1233/#1237: combined ASCII SIMD (1.25x-1.79x), OrdinalCasing SIMD (2.80x-22.25x), and HeapToStack primitive arrays
+# (9.94x-62.23x, shrinking json/linq/process/regex by 3.5-7.8 KiB) pushed linux-x86_64 uri to 455 840 B (+160 B on 45e2b553, +2 336 B in #1237)
+# and narrowed windows-x86_64 uri headroom to 1 536 B (still ~3.2x smaller than NativeAOT's 1 505 464 B); raised +7 KiB / +6 KiB.
+linux-x86_64 uri 462848
 linux-aarch64 uri 430080
-windows-x86_64 uri 458752
+windows-x86_64 uri 464896
 macos-arm64 uri 448512
 wasi-wasm32 uri 501760
