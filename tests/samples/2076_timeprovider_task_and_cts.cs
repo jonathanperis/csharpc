@@ -274,5 +274,45 @@ class Program
             tp8.Timers[0].Fire();
             Console.WriteLine($"derived post: canceled={derived.IsCancellationRequested} disp={tp8.DisposedCount}");
         }
+
+        // 6. Receiver null-check happens after argument evaluation (C# evaluation order).
+        {
+            CancellationTokenSource nullCts = null!;
+            int intEval = 0;
+            try
+            {
+                nullCts.CancelAfter(((Func<int>)(() => { intEval++; return 10; }))());
+            }
+            catch (NullReferenceException)
+            {
+                Console.WriteLine($"null CancelAfter(int): eval={intEval} ex=NullReferenceException");
+            }
+            try
+            {
+                nullCts.CancelAfter(((Func<int>)(() => throw new InvalidOperationException("arg-int")))());
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"null CancelAfter(int throw): ex={ex.GetType().Name}({ex.Message})");
+            }
+
+            int spanEval = 0;
+            try
+            {
+                nullCts.CancelAfter(((Func<TimeSpan>)(() => { spanEval++; return TimeSpan.FromSeconds(1); }))());
+            }
+            catch (NullReferenceException)
+            {
+                Console.WriteLine($"null CancelAfter(TimeSpan): eval={spanEval} ex=NullReferenceException");
+            }
+            try
+            {
+                nullCts.CancelAfter(((Func<TimeSpan>)(() => throw new InvalidOperationException("arg-span")))());
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"null CancelAfter(TimeSpan throw): ex={ex.GetType().Name}({ex.Message})");
+            }
+        }
     }
 }

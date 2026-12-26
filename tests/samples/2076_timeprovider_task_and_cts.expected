@@ -54,3 +54,7 @@ cts6 Dispose(): disp=1
 cts7 Zero: canceled=True timers=0 reset=False
 derived pre: canceled=False timers=1 disp=0
 derived post: canceled=True disp=1
+null CancelAfter(int): eval=1 ex=NullReferenceException
+null CancelAfter(int throw): ex=InvalidOperationException(arg-int)
+null CancelAfter(TimeSpan): eval=1 ex=NullReferenceException
+null CancelAfter(TimeSpan throw): ex=InvalidOperationException(arg-span)

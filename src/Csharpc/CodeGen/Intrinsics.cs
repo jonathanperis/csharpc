@@ -898,10 +898,10 @@ internal static class Intrinsics
             {
                 var l = g.Module.Llvm;
                 var receiver = g.EmitValue(inv.Instance!);
-                g.NullCheck(receiver);
                 var span = Arg(g, inv, 0);
                 var timeProvider = Arg(g, inv, 1);
                 var cancel = token >= 0 ? Arg(g, inv, token) : LlvmContext.Null(l.Ptr);
+                g.NullCheck(receiver);
                 var result = ResultTypeOf(g, inv);
                 return g.CallCoreLibGenericMethod("TaskResultContinuations", "WaitAsyncWithTimeProvider", [result], receiver, span, timeProvider, cancel);
             };
@@ -926,8 +926,8 @@ internal static class Intrinsics
         {
             var l = g.Module.Llvm;
             var self = g.EmitValue(inv.Instance!);
-            g.NullCheck(self);
             var ms = Arg(g, inv, 0);
+            g.NullCheck(self);
             g.ThrowLibraryExceptionIf(g.Builder.ICmp(LLVMIntPredicate.SLT, ms, l.ConstInt(l.I32, -1)),
                 "System.ArgumentOutOfRangeException", "The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer.", "millisecondsDelay");
             g.CallRuntime("csrt_cts_cancel_after", l.Void, [l.Ptr, l.I32], self, ms);
@@ -936,8 +936,9 @@ internal static class Intrinsics
         t[$"{Th}.CancellationTokenSource.CancelAfter(System.TimeSpan)"] = (g, inv) =>
         {
             var self = g.EmitValue(inv.Instance!);
+            var delay = Arg(g, inv, 0);
             g.NullCheck(self);
-            g.CallCoreLib("CancellationRuntime", "CancelAfter", self, Arg(g, inv, 0));
+            g.CallCoreLib("CancellationRuntime", "CancelAfter", self, delay);
             return default;
         };
         t[$"{Th}.CancellationTokenSource.CreateLinkedTokenSource({Th}.CancellationToken, {Th}.CancellationToken)"] = (g, inv) =>
