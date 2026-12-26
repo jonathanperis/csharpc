@@ -508,6 +508,7 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value) where T : IEquatable<T>
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.LastIndexOfAny(span, value, value, value, true);
             for (int i = span.Length - 1; i >= 0; i--)
                 if (!CoreIntrinsics.AreEqual(span[i], value)) return i;
             return -1;
@@ -653,6 +654,13 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
+            if (values.Length == 0) return -1;
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char))
+            {
+                if (values.Length == 1) return SpanSearch.LastIndexOfAny(span, values[0], values[0], values[0], false);
+                if (values.Length == 2) return SpanSearch.LastIndexOfAny(span, values[0], values[1], values[1], false);
+                if (values.Length == 3) return SpanSearch.LastIndexOfAny(span, values[0], values[1], values[2], false);
+            }
             for (int i = span.Length - 1; i >= 0; i--)
                 if (Contains(values, span[i])) return i;
             return -1;
@@ -692,6 +700,13 @@ namespace CsharpcCoreLib
 
         public static int IndexOfAnyExcept<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
+            if (values.Length == 0) return span.Length > 0 ? 0 : -1;
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char))
+            {
+                if (values.Length == 1) return SpanSearch.IndexOfAny(span, values[0], values[0], values[0], true);
+                if (values.Length == 2) return SpanSearch.IndexOfAny(span, values[0], values[1], values[1], true);
+                if (values.Length == 3) return SpanSearch.IndexOfAny(span, values[0], values[1], values[2], true);
+            }
             for (int i = 0; i < span.Length; i++)
                 if (!Contains(values, span[i])) return i;
             return -1;
@@ -703,6 +718,7 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1)
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.LastIndexOfAny(span, value0, value1, value1, true);
             for (int i = span.Length - 1; i >= 0; i--)
                 if (!CoreIntrinsics.AreEqual(span[i], value0) && !CoreIntrinsics.AreEqual(span[i], value1)) return i;
             return -1;
@@ -712,6 +728,7 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, T value0, T value1, T value2)
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.LastIndexOfAny(span, value0, value1, value2, true);
             for (int i = span.Length - 1; i >= 0; i--)
                 if (!CoreIntrinsics.AreEqual(span[i], value0) && !CoreIntrinsics.AreEqual(span[i], value1) && !CoreIntrinsics.AreEqual(span[i], value2)) return i;
             return -1;
@@ -721,6 +738,13 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAnyExcept<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> values)
         {
+            if (values.Length == 0) return span.Length - 1;
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char))
+            {
+                if (values.Length == 1) return SpanSearch.LastIndexOfAny(span, values[0], values[0], values[0], true);
+                if (values.Length == 2) return SpanSearch.LastIndexOfAny(span, values[0], values[1], values[1], true);
+                if (values.Length == 3) return SpanSearch.LastIndexOfAny(span, values[0], values[1], values[2], true);
+            }
             for (int i = span.Length - 1; i >= 0; i--)
                 if (!Contains(values, span[i])) return i;
             return -1;
@@ -1068,6 +1092,7 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, T value0, T value1)
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.LastIndexOfAny(span, value0, value1, value1, false);
             for (int i = span.Length - 1; i >= 0; i--)
                 if (CoreIntrinsics.AreEqual(span[i], value0) || CoreIntrinsics.AreEqual(span[i], value1)) return i;
             return -1;
@@ -1075,6 +1100,7 @@ namespace CsharpcCoreLib
 
         public static int LastIndexOfAny<T>(ReadOnlySpan<T> span, T value0, T value1, T value2)
         {
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(char)) return SpanSearch.LastIndexOfAny(span, value0, value1, value2, false);
             for (int i = span.Length - 1; i >= 0; i--)
                 if (CoreIntrinsics.AreEqual(span[i], value0) || CoreIntrinsics.AreEqual(span[i], value1) || CoreIntrinsics.AreEqual(span[i], value2)) return i;
             return -1;
@@ -1623,11 +1649,16 @@ namespace CsharpcCoreLib
             char c0 = value[0], c1 = value[1];
             ReadOnlySpan<char> tail = value.Slice(2);
             ref char rSpan = ref MemoryMarshal.GetReference(span);
-            for (int i = span.Length - value.Length; i >= 0; i--)
+            int pos = span.Length - value.Length;
+            while (pos >= 0)
             {
-                if (Unsafe.Add(ref rSpan, i) == c0 && Unsafe.Add(ref rSpan, i + 1) == c1
-                    && (tail.Length == 0 || span.Slice(i + 2, tail.Length).SequenceEqual(tail)))
-                    return i;
+                int hit = span.Slice(0, pos + 1).LastIndexOf(c0);
+                if (hit < 0) return -1;
+                pos = hit;
+                if (Unsafe.Add(ref rSpan, pos + 1) == c1
+                    && (tail.Length == 0 || span.Slice(pos + 2, tail.Length).SequenceEqual(tail)))
+                    return pos;
+                pos--;
             }
             return -1;
         }
@@ -1642,31 +1673,30 @@ namespace CsharpcCoreLib
             {
                 uint c0Fold = (uint)(c0 | 0x20);
                 bool isLetter = c0Fold - 'a' <= 'z' - 'a';
+                char lower = isLetter ? (char)c0Fold : c0;
+                char upper = isLetter ? (char)(c0Fold & ~0x20u) : c0;
                 if (value.Length == 1)
-                {
-                    for (int i = span.Length - 1; i >= 0; i--)
-                    {
-                        char sc = Unsafe.Add(ref rSpan, i);
-                        if (isLetter ? (uint)(sc | 0x20) == c0Fold : sc == c0) return i;
-                    }
-                    return -1;
-                }
+                    return isLetter ? span.LastIndexOfAny(lower, upper) : span.LastIndexOf(c0);
                 char c1 = value[1];
                 uint c1Fold = (uint)(c1 | 0x20);
                 bool c1Letter = c1 < 128 && c1Fold - 'a' <= 'z' - 'a';
-                for (int i = span.Length - value.Length; i >= 0; i--)
+                int pos = span.Length - value.Length;
+                while (pos >= 0)
                 {
-                    char sc0 = Unsafe.Add(ref rSpan, i);
-                    if (!(isLetter ? (uint)(sc0 | 0x20) == c0Fold : sc0 == c0)) continue;
+                    ReadOnlySpan<char> search = span.Slice(0, pos + 1);
+                    int hit = isLetter ? search.LastIndexOfAny(lower, upper) : search.LastIndexOf(c0);
+                    if (hit < 0) return -1;
+                    pos = hit;
                     if (c1 < 128)
                     {
-                        char sc1 = Unsafe.Add(ref rSpan, i + 1);
+                        char sc1 = Unsafe.Add(ref rSpan, pos + 1);
                         if ((sc1 == c1 || (c1Letter && (uint)(sc1 | 0x20) == c1Fold))
-                            && (value.Length == 2 || EqualsOrdinalIgnoreCaseCore(span.Slice(i + 2, value.Length - 2), value.Slice(2))))
-                            return i;
+                            && (value.Length == 2 || EqualsOrdinalIgnoreCaseCore(span.Slice(pos + 2, value.Length - 2), value.Slice(2))))
+                            return pos;
                     }
-                    else if (EqualsOrdinalIgnoreCaseCore(span.Slice(i + 1, value.Length - 1), value.Slice(1)))
-                        return i;
+                    else if (EqualsOrdinalIgnoreCaseCore(span.Slice(pos + 1, value.Length - 1), value.Slice(1)))
+                        return pos;
+                    pos--;
                 }
                 return -1;
             }
