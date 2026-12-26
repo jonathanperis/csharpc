@@ -29,6 +29,7 @@ unsafe
     Console.WriteLine($"EmptyPack4Size16: {sizeof(EmptyPack4Size16)} {Marshal.OffsetOf<Wrap<EmptyPack4Size16>>("Value")} {Unsafe.SizeOf<Wrap<EmptyPack4Size16>>()}");
     Console.WriteLine($"PackedSized: {sizeof(PackedSized)} {Marshal.OffsetOf<PackedSized>("B")} {Marshal.OffsetOf<Wrap<PackedSized>>("Value")} {Unsafe.SizeOf<Wrap<PackedSized>>()}");
     Console.WriteLine($"Packed16Sized: {sizeof(Packed16Sized)} {Marshal.OffsetOf<Packed16Sized>("B")} {Marshal.OffsetOf<Wrap<Packed16Sized>>("Value")} {Unsafe.SizeOf<Wrap<Packed16Sized>>()}");
+    Console.WriteLine($"EmptyAuto: {Unsafe.SizeOf<EmptyAuto>()} NonEmptyAuto: {Unsafe.SizeOf<NonEmptyAuto>()}");
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -57,3 +58,9 @@ struct PackedSized { public byte A; public ulong B; }
 
 [StructLayout(LayoutKind.Sequential, Pack = 16, Size = 13)]
 struct Packed16Sized { public byte A; public ulong B; }
+
+[StructLayout(LayoutKind.Auto, Size = 32)]
+struct EmptyAuto { }
+
+[StructLayout(LayoutKind.Auto, Size = 32)]
+struct NonEmptyAuto { public int X; }

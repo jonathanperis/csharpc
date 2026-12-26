@@ -9,3 +9,4 @@ EmptySize1: 1 1 2
 EmptyPack4Size16: 16 1 17
 PackedSized: 13 1 1 14
 Packed16Sized: 16 8 8 24
+EmptyAuto: 1 NonEmptyAuto: 4

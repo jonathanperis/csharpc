@@ -283,12 +283,12 @@ public sealed partial class ModuleCodeGen
         }
 
         // Padding structs ([StructLayout(Explicit|Sequential, Size = N)] with no fields, e.g. Internal.PaddingFor32):
-        // N bytes with 1-byte alignment, matching .NET 11.
+        // N bytes with 1-byte alignment, matching .NET 11. LayoutKind.Auto ignores Size (1 byte).
         if (custom is { Size: > 0 } && !InstanceFields(type).Any())
         {
             var paddingLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
             _structs[type] = paddingLayout;
-            LlvmContext.SetBody(paddingLayout.LlvmType, [LlvmContext.Array(Llvm.I8, (uint)custom.Size)]);
+            LlvmContext.SetBody(paddingLayout.LlvmType, IsAutoLayout(type) ? [Llvm.I8] : [LlvmContext.Array(Llvm.I8, (uint)custom.Size)]);
             return paddingLayout;
         }
 
@@ -380,7 +380,7 @@ public sealed partial class ModuleCodeGen
             elements.Add(StructFieldStorage(f));
         }
         if (elements.Count == 0) elements.Add(Llvm.I8); // an empty struct still occupies a byte, as in the CLR
-        if (custom is { Explicit: false, Size: > 0 })
+        if (custom is { Explicit: false, Size: > 0 } && !IsAutoLayout(type))
         {
             var natural = Llvm.Struct([.. elements]);
             var naturalSize = Types.Target.SizeOf(natural);
