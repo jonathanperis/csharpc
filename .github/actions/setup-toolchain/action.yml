@@ -48,7 +48,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/wasi-toolchain-27
-        key: wasi-toolchain-27-48.0.12-1.264.0-v1
+        key: wasi-toolchain-27-48.0.12-1.264.0-v2
 
     - name: Install LLVM 20, clang and lld (Linux)
       if: inputs.os == 'linux'
@@ -141,6 +141,7 @@ runs:
           tar xf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$cache_dir"
           curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.12/wasi_snapshot_preview1.reactor.wasm
           echo "79d7fa6d03982cf826aa8cbcae7cac095af25b4d33d29ecf3bfd22a864b44601  $RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" | sha256sum -c -
+          cp "$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" "$cache_dir/wasi_snapshot_preview1.reactor.wasm"
           curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasm-tools.tar.gz" https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz
           echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  $RUNNER_TEMP/wasm-tools.tar.gz" | sha256sum -c -
           tar xf "$RUNNER_TEMP/wasm-tools.tar.gz" -C "$cache_dir"

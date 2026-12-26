@@ -41,16 +41,20 @@ def load_list(path: Path) -> set[str]:
     return out
 
 
-def load_platform_skips(path: Path, target_os: str) -> dict[str, str]:
+def load_platform_skips(path: Path, target_os: str, target_arch: str = "") -> dict[str, str]:
     skips: dict[str, str] = {}
     if not path.is_file():
         return skips
+    keys = {target_os}
+    if target_arch:
+        keys.add(target_arch)
+        keys.add(f"{target_os}-{target_arch}")
     for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0] == target_os:
+        if len(parts) == 3 and parts[0] in keys and parts[1] not in skips:
             skips[parts[1]] = parts[2].strip()
     return skips
 
@@ -101,17 +105,6 @@ def run_process(
             stdin_fh = stdin_path.open("rb")
         else:
             stdin_fh = subprocess.DEVNULL  # type: ignore[assignment]
-        preexec = None
-        if os.name == "posix":
-            import resource
-
-            def _no_core() -> None:
-                try:
-                    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-                except Exception:
-                    pass
-
-            preexec = _no_core
         proc = subprocess.run(
             cmd,
             stdin=stdin_fh,
@@ -119,7 +112,6 @@ def run_process(
             stderr=subprocess.PIPE,
             timeout=timeout_s,
             env=env,
-            preexec_fn=preexec,
         )
         return proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as exc:
@@ -170,7 +162,7 @@ def run_standalone_sample(
         env["CSHARPC_JOBS"] = "1"
         env["CSHARPC_BATCH"] = "0"
         proc = subprocess.run(
-            ["bash", str(root / "tests" / "run.sh"), "--opt", opt, name],
+            ["bash", str(root / "tests" / "run.sh"), "--exact", "--opt", opt, name],
             capture_output=True,
             text=True,
             env=env,
@@ -181,9 +173,11 @@ def run_standalone_sample(
             for ln in proc.stdout.splitlines()
             if ln.startswith(("PASS ", "FAIL ", "SKIP ", "     "))
         ]
-        if proc.returncode == 0 and any(ln.startswith("PASS ") for ln in out_lines):
+        pass_prefix = f"PASS {label}"
+        skip_prefix = f"SKIP {label}"
+        if proc.returncode == 0 and any(ln == pass_prefix or ln.startswith(pass_prefix + " ") for ln in out_lines):
             return 0, "\n".join(out_lines) + "\n"
-        if proc.returncode == 0 and any(ln.startswith("SKIP ") for ln in out_lines):
+        if proc.returncode == 0 and any(ln == skip_prefix or ln.startswith(skip_prefix + " ") for ln in out_lines):
             return 2, "\n".join(out_lines) + "\n"
         return 1, ("\n".join(out_lines) + "\n") if out_lines else f"FAIL {label} (standalone failed)\n"
 
@@ -327,17 +321,27 @@ def chunked(items: list[str], size: int) -> list[list[str]]:
 
 
 def main() -> int:
+    if os.name == "posix":
+        import resource
+
+        try:
+            _soft, hard = resource.getrlimit(resource.RLIMIT_CORE)
+            resource.setrlimit(resource.RLIMIT_CORE, (0, hard))
+        except Exception:
+            pass
+
     cfg = json.loads(sys.stdin.read())
     root = Path(cfg["root"])
     samples_dir = root / "tests" / "samples"
     selected: list[str] = cfg["selected"]
     opt: str = cfg["opt"]
     target_os: str = cfg["target_os"]
+    target_arch: str = cfg.get("target_arch", "")
     jobs: int = max(1, int(cfg["jobs"]))
     batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "24")))
     json_batch_size: int = max(2, int(os.environ.get("CSHARPC_JSON_BATCH_SIZE", "6")))
 
-    skips = load_platform_skips(root / "tests" / "platform-skips.txt", target_os)
+    skips = load_platform_skips(root / "tests" / "platform-skips.txt", target_os, target_arch)
     serial = load_list(root / "tests" / "serial-samples.txt")
     heavy = load_list(root / "tests" / "heavy-samples.txt")
     no_batch = load_list(root / "tests" / "no-batch-samples.txt")

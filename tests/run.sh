@@ -43,6 +43,7 @@ OPTS=("${CSHARPC_OPT:--O2}")
 REGEN=0
 LIST_ONLY=0
 FILTER=""
+EXACT=0
 SHARD_INDEX=0
 SHARD_COUNT=1
 REPEAT=1
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --regen) REGEN=1 ;;
     --list) LIST_ONLY=1 ;;
     --via-il) VIA_IL=1 ;;
+    --exact) EXACT=1 ;;
     --opt) shift; OPTS=("$1") ;;
     --all-opts) OPTS=(-O0 -O2) ;;
     --shard)
@@ -90,7 +92,13 @@ while IFS= read -r src; do
   if [[ -n "$FILTER" ]]; then
     matched=0
     IFS='|' read -ra alternatives <<< "$FILTER"
-    for alternative in "${alternatives[@]}"; do [[ "$name" == *"$alternative"* ]] && { matched=1; break; }; done
+    for alternative in "${alternatives[@]}"; do
+      if (( EXACT == 1 )); then
+        [[ "$name" == "$alternative" ]] && { matched=1; break; }
+      else
+        [[ "$name" == *"$alternative"* ]] && { matched=1; break; }
+      fi
+    done
     [[ $matched == 1 ]] || continue
   fi
   filtered+=("$name")
@@ -378,10 +386,10 @@ run_pass() { # opt rep
   if [[ "${CSHARPC_BATCH:-0}" == "1" ]] && (( REPEAT == 1 && VIA_IL == 0 && n >= 2 )) && [[ -f "$merger_dll" ]] && command -v python3 >/dev/null 2>&1; then
     local batch_summary="$OUT/batch-summary.$rep.${opt#-}.json"
     local batch_cfg="$OUT/batch-cfg.$rep.${opt#-}.json"
-    python3 - "$batch_cfg" "$ROOT" "$opt" "$TARGET_OS" "$HOST_OS" "$EXE_SUFFIX" "$JOBS" "${CSHARPC_TEST_TIMEOUT:-90}" "${CSHARPC_DIFF_LINES:-60}" "${CSHARPC_HEAVY_MEMORY_MB:-8192}" "$DOTNET" "$merger_dll" <<'PYCFG' "${#CSHARPC[@]}" "${CSHARPC[@]}" "${#TARGET_FLAGS[@]}" "${TARGET_FLAGS[@]}" "${#CULTURE_PIN[@]}" "${CULTURE_PIN[@]}" "${#RUN_PREFIX[@]}" "${RUN_PREFIX[@]}" "${selected[@]}"
+    python3 - "$batch_cfg" "$ROOT" "$opt" "$TARGET_OS" "$TARGET_ARCH" "$HOST_OS" "$EXE_SUFFIX" "$JOBS" "${CSHARPC_TEST_TIMEOUT:-90}" "${CSHARPC_DIFF_LINES:-60}" "${CSHARPC_HEAVY_MEMORY_MB:-8192}" "$DOTNET" "$merger_dll" <<'PYCFG' "${#CSHARPC[@]}" "${CSHARPC[@]}" "${#TARGET_FLAGS[@]}" "${TARGET_FLAGS[@]}" "${#CULTURE_PIN[@]}" "${CULTURE_PIN[@]}" "${#RUN_PREFIX[@]}" "${RUN_PREFIX[@]}" "${selected[@]}"
 import json, sys
-out_path, root, opt, target_os, host_os, exe_suffix, jobs, timeout_s, diff_lines, heavy_mb, dotnet, merger_dll = sys.argv[1:13]
-idx = 13
+out_path, root, opt, target_os, target_arch, host_os, exe_suffix, jobs, timeout_s, diff_lines, heavy_mb, dotnet, merger_dll = sys.argv[1:14]
+idx = 14
 def take_list():
     global idx
     cnt = int(sys.argv[idx]); idx += 1
@@ -393,7 +401,7 @@ culture_pin = take_list()
 run_prefix = take_list()
 selected = sys.argv[idx:]
 cfg = {
-    "root": root, "opt": opt, "target_os": target_os, "host_os": host_os,
+    "root": root, "opt": opt, "target_os": target_os, "target_arch": target_arch, "host_os": host_os,
     "exe_suffix": exe_suffix, "jobs": int(jobs), "timeout_s": int(timeout_s),
     "diff_lines": int(diff_lines), "heavy_memory_mb": int(heavy_mb),
     "dotnet": dotnet, "merger_dll": merger_dll,

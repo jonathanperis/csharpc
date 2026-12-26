@@ -44,6 +44,7 @@ jobs:
       has_primary_suites: ${{ steps.plan.outputs.has_primary_suites }}
       has_cross_diff: ${{ steps.plan.outputs.has_cross_diff }}
       has_cross_suites: ${{ steps.plan.outputs.has_cross_suites }}
+      has_build_cross: ${{ steps.plan.outputs.has_build_cross }}
       reason: ${{ steps.plan.outputs.reason }}
       parent_sha: ${{ steps.plan.outputs.parent_sha }}
       reduced_platforms: ${{ steps.plan.outputs.reduced_platforms }}
@@ -117,10 +118,62 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Non-PR cross-platform build: starts in parallel with build-primary (not gated on Stage 1).
+  build-cross-parallel:
+    name: build (${{ matrix.platform }})
+    needs: plan
+    if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.two_stage != 'true' && needs.plan.outputs.has_build_cross == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.build_cross_matrix) }}
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
+
+      - name: Cache ReadyToRun images (${{ matrix.platform }})
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/Csharpc/obj/Release/net11.0/r2r
+          key: r2r-${{ matrix.platform }}-${{ hashFiles('src/Csharpc/Csharpc.csproj', 'global.json') }}
+          restore-keys: |
+            r2r-${{ matrix.platform }}-
+
+      - name: Build csharpc
+        run: dotnet build src/Csharpc -c Release -v quiet -nologo
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: src/Csharpc/bin/Release/net11.0
+          if-no-files-found: error
+          retention-days: 1
+
   diff:
     name: ${{ matrix.job_name }}
-    needs: [plan, build-primary]
-    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.has_primary_diff == 'true'
+    needs: [plan, build-primary, build-cross-parallel]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build-primary.result == 'success' &&
+      (needs.plan.outputs.two_stage == 'true' || needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success') &&
+      needs.plan.outputs.mode != 'docs' &&
+      needs.plan.outputs.mode != 'tree' &&
+      needs.plan.outputs.has_primary_diff == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
@@ -135,6 +188,10 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-toolchain
@@ -199,8 +256,14 @@ jobs:
 
   suites:
     name: ${{ matrix.job_name }}
-    needs: [plan, build-primary]
-    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.plan.outputs.run_suites == 'true' && needs.plan.outputs.has_primary_suites == 'true'
+    needs: [plan, build-primary, build-cross-parallel]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build-primary.result == 'success' &&
+      (needs.plan.outputs.two_stage == 'true' || needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success') &&
+      needs.plan.outputs.run_suites == 'true' &&
+      needs.plan.outputs.has_primary_suites == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
@@ -214,6 +277,10 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-toolchain
@@ -261,12 +328,14 @@ jobs:
     name: build (${{ matrix.platform }})
     needs: [plan, diff, suites]
     if: >-
-      always() &&
+      !cancelled() &&
       needs.plan.result == 'success' &&
       needs.plan.outputs.mode != 'docs' &&
       needs.plan.outputs.mode != 'tree' &&
-      needs.plan.outputs.has_cross_diff == 'true' &&
-      (needs.plan.outputs.two_stage != 'true' || (needs.diff.result == 'success' && (needs.plan.outputs.run_suites != 'true' || needs.suites.result == 'success')))
+      needs.plan.outputs.two_stage == 'true' &&
+      needs.plan.outputs.has_build_cross == 'true' &&
+      needs.diff.result == 'success' &&
+      (needs.plan.outputs.run_suites != 'true' || needs.suites.result == 'success')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
@@ -310,7 +379,7 @@ jobs:
   diff-cross:
     name: ${{ matrix.job_name }}
     needs: [plan, build-primary, build-cross]
-    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.has_cross_diff == 'true'
+    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.two_stage == 'true' && needs.plan.outputs.has_cross_diff == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
@@ -394,7 +463,7 @@ jobs:
   suites-cross:
     name: ${{ matrix.job_name }}
     needs: [plan, build-primary, build-cross]
-    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.run_suites == 'true' && needs.plan.outputs.has_cross_suites == 'true'
+    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.run_suites == 'true' && needs.plan.outputs.two_stage == 'true' && needs.plan.outputs.has_cross_suites == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:

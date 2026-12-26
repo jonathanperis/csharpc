@@ -280,6 +280,12 @@ import json, sys
 diff, suites = [], []
 p_diff, p_suites, c_diff, c_suites = [], [], [], []
 two_stage = sys.argv[1] == "true"
+cross_defs = {
+    "arm64": {"platform": "arm64", "os": "linux", "runner": "ubuntu-24.04-arm", "bin_artifact": "csharpc-bin-arm64"},
+    "macos-arm64": {"platform": "macos-arm64", "os": "macos", "runner": "macos-15", "bin_artifact": "csharpc-bin-macos-arm64"},
+    "windows-x64": {"platform": "windows-x64", "os": "windows", "runner": "windows-2025", "bin_artifact": "csharpc-bin-windows-x64"},
+}
+seen_platforms = set()
 for line in sys.stdin:
     line = line.rstrip("\n")
     if not line:
@@ -288,6 +294,7 @@ for line in sys.stdin:
     kind = parts[0]
     if kind == "diff":
         _, job, platform, os_, runner, shard, shards, opt, artifact, bin_art = parts
+        seen_platforms.add(platform)
         item = {
             "job_name": job,
             "platform": platform,
@@ -303,9 +310,10 @@ for line in sys.stdin:
         if two_stage:
             (p_diff if platform == "x86-64" else c_diff).append(item)
         else:
-            (p_diff if platform in ("x86-64", "wasm32-wasi") else c_diff).append(item)
+            p_diff.append(item)
     elif kind == "suites":
         _, job, platform, os_, runner, artifact, bin_art = parts
+        seen_platforms.add(platform)
         item = {
             "job_name": job,
             "platform": platform,
@@ -318,10 +326,11 @@ for line in sys.stdin:
         if two_stage:
             (p_suites if platform == "x86-64" else c_suites).append(item)
         else:
-            (p_suites if platform in ("x86-64", "wasm32-wasi") else c_suites).append(item)
+            p_suites.append(item)
     else:
         raise SystemExit(f"bad matrix row {line!r}")
-for group in (diff, suites, p_diff, p_suites, c_diff, c_suites):
+build_cross = [cross_defs[p] for p in ("arm64", "macos-arm64", "windows-x64") if p in seen_platforms]
+for group in (diff, suites, p_diff, p_suites, c_diff, c_suites, build_cross):
     print(json.dumps({"include": group}, separators=(",", ":")))
 ' "${TWO_STAGE:-false}"
 }
@@ -481,7 +490,7 @@ windows_oracle_scope() {
 
 emit_outputs() {
   local dest="${GITHUB_OUTPUT:-}"
-  local diff_json suites_json p_diff_json p_suites_json c_diff_json c_suites_json
+  local diff_json suites_json p_diff_json p_suites_json c_diff_json c_suites_json build_cross_json
   {
     read -r diff_json
     read -r suites_json
@@ -489,19 +498,20 @@ emit_outputs() {
     read -r p_suites_json
     read -r c_diff_json
     read -r c_suites_json
+    read -r build_cross_json
   } < <(write_matrix_lines "$MODE" | rows_to_json)
   # An empty include is a workflow error, and a skipped job still needs a parseable matrix.
   local unused_diff='{"include":[{"job_name":"unused","platform":"x86-64","os":"linux","runner":"ubuntu-24.04","shard":"0","shards":"1","opt":"all","artifact":"unused-diff","bin_artifact":"csharpc-bin-linux-x64"}]}'
   local unused_suites='{"include":[{"job_name":"unused","platform":"x86-64","os":"linux","runner":"ubuntu-24.04","artifact":"unused-suites","bin_artifact":"csharpc-bin-linux-x64"}]}'
-  local has_primary_diff=true has_primary_suites=true has_cross_diff=true has_cross_suites=true
+  local unused_build_cross='{"include":[{"platform":"arm64","os":"linux","runner":"ubuntu-24.04-arm","bin_artifact":"csharpc-bin-arm64"}]}'
+  local has_primary_diff=true has_primary_suites=true has_cross_diff=true has_cross_suites=true has_build_cross=true
   [[ "$diff_json" == '{"include":[]}' ]] && diff_json="$unused_diff"
   [[ "$suites_json" == '{"include":[]}' ]] && suites_json="$unused_suites"
   [[ "$p_diff_json" == '{"include":[]}' ]] && { p_diff_json="$unused_diff"; has_primary_diff=false; }
   [[ "$p_suites_json" == '{"include":[]}' ]] && { p_suites_json="$unused_suites"; has_primary_suites=false; }
   [[ "$c_diff_json" == '{"include":[]}' ]] && { c_diff_json="$unused_diff"; has_cross_diff=false; }
   [[ "$c_suites_json" == '{"include":[]}' ]] && { c_suites_json="$unused_suites"; has_cross_suites=false; }
-
-  local build_cross_json='{"include":[{"platform":"arm64","os":"linux","runner":"ubuntu-24.04-arm","bin_artifact":"csharpc-bin-arm64"},{"platform":"macos-arm64","os":"macos","runner":"macos-15","bin_artifact":"csharpc-bin-macos-arm64"},{"platform":"windows-x64","os":"windows","runner":"windows-2025","bin_artifact":"csharpc-bin-windows-x64"}]}'
+  [[ "$build_cross_json" == '{"include":[]}' ]] && { build_cross_json="$unused_build_cross"; has_build_cross=false; }
   local out="$dest"
   [[ -n "$out" ]] || out=/dev/stdout
   {
@@ -521,6 +531,7 @@ emit_outputs() {
     echo "has_primary_suites=$has_primary_suites"
     echo "has_cross_diff=$has_cross_diff"
     echo "has_cross_suites=$has_cross_suites"
+    echo "has_build_cross=$has_build_cross"
     echo "reason<<EOF_REASON"
     printf '%s\n' "$REASON"
     echo "EOF_REASON"
@@ -984,6 +995,49 @@ EOF
   listed="$(bash "$ROOT/tests/run.sh" --list --shard 0/4 | wc -l)"
   pairs="$(wc -l <"$tmp/man")"
   [[ "$pairs" -eq $((listed * 2)) ]] || { echo "manifest pair count $pairs vs $listed"; fail=1; }
+
+  # Two-stage vs parallel matrix split and dynamic build_cross_matrix.
+  check_matrix_split() {
+    local label="$1" two_stage="$2" mode="$3" platforms="$4" skip_other="$5" check_py="$6"
+    local mlines
+    mlines="$(TWO_STAGE="$two_stage" PLATFORMS="$platforms" OPT=all SKIP_OTHER="$skip_other" CI_EVENT=push write_matrix_lines "$mode" | TWO_STAGE="$two_stage" rows_to_json)"
+    python3 -c "$check_py" "$label" <<<"$mlines" || fail=1
+  }
+  check_matrix_split "two-stage full" true full all false '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
+assert {r["platform"] for r in p_diff} == {"x86-64"}, (sys.argv[1], p_diff)
+assert {r["platform"] for r in p_suites} == {"x86-64"}, (sys.argv[1], p_suites)
+assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], c_diff)
+assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], c_suites)
+assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
+'
+  check_matrix_split "parallel full" false full all false '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
+assert {r["platform"] for r in p_diff} == {"x86-64", "arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], p_diff)
+assert {r["platform"] for r in p_suites} == {"x86-64", "arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], p_suites)
+assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
+'
+  check_matrix_split "partial macos-arm64" false partial macos-arm64 true '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, _, c_diff, c_suites, bcross = lines
+assert [r["platform"] for r in p_diff] == ["macos-arm64"], (sys.argv[1], p_diff)
+assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert [r["platform"] for r in bcross] == ["macos-arm64"], (sys.argv[1], bcross)
+'
+  check_matrix_split "partial x86-64" false partial x86-64 true '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, _, c_diff, c_suites, bcross = lines
+assert [r["platform"] for r in p_diff] == ["x86-64"], (sys.argv[1], p_diff)
+assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert bcross == [], (sys.argv[1], bcross)
+'
 
   # Every platform has a parallelism, every name in serial/heavy/weight lists is a real sample, and
   # heavy samples are not also in serial-samples.txt (which would defeat heavy-sample concurrency).
