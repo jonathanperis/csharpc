@@ -262,5 +262,29 @@ else
   bad "pgo-multipartition-uri" "$(tail -n 20 "$WORK/build.log")"
 fi
 
+# 8. --ilc mode --pgo-gen=<path> preserves inline output path (regression: IlcCompat.SplitOption discarded inlineVal)
+mkdir -p "$WORK/ilc_pgo" "$WORK/cwd3"
+cat > "$WORK/ilc_pgo/IlcPgo.csproj" <<'EOF'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+</Project>
+EOF
+cat > "$WORK/ilc_pgo/Program.cs" <<'EOF'
+Console.WriteLine("ilc-pgo-ok");
+EOF
+if "$DOTNET" build "$WORK/ilc_pgo/IlcPgo.csproj" -c Release -v quiet -nologo > "$WORK/ilc_build.log" 2>&1 \
+   && run_cs --ilc "$(host_path "$WORK/ilc_pgo/bin/Release/net11.0/IlcPgo.dll")" -O --emit:exe --pgo-gen="$(host_path "$WORK/ilc.profraw")" -o "$(host_path "$WORK/ilc_pgo_bin$exe_ext")" > "$WORK/build.log" 2>&1 \
+   && (cd "$WORK/cwd3" && env -u LLVM_PROFILE_FILE "$WORK/ilc_pgo_bin$exe_ext" > "$WORK/ilc.out") \
+   && [[ "$(tr -d '\r' < "$WORK/ilc.out")" == "ilc-pgo-ok" ]] \
+   && [[ -s "$WORK/ilc.profraw" && ! -e "$WORK/cwd3/default.profraw" ]]; then
+  ok "pgo-ilc-gen-embedded-path"
+else
+  bad "pgo-ilc-gen-embedded-path" "$(tail -n 20 "$WORK/build.log")"
+fi
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
