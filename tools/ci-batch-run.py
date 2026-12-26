@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,8 +93,8 @@ def extract_leading_directives(src_path: Path) -> tuple[str, ...]:
 
 def normalize_expected(data: bytes, target_os: str) -> bytes:
     if target_os == "windows":
-        # Match tests/platform.sh: replace bare LF with CRLF
-        return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        # Match tests/platform.sh: perl -pe 's/\n/\r\n/g'
+        return data.replace(b"\n", b"\r\n")
     return data
 
 
@@ -125,17 +126,57 @@ def run_process(
             stdin_fh = stdin_path.open("rb")
         else:
             stdin_fh = subprocess.DEVNULL  # type: ignore[assignment]
-        proc = subprocess.run(
-            cmd,
-            stdin=stdin_fh,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=timeout_s,
-            env=env,
-        )
-        return proc.returncode, proc.stdout, proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        return "timeout", exc.stdout or b"", exc.stderr or b""
+        popen_kwargs: dict[str, Any] = {
+            "stdin": stdin_fh,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": env,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            out, err = proc.communicate(timeout=timeout_s)
+            return proc.returncode, out, err
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    )
+                except Exception:
+                    proc.kill()
+            try:
+                out, err = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        stream.close()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                out, err = b"", b""
+            return "timeout", out or b"", err or b""
+        except BaseException:
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                proc.kill()
+            proc.wait()
+            raise
     finally:
         if stdin_fh is not None and stdin_fh is not subprocess.DEVNULL:
             stdin_fh.close()
