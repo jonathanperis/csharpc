@@ -92,18 +92,49 @@ public static unsafe class EmulatedTlsLowering
                 throw new InvalidOperationException($"non-TLS global '{TakeName(g)}' initializer references a thread_local global, which Android emulated TLS cannot represent");
         }
 
+        ReadOnlySpan<string> staleAttrNames = ["memory", "nofree", "nosync", "norecurse", "speculatable"];
+        Span<uint> staleAttrKinds = stackalloc uint[staleAttrNames.Length];
+        for (var i = 0; i < staleAttrNames.Length; i++)
+            staleAttrKinds[i] = LLVMGetEnumAttributeKindForName(staleAttrNames[i], (nuint)staleAttrNames[i].Length);
+
+        List<LLVMValueRef> deadTlsIntrinsics = [];
         for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
         {
-            if (LLVMIsDeclaration(fn) != 0) continue;
+            if (LLVMIsDeclaration(fn) != 0)
+            {
+                if (IsThreadLocalAddressIntrinsicFn(fn))
+                    deadTlsIntrinsics.Add(fn);
+                continue;
+            }
             using var builder = new IrBuilder(llvm);
+            var fnModified = false;
 
             // Pass A: non-PHI instructions (materialized right before each instruction, cached per block).
             for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
             {
                 Dictionary<nint, LLVMValueRef>? bbCache = null;
-                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; )
                 {
-                    if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.PHI) continue;
+                    var next = LLVMGetNextInstruction(inst);
+                    var opcode = LLVMGetInstructionOpcode(inst);
+                    if (opcode == LLVMOpcode.PHI)
+                    {
+                        inst = next;
+                        continue;
+                    }
+                    if (opcode == LLVMOpcode.Call && IsThreadLocalAddressIntrinsic(inst)
+                        && LLVMGetNumArgOperands(inst) >= 1
+                        && ReferencesTls(LLVMGetOperand(inst, 0), tlsHandles, refsMemo))
+                    {
+                        builder.PositionBefore(inst);
+                        bbCache ??= [];
+                        var mat = Materialize(LLVMGetOperand(inst, 0), builder, bbCache, tlsMap, getAddrTy, getAddr, tlsHandles, refsMemo);
+                        LLVMReplaceAllUsesWith(inst, mat);
+                        LLVMInstructionEraseFromParent(inst);
+                        fnModified = true;
+                        inst = next;
+                        continue;
+                    }
                     var numOps = LLVMGetNumOperands(inst);
                     for (uint i = 0; i < (uint)numOps; i++)
                     {
@@ -113,7 +144,9 @@ public static unsafe class EmulatedTlsLowering
                         bbCache ??= [];
                         var mat = Materialize(op, builder, bbCache, tlsMap, getAddrTy, getAddr, tlsHandles, refsMemo);
                         LLVMSetOperand(inst, i, mat);
+                        fnModified = true;
                     }
+                    inst = next;
                 }
             }
 
@@ -137,8 +170,18 @@ public static unsafe class EmulatedTlsLowering
                             edgeCaches[pred.Handle] = predCache = [];
                         var mat = Materialize(val, builder, predCache, tlsMap, getAddrTy, getAddr, tlsHandles, refsMemo);
                         LLVMSetOperand(inst, i, mat);
+                        fnModified = true;
                     }
                 }
+            }
+
+            if (fnModified)
+            {
+                // Drop Clang-inferred effect attributes so optimization re-infers accurate effects
+                // for the inserted __emutls_get_address calls.
+                foreach (var kind in staleAttrKinds)
+                    if (kind != 0)
+                        LLVMRemoveEnumAttributeAtIndex(fn, FunctionAttributeIndex, kind);
             }
         }
 
@@ -147,8 +190,22 @@ public static unsafe class EmulatedTlsLowering
             LLVMReplaceAllUsesWith(g, LLVMGetUndef(LLVMTypeOf(g)));
             LLVMDeleteGlobal(g);
         }
+        foreach (var dead in deadTlsIntrinsics)
+        {
+            if (LLVMGetFirstUse(dead) == 0)
+                LLVMDeleteFunction(dead);
+        }
         return tlsGlobals.Count;
     }
+
+    private static bool IsThreadLocalAddressIntrinsic(LLVMValueRef inst)
+    {
+        var called = LLVMGetCalledValue(inst);
+        return !called.IsNull && IsThreadLocalAddressIntrinsicFn(called);
+    }
+
+    private static bool IsThreadLocalAddressIntrinsicFn(LLVMValueRef fn) =>
+        LLVMGetIntrinsicID(fn) != 0 && TakeName(fn).StartsWith("llvm.threadlocal.address", StringComparison.Ordinal);
 
     private static bool ReferencesTls(LLVMValueRef value, HashSet<nint> tlsHandles, Dictionary<nint, bool> memo)
     {
