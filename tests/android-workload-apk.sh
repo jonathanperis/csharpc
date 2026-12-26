@@ -74,20 +74,16 @@ find_android_sdk() {
 }
 
 find_android_ndk() {
-  local sdk="$1" d found=""
-  for d in "${ANDROID_NDK_LATEST_HOME:-}" "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
+  local d
+  for d in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
     [[ -n "$d" && -d "$d/toolchains/llvm/prebuilt" ]] && { echo "$d"; return 0; }
   done
-  if [[ -d "$sdk/ndk" ]]; then
-    found="$(find "$sdk/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1 || true)"
-    [[ -n "$found" && -d "$found/toolchains/llvm/prebuilt" ]] && { echo "$found"; return 0; }
-  fi
   return 1
 }
 
 find_java_sdk() {
   local d
-  for d in "${JAVA_HOME_17_X64:-}" "${JAVA_HOME_21_X64:-}" "${JAVA_HOME:-}"; do
+  for d in "${JAVA_HOME_21_X64:-}" "${JAVA_HOME:-}" "${JAVA_HOME_17_X64:-}"; do
     [[ -n "$d" && -x "$d/bin/javac" ]] && { echo "$d"; return 0; }
   done
   return 1
@@ -97,13 +93,20 @@ build_apk() {
   local sdk ndk java_sdk
   sdk="$(find_android_sdk || true)"
   [[ -n "$sdk" ]] || { echo "Android SDK not found (set ANDROID_HOME or ANDROID_SDK_ROOT)" >&2; exit 1; }
-  ndk="$(find_android_ndk "$sdk" || true)"
-  [[ -n "$ndk" ]] || { echo "Android NDK not found (set ANDROID_NDK_HOME or install under $sdk/ndk)" >&2; exit 1; }
+  ndk="$(find_android_ndk || true)"
+  local -a ndk_args=()
+  if [[ -n "$ndk" ]]; then
+    ndk_args=(-p:AndroidNdkDirectory="$ndk")
+  fi
   java_sdk="$(find_java_sdk || true)"
   [[ -n "$java_sdk" ]] || { echo "JDK not found (set JAVA_HOME to a JDK with bin/javac)" >&2; exit 1; }
 
   echo "Using ANDROID_SDK=$sdk"
-  echo "Using ANDROID_NDK=$ndk"
+  if [[ -n "$ndk" ]]; then
+    echo "Using ANDROID_NDK=$ndk"
+  else
+    echo "Using .NET Android workload default NDK selection"
+  fi
   echo "Using JAVA_SDK=$java_sdk"
 
   if [[ "${CSHARPC_NO_BUILD:-0}" != 1 || ! -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]]; then
@@ -162,7 +165,7 @@ CS
     -f net11.0-android \
     -p:AcceptAndroidSDKLicenses=true \
     -p:AndroidSdkDirectory="$sdk" \
-    -p:AndroidNdkDirectory="$ndk" \
+    "${ndk_args[@]}" \
     -p:JavaSdkDirectory="$java_sdk" \
     -nologo
 
@@ -175,7 +178,7 @@ CS
     -p:AndroidPackageFormat=apk \
     -p:AcceptAndroidSDKLicenses=true \
     -p:AndroidSdkDirectory="$sdk" \
-    -p:AndroidNdkDirectory="$ndk" \
+    "${ndk_args[@]}" \
     -p:JavaSdkDirectory="$java_sdk" \
     -p:CustomAfterMicrosoftCommonTargets="$targets" \
     -nologo 2>&1 | tee "$publish_log"
@@ -197,9 +200,11 @@ CS
   cp "$signed_apk" "$ARTIFACT_DIR/$APK_NAME"
   echo "PASS: packaged $APK_NAME ($(stat -c%s "$ARTIFACT_DIR/$APK_NAME") bytes)"
 
-  if ! unzip -l "$ARTIFACT_DIR/$APK_NAME" | grep -q 'lib/x86_64/libAndroidSmoke\.so$'; then
+  local apk_entries
+  apk_entries="$(unzip -Z1 "$ARTIFACT_DIR/$APK_NAME")"
+  if ! grep -Fxq 'lib/x86_64/libAndroidSmoke.so' <<< "$apk_entries"; then
     echo "FAIL: APK missing lib/x86_64/libAndroidSmoke.so" >&2
-    unzip -l "$ARTIFACT_DIR/$APK_NAME" >&2
+    printf '%s\n' "$apk_entries" >&2
     exit 1
   fi
 
