@@ -329,7 +329,7 @@ def run_batch(
             tc0 = time.monotonic()
             crc, cout, cerr = run_process(
                 cmd,
-                timeout_s=max(timeout_s, 180),
+                timeout_s=max(timeout_s, 120),
                 extra_env=extra_env,
                 unset_env=("CSHARPC_CACHE_DIR",),
             )
@@ -394,7 +394,7 @@ def main() -> int:
     target_os: str = cfg["target_os"]
     target_arch: str = cfg.get("target_arch", "")
     jobs: int = max(1, int(cfg["jobs"]))
-    batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "16")))
+    batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "10")))
 
     skips = load_platform_skips(root / "tests" / "platform-skips.txt", target_os, target_arch)
     serial = load_list(root / "tests" / "serial-samples.txt")
@@ -467,8 +467,8 @@ def main() -> int:
             plain_eligible = plain_eligible[batch_size:]
             results.update(run_batch("warm", PLAIN_DIRS, first_chunk, cfg, work_root))
         elif unsafe_eligible:
-            first_chunk = unsafe_eligible[: min(16, batch_size)]
-            unsafe_eligible = unsafe_eligible[min(16, batch_size) :]
+            first_chunk = unsafe_eligible[: min(10, batch_size)]
+            unsafe_eligible = unsafe_eligible[min(10, batch_size) :]
             results.update(run_batch("warmu", UNSAFE_DIRS, first_chunk, cfg, work_root))
         elif standalone:
             first = standalone.pop()
@@ -485,7 +485,7 @@ def main() -> int:
         normal_tasks: list[tuple[str, Any]] = []
         for idx, ch in enumerate(chunked(plain_eligible, batch_size)):
             normal_tasks.append(("batch", (f"plain_{idx}", PLAIN_DIRS, ch)))
-        for idx, ch in enumerate(chunked(unsafe_eligible, min(16, batch_size))):
+        for idx, ch in enumerate(chunked(unsafe_eligible, min(10, batch_size))):
             normal_tasks.append(("batch", (f"unsafe_{idx}", UNSAFE_DIRS, ch)))
         for n in standalone:
             normal_tasks.append(("single", n))

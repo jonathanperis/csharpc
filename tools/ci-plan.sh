@@ -260,7 +260,7 @@ write_matrix_lines() {
     shards="$(shard_count "$p")"
     local opt=all
     # Reduced platforms (all 5 on pull requests) run -O2 only in 2 batched shards.
-    if is_reduced_platform "$p"; then opt=-O2; shards=2; fi
+    if is_reduced_platform "$p"; then opt=-O2; if [[ "$p" == x86-64 ]]; then shards=3; else shards=2; fi; fi
     shard=0
     while (( shard < shards )); do
       job="diff ($p $shard/$shards)"

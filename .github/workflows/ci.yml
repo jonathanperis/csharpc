@@ -198,6 +198,14 @@ jobs:
         with:
           os: ${{ matrix.os }}
 
+      - name: Cache compiled object files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/csharpc-obj
+          key: objcache-${{ matrix.platform }}-${{ matrix.opt }}-${{ hashFiles('src/Csharpc/**', 'src/runtime/**') }}
+          restore-keys: |
+            objcache-${{ matrix.platform }}-${{ matrix.opt }}-
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.bin_artifact }}
@@ -207,14 +215,6 @@ jobs:
         with:
           name: batch-merger-bin
           path: tools/batch-merger/bin/Release/net11.0
-
-      - name: Cache compiled object files
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/csharpc-obj
-          key: objcache-${{ matrix.platform }}-${{ matrix.opt }}-${{ hashFiles('src/Csharpc/**', 'src/runtime/**') }}
-          restore-keys: |
-            objcache-${{ matrix.platform }}-${{ matrix.opt }}-
 
       - name: Select the WebAssembly target
         if: matrix.os == 'wasm'
@@ -411,6 +411,14 @@ jobs:
         with:
           os: ${{ matrix.os }}
 
+      - name: Cache compiled object files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/csharpc-obj
+          key: objcache-${{ matrix.platform }}-${{ matrix.opt }}-${{ hashFiles('src/Csharpc/**', 'src/runtime/**') }}
+          restore-keys: |
+            objcache-${{ matrix.platform }}-${{ matrix.opt }}-
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.bin_artifact }}
@@ -420,14 +428,6 @@ jobs:
         with:
           name: batch-merger-bin
           path: tools/batch-merger/bin/Release/net11.0
-
-      - name: Cache compiled object files
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/csharpc-obj
-          key: objcache-${{ matrix.platform }}-${{ matrix.opt }}-${{ hashFiles('src/Csharpc/**', 'src/runtime/**') }}
-          restore-keys: |
-            objcache-${{ matrix.platform }}-${{ matrix.opt }}-
 
       - name: Select the WebAssembly target
         if: matrix.os == 'wasm'
@@ -550,7 +550,10 @@ jobs:
   gate:
     name: test (${{ matrix.platform }})
     needs: [plan, diff, suites, diff-cross, suites-cross]
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'partial'
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.mode != 'partial'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
