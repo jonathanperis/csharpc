@@ -49,7 +49,7 @@ public sealed class IlAssemblySet : IDisposable
         }
         // An implementation whose types the reference pack keeps in System.Runtime (System.Private.Uri) binds with them hidden (ImplementationTwin.cs).
         ImplementationTwin.Prepare(images);
-        var knownTokens = AssemblyRefTokenPatcher.CollectKnownTokens(images);
+        Dictionary<string, byte[]>? knownTokens = null;
         foreach (var (path, bytes) in images)
         {
             var image = ImmutableCollectionsMarshal.AsImmutableArray(bytes);
@@ -67,9 +67,12 @@ public sealed class IlAssemblySet : IDisposable
                 if (!reader.IsAssembly) throw new InvalidOperationException($"'{path}' is a module, not an assembly");
                 if (IsReferenceAssembly(reader))
                     throw new InvalidOperationException($"'{path}' is a reference assembly (no method bodies); reference the implementation assembly instead");
-                var reference = AssemblyRefTokenPatcher.TryCreatePatchedReference(pe, reader, bytes, path, knownTokens, out var patchedRef, out patchedMetadata, out patchedHandle)
-                    ? patchedRef
-                    : MetadataReference.CreateFromImage(image, filePath: path);
+                MetadataReference reference;
+                if (AssemblyRefTokenPatcher.HasNilAssemblyRefToken(reader)
+                    && AssemblyRefTokenPatcher.TryCreatePatchedReference(pe, reader, bytes, path, knownTokens ??= AssemblyRefTokenPatcher.CollectKnownTokens(images), out var patchedRef, out patchedMetadata, out patchedHandle))
+                    reference = patchedRef;
+                else
+                    reference = MetadataReference.CreateFromImage(image, filePath: path);
                 set._assemblies.Add(new IlAssembly(path, pe, reader, reference, patchedMetadata, patchedHandle));
             }
             catch

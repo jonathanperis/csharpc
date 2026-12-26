@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
-using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
@@ -31,34 +30,48 @@ internal static class AssemblyRefTokenPatcher
         public uint Size { get; } = size;
     }
 
+    public static bool HasNilAssemblyRefToken(MetadataReader reader)
+    {
+        foreach (var handle in reader.AssemblyReferences)
+            if (reader.GetAssemblyReference(handle).PublicKeyOrToken.IsNil)
+                return true;
+        return false;
+    }
+
     public static Dictionary<string, byte[]> CollectKnownTokens(IReadOnlyList<(string Path, byte[] Image)> images)
     {
         var tokens = new Dictionary<string, byte[]>(GetReferencePackTokens(), StringComparer.OrdinalIgnoreCase);
         foreach (var (_, bytes) in images)
         {
             using var pe = new PEReader(ImmutableCollectionsMarshal.AsImmutableArray(bytes));
-            if (!pe.HasMetadata) continue;
-            var reader = pe.GetMetadataReader();
-            if (!reader.IsAssembly) continue;
-            var asm = reader.GetAssemblyDefinition();
-            if (asm.PublicKey.IsNil) continue;
-            var key = reader.GetBlobBytes(asm.PublicKey);
-            byte[] token;
-            if (key.Length == 8)
-                token = key;
-            else if (key.Length > 8)
-            {
-                var hash = SHA1.HashData(key);
-                token = new byte[8];
-                for (var i = 0; i < 8; i++) token[i] = hash[hash.Length - 1 - i];
-            }
-            else
-                continue;
-            var name = reader.GetString(asm.Name);
-            if (!string.IsNullOrEmpty(name))
+            if (TryReadPublicKeyToken(pe, out var name, out var token))
                 tokens[name] = token;
         }
         return tokens;
+    }
+
+    private static bool TryReadPublicKeyToken(PEReader pe, out string name, out byte[] token)
+    {
+        name = "";
+        token = [];
+        if (!pe.HasMetadata) return false;
+        var reader = pe.GetMetadataReader();
+        if (!reader.IsAssembly) return false;
+        var asm = reader.GetAssemblyDefinition();
+        if (asm.PublicKey.IsNil) return false;
+        var key = reader.GetBlobBytes(asm.PublicKey);
+        if (key.Length == 8)
+            token = key;
+        else if (key.Length > 8)
+        {
+            var hash = SHA1.HashData(key);
+            token = new byte[8];
+            for (var i = 0; i < 8; i++) token[i] = hash[hash.Length - 1 - i];
+        }
+        else
+            return false;
+        name = reader.GetString(asm.Name);
+        return !string.IsNullOrEmpty(name);
     }
 
     private static Dictionary<string, byte[]> GetReferencePackTokens()
@@ -72,12 +85,12 @@ internal static class AssemblyRefTokenPatcher
                 if (reference.FilePath is not { Length: > 0 } file || !File.Exists(file)) continue;
                 try
                 {
-                    var asmName = AssemblyName.GetAssemblyName(file);
-                    var pkt = asmName.GetPublicKeyToken();
-                    if (!string.IsNullOrEmpty(asmName.Name) && pkt is { Length: 8 })
-                        map.TryAdd(asmName.Name, pkt);
+                    using var stream = File.OpenRead(file);
+                    using var pe = new PEReader(stream);
+                    if (TryReadPublicKeyToken(pe, out var name, out var pkt))
+                        map.TryAdd(name, pkt);
                 }
-                catch (Exception e) when (e is BadImageFormatException or IOException or FileLoadException)
+                catch (Exception e) when (e is BadImageFormatException or IOException or InvalidOperationException)
                 {
                 }
             }
