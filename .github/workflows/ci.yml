@@ -1,38 +1,25 @@
 name: CI
 
 # Merge bar: the five jobs named `test (<platform>)`. A full run shards the differential suite
-# and those jobs fail unless every shard passed and the shards cover every sample at -O0 and -O2
-# exactly once. A docs-only push reports the same five names as success without rerunning the
-# compiler, but only when an ancestor commit already has them green (tools/ci-plan.sh). So does a
-# push to main whose tree is the tree of a commit that already has them green (the merged PR's head).
-#
-# A targeted run (CI-Only trailer or ci/targets on a ci/** branch) is labeled `partial (...)` and
-# does not report `test (<platform>)` as success, so it cannot satisfy the merge bar or a release.
-# Manual targeted runs are the separate "CI (targeted)" workflow. Dispatching THIS workflow is a
-# full gate. `gh workflow run` is 403 from the agent checkout; push a ci/** branch instead.
-#
-# A shard compiles and runs several samples at once (CSHARPC_JOBS, tests/run.sh). Shard counts
-# (tools/ci-plan.sh, measured in docs/05-testing.md): x86-64 and windows-x64 6, arm64 and wasm32-wasi 5, macos-arm64 4.
+# and those jobs fail unless every shard passed and the shards cover every sample for the planned
+# opt levels exactly once (-O2 on PRs; -O0 and -O2 on pushes to main, dispatch, and nightly).
+# Pull requests run in two stages: `x86-64` builds and runs first; `arm64`, `macos-arm64`,
+# `windows-x64`, and `wasm32-wasi` start only after `x86-64` passes.
+# A docs-only push reports the same five names as success without rerunning the compiler when an
+# ancestor already has them green (tools/ci-plan.sh). So does a push to main whose tree matches
+# a commit that already has them green (the merged PR's head).
 on:
   push:
-    # ci/** is the long-lived namespace for measurement branches (docs/20-status.md).
-    # Also lets those branches run without workflow_dispatch (token lacks actions:write).
-    # main's push behaviour is unchanged: every push to main still runs CI.
     branches: [main, "ci/**"]
   pull_request:
   workflow_dispatch:
-  # The nightly full gate on main: a pull request runs the scarce macOS differential suite at -O2 only
-  # (tools/ci-plan.sh, REDUCED_PR_PLATFORMS), so -O0 there is covered here every night (and by every full push).
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "0 4 * * *" # Daily 04:00 UTC full unbatched -O0/-O2 gate
 
 permissions:
   contents: read
   checks: read
 
-# A newer push to the same branch supersedes the running check. A dispatch does not cancel a push:
-# the group includes the event name. A docs-only push still cancels an in-progress full run; the
-# replacement then runs the suite, because the parent gate is no longer green.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -50,12 +37,22 @@ jobs:
       repeat: ${{ steps.plan.outputs.repeat }}
       skip_other: ${{ steps.plan.outputs.skip_other }}
       run_suites: ${{ steps.plan.outputs.run_suites }}
+      batch: ${{ steps.plan.outputs.batch }}
+      il_levels: ${{ steps.plan.outputs.il_levels }}
+      two_stage: ${{ steps.plan.outputs.two_stage }}
+      has_primary_diff: ${{ steps.plan.outputs.has_primary_diff }}
+      has_primary_suites: ${{ steps.plan.outputs.has_primary_suites }}
+      has_cross_diff: ${{ steps.plan.outputs.has_cross_diff }}
+      has_cross_suites: ${{ steps.plan.outputs.has_cross_suites }}
       reason: ${{ steps.plan.outputs.reason }}
       parent_sha: ${{ steps.plan.outputs.parent_sha }}
       reduced_platforms: ${{ steps.plan.outputs.reduced_platforms }}
       windows_oracle: ${{ steps.plan.outputs.windows_oracle }}
-      diff_matrix: ${{ steps.plan.outputs.diff_matrix }}
-      suites_matrix: ${{ steps.plan.outputs.suites_matrix }}
+      primary_diff_matrix: ${{ steps.plan.outputs.primary_diff_matrix }}
+      primary_suites_matrix: ${{ steps.plan.outputs.primary_suites_matrix }}
+      cross_diff_matrix: ${{ steps.plan.outputs.cross_diff_matrix }}
+      cross_suites_matrix: ${{ steps.plan.outputs.cross_suites_matrix }}
+      build_cross_matrix: ${{ steps.plan.outputs.build_cross_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,34 +74,91 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/ci-plan.sh emit
 
-  diff:
-    name: ${{ matrix.job_name }}
+  build-primary:
+    name: build (linux-x64 + batch-merger)
     needs: plan
     if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: linux
+
+      - name: Cache ReadyToRun images (linux-x64)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/Csharpc/obj/Release/net11.0/r2r
+          key: r2r-linux-x64-${{ hashFiles('src/Csharpc/Csharpc.csproj', 'global.json') }}
+          restore-keys: |
+            r2r-linux-x64-
+
+      - name: Build csharpc and BatchMerger
+        run: |
+          dotnet build src/Csharpc -c Release -v quiet -nologo
+          dotnet build tools/batch-merger/BatchMerger.csproj -c Release -v quiet -nologo
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: csharpc-bin-linux-x64
+          path: src/Csharpc/bin/Release/net11.0
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: batch-merger-bin
+          path: tools/batch-merger/bin/Release/net11.0
+          if-no-files-found: error
+          retention-days: 1
+
+  diff:
+    name: ${{ matrix.job_name }}
+    needs: [plan, build-primary]
+    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.has_primary_diff == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.diff_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.primary_diff_matrix) }}
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
+      CSHARPC_NO_BUILD: "1"
+      CSHARPC_BATCH: ${{ needs.plan.outputs.batch == 'true' && '1' || '0' }}
     defaults:
       run:
         shell: bash
     steps:
-      - name: Keep LF line endings (Windows)
-        if: matrix.os == 'windows'
-        run: git config --global core.autocrlf false
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: ./.github/actions/setup-toolchain
         with:
           os: ${{ matrix.os }}
 
-      # platform.sh treats only wasm32* as a cross target. A boolean expression in `env:` can
-      # stringify to "true", which would silently run the host toolchain.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: src/Csharpc/bin/Release/net11.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: batch-merger-bin
+          path: tools/batch-merger/bin/Release/net11.0
+
+      - name: Cache compiled object files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/csharpc-obj
+          key: objcache-${{ matrix.platform }}-${{ matrix.opt }}-${{ hashFiles('src/Csharpc/**', 'src/runtime/**') }}
+          restore-keys: |
+            objcache-${{ matrix.platform }}-${{ matrix.opt }}-
+
       - name: Select the WebAssembly target
         if: matrix.os == 'wasm'
         run: echo "CSHARPC_TEST_TARGET=wasm32-wasip1" >> "$GITHUB_ENV"
@@ -118,7 +172,14 @@ jobs:
           CI_SHARDS: ${{ matrix.shards }}
           CI_PLATFORM: ${{ matrix.platform }}
           CI_REPEAT: ${{ needs.plan.outputs.repeat }}
-        run: bash tools/ci-plan.sh run-shard
+        run: |
+          cache_dir="$HOME/.cache/csharpc-obj"
+          mkdir -p "$cache_dir"
+          if [[ "${{ matrix.os }}" == "windows" ]]; then
+            cache_dir="$(cygpath -w "$cache_dir")"
+          fi
+          export CSHARPC_CACHE_DIR="$cache_dir"
+          bash tools/ci-plan.sh run-shard
 
       - name: Record shard result
         if: always()
@@ -134,18 +195,83 @@ jobs:
             manifest.txt
             result.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
 
   suites:
     name: ${{ matrix.job_name }}
-    needs: plan
-    if: needs.plan.result == 'success' && needs.plan.outputs.run_suites == 'true'
+    needs: [plan, build-primary]
+    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.plan.outputs.run_suites == 'true' && needs.plan.outputs.has_primary_suites == 'true'
     runs-on: ${{ matrix.runner }}
-    # Nightly windows-x64 runs windows_oracle=true (~20 min) plus PublishAot suites (~11 min), exceeding 60 min.
     timeout-minutes: 100
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.suites_matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.primary_suites_matrix) }}
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      CSHARPC_NO_BUILD: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: src/Csharpc/bin/Release/net11.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: batch-merger-bin
+          path: tools/batch-merger/bin/Release/net11.0
+
+      - name: Select the WebAssembly target
+        if: matrix.os == 'wasm'
+        run: echo "CSHARPC_TEST_TARGET=wasm32-wasip1" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/run-suites
+        id: suites
+        with:
+          os: ${{ matrix.os }}
+          windows-oracle: ${{ needs.plan.outputs.windows_oracle }}
+          batch: ${{ needs.plan.outputs.batch }}
+          il-levels: ${{ needs.plan.outputs.il_levels }}
+
+      - name: Record suites result
+        if: always()
+        run: |
+          if [[ "${{ steps.suites.outcome }}" == "success" ]]; then echo success; else echo failure; fi > result.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.artifact }}
+          path: result.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  # Stage 2 build: on pull requests, starts only after x86-64 diff and suites pass so broken or
+  # superseded PRs never burn arm64, macos-arm64, or windows-x64 runners.
+  build-cross:
+    name: build (${{ matrix.platform }})
+    needs: [plan, diff, suites]
+    if: >-
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.mode != 'docs' &&
+      needs.plan.outputs.mode != 'tree' &&
+      needs.plan.outputs.has_cross_diff == 'true' &&
+      (needs.plan.outputs.two_stage != 'true' || (needs.diff.result == 'success' && (needs.plan.outputs.run_suites != 'true' || needs.suites.result == 'success')))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.build_cross_matrix) }}
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
@@ -163,6 +289,145 @@ jobs:
         with:
           os: ${{ matrix.os }}
 
+      - name: Cache ReadyToRun images (${{ matrix.platform }})
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/Csharpc/obj/Release/net11.0/r2r
+          key: r2r-${{ matrix.platform }}-${{ hashFiles('src/Csharpc/Csharpc.csproj', 'global.json') }}
+          restore-keys: |
+            r2r-${{ matrix.platform }}-
+
+      - name: Build csharpc
+        run: dotnet build src/Csharpc -c Release -v quiet -nologo
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: src/Csharpc/bin/Release/net11.0
+          if-no-files-found: error
+          retention-days: 1
+
+  diff-cross:
+    name: ${{ matrix.job_name }}
+    needs: [plan, build-primary, build-cross]
+    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.has_cross_diff == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_diff_matrix) }}
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      CSHARPC_NO_BUILD: "1"
+      CSHARPC_BATCH: ${{ needs.plan.outputs.batch == 'true' && '1' || '0' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: src/Csharpc/bin/Release/net11.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: batch-merger-bin
+          path: tools/batch-merger/bin/Release/net11.0
+
+      - name: Cache compiled object files
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/csharpc-obj
+          key: objcache-${{ matrix.platform }}-${{ matrix.opt }}-${{ hashFiles('src/Csharpc/**', 'src/runtime/**') }}
+          restore-keys: |
+            objcache-${{ matrix.platform }}-${{ matrix.opt }}-
+
+      - name: Select the WebAssembly target
+        if: matrix.os == 'wasm'
+        run: echo "CSHARPC_TEST_TARGET=wasm32-wasip1" >> "$GITHUB_ENV"
+
+      - name: Differential shard
+        id: shard
+        env:
+          CI_FILTER: ${{ needs.plan.outputs.filter }}
+          CI_OPT: ${{ matrix.opt }}
+          CI_SHARD: ${{ matrix.shard }}
+          CI_SHARDS: ${{ matrix.shards }}
+          CI_PLATFORM: ${{ matrix.platform }}
+          CI_REPEAT: ${{ needs.plan.outputs.repeat }}
+        run: |
+          cache_dir="$HOME/.cache/csharpc-obj"
+          mkdir -p "$cache_dir"
+          if [[ "${{ matrix.os }}" == "windows" ]]; then
+            cache_dir="$(cygpath -w "$cache_dir")"
+          fi
+          export CSHARPC_CACHE_DIR="$cache_dir"
+          bash tools/ci-plan.sh run-shard
+
+      - name: Record shard result
+        if: always()
+        run: |
+          if [[ "${{ steps.shard.outcome }}" == "success" ]]; then echo success; else echo failure; fi > result.txt
+          [[ -f manifest.txt ]] || : > manifest.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            manifest.txt
+            result.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  suites-cross:
+    name: ${{ matrix.job_name }}
+    needs: [plan, build-primary, build-cross]
+    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.run_suites == 'true' && needs.plan.outputs.has_cross_suites == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_suites_matrix) }}
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      CSHARPC_NO_BUILD: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line endings (Windows)
+        if: matrix.os == 'windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.bin_artifact }}
+          path: src/Csharpc/bin/Release/net11.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: batch-merger-bin
+          path: tools/batch-merger/bin/Release/net11.0
+
       - name: Select the WebAssembly target
         if: matrix.os == 'wasm'
         run: echo "CSHARPC_TEST_TARGET=wasm32-wasip1" >> "$GITHUB_ENV"
@@ -172,6 +437,8 @@ jobs:
         with:
           os: ${{ matrix.os }}
           windows-oracle: ${{ needs.plan.outputs.windows_oracle }}
+          batch: ${{ needs.plan.outputs.batch }}
+          il-levels: ${{ needs.plan.outputs.il_levels }}
 
       - name: Record suites result
         if: always()
@@ -184,11 +451,8 @@ jobs:
           name: ${{ matrix.artifact }}
           path: result.txt
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 1
 
-  # Evidence for the Release workflow (tools/ci-plan.sh release-gate): it needs the sharded `diff (` jobs of a
-  # full run, and an identical-tree skip has none. This job exists only in that mode, which the planner picks
-  # only when a commit with the same tree and a green `test (*)` gate descends from main's previous tip.
   tree:
     name: tree (identical tested tree)
     needs: plan
@@ -200,13 +464,9 @@ jobs:
           echo "Same tree as ${{ needs.plan.outputs.parent_sha }}, which already passed the full gate."
           echo "${{ needs.plan.outputs.reason }}"
 
-  # These names are the merge bar. They run for a full gate and for a docs-only or identical-tree skip, and they are
-  # skipped (not passed) for a partial run. A skipped job is not a successful `test (<platform>)`
-  # check: when the job-level `if` is false the matrix is not expanded, so the check name stays the
-  # literal template and does not replace a previous green `test (x86-64)`.
   gate:
     name: test (${{ matrix.platform }})
-    needs: [plan, diff, suites]
+    needs: [plan, diff, suites, diff-cross, suites-cross]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'partial'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -249,7 +509,6 @@ jobs:
 
       - name: Check shards cover every sample and suites passed
         if: needs.plan.outputs.mode == 'full'
-        # A platform the pull request reduced (macOS, -O2 only) is checked for exactly those pairs.
         env:
           OPTS: ${{ contains(format(' {0} ', needs.plan.outputs.reduced_platforms), format(' {0} ', matrix.platform)) && '-O2' || '-O0 -O2' }}
         run: bash tools/ci-plan.sh coverage --opts "$OPTS" --diff shards --suites suites/result.txt --samples tests/samples

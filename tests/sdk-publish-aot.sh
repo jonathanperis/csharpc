@@ -74,18 +74,23 @@ check_symbols_exist() { # name pub_dir base_name
   esac
 }
 
-BUILD_SDK_ARGS=(--out "$WORK/sdk")
-if [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]]; then
-  BUILD_SDK_ARGS+=(--no-build)
-fi
-if ! "$ROOT/tools/dotnet-fork/build-sdk.sh" "${BUILD_SDK_ARGS[@]}" > "$WORK/build-sdk.log" 2>&1; then
-  echo "FAIL build-sdk: tools/dotnet-fork/build-sdk.sh failed"
-  sed 's/^/     /' "$WORK/build-sdk.log" | tail -40
-  exit 1
+if [[ -n "${CSHARPC_FORK_SDK_DIR:-}" && -x "${CSHARPC_FORK_SDK_DIR}/dotnet$EXE_SUFFIX" ]]; then
+  SDK_DIR="$CSHARPC_FORK_SDK_DIR"
+else
+  SDK_DIR="$WORK/sdk"
+  BUILD_SDK_ARGS=(--out "$SDK_DIR")
+  if [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]]; then
+    BUILD_SDK_ARGS+=(--no-build)
+  fi
+  if ! "$ROOT/tools/dotnet-fork/build-sdk.sh" "${BUILD_SDK_ARGS[@]}" > "$WORK/build-sdk.log" 2>&1; then
+    echo "FAIL build-sdk: tools/dotnet-fork/build-sdk.sh failed"
+    sed 's/^/     /' "$WORK/build-sdk.log" | tail -40
+    exit 1
+  fi
 fi
 
-FORK_DOTNET="$WORK/sdk/dotnet$EXE_SUFFIX"
-FORK_DOTNET_ROOT="$(win_path "$WORK/sdk")"
+FORK_DOTNET="$SDK_DIR/dotnet$EXE_SUFFIX"
+FORK_DOTNET_ROOT="$(win_path "$SDK_DIR")"
 NUGET_DIR="$WORK/nuget"
 mkdir -p "$NUGET_DIR"
 NUGET_DIR_WIN="$(win_path "$NUGET_DIR")"

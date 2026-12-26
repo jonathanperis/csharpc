@@ -202,9 +202,117 @@ def check(p, workdir):
     diff = "".join(difflib.unified_diff(expected.splitlines(True), out.splitlines(True), "expected", "csharpc", n=1))
     return dict(program=p, status="fail", reasons=[normalize(reason)], compile_ms=compile_ms, detail=(diff + err)[-1500:])
 
+def run_batches_and_collect(work):
+    merger_dll = os.path.join(ROOT, "tools", "batch-merger", "bin", "Release", "net11.0", "BatchMerger.dll")
+    use_batch = os.environ.get("CSHARPC_BATCH") == "1" and os.path.isfile(merger_dll) and len(programs) >= 4
+    if not use_batch:
+        with cf.ThreadPoolExecutor(args.j) as pool:
+            return list(pool.map(lambda p: check(p, work), programs))
+
+    def leading_directives(path):
+        dirs = []
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.rstrip("\r\n")
+                if s.startswith("#:"):
+                    dirs.append(s)
+                elif not s.strip() or s.lstrip().startswith("//"):
+                    continue
+                else:
+                    break
+        return tuple(sorted(dirs))
+
+    plain, unsafe, standalone = [], [], []
+    by_prog = {}
+    for p in programs:
+        exp_path = os.path.join(CONF, p + ".expected")
+        ec_path = os.path.join(CONF, p + ".exitcode")
+        if not os.path.exists(exp_path) or p in SKIPS or os.path.exists(ec_path):
+            standalone.append(p)
+            continue
+        dirs = leading_directives(os.path.join(CONF, p + ".cs"))
+        if dirs == ():
+            plain.append(p)
+        elif dirs == ("#:property AllowUnsafeBlocks=true",):
+            unsafe.append(p)
+        else:
+            standalone.append(p)
+
+    batch_size = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "24")))
+    batches = []
+    for i in range(0, len(plain), batch_size):
+        batches.append((f"cplain_{i}", (), plain[i : i + batch_size]))
+    for i in range(0, len(unsafe), min(20, batch_size)):
+        batches.append((f"cunsafe_{i}", ("#:property AllowUnsafeBlocks=true",), unsafe[i : i + min(20, batch_size)]))
+
+    def exec_batch(item):
+        bid, bdirs, bprogs = item
+        bdir = tempfile.mkdtemp(prefix=f"{bid}_", dir=work)
+        merged_cs = os.path.join(bdir, f"{bid}.cs")
+        manifest_path = os.path.join(bdir, "manifest.json")
+        manifest = {
+            "out": merged_cs,
+            "directives": list(bdirs),
+            "samples": [{"name": p, "path": os.path.join(CONF, p + ".cs")} for p in bprogs],
+        }
+        with open(manifest_path, "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh)
+        mrc, mout, _ = run([DOTNET, merger_dll, "--manifest", manifest_path], timeout=120)
+        out_map = {}
+        if mrc != 0 or not os.path.isfile(merged_cs):
+            for p in bprogs:
+                out_map[p] = check(p, work)
+            return out_map
+        mres = json.loads(mout)
+        included = mres.get("included", [])
+        to_fallback = list((mres.get("skipped") or {}).keys())
+        exe = os.path.join(bdir, bid) + EXE
+        batch_ok = False
+        if included:
+            t0 = time.time()
+            crc, _, _ = run(CSHARPC + TARGET_FLAGS + [args.opt, merged_cs] + CULTURE_PIN + ["-o", exe], timeout=300)
+            avg_ms = int((time.time() - t0) * 1000 / max(1, len(included)))
+            batch_ok = crc == 0 and os.path.isfile(exe)
+        else:
+            avg_ms = 0
+        if not batch_ok:
+            to_fallback.extend(included)
+        else:
+            for p in included:
+                exp_path = os.path.join(CONF, p + ".expected")
+                if WINDOWS:
+                    rcode, rout, _ = run([exe, p], timeout=args.timeout, raw=True)
+                    expected = open(exp_path, newline="", encoding="utf-8").read().replace("\n", "\r\n")
+                else:
+                    rcode, rout, _ = run(["bash", "-c", 'ulimit -c 0; exec "$0" "$@"', *RUN_PREFIX, exe, p], timeout=args.timeout)
+                    expected = open(exp_path).read()
+                if rcode == 0 and rout == expected:
+                    out_map[p] = dict(program=p, status="pass", reasons=[], compile_ms=avg_ms)
+                else:
+                    to_fallback.append(p)
+        for p in to_fallback:
+            out_map[p] = check(p, work)
+        return out_map
+
+    # Warm ~/.cache/csharpc once before launching parallel workers.
+    if standalone:
+        first = standalone.pop(0)
+        by_prog[first] = check(first, work)
+    elif batches:
+        by_prog.update(exec_batch(batches.pop(0)))
+
+    with cf.ThreadPoolExecutor(args.j) as pool:
+        bfuts = [pool.submit(exec_batch, b) for b in batches]
+        sfuts = {p: pool.submit(check, p, work) for p in standalone}
+        for f in bfuts:
+            by_prog.update(f.result())
+        for p, f in sfuts.items():
+            by_prog[p] = f.result()
+    return [by_prog[p] for p in programs]
+
 results = []
-with tempfile.TemporaryDirectory() as work, cf.ThreadPoolExecutor(args.j) as pool:
-    for r in pool.map(lambda p: check(p, work), programs):
+with tempfile.TemporaryDirectory() as work:
+    for r in run_batches_and_collect(work):
         results.append(r)
         mark = {"pass": "PASS", "skip": "SKIP"}.get(r["status"], "FAIL")
         print(f"{mark} {r['program']:<55} {'; '.join(r['reasons'])[:110]}")

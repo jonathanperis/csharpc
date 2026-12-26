@@ -12,14 +12,12 @@ name: Release
 # Never push *test*/*dryrun* versions (nuget.org cannot delete packages).
 #
 # Triggers:
-#   - After CI succeeds on a push to main (workflow_run): rolling prerelease `latest-main`
+#   - Nightly schedule (08:00 UTC, after nightly CI and Bootstrap): rolling prerelease `latest-main`
 #     (recreated each time, so its tag follows main and old assets don't pile up), GitHub
 #     Packages and GHCR, package version <csproj Version>.<ci_run_number> (0.1.0-alpha.<n>); never
-#     nuget.org. Gated to main+push+success so PR/ci/**
-#     CI completions do not start Release (or burn setup runners), and a docs-only or partial
-#     CI success does not publish: setup requires a successful `diff (` shard for every platform
-#     plus the five `test (` checks (tools/ci-plan.sh release-gate; an identical-tree skip has a `tree (` job instead of shards). Does not run inside ci.yml,
-#     so it never cancels or slows the five merge-bar jobs.
+#     nuget.org. Skips cleanly if `latest-main` already points at main's HEAD or if HEAD lacks a
+#     green full-gate CI run (tools/ci-plan.sh release-gate; an identical-tree skip has a `tree (`
+#     job instead of shards).
 #   - Push of v* tags: named release, GitHub Packages, GHCR and nuget.org (the only channel that
 #     publishes there; its packages can't be deleted). The tagged commit must be on main and
 #     already have a green full-gate CI run, or the release fails without publishing.
@@ -33,11 +31,8 @@ name: Release
 # Do not add a ci/** publish channel or a dryrun-* release tag — those create public
 # prereleases/tags (cleaned up after 40322655301). GHCR/attest need a real main/tag publish.
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types: [completed]
-    # Only CI runs whose head branch is main (excludes pull_request and ci/** pushes).
-    branches: [main]
+  schedule:
+    - cron: "0 8 * * *" # Daily 08:00 UTC (after nightly CI at 04:00 and Bootstrap at 06:00)
   push:
     tags: ["v*"]
   # A PR that changes what goes into the bundle builds and smoke-tests it on linux-x64, never publishing
@@ -89,15 +84,6 @@ jobs:
   # Decide whether to run and which version/channel to publish.
   setup:
     name: setup
-    # workflow_run: only after a successful push CI on main. Skipped conclusion (e.g. docs-only
-    # path filter) and pull_request / workflow_dispatch CI must not start a release build.
-    # Tag push and workflow_dispatch use the other event arms below.
-    if: >
-      github.event_name != 'workflow_run' || (
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.conclusion == 'success'
-      )
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -115,18 +101,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
-          WR_EVENT: ${{ github.event.workflow_run.event || '' }}
-          WR_CONCLUSION: ${{ github.event.workflow_run.conclusion || '' }}
-          WR_BRANCH: ${{ github.event.workflow_run.head_branch || '' }}
-          WR_SHA: ${{ github.event.workflow_run.head_sha || '' }}
-          WR_RUN_NUMBER: ${{ github.event.workflow_run.run_number || '' }}
-          WR_ID: ${{ github.event.workflow_run.id || '' }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
@@ -145,19 +125,36 @@ jobs:
           prerelease=true
           sha="$SHA"
 
-          if [[ $EVENT_NAME == workflow_run ]]; then
-            # Defense in depth alongside the job-level if (push + main + success only).
-            if [[ $WR_EVENT == push && $WR_CONCLUSION == success && $WR_BRANCH == main ]]; then
-              should_run=true
-              should_publish=true
-              channel=main
-              # The csproj's version plus the CI run: 0.1.0-alpha.<run> (sorts after 0.1.0-alpha).
-              version="${csproj_ver}.${WR_RUN_NUMBER}"
-              release_tag=latest-main
-              prerelease=true
-              sha="$WR_SHA"
+          if [[ $EVENT_NAME == schedule ]]; then
+            latest_sha="$(gh release view latest-main --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)"
+            if [[ -n $latest_sha && $latest_sha == "$SHA" ]]; then
+              echo "latest-main already points at $SHA; skipping nightly release"
             else
-              echo "workflow_run ignored: event=$WR_EVENT conclusion=$WR_CONCLUSION branch=$WR_BRANCH"
+              jobsfile="${RUNNER_TEMP:-/tmp}/ci-jobs.tsv"
+              matched_num=""
+              while IFS=$'\t' read -r run_id run_num run_event; do
+                [[ -n $run_id ]] || continue
+                [[ $run_event == push || $run_event == schedule ]] || continue
+                gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
+                  --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv' > "$jobsfile" || continue
+                if bash tools/ci-plan.sh release-gate "$jobsfile"; then
+                  matched_num="$run_num"
+                  echo "CI run $run_id (#$run_num, $run_event) is a full merge gate for $SHA"
+                  break
+                fi
+              done < <(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=success&per_page=20" \
+                --jq '.workflow_runs[] | [.id, .run_number, .event] | @tsv')
+              if [[ -n $matched_num ]]; then
+                should_run=true
+                should_publish=true
+                channel=main
+                version="${csproj_ver}.${matched_num}"
+                release_tag=latest-main
+                prerelease=true
+                sha="$SHA"
+              else
+                echo "No green full-gate CI run for $SHA; skipping nightly release"
+              fi
             fi
           elif [[ $EVENT_NAME == push && $REF_NAME == v* ]]; then
             should_run=true
@@ -182,24 +179,6 @@ jobs:
             version="${VERSION_OVERRIDE:-$csproj_ver}"
             release_tag="v${version}"
             if [[ $version == *-* ]]; then prerelease=true; else prerelease=false; fi
-          fi
-
-          # A green CI run on main is not enough: docs-only skips and partial runs also conclude
-          # success, and neither built a tested compiler. Require the sharded diff jobs.
-          if [[ $should_run == true && $EVENT_NAME == workflow_run ]]; then
-            jobsfile="${RUNNER_TEMP:-/tmp}/ci-jobs.tsv"
-            if ! gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${WR_ID}/jobs?per_page=100" \
-                --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv' > "$jobsfile"; then
-              echo "could not read CI jobs for run $WR_ID; not publishing"
-              should_run=false
-              should_publish=false
-            elif ! bash tools/ci-plan.sh release-gate "$jobsfile"; then
-              echo "CI run $WR_ID is not a full merge gate (docs-only or partial); not publishing"
-              should_run=false
-              should_publish=false
-            else
-              echo "CI run $WR_ID is a full merge gate"
-            fi
           fi
 
           # A tag or a publishing dispatch ships the commit it names: that commit must be on main and must
@@ -291,70 +270,9 @@ jobs:
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
-      - name: Install LLVM 20, clang and lld (Linux)
-        if: matrix.os == 'linux'
-        run: |
-          for attempt in 1 2 3; do
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources \
-              /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources \
-              /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-            for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-              [ -f "$f" ] || continue
-              case "${f##*/}" in ubuntu.list|ubuntu.sources|ubuntu-esm*.list|ubuntu-esm*.sources) continue ;; esac
-              if sudo grep -qi 'packages\.microsoft\.com' "$f"; then sudo rm -f "$f"; fi
-            done
-            if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
-              sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
-            fi
-            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-20 clang-20 libllvm20 lld-20; then
-              break
-            fi
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep 5
-          done
-          sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-20 /usr/local/bin/ld.lld
-
-      - name: Install LLVM 20 (macOS)
-        if: matrix.os == 'macos'
-        run: |
-          brew install llvm@20
-          llvm="$(brew --prefix llvm@20)"
-          echo "$llvm/bin" >> "$GITHUB_PATH"
-          echo "CSHARPC_LIBLLVM=$llvm/lib/libLLVM.dylib" >> "$GITHUB_ENV"
-          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
-
-      - name: Install LLVM-MinGW (Windows)
-        if: matrix.os == 'windows'
-        run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
-          echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$RUNNER_TEMP"
-          elif command -v 7z >/dev/null 2>&1; then
-            7z x -y -bd "$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")" "-o$(cygpath -w "$RUNNER_TEMP")" >/dev/null
-          else
-            pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP")' -Force"
-          fi
-          bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20250709-ucrt-x86_64/bin")"
-          echo "$bin" >> "$GITHUB_PATH"
-          echo "CSHARPC_LIBLLVM=$bin\\libLLVM-20.dll" >> "$GITHUB_ENV"
-
-      - name: Install .NET 11 SDK
-        if: matrix.os != 'windows'
-        run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
-          echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
-
-      - name: Install .NET 11 SDK (Windows)
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
-          ./dotnet-install.ps1 -Channel 11.0.1xx -InstallDir "$env:USERPROFILE\.dotnet11"
-          "$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          "DOTNET_ROOT=$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: ${{ matrix.os }}
 
       - name: Pack release bundle and RID tool package
         run: |
@@ -369,7 +287,7 @@ jobs:
             artifacts/release/csharpc-*-${{ matrix.rid }}.*
             artifacts/release/nupkg/csharpc.${{ matrix.rid }}.*.nupkg
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   smoke:
     name: smoke (${{ matrix.rid }})
@@ -426,25 +344,43 @@ jobs:
 
       - name: Install clang (macOS Homebrew llvm@20)
         if: matrix.os == 'macos'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install llvm@20
+          if ! brew list --formula llvm@20 >/dev/null 2>&1; then
+            brew install llvm@20
+          fi
           llvm="$(brew --prefix llvm@20)"
           echo "$llvm/bin" >> "$GITHUB_PATH"
           echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
 
+      - name: Cache LLVM-MinGW (Windows)
+        if: matrix.os == 'windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/llvm-mingw-20250709
+          key: llvm-mingw-20250709-ucrt-x86_64-v1
+
       - name: Install LLVM-MinGW clang only (Windows)
         if: matrix.os == 'windows'
         run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
-          echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$RUNNER_TEMP"
-          elif command -v 7z >/dev/null 2>&1; then
-            7z x -y -bd "$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")" "-o$(cygpath -w "$RUNNER_TEMP")" >/dev/null
-          else
-            pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP")' -Force"
+          set -euo pipefail
+          cache_dir="$HOME/.cache/llvm-mingw-20250709"
+          bin_posix="$cache_dir/llvm-mingw-20250709-ucrt-x86_64/bin"
+          if [[ ! -x "$bin_posix/clang.exe" ]]; then
+            mkdir -p "$cache_dir"
+            curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
+            echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$cache_dir"
+            elif command -v 7z >/dev/null 2>&1; then
+              7z x -y -bd "$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")" "-o$(cygpath -w "$cache_dir")" >/dev/null
+            else
+              pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$cache_dir")' -Force"
+            fi
           fi
-          bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20250709-ucrt-x86_64/bin")"
+          bin="$(cygpath -w "$bin_posix")"
           echo "$bin" >> "$GITHUB_PATH"
 
       - name: Smoke-test bundle
@@ -473,10 +409,18 @@ jobs:
         with:
           ref: ${{ needs.setup.outputs.sha }}
 
+      - name: Cache .NET 11 SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dotnet11
+          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+
       - name: Install .NET 11 SDK
         run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+            curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+            bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          fi
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 
@@ -490,7 +434,7 @@ jobs:
           name: sdk-package
           path: artifacts/sdk/Csharpc.Sdk.*.nupkg
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   smoke-sdk:
     name: smoke (Csharpc.Sdk)
@@ -514,34 +458,9 @@ jobs:
           name: sdk-package
           path: sdk
 
-      - name: Install LLVM 20, clang and lld (Linux)
-        run: |
-          for attempt in 1 2 3; do
-            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources \
-              /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources \
-              /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*microsoft*.sources
-            for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
-              [ -f "$f" ] || continue
-              case "${f##*/}" in ubuntu.list|ubuntu.sources|ubuntu-esm*.list|ubuntu-esm*.sources) continue ;; esac
-              if sudo grep -qi 'packages\.microsoft\.com' "$f"; then sudo rm -f "$f"; fi
-            done
-            if [ -f /etc/apt/sources.list ] && sudo grep -qi 'packages\.microsoft\.com' /etc/apt/sources.list; then
-              sudo sed -i '/packages\.microsoft\.com/Id' /etc/apt/sources.list
-            fi
-            if sudo timeout 300 apt-get update && sudo timeout 600 apt-get install -y llvm-20 clang-20 libllvm20 lld-20; then
-              break
-            fi
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep 5
-          done
-          sudo ln -sf /usr/bin/clang-20 /usr/local/bin/clang && sudo ln -sf /usr/bin/ld.lld-20 /usr/local/bin/ld.lld
-
-      - name: Install .NET 11 SDK
-        run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
-          echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
-          echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: linux
 
       - name: Smoke-test Csharpc.Sdk package
         run: |
@@ -579,10 +498,18 @@ jobs:
           name: sdk-package
           path: sdk
 
+      - name: Cache .NET 11 SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dotnet11
+          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+
       - name: Install .NET 11 SDK
         run: |
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+            curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+            bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          fi
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 

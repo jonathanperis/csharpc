@@ -11,6 +11,7 @@ on:
     workflows:
       - "CI"
       - "Bootstrap"
+      - "Program as IL"
       - "Compatibility"
       - "Benchmarks"
       - "TLS benchmarks"
