@@ -128,7 +128,7 @@ public sealed partial class FunctionCodeGen
             if (TrySimdCreation(creation, type) is { } vector) return vector;
             if (BclValueTypes.TryGet(creation.Constructor, out var bcl)) return CallBcl(bcl, creation.Constructor, null, creation.Arguments, creation);
             if (Intrinsics.TryGetConstructor(creation.Constructor, out var intrinsic)) return intrinsic(this, creation); // new ValueTask<T>(...)
-            throw CompileError.Unsupported($"creating instances of library struct '{type}'", creation);
+            throw CompileError.Unsupported($"creating instances of library struct '{type}'{CompileError.NotCompiledHint(type)}", creation);
         }
 
         // `new S()` without an explicit parameterless constructor is just default(S).

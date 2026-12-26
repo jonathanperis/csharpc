@@ -1416,7 +1416,7 @@ public sealed partial class ModuleCodeGen
             var baseType = CoreLib.TryMap(declaredBase) ?? declaredBase; // e.g. `class ByLength : Comparer<string>`
             if (!IsUserType(baseType) && !IsLibraryException(baseType) && !IsRuntimeCancellationSource(baseType) && !IsRuntimeTaskSource(baseType)
                 && !IsRuntimeWaitHandleBase(baseType))
-                throw CompileError.Unsupported($"deriving from library class '{baseType}'", type);
+                throw CompileError.Unsupported($"deriving from library class '{baseType}'{CompileError.NotCompiledHint(baseType)}", type);
             baseLayout = GetLayout(baseType);
         }
 
