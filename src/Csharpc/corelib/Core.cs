@@ -266,6 +266,16 @@ namespace CsharpcCoreLib
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_cts_entry_kind(object entry);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_cancel_delay(object task);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_cts_transition(object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_mark_custom_timer(object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_clear_custom_timer(object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_cts_has_custom_timer(object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_cts_is_disposed(object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_cancel(object source);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_init_after(object source, int ms);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern System.Threading.CancellationTokenSource csrt_cts_new();
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern System.Threading.CancellationTokenSource csrt_cts_new_after(int ms);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_cancel_after(object source, int ms);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern void csrt_cts_cancel_after_custom(object source, long ms);
         // Array.CreateInstanceFromArrayType (runtime/csrt.c): 0 one-dimensional array type, 1 not an array type, 2 multi-dimensional.
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_array_type_kind(Type type);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern Array csrt_array_new_of_type(Type type, int length);

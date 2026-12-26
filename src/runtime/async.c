@@ -1827,7 +1827,8 @@ typedef struct CancellationSource {
 enum {
     CTS_DISPOSED = 1,
     CTS_HAS_TIMER = 2,
-    CTS_HAS_PARENTS = 4
+    CTS_HAS_PARENTS = 4,
+    CTS_CUSTOM_TIMER = 8
 };
 
 void csrt_cts_dispose(CancellationSource* cts);
@@ -2177,6 +2178,25 @@ static bool remove_word_locked(csrt_Array* array, int32_t* count, void* value) {
     return false;
 }
 
+// Custom-TimeProvider CTS hooks: weak no-ops unless CancellationTokenSource(TimeSpan, TimeProvider)
+// links corelib's implementations via csrt_cts_mark_custom_timer. Never called while holding s_tlock.
+__attribute__((weak)) void csrt_cts_custom_dispose(CancellationSource* cts) { (void)cts; }
+__attribute__((weak)) void csrt_cts_custom_cancel_after(CancellationSource* cts, int64_t ms) { (void)cts; (void)ms; }
+
+void csrt_cts_mark_custom_timer(CancellationSource* cts) {
+    if (!cts) csrt_throw_null_reference();
+    __atomic_fetch_or(&cts->disposed, CTS_CUSTOM_TIMER, __ATOMIC_ACQ_REL);
+}
+
+void csrt_cts_clear_custom_timer(CancellationSource* cts) {
+    if (!cts) csrt_throw_null_reference();
+    __atomic_and_fetch(&cts->disposed, ~CTS_CUSTOM_TIMER, __ATOMIC_RELEASE);
+}
+
+bool csrt_cts_has_custom_timer(CancellationSource* cts) {
+    return cts && (__atomic_load_n(&cts->disposed, __ATOMIC_ACQUIRE) & CTS_CUSTOM_TIMER) != 0;
+}
+
 /// The state change of Cancel (callbacks not run yet): false when the source was already canceled.
 bool csrt_cts_transition(CancellationSource* cts) {
     if (!cts) csrt_throw_null_reference();
@@ -2184,6 +2204,8 @@ bool csrt_cts_transition(CancellationSource* cts) {
     bool first = !cts->canceled;
     if (first) __atomic_store_n(&cts->canceled, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&s_tlock);
+    if (first && (__atomic_load_n(&cts->disposed, __ATOMIC_ACQUIRE) & CTS_CUSTOM_TIMER))
+        csrt_cts_custom_dispose(cts);
     return first;
 }
 
@@ -2271,9 +2293,11 @@ void csrt_cts_dispose(CancellationSource* cts) {
     // Fast path: no armed timer and no linked parents -> publish CTS_DISPOSED without taking s_tlock.
     if (flags == 0 && __atomic_compare_exchange_n(&cts->disposed, &flags, CTS_DISPOSED, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;
+    bool dispose_custom = false;
     pthread_mutex_lock(&s_tlock);
     flags = __atomic_fetch_or(&cts->disposed, CTS_DISPOSED, __ATOMIC_ACQ_REL);
     if (!(flags & CTS_DISPOSED)) {
+        dispose_custom = (flags & CTS_CUSTOM_TIMER) != 0;
         if (flags & CTS_HAS_TIMER) drop_timers_locked(cts, true);
         for (int32_t i = 0; i < cts->nparents; i++) {
             CancellationSource* parent = words(cts->parents)[i];
@@ -2281,6 +2305,7 @@ void csrt_cts_dispose(CancellationSource* cts) {
         }
     }
     pthread_mutex_unlock(&s_tlock);
+    if (dispose_custom) csrt_cts_custom_dispose(cts);
 }
 
 /// CancellationTokenSource.Dispose(bool): the base implementation (disposing: Dispose's work).
@@ -2314,9 +2339,10 @@ void csrt_cts_init_after(CancellationSource* cts, int32_t ms) {
 bool csrt_cts_try_reset(CancellationSource* cts) {
     if (csrt_cts_is_disposed(cts)) throw_cts_disposed();
     pthread_mutex_lock(&s_tlock);
-    bool reset = !cts->canceled;
+    int32_t flags = __atomic_load_n(&cts->disposed, __ATOMIC_ACQUIRE);
+    bool reset = !cts->canceled && !(flags & CTS_CUSTOM_TIMER);
     if (reset) {
-        if (__atomic_load_n(&cts->disposed, __ATOMIC_ACQUIRE) & CTS_HAS_TIMER)
+        if (flags & CTS_HAS_TIMER)
             drop_timers_locked(cts, true);
         for (int32_t i = 0; i < cts->ncallbacks; i++) words(cts->callbacks)[i] = NULL;
         cts->ncallbacks = 0;
@@ -2333,7 +2359,12 @@ CancellationSource* csrt_cts_new_after(int32_t ms) {
 }
 
 void csrt_cts_cancel_after(CancellationSource* cts, int32_t ms) {
-    if (csrt_cts_is_disposed(cts)) throw_cts_disposed();
+    if (csrt_cts_is_disposed(cts)) { throw_cts_disposed(); return; }
+    if (__atomic_load_n(&cts->canceled, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&cts->disposed, __ATOMIC_ACQUIRE) & CTS_CUSTOM_TIMER) {
+        csrt_cts_custom_cancel_after(cts, (int64_t)ms);
+        return;
+    }
     if (ms > 0) {
         // add_timer_core drops any prior timer on cts under the same s_tlock acquisition.
         add_timer(now_ms() + ms, NULL, cts);
@@ -2346,6 +2377,12 @@ void csrt_cts_cancel_after(CancellationSource* cts, int32_t ms) {
         pthread_mutex_unlock(&s_tlock);
     }
     if (ms == 0) csrt_cts_cancel(cts);
+}
+
+void csrt_cts_cancel_after_custom(CancellationSource* cts, int64_t ms) {
+    if (csrt_cts_is_disposed(cts)) { throw_cts_disposed(); return; }
+    if (__atomic_load_n(&cts->canceled, __ATOMIC_ACQUIRE)) return;
+    csrt_cts_custom_cancel_after(cts, ms);
 }
 
 /// Re-arms an uncanceled, undisposed CTS timer in place (used by System.Threading.Timer.Change);
