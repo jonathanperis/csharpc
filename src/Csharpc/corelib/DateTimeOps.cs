@@ -194,21 +194,21 @@ namespace CsharpcCoreLib
 
         internal static long SpecifyKind(long data, int kind) => TicksOf(data) | KindBits(kind);
 
-        private static void DateParts(long ticks, out int year, out int month, out int day, out int dayOfYear)
+        internal static void DateParts(long ticks, out int year, out int month, out int day, out int dayOfYear)
         {
-            int n = (int)(ticks / TicksPerDay);
-            int y400 = n / 146097; n -= y400 * 146097;
-            int y100 = n / 36524; if (y100 == 4) y100 = 3; n -= y100 * 36524;
-            int y4 = n / 1461; n -= y4 * 1461;
-            int y1 = n / 365; if (y1 == 4) y1 = 3;
-            year = y400 * 400 + y100 * 100 + y4 * 4 + y1 + 1;
-            n -= y1 * 365;
-            dayOfYear = n + 1;
-            bool leap = y1 == 3 && (y4 != 24 || y100 == 3);
-            int m = (n >> 5) + 1;
-            while (n >= DaysToMonth(leap, m)) m++;
+            uint n = (uint)((ulong)ticks / (ulong)TicksPerDay);
+            uint y400 = n / 146097u; n -= y400 * 146097u;
+            uint y100 = n / 36524u; if (y100 == 4u) y100 = 3u; n -= y100 * 36524u;
+            uint y4 = n / 1461u; n -= y4 * 1461u;
+            uint y1 = n / 365u; if (y1 == 4u) y1 = 3u;
+            year = (int)(y400 * 400u + y100 * 100u + y4 * 4u + y1 + 1u);
+            n -= y1 * 365u;
+            dayOfYear = (int)n + 1;
+            bool leap = y1 == 3u && (y4 != 24u || y100 == 3u);
+            int m = (int)(n >> 5) + 1;
+            if ((int)n >= DaysToMonth(leap, m)) m++;
             month = m;
-            day = n - DaysToMonth(leap, m - 1) + 1;
+            day = (int)n - DaysToMonth(leap, m - 1) + 1;
         }
 
         /// <summary>part: 0 year, 1 month, 2 day, 3 day-of-year, 4 day-of-week, 5 hour, 6 minute, 7 second,
@@ -552,12 +552,8 @@ namespace CsharpcCoreLib
 
         // CoreLib-internal members that the framework's date and time code (DateTimeFormat, DateTimeParse, the calendars; #426) calls.
         [ShadowInstance]
-        public static void GetDate(DateTime @this, out int year, out int month, out int day)
-        {
-            year = @this.Year;
-            month = @this.Month;
-            day = @this.Day;
-        }
+        public static void GetDate(DateTime @this, out int year, out int month, out int day) =>
+            DateTimeOps.DateParts(DateTimeOps.TicksOf(D(@this)), out year, out month, out day, out _);
 
         [ShadowInstance]
         public static void GetTime(DateTime @this, out int hour, out int minute, out int second)
