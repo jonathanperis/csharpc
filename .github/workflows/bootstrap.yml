@@ -10,13 +10,11 @@ name: Bootstrap
 #     in place of the managed one (CSHARPC_NATIVE), so a miscompiled csharpc shows as a failing sample.
 # The first two report compile time and peak memory.
 #
-# On a pull request that touches src/** (or the files named below) only the first two run: "Roslyn hosted from
-# IL" and "csharpc compiles csharpc (-O0 / -O2)". They are part of the merge bar for such a PR (AGENTS.md,
-# docs/05-testing.md): the five `test (<platform>)` jobs do not compile Roslyn or csharpc itself, and Bootstrap
-# went red on main twice in two days (the Regex flip, Vector128) while every PR gate was green. The native-suite
-# shards (16 jobs) and the heavy-samples shards (8 jobs), the long part, run nightly on main (schedule), on ci/m6-** pushes and on
-# dispatch, not on every merge: they competed with the PR gates for runners (#406). A merge to main still runs the
-# first two.
+# On a pull request that touches src/** (or the files named below) only "Roslyn hosted from IL" and
+# "csharpc compiles csharpc (-O2)" run. Pushes to main skip when an identical tree already passed
+# both checks (merged PR head), and otherwise run -O0 and -O2. The native-suite shards (16 jobs)
+# and the heavy-samples shards (8 jobs), the long part, run nightly on main (schedule), on ci/m6-**
+# pushes and on dispatch, not on every merge: they competed with the PR gates for runners (#406).
 on:
   pull_request:
     paths: ['src/**', 'global.json', 'benchmarks/techempower/app/**', 'tests/projects/il/IlRoslynHostApp/**', 'tests/il.sh', 'tools/bootstrap/**', '.github/workflows/bootstrap.yml']
@@ -29,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  checks: read
 
 concurrency:
   group: bootstrap-${{ github.ref }}-${{ github.event_name }}
@@ -42,8 +41,75 @@ env:
   CSHARPC_THREADS: 4
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      should_run: ${{ steps.plan.outputs.should_run }}
+      selfhost_opts: ${{ steps.plan.outputs.selfhost_opts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Plan bootstrap run
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          should_run=true
+          selfhost_opts='["-O0","-O2"]'
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            selfhost_opts='["-O2"]'
+          elif [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" && -n "$BEFORE" && "$BEFORE" != 0000000* ]]; then
+            if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              tree="$(git rev-parse "${SHA}^{tree}")"
+              cands="$SHA $(git rev-list --parents -n 1 "$SHA" | cut -d' ' -f2-)"
+              cands+=" $(gh api "/repos/${REPO}/commits/${SHA}/pulls" --jq '.[].head.sha' 2>/dev/null | tr '\n' ' ' || true)"
+              seen=" "
+              for cand in $cands; do
+                [[ "$seen" == *" $cand "* ]] && continue
+                seen+="$cand "
+                git cat-file -e "${cand}^{commit}" 2>/dev/null || git fetch -q --no-tags origin "$cand" 2>/dev/null || continue
+                [[ "$(git rev-parse "${cand}^{tree}" 2>/dev/null)" == "$tree" ]] || continue
+                git merge-base --is-ancestor "$BEFORE" "$cand" 2>/dev/null || continue
+                if gh api --paginate "/repos/${REPO}/commits/${cand}/check-runs?per_page=100" \
+                    --jq '.check_runs[] | [.name, (.conclusion // ""), (.completed_at // "")] | @tsv' \
+                    | python3 -c '
+          import sys
+          want = ("Roslyn hosted from IL", "csharpc compiles csharpc (-O2)")
+          latest = {}
+          for line in sys.stdin:
+              parts = line.rstrip("\n").split("\t")
+              if len(parts) < 3: continue
+              name, concl, ts = parts[0], parts[1], parts[2]
+              if name not in latest or ts >= latest[name][0]:
+                  latest[name] = (ts, concl)
+          sys.exit(0 if all(latest.get(w, ("", ""))[1] == "success" for w in want) else 1)
+          '; then
+                  echo "Identical tree as $cand, which already passed Bootstrap checks; skipping."
+                  should_run=false
+                  break
+                fi
+              done
+            fi
+          fi
+          {
+            echo "should_run=$should_run"
+            echo "selfhost_opts=$selfhost_opts"
+          } >> "$GITHUB_OUTPUT"
+
   roslyn-host:
     name: Roslyn hosted from IL
+    needs: plan
+    if: needs.plan.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults:
@@ -75,10 +141,12 @@ jobs:
           { echo '### Roslyn hosted from IL'; echo '```'; grep -E "^(PASS|FAIL|SKIP)|passed|Maximum resident|Elapsed \(wall" host.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
 
   selfhost:
+    needs: plan
+    if: needs.plan.outputs.should_run == 'true'
     strategy:
       fail-fast: false
       matrix:
-        opt: ["-O0", "-O2"]
+        opt: ${{ fromJSON(needs.plan.outputs.selfhost_opts) }}
     name: csharpc compiles csharpc (${{ matrix.opt }})
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -126,11 +194,11 @@ jobs:
 
       # The suite below runs this compiler (a self-compile that printed diagnostics but linked is still tested).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/m6-'))
         with:
           name: csharpc-native${{ matrix.opt }}
           path: src/Csharpc/bin/Release/net11.0/csharpc-native
-          retention-days: 2
+          retention-days: 1
           if-no-files-found: ignore
 
   native-suite:

@@ -28,6 +28,7 @@ MARKER_RE = re.compile(r"<!-- scheduled-workflows-health (\{.*?\}) -->")
 TRACKED_WORKFLOWS: list[tuple[str, str]] = [
     ("ci.yml", "CI"),
     ("bootstrap.yml", "Bootstrap"),
+    ("il-main.yml", "Program as IL"),
     ("compat.yml", "Compatibility"),
     ("bench.yml", "Benchmarks"),
     ("tls-bench.yml", "TLS benchmarks"),

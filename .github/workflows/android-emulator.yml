@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  checks: read
 
 concurrency:
   group: android-emulator-${{ github.ref }}
@@ -32,27 +33,80 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Skip if identical tree already passed on PR
+        id: skip
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          skip=false
+          if [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" && -n "$BEFORE" && "$BEFORE" != 0000000* ]]; then
+            if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              tree="$(git rev-parse "${SHA}^{tree}")"
+              cands="$SHA $(git rev-list --parents -n 1 "$SHA" | cut -d' ' -f2-)"
+              cands+=" $(gh api "/repos/${REPO}/commits/${SHA}/pulls" --jq '.[].head.sha' 2>/dev/null | tr '\n' ' ' || true)"
+              seen=" "
+              for cand in $cands; do
+                [[ "$seen" == *" $cand "* ]] && continue
+                seen+="$cand "
+                git cat-file -e "${cand}^{commit}" 2>/dev/null || git fetch -q --no-tags origin "$cand" 2>/dev/null || continue
+                [[ "$(git rev-parse "${cand}^{tree}" 2>/dev/null)" == "$tree" ]] || continue
+                git merge-base --is-ancestor "$BEFORE" "$cand" 2>/dev/null || continue
+                if gh api --paginate "/repos/${REPO}/commits/${cand}/check-runs?per_page=100" \
+                    --jq '.check_runs[] | [.name, (.conclusion // ""), (.completed_at // "")] | @tsv' \
+                    | python3 -c '
+          import sys
+          latest = ("", "")
+          for line in sys.stdin:
+              parts = line.rstrip("\n").split("\t")
+              if len(parts) < 3 or parts[0] != "android (x86_64 emulator)": continue
+              if parts[2] >= latest[0]:
+                  latest = (parts[2], parts[1])
+          sys.exit(0 if latest[1] == "success" else 1)
+          '; then
+                  echo "Identical tree as $cand, which already passed android (x86_64 emulator); skipping."
+                  skip=true
+                  break
+                fi
+              done
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/setup-toolchain
+        if: steps.skip.outputs.skip != 'true'
         with:
           os: linux
 
       - name: Build csharpc
+        if: steps.skip.outputs.skip != 'true'
         run: dotnet build src/Csharpc -c Release -m:1 --disable-build-servers -v quiet -nologo
 
       - name: Install .NET Android workload
+        if: steps.skip.outputs.skip != 'true'
         run: dotnet workload install android
 
       - name: Build and verify Android workload PublishAot APK
+        if: steps.skip.outputs.skip != 'true'
         run: CSHARPC_NO_BUILD=1 bash tests/android-workload-apk.sh --build-only "$RUNNER_TEMP/android-apk"
 
       - name: Enable KVM
+        if: steps.skip.outputs.skip != 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
       - name: Run x86_64-linux-android runtime and workload APK boot tests
+        if: steps.skip.outputs.skip != 'true'
         uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
         with:
           api-level: 34
