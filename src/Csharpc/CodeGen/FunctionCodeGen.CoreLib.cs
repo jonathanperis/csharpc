@@ -549,11 +549,11 @@ public sealed partial class FunctionCodeGen
         }
         if (SharedHandleOf(SharedHandle.CastOrNull, t) is { } sharedUnboxMt)
             return WithSharedMethodTableOrThrow(sharedUnboxMt, "csharpc: unboxing this type is not supported yet.", T.Value(t),
-                () => LoadValue(CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, sharedUnboxMt), t));
+                () => LoadPayload(CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, sharedUnboxMt), t));
         try
         {
             var payload = CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(t) ?? MethodTableFor(t, at));
-            return LoadValue(payload, t);
+            return LoadPayload(payload, t);
         }
         catch (CompileError e) when (e.Id != "CSLLVM0004")
         {

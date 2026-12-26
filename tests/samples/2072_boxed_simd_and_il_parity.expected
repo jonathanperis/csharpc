@@ -1,0 +1,11 @@
+v128i: type=True is=True notOther=True eq=True neq=False hashEq=True str=<1, 2, 3, 4>
+v128i: unbox=True nullHas=True nullVal=True nullNone=True
+v256f: type=True is=True notOther=True eq=True neq=False hashEq=True str=<1, 2, 3, 4, 5, 6, 7, 8>
+v256f: unbox=True nullHas=True nullVal=True nullNone=True
+v256d: type=True is=True notOther=True eq=True neq=False hashEq=True str=<1.5, 2.5, 3.5, 4.5>
+v256d: unbox=True nullHas=True nullVal=True nullNone=True
+v256nan: type=True is=True notOther=True eq=True neq=False hashEq=True str=<NaN, 0, 1, 2, 3, 4, 5, 6>
+v256nan: unbox=True nullHas=True nullVal=True nullNone=True
+interp=<10, 20, 30, 40, 50, 60, 70, 80>
+genericInterp=<1, 2, 3, 4, 5, 6, 7, 8>
+isV256=True isV128=False isVT=True

@@ -898,6 +898,26 @@ public sealed partial class ModuleCodeGen
             });
     }
 
+    private readonly Dictionary<INamedTypeSymbol, LLVMValueRef> _simdMethodTables = new(SymbolEqualityComparer.Default);
+
+    /// <summary>Method table for boxed SIMD vectors (Vector128/256/512, Vector, arm64 Vector64).</summary>
+    public LLVMValueRef SimdMethodTable(INamedTypeSymbol vector)
+    {
+        if (IsCanonDependent(vector)) return CanonMethodTable;
+        if (_simdMethodTables.TryGetValue(vector, out var existing)) return MarkRuntimeHandle(existing);
+        var index = _simdMethodTables.Count;
+        var (simdMtName, simdMtNameFlag) = MtNameField(ClrName(vector));
+        return EmitBoxValueMethodTable(
+            $"__simd{index}_MT", $"__simd{index}", vector, simdMtName, 8u | 64u /* CSRT_MT_NO_REFERENCES | CSRT_MT_VALUE_TYPE */ | simdMtNameFlag,
+            global => _simdMethodTables[vector] = global,
+            (global, toString, equals, hash) =>
+            {
+                new FunctionCodeGen(this, null, toString).EmitSimdBoxToString(vector);
+                new FunctionCodeGen(this, null, equals).EmitSimdBoxEquals(vector, global);
+                new FunctionCodeGen(this, null, hash).EmitSimdBoxHash(vector);
+            });
+    }
+
     private readonly Dictionary<bool, LLVMValueRef> _indexRangeMethodTables = [];
 
     /// <summary>

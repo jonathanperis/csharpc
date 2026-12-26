@@ -948,14 +948,19 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private bool? BoxedIsInstance(ITypeSymbol boxed, ITypeSymbol target)
     {
-        if (boxed is not { IsValueType: true } || TypeMapper.IsNullable(boxed) || boxed is ITypeParameterSymbol || TypeMapper.IsNullable(target)
-            || _m.IsCanonDependent(boxed) || _m.IsCanonDependent(target)) return null;
+        if (boxed is not { IsValueType: true } || TypeMapper.IsNullable(boxed) || boxed is ITypeParameterSymbol || TypeMapper.IsNullable(target))
+            return null;
         if (target is not INamedTypeSymbol { TypeKind: TypeKind.Interface or TypeKind.Class or TypeKind.Struct or TypeKind.Enum } named) return null;
+        var canon = _m.IsCanonDependent(boxed) || _m.IsCanonDependent(target);
         // (`decoder is Base64DecoderByte` in Base64Helper's generic decoder: a struct target is the boxed type itself or nothing)
-        if (named.TypeKind is TypeKind.Struct or TypeKind.Enum) return SymbolEqualityComparer.Default.Equals(boxed, named);
-        return SymbolEqualityComparer.Default.Equals(boxed, named) || ImplementsInterface(boxed, named)
+        if (named.TypeKind is TypeKind.Struct or TypeKind.Enum)
+            return SymbolEqualityComparer.Default.Equals(boxed, named) ? true : (canon ? null : false);
+        var match = SymbolEqualityComparer.Default.Equals(boxed, named) || ImplementsInterface(boxed, named)
             || named.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType
             || (boxed.TypeKind == TypeKind.Enum && named.SpecialType == SpecialType.System_Enum);
+        // For canonical value types (e.g. ValueTuple<int, __Canon0>), a positive match holds for every exact instantiation,
+        // while a negative match falls through to a runtime test against the exact method table.
+        return match ? true : (canon ? null : false);
     }
 
     private bool IlBoxOnlyNullTested(IlBlock block)
@@ -1790,7 +1795,7 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef IlUnboxValue(LLVMValueRef obj, ITypeSymbol st)
     {
         if (!TypeMapper.IsNullable(st))
-            return LoadValue(CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(st) ?? MethodTableFor(st, IlAt())), st);
+            return LoadPayload(CallRuntime("csrt_unbox", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(st) ?? MethodTableFor(st, IlAt())), st);
         var underlying = TypeMapper.NullableUnderlying(st);
         var result = NewTemp(T.Value(st), "unbox.nullable");
         _b.Store(LlvmContext.Null(T.Value(st)), result);
@@ -1798,7 +1803,7 @@ public sealed partial class FunctionCodeGen
         var done = NewBlock("unbox.done");
         _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, obj, LlvmContext.Null(L.Ptr)), some, done);
         _b.PositionAtEnd(some);
-        var payload = LoadValue(CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, IlAt())), underlying);
+        var payload = LoadPayload(CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, TypeTestMethodTable(underlying) ?? MethodTableFor(underlying, IlAt())), underlying);
         _b.Store(MakeNullable(st, L.True, payload), result);
         _b.Br(done);
         _b.PositionAtEnd(done);

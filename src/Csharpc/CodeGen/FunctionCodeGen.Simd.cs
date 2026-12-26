@@ -60,6 +60,13 @@ public sealed partial class FunctionCodeGen
     private static bool IsNumericsVectorStruct(ITypeSymbol? type) => type is INamedTypeSymbol { Name: "Vector", Arity: 1, ContainingType: null } v && InNumericsNamespace(v);
 
     /// <summary>Vector128&lt;T&gt;, Vector256&lt;T&gt;, Vector512&lt;T&gt;, Vector&lt;T&gt;, and on arm64 Vector64&lt;T&gt;: the types lowered onto LLVM vectors.</summary>
+    internal static bool IsSimdStruct(ITypeSymbol? type, TargetMachine target) =>
+        type is INamedTypeSymbol { Name: "Vector128", Arity: 1 } n && InIntrinsicsNamespace(n)
+        || IsVector256Struct(type)
+        || IsVector512Struct(type)
+        || target.IsAArch64 && IsVector64Struct(type)
+        || IsNumericsVectorStruct(type);
+
     private static bool IsSimdStruct(ITypeSymbol? type) =>
         type is INamedTypeSymbol { Name: "Vector128", Arity: 1 } n && InIntrinsicsNamespace(n)
         || IsVector256Struct(type)
@@ -1063,6 +1070,34 @@ public sealed partial class FunctionCodeGen
         }
         SbText(sb, ">");
         return CallRuntime("csrt_sb_to_string", L.Ptr, [L.Ptr], sb);
+    }
+
+    internal void EmitSimdBoxToString(INamedTypeSymbol vector)
+    {
+        var value = LoadPayload(BoxPayload(_fn.Fn.Param(0)), vector);
+        _b.Ret(FormatSimd(value, ElementOfVector(vector), null!));
+        Finish();
+    }
+
+    internal void EmitSimdBoxEquals(INamedTypeSymbol vector, LLVMValueRef mt)
+    {
+        var (self, other) = (_fn.Fn.Param(0), _fn.Fn.Param(1));
+        var e = ElementOfVector(vector);
+        var value = LoadPayload(BoxPayload(self), vector);
+        _b.Ret(ShortCircuit(isAnd: true,
+        [
+            () => _b.ICmp(LLVMIntPredicate.NE, other, LlvmContext.Null(L.Ptr)),
+            () => _b.ICmp(LLVMIntPredicate.EQ, _b.Load(L.Ptr, other), mt),
+            () => SimdEquals(e, value, LoadPayload(BoxPayload(other), vector)),
+        ]));
+        Finish();
+    }
+
+    internal void EmitSimdBoxHash(INamedTypeSymbol vector)
+    {
+        var value = LoadPayload(BoxPayload(_fn.Fn.Param(0)), vector);
+        _b.Ret(SimdHash(ElementOfVector(vector), value, null!));
+        Finish();
     }
 
     private LLVMValueRef Select(LLVMValueRef rawMask, LLVMValueRef rawA, LLVMValueRef rawB) =>

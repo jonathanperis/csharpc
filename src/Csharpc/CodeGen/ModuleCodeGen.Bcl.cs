@@ -640,6 +640,9 @@ public sealed partial class ModuleCodeGen
         // Memory<T> and ReadOnlyMemory<T>: the table their boxes carry is the one typeof names (GetType() == typeof(...), IsInstanceOfType).
         if (type is INamedTypeSymbol memoryType && TypeMapper.IsMemory(memoryType) && !TypeSubstitution.IsOpen(memoryType) && !memoryType.IsUnboundGenericType)
             return MemoryMethodTable(memoryType);
+        if (type is INamedTypeSymbol simdType && FunctionCodeGen.IsSimdStruct(simdType, Types.Target) && !TypeSubstitution.IsOpen(simdType) && !simdType.IsUnboundGenericType
+            && FunctionCodeGen.IsSupportedVectorElement(simdType.TypeArguments[0]))
+            return SimdMethodTable(simdType);
         // A type parameter of a generic type or generic method (the declared type of a member of an open definition): the Type object of that parameter.
         if (type is ITypeParameterSymbol { TypeParameterKind: TypeParameterKind.Type, ContainingSymbol: INamedTypeSymbol parameterOwner } typeParameter)
         {

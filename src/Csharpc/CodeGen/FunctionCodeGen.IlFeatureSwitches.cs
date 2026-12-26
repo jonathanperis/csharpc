@@ -125,13 +125,23 @@ public sealed partial class FunctionCodeGen
     /// The corelib's compile-time constants about the program (CoreIntrinsics.HasNonStringResources, HasConverterResources): folded like a feature
     /// switch, so the code a false one guards (ResourceManager's object creation, TypeDescriptor) is not lowered at all.
     /// </summary>
-    private bool? CoreIntrinsicConstant(IMethodSymbol method) => CoreIntrinsicConstant(_m, method);
+    private bool? CoreIntrinsicConstant(IMethodSymbol method)
+    {
+        if (method is { IsStatic: true, Parameters.IsEmpty: true, Name: "EventSourcesOnFor", ContainingType.Name: "CoreIntrinsics", TypeArguments: [var stateMachine] }
+            && CoreLib.IsCoreLib(method))
+        {
+            var actual = S(stateMachine);
+            return actual is ITypeParameterSymbol ? null : _m.DefaultEventSourcesOn && !IsCsharpcOwn(_m.CoreLib.Map(actual));
+        }
+        return CoreIntrinsicConstant(_m, method);
+    }
 
     internal static bool? CoreIntrinsicConstant(ModuleCodeGen module, IMethodSymbol method) =>
         method is { IsStatic: true, Parameters.IsEmpty: true, ContainingType.Name: "CoreIntrinsics" } && CoreLib.IsCoreLib(method)
             ? method.Name switch
             {
-                "EventSourcesOnFor" when method.TypeArguments is [var stateMachine] => module.DefaultEventSourcesOn && !IsCsharpcOwn(module.CoreLib.Map(stateMachine)),
+                "EventSourcesOnFor" when method.TypeArguments is [var stateMachine] =>
+                    stateMachine is ITypeParameterSymbol ? null : module.DefaultEventSourcesOn && !IsCsharpcOwn(module.CoreLib.Map(stateMachine)),
                 "HasNonStringResources" => module.HasNonStringResources(),
                 "HasConverterResources" => module.HasConverterResources(),
                 "EventSourcesOn" => module.DefaultEventSourcesOn,
