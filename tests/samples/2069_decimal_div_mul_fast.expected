@@ -1,0 +1,74 @@
+1/4: str=0.25 scale=2 neg=False bits=25,0,0
+1.000/4: str=0.250 scale=3 neg=False bits=250,0,0
+1.0/4: str=0.25 scale=2 neg=False bits=25,0,0
+1.00/8: str=0.125 scale=3 neg=False bits=125,0,0
+1.00000/8: str=0.12500 scale=5 neg=False bits=12500,0,0
+10/2: str=5 scale=0 neg=False bits=5,0,0
+1/4000: str=0.00025 scale=5 neg=False bits=25,0,0
+1.0/2.00: str=0.5 scale=1 neg=False bits=5,0,0
+0.0000/1.00: str=0.00 scale=2 neg=False bits=0,0,0
+0.00/-2.0: str=0.0 scale=1 neg=True bits=0,0,0
+-0.00/2: str=0.00 scale=2 neg=True bits=0,0,0
+1/1024: str=0.0009765625 scale=10 neg=False bits=9765625,0,0
+1/1048576: str=0.00000095367431640625 scale=20 neg=False bits=1977800241,22204,0
+1/3: str=0.3333333333333333333333333333 scale=28 neg=False bits=89478485,347537611,180700362
+2/3: str=0.6666666666666666666666666667 scale=28 neg=False bits=178956971,695075222,361400724
+100/3: str=33.333333333333333333333333333 scale=27 neg=False bits=894784853,-819591186,1807003620
+1/7: str=0.1428571428571428571428571429 scale=28 neg=False bits=-1802352347,1376078203,77443012
+1e-28/3: str=0 scale=0 neg=False bits=0,0,0
+-1e-28/3: str=0 scale=0 neg=True bits=0,0,0
+1/2e28: str=0.00000000000000000005 scale=20 neg=False bits=5,0,0
+3/2e28: str=0.00000000000000000015 scale=20 neg=False bits=15,0,0
+5e-28/10: str=0 scale=0 neg=False bits=0,0,0
+15e-28/10: str=0.0000000000000000000000000002 scale=28 neg=False bits=2,0,0
+6e-28/10: str=0.0000000000000000000000000001 scale=28 neg=False bits=1,0,0
+25e-28/10: str=0.0000000000000000000000000002 scale=28 neg=False bits=2,0,0
+1/18446744073: str=0.0000000000542101086263604065 scale=28 neg=False bits=-686263455,126217744,0
+1/18446744074: str=0.0000000000542101086234216706 scale=28 neg=False bits=-715650814,126217744,0
+max/big: str=1 scale=0 neg=False bits=1,0,0
+(max-1)/max: str=1 scale=0 neg=False bits=1,0,0
+101e-28/10: str=0.000000000000000000000000001 scale=27 neg=False bits=1,0,0
+100e-28/10: str=0.0000000000000000000000000010 scale=28 neg=False bits=10,0,0
+99e-28/10: str=0.000000000000000000000000001 scale=27 neg=False bits=1,0,0
+(10d+1)e-3/d: str=0.01 scale=2 neg=False bits=1,0,0
+(10d-1)e-3/d: str=0.01 scale=2 neg=False bits=1,0,0
+max/max: str=1 scale=0 neg=False bits=1,0,0
+1/1e-28: str=10000000000000000000000000000 scale=0 neg=False bits=268435456,1042612833,542101086
+max/1e-28s28: str=79228162514264337593543950335 scale=0 neg=False bits=-1,-1,-1
+1/0.9999..9: str=1.0000000000000000000000000001 scale=28 neg=False bits=268435457,1042612833,542101086
+carry_s1: str=7922816251426433759354395034 scale=0 neg=False bits=-1717986918,-1717986919,429496729
+exact_2_96_s1: str=7922816251426433759354395033.5 scale=1 neg=False bits=-1,-1,-1
+div_carry_s0: threw OverflowException
+div_neg_scale_ovf: threw OverflowException
+div_by_zero: threw DivideByZeroException
+hi1*2: str=36893488147419103232 scale=0 neg=False bits=0,0,2
+hi1*0.5: str=9223372036854775808.0 scale=1 neg=False bits=0,0,5
+max_s28*10s1: str=7.9228162514264337593543950335 scale=28 neg=False bits=-1,-1,-1
+max_m1_s28*10s1: str=7.9228162514264337593543950334 scale=28 neg=False bits=-2,-1,-1
+sticky_4999: str=0.0000000000000000000000000000 scale=28 neg=False bits=0,0,0
+sticky_5000: str=0.0000000000000000000000000000 scale=28 neg=False bits=0,0,0
+sticky_5001: str=0.0000000000000000000000000001 scale=28 neg=False bits=1,0,0
+sticky_15000: str=0.0000000000000000000000000002 scale=28 neg=False bits=2,0,0
+mul_max_s28*max_s28: str=62.771017353866807638357894230 scale=27 neg=False bits=158262358,899300158,-892143627
+mul_carry_2_96: str=7922816251426433759.3543950335 scale=10 neg=False bits=-1,-1,-1
+mul_ovf: threw OverflowException
+mul_ovf_hi: threw OverflowException
+mul_lo_underflow: str=0.0000000000000000000000000000 scale=28 neg=True bits=0,0,0
+mul_lo_underflow2: str=0 scale=0 neg=False bits=0,0,0
+mul_96_zero: str=0 scale=0 neg=False bits=0,0,0
+rem_max_tiny: str=0.0000000000000000000000000000 scale=28 neg=False bits=0,0,0
+rem_big_1: str=0.0000000000000000000000000001 scale=28 neg=False bits=1,0,0
+rem_big_2: str=0.0000000017863439798141796769 scale=28 neg=False bits=315703713,-135811110,0
+rem_big_3: str=-0.000000004314901843794127932 scale=27 neg=True bits=-1744376772,1004641373,0
+rem_eq_scale: str=0.000 scale=3 neg=False bits=0,0,0
+rem_lt: str=1.50 scale=2 neg=False bits=150,0,0
+rem_zero: threw DivideByZeroException
+rnd_even: str=12345.6790 scale=4 neg=False bits=123456790,0,0
+rnd_away: str=12345.6790 scale=4 neg=False bits=123456790,0,0
+rnd_zero: str=12345.6789 scale=4 neg=False bits=123456789,0,0
+rnd_ninf: str=12345.6789 scale=4 neg=False bits=123456789,0,0
+rnd_pinf: str=12345.6790 scale=4 neg=False bits=123456790,0,0
+rnd_n_even: str=-12345.6790 scale=4 neg=True bits=123456790,0,0
+rnd_n_away: str=-12345.6790 scale=4 neg=True bits=123456790,0,0
+rnd_n_ninf: str=-12345.6790 scale=4 neg=True bits=123456790,0,0
+rnd_n_pinf: str=-12345.6789 scale=4 neg=True bits=123456789,0,0
