@@ -172,6 +172,28 @@ static int32_t hex_decode_u8_avx2(const uint8_t* src, size_t n, uint8_t* dst, in
         __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(paired, paired), 0xD8);
         _mm_storeu_si128((__m128i*)(dst + (i >> 1)), _mm256_castsi256_si128(packed));
     }
+    if (n - i >= 16) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+        __m128i z = _mm256_castsi256_si128(zero);
+        __m128i c0 = _mm256_castsi256_si128(ch0);
+        __m128i ca = _mm256_castsi256_si128(cha);
+        __m128i n9 = _mm256_castsi256_si128(nine);
+        __m128i n5 = _mm256_castsi256_si128(five);
+        __m128i n10 = _mm256_castsi256_si128(ten);
+        __m128i cb = _mm256_castsi256_si128(case_bit);
+        __m128i pm = _mm256_castsi256_si128(pack_mul);
+        __m128i d = _mm_sub_epi8(v, c0);
+        __m128i is_d = _mm_cmpeq_epi8(_mm_subs_epu8(d, n9), z);
+        __m128i a = _mm_sub_epi8(_mm_or_si128(v, cb), ca);
+        __m128i is_a = _mm_cmpeq_epi8(_mm_subs_epu8(a, n5), z);
+        __m128i valid = _mm_or_si128(is_d, is_a);
+        if (__builtin_expect(_mm_movemask_epi8(valid) == 0xFFFF, 1)) {
+            __m128i nib = _mm_or_si128(_mm_and_si128(is_d, d), _mm_and_si128(is_a, _mm_add_epi8(a, n10)));
+            __m128i paired = _mm_maddubs_epi16(nib, pm);
+            _mm_storel_epi64((__m128i*)(dst + (i >> 1)), _mm_packus_epi16(paired, paired));
+            i += 16;
+        }
+    }
     return hex_decode_u8_scalar(src, i, n, dst, processed);
 }
 
@@ -203,15 +225,41 @@ static int32_t hex_decode_u16_avx2(const uint8_t* src, size_t n, uint8_t* dst, i
         __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(paired, paired), 0xD8);
         _mm_storeu_si128((__m128i*)(dst + (i >> 1)), _mm256_castsi256_si128(packed));
     }
+    if (n - i >= 16) {
+        __m128i v0 = _mm_loadu_si128((const __m128i*)(src + 2 * i));
+        __m128i v1 = _mm_loadu_si128((const __m128i*)(src + 2 * i + 16));
+        __m128i z = _mm256_castsi256_si128(zero);
+        __m128i hm = _mm256_castsi256_si128(hi_mask);
+        if (__builtin_expect(_mm_testz_si128(_mm_or_si128(v0, v1), hm), 1)) {
+            __m128i v = _mm_packus_epi16(v0, v1);
+            __m128i c0 = _mm256_castsi256_si128(ch0);
+            __m128i ca = _mm256_castsi256_si128(cha);
+            __m128i n9 = _mm256_castsi256_si128(nine);
+            __m128i n5 = _mm256_castsi256_si128(five);
+            __m128i n10 = _mm256_castsi256_si128(ten);
+            __m128i cb = _mm256_castsi256_si128(case_bit);
+            __m128i pm = _mm256_castsi256_si128(pack_mul);
+            __m128i d = _mm_sub_epi8(v, c0);
+            __m128i is_d = _mm_cmpeq_epi8(_mm_subs_epu8(d, n9), z);
+            __m128i a = _mm_sub_epi8(_mm_or_si128(v, cb), ca);
+            __m128i is_a = _mm_cmpeq_epi8(_mm_subs_epu8(a, n5), z);
+            __m128i valid = _mm_or_si128(is_d, is_a);
+            if (__builtin_expect(_mm_movemask_epi8(valid) == 0xFFFF, 1)) {
+                __m128i nib = _mm_or_si128(_mm_and_si128(is_d, d), _mm_and_si128(is_a, _mm_add_epi8(a, n10)));
+                __m128i paired = _mm_maddubs_epi16(nib, pm);
+                _mm_storel_epi64((__m128i*)(dst + (i >> 1)), _mm_packus_epi16(paired, paired));
+                i += 16;
+            }
+        }
+    }
     return hex_decode_u16_scalar(src, i, n, dst, processed);
 }
-#endif
 
-static inline void hex_encode_u8_base(const uint8_t* src, size_t n, uint8_t* dst, const uint8_t* lut_bytes) {
-    size_t i = 0;
-#if defined(__x86_64__) && defined(__SSSE3__)
+__attribute__((target("ssse3"), noinline))
+static void hex_encode_u8_ssse3(const uint8_t* src, size_t n, uint8_t* dst, const uint8_t* lut_bytes) {
     const __m128i lut = _mm_loadu_si128((const __m128i*)lut_bytes);
     const __m128i mask0f = _mm_set1_epi8(0x0F);
+    size_t i = 0;
     for (; n - i >= 16; i += 16) {
         __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
         __m128i h = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(v, 4), mask0f));
@@ -219,7 +267,90 @@ static inline void hex_encode_u8_base(const uint8_t* src, size_t n, uint8_t* dst
         _mm_storeu_si128((__m128i*)(dst + 2 * i), _mm_unpacklo_epi8(h, l));
         _mm_storeu_si128((__m128i*)(dst + 2 * i + 16), _mm_unpackhi_epi8(h, l));
     }
-#elif defined(__aarch64__)
+    hex_encode_u8_scalar(src, i, n, dst, lut_bytes);
+}
+
+__attribute__((target("ssse3"), noinline))
+static void hex_encode_u16_ssse3(const uint8_t* src, size_t n, uint8_t* dst, const uint8_t* lut_bytes) {
+    const __m128i lut = _mm_loadu_si128((const __m128i*)lut_bytes);
+    const __m128i mask0f = _mm_set1_epi8(0x0F);
+    const __m128i zero = _mm_setzero_si128();
+    size_t i = 0;
+    for (; n - i >= 16; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+        __m128i h = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(v, 4), mask0f));
+        __m128i l = _mm_shuffle_epi8(lut, _mm_and_si128(v, mask0f));
+        __m128i out0 = _mm_unpacklo_epi8(h, l);
+        __m128i out1 = _mm_unpackhi_epi8(h, l);
+        _mm_storeu_si128((__m128i*)(dst + 4 * i), _mm_unpacklo_epi8(out0, zero));
+        _mm_storeu_si128((__m128i*)(dst + 4 * i + 16), _mm_unpackhi_epi8(out0, zero));
+        _mm_storeu_si128((__m128i*)(dst + 4 * i + 32), _mm_unpacklo_epi8(out1, zero));
+        _mm_storeu_si128((__m128i*)(dst + 4 * i + 48), _mm_unpackhi_epi8(out1, zero));
+    }
+    hex_encode_u16_scalar(src, i, n, dst, lut_bytes);
+}
+
+__attribute__((target("ssse3"), noinline))
+static int32_t hex_decode_u8_ssse3(const uint8_t* src, size_t n, uint8_t* dst, int32_t* processed) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i ch0 = _mm_set1_epi8('0');
+    const __m128i cha = _mm_set1_epi8('a');
+    const __m128i nine = _mm_set1_epi8(9);
+    const __m128i five = _mm_set1_epi8(5);
+    const __m128i ten = _mm_set1_epi8(10);
+    const __m128i case_bit = _mm_set1_epi8(0x20);
+    const __m128i pack_mul = _mm_set1_epi16(0x0110);
+    size_t i = 0;
+    for (; n - i >= 16; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+        __m128i d = _mm_sub_epi8(v, ch0);
+        __m128i is_d = _mm_cmpeq_epi8(_mm_subs_epu8(d, nine), zero);
+        __m128i a = _mm_sub_epi8(_mm_or_si128(v, case_bit), cha);
+        __m128i is_a = _mm_cmpeq_epi8(_mm_subs_epu8(a, five), zero);
+        __m128i valid = _mm_or_si128(is_d, is_a);
+        if (__builtin_expect(_mm_movemask_epi8(valid) != 0xFFFF, 0)) break;
+        __m128i nib = _mm_or_si128(_mm_and_si128(is_d, d), _mm_and_si128(is_a, _mm_add_epi8(a, ten)));
+        __m128i paired = _mm_maddubs_epi16(nib, pack_mul);
+        _mm_storel_epi64((__m128i*)(dst + (i >> 1)), _mm_packus_epi16(paired, paired));
+    }
+    return hex_decode_u8_scalar(src, i, n, dst, processed);
+}
+
+__attribute__((target("ssse3"), noinline))
+static int32_t hex_decode_u16_ssse3(const uint8_t* src, size_t n, uint8_t* dst, int32_t* processed) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i hi_mask = _mm_set1_epi16((short)0xFF00);
+    const __m128i ch0 = _mm_set1_epi8('0');
+    const __m128i cha = _mm_set1_epi8('a');
+    const __m128i nine = _mm_set1_epi8(9);
+    const __m128i five = _mm_set1_epi8(5);
+    const __m128i ten = _mm_set1_epi8(10);
+    const __m128i case_bit = _mm_set1_epi8(0x20);
+    const __m128i pack_mul = _mm_set1_epi16(0x0110);
+    size_t i = 0;
+    for (; n - i >= 16; i += 16) {
+        __m128i v0 = _mm_loadu_si128((const __m128i*)(src + 2 * i));
+        __m128i v1 = _mm_loadu_si128((const __m128i*)(src + 2 * i + 16));
+        __m128i bad_hi = _mm_and_si128(_mm_or_si128(v0, v1), hi_mask);
+        if (__builtin_expect(_mm_movemask_epi8(_mm_cmpeq_epi8(bad_hi, zero)) != 0xFFFF, 0)) break;
+        __m128i v = _mm_packus_epi16(v0, v1);
+        __m128i d = _mm_sub_epi8(v, ch0);
+        __m128i is_d = _mm_cmpeq_epi8(_mm_subs_epu8(d, nine), zero);
+        __m128i a = _mm_sub_epi8(_mm_or_si128(v, case_bit), cha);
+        __m128i is_a = _mm_cmpeq_epi8(_mm_subs_epu8(a, five), zero);
+        __m128i valid = _mm_or_si128(is_d, is_a);
+        if (__builtin_expect(_mm_movemask_epi8(valid) != 0xFFFF, 0)) break;
+        __m128i nib = _mm_or_si128(_mm_and_si128(is_d, d), _mm_and_si128(is_a, _mm_add_epi8(a, ten)));
+        __m128i paired = _mm_maddubs_epi16(nib, pack_mul);
+        _mm_storel_epi64((__m128i*)(dst + (i >> 1)), _mm_packus_epi16(paired, paired));
+    }
+    return hex_decode_u16_scalar(src, i, n, dst, processed);
+}
+#endif
+
+static inline void hex_encode_u8_base(const uint8_t* src, size_t n, uint8_t* dst, const uint8_t* lut_bytes) {
+    size_t i = 0;
+#if defined(__aarch64__)
     const uint8x16_t lut = vld1q_u8(lut_bytes);
     const uint8x16_t mask0f = vdupq_n_u8(0x0F);
     for (; n - i >= 16; i += 16) {
@@ -247,22 +378,7 @@ static inline void hex_encode_u8_base(const uint8_t* src, size_t n, uint8_t* dst
 
 static inline void hex_encode_u16_base(const uint8_t* src, size_t n, uint8_t* dst, const uint8_t* lut_bytes) {
     size_t i = 0;
-#if defined(__x86_64__) && defined(__SSSE3__)
-    const __m128i lut = _mm_loadu_si128((const __m128i*)lut_bytes);
-    const __m128i mask0f = _mm_set1_epi8(0x0F);
-    const __m128i zero = _mm_setzero_si128();
-    for (; n - i >= 16; i += 16) {
-        __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
-        __m128i h = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(v, 4), mask0f));
-        __m128i l = _mm_shuffle_epi8(lut, _mm_and_si128(v, mask0f));
-        __m128i out0 = _mm_unpacklo_epi8(h, l);
-        __m128i out1 = _mm_unpackhi_epi8(h, l);
-        _mm_storeu_si128((__m128i*)(dst + 4 * i), _mm_unpacklo_epi8(out0, zero));
-        _mm_storeu_si128((__m128i*)(dst + 4 * i + 16), _mm_unpackhi_epi8(out0, zero));
-        _mm_storeu_si128((__m128i*)(dst + 4 * i + 32), _mm_unpacklo_epi8(out1, zero));
-        _mm_storeu_si128((__m128i*)(dst + 4 * i + 48), _mm_unpackhi_epi8(out1, zero));
-    }
-#elif defined(__aarch64__)
+#if defined(__aarch64__)
     const uint8x16_t lut = vld1q_u8(lut_bytes);
     const uint8x16_t mask0f = vdupq_n_u8(0x0F);
     for (; n - i >= 16; i += 16) {
@@ -296,28 +412,7 @@ static inline void hex_encode_u16_base(const uint8_t* src, size_t n, uint8_t* ds
 
 static inline int32_t hex_decode_u8_base(const uint8_t* src, size_t n, uint8_t* dst, int32_t* processed) {
     size_t i = 0;
-#if defined(__x86_64__) && defined(__SSSE3__)
-    const __m128i zero = _mm_setzero_si128();
-    const __m128i ch0 = _mm_set1_epi8('0');
-    const __m128i cha = _mm_set1_epi8('a');
-    const __m128i nine = _mm_set1_epi8(9);
-    const __m128i five = _mm_set1_epi8(5);
-    const __m128i ten = _mm_set1_epi8(10);
-    const __m128i case_bit = _mm_set1_epi8(0x20);
-    const __m128i pack_mul = _mm_set1_epi16(0x0110);
-    for (; n - i >= 16; i += 16) {
-        __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
-        __m128i d = _mm_sub_epi8(v, ch0);
-        __m128i is_d = _mm_cmpeq_epi8(_mm_subs_epu8(d, nine), zero);
-        __m128i a = _mm_sub_epi8(_mm_or_si128(v, case_bit), cha);
-        __m128i is_a = _mm_cmpeq_epi8(_mm_subs_epu8(a, five), zero);
-        __m128i valid = _mm_or_si128(is_d, is_a);
-        if (__builtin_expect(_mm_movemask_epi8(valid) != 0xFFFF, 0)) break;
-        __m128i nib = _mm_or_si128(_mm_and_si128(is_d, d), _mm_and_si128(is_a, _mm_add_epi8(a, ten)));
-        __m128i paired = _mm_maddubs_epi16(nib, pack_mul);
-        _mm_storel_epi64((__m128i*)(dst + (i >> 1)), _mm_packus_epi16(paired, paired));
-    }
-#elif defined(__aarch64__)
+#if defined(__aarch64__)
     const uint8x16_t zero = vdupq_n_u8(0);
     const uint8x16_t ch0 = vdupq_n_u8('0');
     const uint8x16_t cha = vdupq_n_u8('a');
@@ -375,33 +470,7 @@ static inline int32_t hex_decode_u8_base(const uint8_t* src, size_t n, uint8_t* 
 
 static inline int32_t hex_decode_u16_base(const uint8_t* src, size_t n, uint8_t* dst, int32_t* processed) {
     size_t i = 0;
-#if defined(__x86_64__) && defined(__SSSE3__)
-    const __m128i zero = _mm_setzero_si128();
-    const __m128i hi_mask = _mm_set1_epi16((short)0xFF00);
-    const __m128i ch0 = _mm_set1_epi8('0');
-    const __m128i cha = _mm_set1_epi8('a');
-    const __m128i nine = _mm_set1_epi8(9);
-    const __m128i five = _mm_set1_epi8(5);
-    const __m128i ten = _mm_set1_epi8(10);
-    const __m128i case_bit = _mm_set1_epi8(0x20);
-    const __m128i pack_mul = _mm_set1_epi16(0x0110);
-    for (; n - i >= 16; i += 16) {
-        __m128i v0 = _mm_loadu_si128((const __m128i*)(src + 2 * i));
-        __m128i v1 = _mm_loadu_si128((const __m128i*)(src + 2 * i + 16));
-        __m128i bad_hi = _mm_and_si128(_mm_or_si128(v0, v1), hi_mask);
-        if (__builtin_expect(_mm_movemask_epi8(_mm_cmpeq_epi8(bad_hi, zero)) != 0xFFFF, 0)) break;
-        __m128i v = _mm_packus_epi16(v0, v1);
-        __m128i d = _mm_sub_epi8(v, ch0);
-        __m128i is_d = _mm_cmpeq_epi8(_mm_subs_epu8(d, nine), zero);
-        __m128i a = _mm_sub_epi8(_mm_or_si128(v, case_bit), cha);
-        __m128i is_a = _mm_cmpeq_epi8(_mm_subs_epu8(a, five), zero);
-        __m128i valid = _mm_or_si128(is_d, is_a);
-        if (__builtin_expect(_mm_movemask_epi8(valid) != 0xFFFF, 0)) break;
-        __m128i nib = _mm_or_si128(_mm_and_si128(is_d, d), _mm_and_si128(is_a, _mm_add_epi8(a, ten)));
-        __m128i paired = _mm_maddubs_epi16(nib, pack_mul);
-        _mm_storel_epi64((__m128i*)(dst + (i >> 1)), _mm_packus_epi16(paired, paired));
-    }
-#elif defined(__aarch64__)
+#if defined(__aarch64__)
     const uint8x16_t zero = vdupq_n_u8(0);
     const uint8x16_t ch0 = vdupq_n_u8('0');
     const uint8x16_t cha = vdupq_n_u8('a');
@@ -471,9 +540,16 @@ void csrt_hex_encode_u8(const uint8_t* src, int32_t src_len, uint8_t* dst, uint3
     if (src_len <= 0) return;
     const uint8_t* lut = casing == 0 ? k_hex_upper : k_hex_lower;
 #if defined(__x86_64__)
-    if (src_len >= 32 && (csrt_x86_isa_fast() & CSRT_X86_ISA_AVX2)) {
-        hex_encode_u8_avx2(src, (size_t)src_len, dst, lut);
-        return;
+    if (src_len >= 16) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (src_len >= 32 && (isa & CSRT_X86_ISA_AVX2)) {
+            hex_encode_u8_avx2(src, (size_t)src_len, dst, lut);
+            return;
+        }
+        if (isa & CSRT_X86_ISA_SSSE3) {
+            hex_encode_u8_ssse3(src, (size_t)src_len, dst, lut);
+            return;
+        }
     }
 #endif
     hex_encode_u8_base(src, (size_t)src_len, dst, lut);
@@ -484,9 +560,16 @@ void csrt_hex_encode_u16(const uint8_t* src, int32_t src_len, void* dst_raw, uin
     uint8_t* dst = (uint8_t*)dst_raw;
     const uint8_t* lut = casing == 0 ? k_hex_upper : k_hex_lower;
 #if defined(__x86_64__)
-    if (src_len >= 32 && (csrt_x86_isa_fast() & CSRT_X86_ISA_AVX2)) {
-        hex_encode_u16_avx2(src, (size_t)src_len, dst, lut);
-        return;
+    if (src_len >= 16) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (src_len >= 32 && (isa & CSRT_X86_ISA_AVX2)) {
+            hex_encode_u16_avx2(src, (size_t)src_len, dst, lut);
+            return;
+        }
+        if (isa & CSRT_X86_ISA_SSSE3) {
+            hex_encode_u16_ssse3(src, (size_t)src_len, dst, lut);
+            return;
+        }
     }
 #endif
     hex_encode_u16_base(src, (size_t)src_len, dst, lut);
@@ -498,8 +581,13 @@ int32_t csrt_hex_decode_u8(const uint8_t* src, int32_t src_len, uint8_t* dst, in
         return 1;
     }
 #if defined(__x86_64__)
-    if (src_len >= 64 && (csrt_x86_isa_fast() & CSRT_X86_ISA_AVX2))
-        return hex_decode_u8_avx2(src, (size_t)src_len, dst, processed);
+    if (src_len >= 16) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (src_len >= 32 && (isa & CSRT_X86_ISA_AVX2))
+            return hex_decode_u8_avx2(src, (size_t)src_len, dst, processed);
+        if (isa & CSRT_X86_ISA_SSSE3)
+            return hex_decode_u8_ssse3(src, (size_t)src_len, dst, processed);
+    }
 #endif
     return hex_decode_u8_base(src, (size_t)src_len, dst, processed);
 }
@@ -511,8 +599,13 @@ int32_t csrt_hex_decode_u16(const void* src_raw, int32_t src_len, uint8_t* dst, 
     }
     const uint8_t* src = (const uint8_t*)src_raw;
 #if defined(__x86_64__)
-    if (src_len >= 64 && (csrt_x86_isa_fast() & CSRT_X86_ISA_AVX2))
-        return hex_decode_u16_avx2(src, (size_t)src_len, dst, processed);
+    if (src_len >= 16) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (src_len >= 32 && (isa & CSRT_X86_ISA_AVX2))
+            return hex_decode_u16_avx2(src, (size_t)src_len, dst, processed);
+        if (isa & CSRT_X86_ISA_SSSE3)
+            return hex_decode_u16_ssse3(src, (size_t)src_len, dst, processed);
+    }
 #endif
     return hex_decode_u16_base(src, (size_t)src_len, dst, processed);
 }
