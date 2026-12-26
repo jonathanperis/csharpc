@@ -169,13 +169,22 @@ public sealed class Compiler(CompilerOptions options)
                 Csharpc.Wasm.ExceptionLowering.StripUnneededEhRecords(module.Ref);
                 Csharpc.Wasm.TraceShadowStack.Run(module, llvm);
             }
+            Phase("link runtime bitcode (LTO)");
+        }
+        if (android)
+        {
+            var tlsCount = EmulatedTlsLowering.Run(module, llvm, target);
+            if (tlsCount > 0)
+            {
+                if (VerifyOrDump(module, "after Android emulated TLS lowering") is { } tlsCode) return tlsCode;
+                Phase($"lower {tlsCount} thread-local global(s) to emulated TLS (Android)");
+            }
+        }
+        if (runtimeLto && (wasm || options.OptLevel == 0))
             // Everything but main is internal now: drop the runtime code this program never reaches
             // before the (much more expensive) optimization pipeline sees it. Skip when pre-opt
             // mergefunc,constmerge,globaldce runs immediately after on -O1+ non-wasm builds.
-            if (wasm || options.OptLevel == 0)
-                module.RunPasses("globaldce", target);
-            Phase("link runtime bitcode (LTO)");
-        }
+            module.RunPasses("globaldce", target);
         if (options.NativeLib != NativeLibKind.Static && options.ExportDynamicSymbols.Count > 0)
         {
             // Promote matching definitions (including HIDDEN [UnmanagedCallersOnly] exports and runtime bitcode symbols)

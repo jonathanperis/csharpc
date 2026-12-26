@@ -437,7 +437,7 @@ static inline size_t cm_threshold(void) { return cm_start_at && cm_start_at < g.
 static void cm_pace(void);
 static void cm_idle_trim_locked(void);
 static void cm_spare_trim(void);
-static void* thread_log_detach_locked(void** out_buf, void*** out_running);
+static void* thread_log_detach_locked(csrt_GcThread* t, bool clear_tl, void** out_buf, void*** out_running);
 bool csrt_gc_remembered_object(const void* obj);  // async.c
 #endif
 
@@ -1410,6 +1410,163 @@ CSRT_MINSIZE static int tls_of_main(struct dl_phdr_info* info, size_t size, void
     return 1;
 }
 
+#ifdef __ANDROID__
+// Android API < 29 (and .NET 11's NativeAOT Android runtime pack) lack ELF TLS __tls_get_addr.
+// EmulatedTlsLowering rewrites all LLVM thread_local globals to __emutls_get_address calls, which
+// allocate per-thread slots tracked directly in csrt_GcThread so the GC scans [ThreadStatic] roots
+// without touching ELF PT_TLS. Lock order: g.lock -> cm_lock -> s_emutls_lock.
+typedef struct {
+    size_t size;
+    size_t align;
+    union { uintptr_t index; void* address; } object;
+    void* value;
+} csrt_EmutlsControl;
+
+typedef struct {
+    csrt_GcThread* gc_thread;
+    bool deferred_free;
+    size_t cap;
+    void** slots;
+} csrt_EmutlsThread;
+
+static pthread_mutex_t s_emutls_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t s_emutls_once = PTHREAD_ONCE_INIT;
+static pthread_key_t s_emutls_key;
+static int s_emutls_ready;
+static size_t s_emutls_count, s_emutls_ctrl_cap;
+static csrt_EmutlsControl** s_emutls_ctrls;
+
+static void emutls_gc_lock(void) { pthread_mutex_lock(&s_emutls_lock); }
+static void emutls_gc_unlock(void) { pthread_mutex_unlock(&s_emutls_lock); }
+
+static void emutls_free_thread(csrt_EmutlsThread* et) {
+    if (!et) return;
+    if (et->slots) {
+        for (size_t i = 1; i <= et->cap; i++) free(et->slots[i]);
+        free(et->slots);
+    }
+    free(et);
+}
+
+static void emutls_thread_destroy(void* arg) {
+    csrt_EmutlsThread* et = (csrt_EmutlsThread*)arg;
+    pthread_mutex_lock(&s_emutls_lock);
+    if (et->gc_thread != NULL) {
+        // Thread is still attached to the GC registry (foreign_thread_exit hasn't released
+        // tl_cache yet): keep slots alive until detach completes.
+        et->deferred_free = true;
+        pthread_mutex_unlock(&s_emutls_lock);
+        return;
+    }
+    pthread_mutex_unlock(&s_emutls_lock);
+    emutls_free_thread(et);
+}
+
+static void emutls_key_init(void) {
+    pthread_key_create(&s_emutls_key, emutls_thread_destroy);
+    __atomic_store_n(&s_emutls_ready, 1, __ATOMIC_RELEASE);
+}
+
+__attribute__((noinline)) static void* emutls_get_slow(csrt_EmutlsControl* c) {
+    pthread_once(&s_emutls_once, emutls_key_init);
+    uintptr_t idx = __atomic_load_n(&c->object.index, __ATOMIC_ACQUIRE);
+    if (!idx) {
+        pthread_mutex_lock(&s_emutls_lock);
+        idx = c->object.index;
+        if (!idx) {
+            if (s_emutls_count + 1 >= s_emutls_ctrl_cap) {
+                size_t next = s_emutls_ctrl_cap ? s_emutls_ctrl_cap * 2 : 64;
+                if (s_emutls_count + 1 >= next) next = s_emutls_count + 2;
+                csrt_EmutlsControl** grown = realloc(s_emutls_ctrls, next * sizeof(*grown));
+                if (!grown) { fputs("csrt: out of memory (emutls control table)\n", stderr); abort(); }
+                s_emutls_ctrls = grown;
+                s_emutls_ctrl_cap = next;
+            }
+            idx = ++s_emutls_count;
+            s_emutls_ctrls[idx] = c;
+            __atomic_store_n(&c->object.index, idx, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&s_emutls_lock);
+    }
+
+    csrt_EmutlsThread* et = (csrt_EmutlsThread*)pthread_getspecific(s_emutls_key);
+    if (!et) {
+        et = calloc(1, sizeof *et);
+        if (!et) { fputs("csrt: out of memory (emutls thread table)\n", stderr); abort(); }
+        pthread_setspecific(s_emutls_key, et);
+    }
+
+    if (idx > et->cap) {
+        size_t old_cap = et->cap;
+        size_t new_cap = old_cap ? old_cap * 2 : 16;
+        if (new_cap < idx) new_cap = idx;
+        void** new_slots = calloc(new_cap + 1, sizeof(void*));
+        if (!new_slots) { fputs("csrt: out of memory (emutls slots)\n", stderr); abort(); }
+        if (et->slots && old_cap) memcpy(new_slots + 1, et->slots + 1, old_cap * sizeof(void*));
+        pthread_mutex_lock(&s_emutls_lock);
+        void** old_slots = et->slots;
+        // Publish slots before raising cap so the lock-free fast path never reads past slots.
+        __atomic_store_n(&et->slots, new_slots, __ATOMIC_RELEASE);
+        __atomic_store_n(&et->cap, new_cap, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&s_emutls_lock);
+        free(old_slots);
+    }
+
+    void* mem = et->slots[idx];
+    if (!mem) {
+        size_t sz = c->size ? c->size : 1;
+        size_t al = sizeof(void*);
+        while (al < c->align && al <= (SIZE_MAX >> 1)) al <<= 1;
+        if (posix_memalign(&mem, al, sz) != 0 || !mem) {
+            fputs("csrt: out of memory (emutls storage)\n", stderr);
+            abort();
+        }
+        if (c->value && c->size) memcpy(mem, c->value, c->size);
+        else memset(mem, 0, sz);
+        pthread_mutex_lock(&s_emutls_lock);
+        __atomic_store_n(&et->slots[idx], mem, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&s_emutls_lock);
+    }
+    return mem;
+}
+
+// Fast path must stay lock-free and never touch any _Thread_local variable.
+__attribute__((visibility("hidden"))) void* __emutls_get_address(void* control) {
+    csrt_EmutlsControl* c = (csrt_EmutlsControl*)control;
+    uintptr_t idx = __atomic_load_n(&c->object.index, __ATOMIC_ACQUIRE);
+    if (idx && __atomic_load_n(&s_emutls_ready, __ATOMIC_ACQUIRE)) {
+        csrt_EmutlsThread* et = (csrt_EmutlsThread*)pthread_getspecific(s_emutls_key);
+        if (et) {
+            size_t cap = __atomic_load_n(&et->cap, __ATOMIC_ACQUIRE);
+            void** slots = __atomic_load_n(&et->slots, __ATOMIC_ACQUIRE);
+            if (idx <= cap && slots && slots[idx]) return slots[idx];
+        }
+    }
+    return emutls_get_slow(c);
+}
+
+static void tls_bounds(csrt_GcThread* t) {
+    if (!__atomic_load_n(&s_emutls_ready, __ATOMIC_ACQUIRE)) return;
+    csrt_EmutlsThread* et = (csrt_EmutlsThread*)pthread_getspecific(s_emutls_key);
+    if (!et) return;
+    pthread_mutex_lock(&s_emutls_lock);
+    et->gc_thread = t;
+    t->emutls = et;
+    pthread_mutex_unlock(&s_emutls_lock);
+}
+
+static void* emutls_detach_thread_locked(csrt_GcThread* t, bool* out_deferred) {
+    *out_deferred = false;
+    csrt_EmutlsThread* et = (csrt_EmutlsThread*)t->emutls;
+    if (!et) return NULL;
+    pthread_mutex_lock(&s_emutls_lock);
+    et->gc_thread = NULL;
+    *out_deferred = et->deferred_free;
+    t->emutls = NULL;
+    pthread_mutex_unlock(&s_emutls_lock);
+    return et;
+}
+#else
 /// The calling thread's TLS block for the runtime's image ([ThreadStatic] fields, csrt TLS).
 /// Called at registration, never while the world is stopped (dl_iterate_phdr takes the loader lock).
 static void tls_bounds(csrt_GcThread* t) {
@@ -1422,6 +1579,7 @@ static void tls_bounds(csrt_GcThread* t) {
     t->tls_lo = (uintptr_t)block;
     t->tls_hi = (uintptr_t)block + g.tls_size;
 }
+#endif
 
 /// Highest address of the calling thread's stack (NULL if unknown).
 static void* own_stack_bottom(void) {
@@ -1434,6 +1592,11 @@ static void* own_stack_bottom(void) {
     }
     return stack_addr ? (uint8_t*)stack_addr + stack_size : NULL;
 }
+#endif
+
+#ifndef __ANDROID__
+static inline void emutls_gc_lock(void) {}
+static inline void emutls_gc_unlock(void) {}
 #endif
 
 /// Lowest usable address of the calling thread's stack (0 if unknown).
@@ -1595,10 +1758,10 @@ CSRT_MINSIZE void csrt_gc_init(void) {
     g.main_thread.thread = pthread_self();
     g.main_thread.stack_bottom = g.stack_bottom;
     g.main_thread.cache = tl_cache;
+    tl_self = &g.main_thread;
     tls_bounds(&g.main_thread);
     g.main_thread.state = THREAD_RUNNING;
     g.threads = &g.main_thread;
-    tl_self = &g.main_thread;
 #if !defined(__wasi__)
     if (csrt_runtime_hosted) note_init_thread();
 #endif
@@ -2903,6 +3066,19 @@ CSRT_MINSIZE static void scan_roots(void) {
                 scan_range((const void*)cache_end, (const void*)t->tls_hi);
             } else scan_range((const void*)t->tls_lo, (const void*)t->tls_hi);
         }
+#ifdef __ANDROID__
+        if (t->emutls) {
+            const csrt_EmutlsThread* et = (const csrt_EmutlsThread*)t->emutls;
+            size_t cap = et->cap;
+            void* const* slots = et->slots;
+            for (size_t idx = 1; idx <= cap && idx <= s_emutls_count && slots; idx++) {
+                void* p = slots[idx];
+                if (!p || p == t->cache) continue;
+                size_t sz = s_emutls_ctrls[idx]->size;
+                if (sz) scan_range(p, (const uint8_t*)p + sz);
+            }
+        }
+#endif
         if (t == tl_self) scan_own_stack(t->stack_bottom);
         else {
 #ifdef _WIN32
@@ -3210,11 +3386,11 @@ CSRT_MINSIZE void csrt_gc_thread_attach(csrt_GcThread* t) {
     t->thread = pthread_self();
     t->stack_bottom = bottom ? bottom : __builtin_frame_address(0);
     t->cache = tl_cache;
+    tl_self = t;
     tls_bounds(t);
 #ifdef _WIN32
     thread_handles(t);
 #endif
-    tl_self = t;
 #if defined(__APPLE__)
     // The creating thread held the suspend signal back around pthread_create (csrt_pthread_create below), and a new thread
     // starts with its creator's mask: take it back before the collector may signal this thread.
@@ -3227,25 +3403,34 @@ CSRT_MINSIZE void csrt_gc_thread_attach(csrt_GcThread* t) {
     pthread_mutex_unlock(&g.lock);
 }
 
-CSRT_MINSIZE void csrt_gc_thread_detach(void) {
-    csrt_GcThread* t = tl_self;
+CSRT_MINSIZE static void gc_thread_detach_entry(csrt_GcThread* t, bool clear_tl) {
     if (!t || t == &g.main_thread) return;
 #if CSRT_HAS_CONCURRENT
     void *detached_log = NULL, *detached_buf = NULL;
     void** detached_running = NULL;
 #endif
+#ifdef __ANDROID__
+    bool emutls_deferred = false;
+    void* detached_emutls = NULL;
+#endif
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
     release_cache(t);
     unlink_thread(t);
-    tl_self = NULL;
+    if (clear_tl) tl_self = NULL;
 #if CSRT_HAS_CONCURRENT
-    detached_log = thread_log_detach_locked(&detached_buf, &detached_running);
+    detached_log = thread_log_detach_locked(t, clear_tl, &detached_buf, &detached_running);
+#endif
+#ifdef __ANDROID__
+    detached_emutls = emutls_detach_thread_locked(t, &emutls_deferred);
 #endif
     pthread_mutex_unlock(&g.lock);
 #if CSRT_HAS_CONCURRENT
     free(detached_running);
     free(detached_buf);
     free(detached_log);
+#endif
+#ifdef __ANDROID__
+    if (emutls_deferred) emutls_free_thread((csrt_EmutlsThread*)detached_emutls);
 #endif
 #ifdef _WIN32
     CloseHandle(t->handle);
@@ -3254,24 +3439,38 @@ CSRT_MINSIZE void csrt_gc_thread_detach(void) {
     free(t);
 }
 
+CSRT_MINSIZE void csrt_gc_thread_detach(void) {
+    gc_thread_detach_entry(tl_self, true);
+}
+
 #if !defined(__wasi__)
-CSRT_MINSIZE static void detach_main_foreign_thread(csrt_GcThread* t) {
+CSRT_MINSIZE static void detach_main_foreign_thread(csrt_GcThread* t, bool clear_tl) {
 #if CSRT_HAS_CONCURRENT
     void *detached_log = NULL, *detached_buf = NULL;
     void** detached_running = NULL;
 #endif
+#ifdef __ANDROID__
+    bool emutls_deferred = false;
+    void* detached_emutls = NULL;
+#endif
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
     release_cache(t);
     unlink_thread(t);
-    tl_self = NULL;
+    if (clear_tl) tl_self = NULL;
 #if CSRT_HAS_CONCURRENT
-    detached_log = thread_log_detach_locked(&detached_buf, &detached_running);
+    detached_log = thread_log_detach_locked(t, clear_tl, &detached_buf, &detached_running);
+#endif
+#ifdef __ANDROID__
+    detached_emutls = emutls_detach_thread_locked(t, &emutls_deferred);
 #endif
     pthread_mutex_unlock(&g.lock);
 #if CSRT_HAS_CONCURRENT
     free(detached_running);
     free(detached_buf);
     free(detached_log);
+#endif
+#ifdef __ANDROID__
+    if (emutls_deferred) emutls_free_thread((csrt_EmutlsThread*)detached_emutls);
 #endif
 }
 #endif
@@ -3292,7 +3491,7 @@ CSRT_MINSIZE static VOID WINAPI foreign_thread_exit(PVOID entry) {
     RtlDllShutdownInProgressFn shutdown_fn = ntdll ? (RtlDllShutdownInProgressFn)(void*)GetProcAddress(ntdll, "RtlDllShutdownInProgress") : NULL;
     if (shutdown_fn && shutdown_fn()) return;
     if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
-    detach_main_foreign_thread(t);
+    detach_main_foreign_thread(t, true);
     if (t->handle) { CloseHandle(t->handle); t->handle = NULL; }
     _aligned_free(t->context);
     t->context = NULL;
@@ -3327,8 +3526,8 @@ static pthread_once_t s_foreign_once = PTHREAD_ONCE_INIT;
 
 CSRT_MINSIZE static void foreign_thread_exit(void* entry) {
     csrt_GcThread* t = entry;
-    if (t != &g.main_thread) { tl_self = t; csrt_gc_thread_detach(); return; }
-    detach_main_foreign_thread(t);
+    if (t != &g.main_thread) { gc_thread_detach_entry(t, false); return; }
+    detach_main_foreign_thread(t, false);
 }
 
 static void foreign_key_init(void) { pthread_key_create(&s_foreign_key, foreign_thread_exit); }
@@ -5621,10 +5820,15 @@ CSRT_MINSIZE static void cm_spare_trim(void) {
 
 /// Unlinks the detaching thread's ThreadLog under g.lock -> cm_lock, handing any unscanned
 /// barrier entries to the active cycle and returning heap memory to free outside all locks.
-CSRT_MINSIZE static void* thread_log_detach_locked(void** out_buf, void*** out_running) {
+CSRT_MINSIZE static void* thread_log_detach_locked(csrt_GcThread* t, bool clear_tl, void** out_buf, void*** out_running) {
     *out_buf = NULL;
     *out_running = NULL;
+#ifdef __ANDROID__
+    ThreadLog* tl = clear_tl ? tl_log : (ThreadLog*)t->log;
+#else
+    (void)t; (void)clear_tl;
     ThreadLog* tl = tl_log;
+#endif
     if (!tl) return NULL;
     pthread_mutex_lock(&cm_lock);
     for (ThreadLog** p = &cm_logs; *p; p = &(*p)->next)
@@ -5647,7 +5851,12 @@ CSRT_MINSIZE static void* thread_log_detach_locked(void** out_buf, void*** out_r
         }
     }
     if (tl->running != tl->inline_running) *out_running = tl->running;
+#ifdef __ANDROID__
+    t->log = NULL;
+    if (clear_tl) tl_log = NULL;
+#else
     tl_log = NULL;
+#endif
     pthread_mutex_unlock(&cm_lock);
     return tl;
 }
@@ -5667,6 +5876,9 @@ static ThreadLog* thread_log(void) {
     cm_logs = t;
     pthread_mutex_unlock(&cm_lock);
     tl_log = t;
+#ifdef __ANDROID__
+    if (tl_self) tl_self->log = t;
+#endif
     return t;
 }
 
@@ -6076,6 +6288,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     // Acquire cm_lock before stopping the world (lock order: g.lock -> cm_lock) so no mutator
     // is suspended mid-list-update in log_flush / log_buffer_new / thread_log.
     pthread_mutex_lock(&cm_lock);
+    emutls_gc_lock();
     stop_world();
     // Discard any barrier entries left over from a previous cycle (e.g. a mutator that completed
     // a log store after the previous remark cleared csrt_gc_marking) so a stale range entry
@@ -6125,6 +6338,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     __atomic_store_n(&cm_active, true, __ATOMIC_RELEASE);
     g.collecting = false;
     resume_world();
+    emutls_gc_unlock();
     pthread_cond_signal(&cm_start);
     pthread_mutex_unlock(&cm_lock);
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -6143,6 +6357,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     // Acquire cm_lock before stopping the world so cm_logs/cm_full/cm_spare are consistent and
     // no stopped mutator holds cm_lock.
     pthread_mutex_lock(&cm_lock);
+    emutls_gc_lock();
     stop_world();
     struct timespec tp[6];
     clock_gettime(CLOCK_MONOTONIC, &tp[0]);
@@ -6218,6 +6433,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     __atomic_store_n(&cm_active, false, __ATOMIC_RELEASE);
     clock_gettime(CLOCK_MONOTONIC, &tp[5]);
     resume_world();
+    emutls_gc_unlock();
     pthread_mutex_unlock(&cm_lock);
     finalizer_wake();
     clock_gettime(CLOCK_MONOTONIC, &t1);
@@ -6455,6 +6671,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
         csrt_ev_u16(p, 0);  // ClrInstanceID
     }
 #endif
+    emutls_gc_lock();
     stop_world();
 #if CSRT_HAS_RUNTIME_EVENTS
     if (gc_events_on) {
@@ -6573,6 +6790,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     retired_chunk_sets_collect(retired_free, &retired_free_count);
 #endif
     resume_world();
+    emutls_gc_unlock();
 #if CSRT_HAS_NURSERY || CSRT_HAS_CONCURRENT
     for (size_t i = 0; i < retired_free_count; i++) free(retired_free[i]);
 #endif

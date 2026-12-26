@@ -1,7 +1,5 @@
 raise-null:exception
-set-null:handler
 h1:senderNull=True isTerm=True ex=System.InvalidOperationException: boom
 h2:System.InvalidOperationException: boom
 h1:senderNull=True isTerm=True ex=non-ex-obj
 h2:non-ex-obj
-set-twice:A handler for unhandled exceptions is already set.

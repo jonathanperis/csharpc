@@ -522,21 +522,14 @@ namespace CsharpcCoreLib
     }
 
     /// <summary>
-    /// System.Runtime.ExceptionServices.ExceptionHandling (.NET 9+): global unhandled exception hook
-    /// and AppDomain.UnhandledException raiser used by Microsoft.Android.Runtime.UncaughtExceptionMarshaler.
+    /// System.Runtime.ExceptionServices.ExceptionHandling (.NET 9+): AppDomain.UnhandledException raiser
+    /// used by Microsoft.Android.Runtime.UncaughtExceptionMarshaler. SetUnhandledExceptionHandler is
+    /// intentionally left unimplemented (explicit CSLLVM0002 diagnostic) until global-handler runtime
+    /// interception is wired into eh.c.
     /// </summary>
     [ShadowMembers("System.Runtime.ExceptionServices.ExceptionHandling")]
     internal static class ExceptionHandlingMembers
     {
-        private static Func<Exception, bool> s_handler;
-
-        public static void SetUnhandledExceptionHandler(Func<Exception, bool> handler)
-        {
-            ArgumentNullException.ThrowIfNull(handler);
-            if (Interlocked.CompareExchange(ref s_handler, handler, null) != null)
-                throw new InvalidOperationException("A handler for unhandled exceptions is already set.");
-        }
-
         public static void RaiseAppDomainUnhandledExceptionEvent(object exception)
         {
             ArgumentNullException.ThrowIfNull(exception);

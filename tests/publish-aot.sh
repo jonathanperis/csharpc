@@ -1457,6 +1457,7 @@ if should_run "android"; then
   <Import Project="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.Implementation.targets")" />
   <Target Name="_Verify" DependsOnTargets="_CsharpcPreparePublishAotRsp;_CsharpcAndroidFilterNativeAotLinkInputs">
     <WriteLinesToFile File="$at_dir/link-libs.txt" Lines="@(_NativeAotLinkLibraries)" Overwrite="true" />
+    <WriteLinesToFile File="$at_dir/native-libs.txt" Lines="@(NativeLibrary)" Overwrite="true" />
     <WriteLinesToFile File="$at_dir/crt-libs.txt" Lines="@(_NativeAotCompilerRtLibs->'%(Identity)|%(NativeDontExportSymbols)')" Overwrite="true" />
   </Target>
 </Project>
@@ -1483,11 +1484,92 @@ XML
   else
     check_true "android-targets: link-libs.txt generated" 1 "missing"
   fi
+  if [[ -f "$WORK/android-targets/native-libs.txt" ]]; then
+    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$WORK/android-targets/native-libs.txt" \
+      && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$WORK/android-targets/native-libs.txt"
+    check_true "android-targets: filters ILCompiler SDK libs from NativeLibrary too (.NET 11 37.2.65)" "$?" "$(cat "$WORK/android-targets/native-libs.txt")"
+  else
+    check_true "android-targets: native-libs.txt generated" 1 "missing"
+  fi
   if [[ -f "$WORK/android-targets/crt-libs.txt" ]]; then
     grep -q "libunwind\.a|true" "$WORK/android-targets/crt-libs.txt"
     check_true "android-targets: adds NDK libunwind.a with NativeDontExportSymbols=true" "$?" "$(cat "$WORK/android-targets/crt-libs.txt")"
   else
     check_true "android-targets: crt-libs.txt generated" 1 "missing"
+  fi
+
+  # .NET 11 (37.2.65) layout: relative CppCompilerAndLinker resolved via _NdkBinDir,
+  # NativeLibrary read directly by _AndroidLinkNativeAotSharedLibrary, libunwind.a under lib/clang/<ver>/lib/linux/<abi>.
+  mkdir -p "$WORK/android-targets-37/sdk" "$WORK/android-targets-37/fw" "$WORK/android-targets-37/obj/native" \
+           "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin" \
+           "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/19/lib/linux/x86_64"
+  touch "$WORK/android-targets-37/sdk/libbootstrapperdll.o" \
+        "$WORK/android-targets-37/sdk/libRuntime.WorkstationGC.a" \
+        "$WORK/android-targets-37/sdk/libaotminipal.a" \
+        "$WORK/android-targets-37/sdk/libstdc++compat.a" \
+        "$WORK/android-targets-37/fw/libSystem.Security.Cryptography.Native.Android.a" \
+        "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" \
+        "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/19/lib/linux/x86_64/libunwind.a"
+  at37_dir="$(win_path "$WORK/android-targets-37")"
+  cat > "$WORK/android-targets-37/TestApp.proj" <<XML
+<Project>
+  <PropertyGroup>
+    <TargetName>TestApp</TargetName>
+    <PublishAot>true</PublishAot>
+    <_AndroidRuntime>NativeAOT</_AndroidRuntime>
+    <NativeLib>static</NativeLib>
+    <StripSymbols>false</StripSymbols>
+    <_targetOS>android</_targetOS>
+    <_targetArchitectureWithAbi>x64</_targetArchitectureWithAbi>
+    <NativeIntermediateOutputPath>$at37_dir/obj/native/</NativeIntermediateOutputPath>
+    <NativeObject>$at37_dir/obj/native/TestApp.o</NativeObject>
+    <NativeBinary>$at37_dir/libTestApp.a</NativeBinary>
+    <IlcSdkPath>$at37_dir/sdk</IlcSdkPath>
+    <IlcFrameworkNativePath>$at37_dir/fw</IlcFrameworkNativePath>
+    <LinkNativeDependsOn></LinkNativeDependsOn>
+    <_CsharpcPublishAotActive>true</_CsharpcPublishAotActive>
+    <CppCompilerAndLinker>x86_64-linux-android28-clang</CppCompilerAndLinker>
+    <_NdkBinDir>$at37_dir/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/</_NdkBinDir>
+    <_AndroidNdkDirectory>$at37_dir/ndk/</_AndroidNdkDirectory>
+    <_NdkAbi>x86_64</_NdkAbi>
+  </PropertyGroup>
+  <ItemGroup>
+    <NativeLibrary Include="$at37_dir/sdk/libbootstrapperdll.o" />
+    <NativeLibrary Include="$at37_dir/sdk/libRuntime.WorkstationGC.a" />
+    <NativeLibrary Include="$at37_dir/sdk/libaotminipal.a" />
+    <NativeLibrary Include="$at37_dir/sdk/libstdc++compat.a" />
+    <NativeLibrary Include="$at37_dir/fw/libSystem.Security.Cryptography.Native.Android.a" />
+  </ItemGroup>
+  <Import Project="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.Implementation.targets")" />
+  <Target Name="_Verify" DependsOnTargets="_CsharpcPreparePublishAotRsp;_CsharpcAndroidFilterNativeAotLinkInputs">
+    <WriteLinesToFile File="$at37_dir/native-libs.txt" Lines="@(NativeLibrary)" Overwrite="true" />
+    <WriteLinesToFile File="$at37_dir/crt-libs.txt" Lines="@(_NativeAotCompilerRtLibs->'%(Identity)|%(NativeDontExportSymbols)')" Overwrite="true" />
+  </Target>
+</Project>
+XML
+  "$DOTNET" msbuild "$(win_path "$WORK/android-targets-37/TestApp.proj")" -t:_Verify -nologo -v:quiet > "$WORK/android-targets-37.log" 2>&1
+  check_true "android-targets-37: .NET 11 37.2.65 contract succeeds" "$?" "$(tail -20 "$WORK/android-targets-37.log")"
+  rsp37_out="$WORK/android-targets-37/obj/native/TestApp.csharpc.rsp"
+  if [[ -f "$rsp37_out" ]]; then
+    tr '\\' '/' < "$rsp37_out" > "$WORK/android-targets-37/rsp.norm"
+    grep -Fq -- "--cc:$(printf '%s' "$at37_dir" | tr '\\' '/')/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" "$WORK/android-targets-37/rsp.norm"
+    check_true "android-targets-37: resolves relative CppCompilerAndLinker via _NdkBinDir for --cc" "$?" "$(cat "$rsp37_out")"
+  else
+    check_true "android-targets-37: rsp file generated" 1 "$rsp37_out missing"
+  fi
+  if [[ -f "$WORK/android-targets-37/native-libs.txt" ]]; then
+    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$WORK/android-targets-37/native-libs.txt" \
+      && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$WORK/android-targets-37/native-libs.txt"
+    check_true "android-targets-37: filters ILCompiler SDK libs from NativeLibrary" "$?" "$(cat "$WORK/android-targets-37/native-libs.txt")"
+  else
+    check_true "android-targets-37: native-libs.txt generated" 1 "missing"
+  fi
+  if [[ -f "$WORK/android-targets-37/crt-libs.txt" ]]; then
+    tr '\\' '/' < "$WORK/android-targets-37/crt-libs.txt" > "$WORK/android-targets-37/crt.norm"
+    grep -q "lib/clang/19/lib/linux/x86_64/libunwind\.a|true" "$WORK/android-targets-37/crt.norm"
+    check_true "android-targets-37: discovers libunwind.a from NDK clang resource dir" "$?" "$(cat "$WORK/android-targets-37/crt-libs.txt")"
+  else
+    check_true "android-targets-37: crt-libs.txt generated" 1 "missing"
   fi
 fi
 

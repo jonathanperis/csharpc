@@ -58,6 +58,12 @@ public static class RuntimeLto
                         + "The C compiler that wrote it is probably newer than libLLVM (Apple clang, or a clang from another LLVM): "
                         + "set CSHARPC_CC (or --cc) to a clang from the same LLVM as libLLVM"
                         + (Native.LoadedLibraryPath is { } library ? $" ({library})" : "") + $", e.g. $(brew --prefix llvm@{Native.LlvmVersion.Major})/bin/clang.");
+                var moduleTriple = Marshal.PtrToStringUTF8(LLVMGetTarget(module.Ref));
+                var runtimeTriple = Marshal.PtrToStringUTF8(LLVMGetTarget(runtime));
+                if (!string.IsNullOrEmpty(moduleTriple) && !string.IsNullOrEmpty(runtimeTriple)
+                    && runtimeTriple != moduleTriple
+                    && runtimeTriple.Replace("-unknown-", "-", StringComparison.Ordinal) == moduleTriple.Replace("-unknown-", "-", StringComparison.Ordinal))
+                    LLVMSetTarget(runtime, moduleTriple);
                 if (LLVMLinkModules2(module.Ref, runtime) != 0) // consumes `runtime`
                     throw new InvalidOperationException($"failed to link runtime bitcode '{path}'");
             }
@@ -103,7 +109,7 @@ public static class RuntimeLto
     {
         var exportSet = exports.Count == 0 ? null : new HashSet<string>(exports, StringComparer.Ordinal);
         for (var fn = LLVMGetFirstFunction(module.Ref); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (ShouldInternalize(fn) && NameOf(fn) is var name && name is not ("main" or "roundeven" or "roundevenf") && (exportSet is null || !exportSet.Contains(name)))
+            if (ShouldInternalize(fn) && NameOf(fn) is var name && name is not ("main" or "roundeven" or "roundevenf" or "__emutls_get_address") && (exportSet is null || !exportSet.Contains(name)))
                 LLVMSetLinkage(fn, LLVMLinkage.Internal);
         for (var global = LLVMGetFirstGlobal(module.Ref); !global.IsNull; global = LLVMGetNextGlobal(global))
             if (ShouldInternalize(global) && NameOf(global) is var name && !name.StartsWith("llvm.", StringComparison.Ordinal) && (exportSet is null || !exportSet.Contains(name)))
