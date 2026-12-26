@@ -308,7 +308,9 @@ internal static class Program
         }
 
         var entryMethod = allMains[0];
-        if (entryMethod.Parent is not (ClassDeclarationSyntax or StructDeclarationSyntax) entryType ||
+        var entryType = entryMethod.Parent as TypeDeclarationSyntax;
+        if (entryType is null ||
+            entryType is not (ClassDeclarationSyntax or StructDeclarationSyntax) ||
             !otherMembers.Contains(entryType) ||
             entryType.TypeParameterList is not null)
         {
