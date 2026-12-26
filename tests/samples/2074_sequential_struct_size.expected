@@ -1,0 +1,11 @@
+InlineBits: 64 64 64 0000000000000000 0102030405060700
+InlineBits stride: 64
+InlineBits copy: 0102030405060707
+SmallerSize: 8 8 8
+InlineBitsWrap: 8 72
+TwoFields: 12 4 4 16
+EmptySized: 16 1 17
+EmptySize1: 1 1 2
+EmptyPack4Size16: 16 1 17
+PackedSized: 13 1 1 14
+Packed16Sized: 16 8 8 24
