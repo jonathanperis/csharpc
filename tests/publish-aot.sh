@@ -1413,6 +1413,84 @@ CS
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# Android workload NativeAOT targets contract (#1202, #1203)
+# ---------------------------------------------------------------------------
+if should_run "android"; then
+  mkdir -p "$WORK/android-targets/sdk" "$WORK/android-targets/fw" "$WORK/android-targets/ndk/aarch64" "$WORK/android-targets/obj/native"
+  touch "$WORK/android-targets/sdk/libbootstrapperdll.o" \
+        "$WORK/android-targets/sdk/libRuntime.WorkstationGC.a" \
+        "$WORK/android-targets/sdk/libaotminipal.a" \
+        "$WORK/android-targets/sdk/libstdc++compat.a" \
+        "$WORK/android-targets/fw/libSystem.Security.Cryptography.Native.Android.a" \
+        "$WORK/android-targets/ndk/libnaot-android.release-static-release.a" \
+        "$WORK/android-targets/ndk/aarch64/libunwind.a"
+  at_dir="$(win_path "$WORK/android-targets")"
+  cat > "$WORK/android-targets/TestApp.proj" <<XML
+<Project>
+  <PropertyGroup>
+    <TargetName>TestApp</TargetName>
+    <PublishAot>true</PublishAot>
+    <_AndroidRuntime>NativeAOT</_AndroidRuntime>
+    <NativeLib>static</NativeLib>
+    <StripSymbols>false</StripSymbols>
+    <_targetOS>android</_targetOS>
+    <_targetArchitectureWithAbi>arm64</_targetArchitectureWithAbi>
+    <NativeIntermediateOutputPath>$at_dir/obj/native/</NativeIntermediateOutputPath>
+    <NativeObject>$at_dir/obj/native/TestApp.o</NativeObject>
+    <NativeBinary>$at_dir/libTestApp.a</NativeBinary>
+    <IlcSdkPath>$at_dir/sdk</IlcSdkPath>
+    <IlcFrameworkNativePath>$at_dir/fw</IlcFrameworkNativePath>
+    <LinkNativeDependsOn></LinkNativeDependsOn>
+    <_CsharpcPublishAotActive>true</_CsharpcPublishAotActive>
+    <_AndroidNdkClangRuntimeDirectory>$at_dir/ndk</_AndroidNdkClangRuntimeDirectory>
+    <_NdkAbi>aarch64</_NdkAbi>
+  </PropertyGroup>
+  <ItemGroup>
+    <NativeLibrary Include="$at_dir/sdk/libbootstrapperdll.o" />
+    <NativeLibrary Include="$at_dir/sdk/libRuntime.WorkstationGC.a" />
+    <NativeLibrary Include="$at_dir/sdk/libaotminipal.a" />
+    <NativeLibrary Include="$at_dir/sdk/libstdc++compat.a" />
+    <NativeLibrary Include="$at_dir/fw/libSystem.Security.Cryptography.Native.Android.a" />
+    <_NativeAotLinkLibraries Include="@(NativeLibrary);$at_dir/ndk/libnaot-android.release-static-release.a" />
+  </ItemGroup>
+  <Import Project="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.Implementation.targets")" />
+  <Target Name="_Verify" DependsOnTargets="_CsharpcPreparePublishAotRsp;_CsharpcAndroidFilterNativeAotLinkInputs">
+    <WriteLinesToFile File="$at_dir/link-libs.txt" Lines="@(_NativeAotLinkLibraries)" Overwrite="true" />
+    <WriteLinesToFile File="$at_dir/crt-libs.txt" Lines="@(_NativeAotCompilerRtLibs->'%(Identity)|%(NativeDontExportSymbols)')" Overwrite="true" />
+  </Target>
+</Project>
+XML
+  "$DOTNET" msbuild "$(win_path "$WORK/android-targets/TestApp.proj")" -t:_Verify -nologo -v:quiet > "$WORK/android-targets.log" 2>&1
+  check_true "android-targets: MSBuild _CsharpcPreparePublishAotRsp + _CsharpcAndroidFilterNativeAotLinkInputs succeed" "$?" "$(tail -20 "$WORK/android-targets.log")"
+  rsp_out="$WORK/android-targets/obj/native/TestApp.csharpc.rsp"
+  if [[ -f "$rsp_out" ]]; then
+    tr '\\' '/' < "$rsp_out" > "$WORK/android-targets/rsp.norm"
+    grep -Fq -- "-o:$(printf '%s' "$at_dir" | tr '\\' '/')/obj/native/TestApp.o" "$WORK/android-targets/rsp.norm" \
+      && grep -Fxq -- "--emit:obj" "$WORK/android-targets/rsp.norm" \
+      && grep -Fxq -- "--nativelib:shared" "$WORK/android-targets/rsp.norm" \
+      && ! grep -Fxq -- "--emit:exe" "$WORK/android-targets/rsp.norm" \
+      && ! grep -Fxq -- "--nativelib:static" "$WORK/android-targets/rsp.norm"
+    check_true "android-targets: rsp emits --emit:obj --nativelib:shared -o:TestApp.o (no exe/static)" "$?" "$(cat "$rsp_out")"
+  else
+    check_true "android-targets: rsp file generated" 1 "$rsp_out missing"
+  fi
+  if [[ -f "$WORK/android-targets/link-libs.txt" ]]; then
+    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$WORK/android-targets/link-libs.txt" \
+      && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$WORK/android-targets/link-libs.txt" \
+      && grep -q "libnaot-android.release-static-release.a" "$WORK/android-targets/link-libs.txt"
+    check_true "android-targets: filters ILCompiler SDK libs while preserving BCL shims and libnaot-android" "$?" "$(cat "$WORK/android-targets/link-libs.txt")"
+  else
+    check_true "android-targets: link-libs.txt generated" 1 "missing"
+  fi
+  if [[ -f "$WORK/android-targets/crt-libs.txt" ]]; then
+    grep -q "libunwind\.a|true" "$WORK/android-targets/crt-libs.txt"
+    check_true "android-targets: adds NDK libunwind.a with NativeDontExportSymbols=true" "$?" "$(cat "$WORK/android-targets/crt-libs.txt")"
+  else
+    check_true "android-targets: crt-libs.txt generated" 1 "missing"
+  fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

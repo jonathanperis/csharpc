@@ -2,6 +2,9 @@
   <Import Project="$(MSBuildThisFileDirectory)Csharpc.Common.targets" Condition="'$(_CsharpcCommonTargetsImported)' != 'true'" />
 
   <PropertyGroup Condition="'$(_CsharpcPublishAotActive)' == 'true'">
+    <_CsharpcAndroidWorkloadNativeAot Condition="'$(_AndroidRuntime)' == 'NativeAOT'">true</_CsharpcAndroidWorkloadNativeAot>
+    <_CsharpcLinkNativeOutput Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true' and '$(NativeObject)' != ''">$(NativeObject)</_CsharpcLinkNativeOutput>
+    <_CsharpcLinkNativeOutput Condition="'$(_CsharpcLinkNativeOutput)' == ''">$(NativeBinary)</_CsharpcLinkNativeOutput>
     <_CsharpcPublishAotRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.rsp</_CsharpcPublishAotRspFile>
     <_CsharpcPublishAotLinkRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.link.rsp</_CsharpcPublishAotLinkRspFile>
     <_CsharpcPublishAotArgsRspFile>$(NativeIntermediateOutputPath)$(TargetName).csharpc.args.rsp</_CsharpcPublishAotArgsRspFile>
@@ -62,7 +65,11 @@
           BeforeTargets="LinkNative"
           Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <PropertyGroup>
+      <_CsharpcAndroidWorkloadNativeAot Condition="'$(_AndroidRuntime)' == 'NativeAOT'">true</_CsharpcAndroidWorkloadNativeAot>
       <_CsharpcResolvedNativeBinary>$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(NativeBinary)))</_CsharpcResolvedNativeBinary>
+      <_CsharpcResolvedNativeObject Condition="'$(NativeObject)' != ''">$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(NativeObject)))</_CsharpcResolvedNativeObject>
+      <_CsharpcResolvedLinkOutput Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true' and '$(_CsharpcResolvedNativeObject)' != ''">$(_CsharpcResolvedNativeObject)</_CsharpcResolvedLinkOutput>
+      <_CsharpcResolvedLinkOutput Condition="'$(_CsharpcResolvedLinkOutput)' == ''">$(_CsharpcResolvedNativeBinary)</_CsharpcResolvedLinkOutput>
       <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath($(IlcFrameworkNativePath)))</_CsharpcResolvedFrameworkNativePath>
       <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcSdkPath)))</_CsharpcNormalizedSdkPath>
       <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcFrameworkNativePath)))</_CsharpcNormalizedFrameworkNativePath>
@@ -81,10 +88,14 @@
     </CsharpcExcludeByPrefix>
     <ItemGroup>
       <_CsharpcPublishAotArg Remove="@(_CsharpcPublishAotArg)" />
-      <_CsharpcPublishAotArg Include="-o:$(_CsharpcResolvedNativeBinary)" />
-      <_CsharpcPublishAotArg Include="--emit:exe" />
-      <_CsharpcPublishAotArg Condition="'$(NativeLib)' == 'Static'" Include="--nativelib:static" />
-      <_CsharpcPublishAotArg Condition="'$(NativeLib)' == 'Shared'" Include="--nativelib:shared" />
+      <_CsharpcPublishAotArg Include="-o:$(_CsharpcResolvedLinkOutput)" />
+      <!-- Android workload links $(NativeObject) directly into lib<TargetName>.so via ld.lld (dlopen-ed shared object). -->
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true'" Include="--emit:obj" />
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true'" Include="--nativelib:shared" />
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true' and '$(CppCompilerAndLinker)' != '' and Exists('$(CppCompilerAndLinker)') and ('$(CsharpcArgs)' == '' or !$(CsharpcArgs.Contains('--cc')))" Include="--cc:$(CppCompilerAndLinker)" />
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcAndroidWorkloadNativeAot)' != 'true'" Include="--emit:exe" />
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcAndroidWorkloadNativeAot)' != 'true' and '$(NativeLib)' == 'Static'" Include="--nativelib:static" />
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcAndroidWorkloadNativeAot)' != 'true' and '$(NativeLib)' == 'Shared'" Include="--nativelib:shared" />
       <_CsharpcPublishAotArg Condition="'$(StripSymbols)' == 'true'" Include="--strip" />
       <_CsharpcPublishAotArg Condition="'$(StripSymbols)' == 'true' and ('$(_IsApplePlatform)' != 'true' or '$(CopyOutputSymbolsToPublishDirectory)' != 'true')" Include="-g0" />
       <_CsharpcPublishAotArg Condition="'$(StripSymbols)' == 'false'" Include="--no-strip" />
@@ -147,12 +158,12 @@
   -->
   <Target Name="LinkNative"
           Inputs="@(IlcCompileInput);@(IlcReference);@(IlcSatelliteAssembly);@(RdXmlFile);@(TrimmerRootDescriptor);$(IlcOrderFile);%(ManagedBinary.IlcRspFile);$(_CsharpcPublishAotRspFile);$(_CsharpcPublishAotLinkRspFile);@(NativeLibrary);$(MSBuildProjectFullPath);$(CsharpcCompilerPath)"
-          Outputs="$(NativeBinary)"
+          Outputs="$(_CsharpcLinkNativeOutput)"
           DependsOnTargets="$(LinkNativeDependsOn)"
           Condition="'$(_CsharpcPublishAotActive)' == 'true'">
     <Message Text="Generating native code (csharpc)" Importance="high" />
 
-    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName($(_CsharpcResolvedNativeBinary)))" />
+    <MakeDir Directories="$(NativeIntermediateOutputPath);$([System.IO.Path]::GetDirectoryName($(_CsharpcResolvedLinkOutput)))" />
 
     <PropertyGroup>
       <_CsharpcPublishAotIlcRsp>%(ManagedBinary.IlcRspFile)</_CsharpcPublishAotIlcRsp>
@@ -165,6 +176,78 @@
     <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
           Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot;$(_CsharpcPublishAotArgsRspFlagWin)" />
 
-    <Exec Command="chmod 644 '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" Condition="'$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+    <Exec Command="chmod 644 '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" Condition="'$(_CsharpcAndroidWorkloadNativeAot)' != 'true' and '$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />
+  </Target>
+
+  <!--
+    Drop ILCompiler's runtime and bootstrapper archives before _AndroidLinkNativeAotSharedLibrary runs ld.lld,
+    keeping BCL native shims from IlcFrameworkNativePath and libnaot-android*.a. Supply NDK libunwind.a
+    (hidden via NativeDontExportSymbols) because csrt uses _Unwind_* directly rather than ILCompiler's private unwinder.
+  -->
+  <Target Name="_CsharpcAndroidFilterNativeAotLinkInputs"
+          AfterTargets="_AndroidLinkNativeAotSharedLibraryInputs"
+          BeforeTargets="_AndroidLinkNativeAotSharedLibrary"
+          Condition="'$(_CsharpcPublishAotActive)' == 'true' and '$(_AndroidRuntime)' == 'NativeAOT'">
+    <PropertyGroup>
+      <_CsharpcAndroidNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcSdkPath)))</_CsharpcAndroidNormalizedSdkPath>
+    </PropertyGroup>
+    <ItemGroup>
+      <_CsharpcAndroidSdkPrefix Remove="@(_CsharpcAndroidSdkPrefix)" />
+      <_CsharpcAndroidSdkPrefix Include="$(_CsharpcAndroidNormalizedSdkPath)" Condition="'$(_CsharpcAndroidNormalizedSdkPath)' != ''" />
+      <_CsharpcAndroidLinkLibCandidate Remove="@(_CsharpcAndroidLinkLibCandidate)" />
+      <_CsharpcAndroidLinkLibCandidate Include="@(_NativeAotLinkLibraries)" />
+      <_CsharpcAndroidFilteredLinkLibs Remove="@(_CsharpcAndroidFilteredLinkLibs)" />
+    </ItemGroup>
+    <CsharpcExcludeByPrefix Condition="'@(_CsharpcAndroidLinkLibCandidate)' != '' and '@(_CsharpcAndroidSdkPrefix)' != ''"
+                            Items="@(_CsharpcAndroidLinkLibCandidate)"
+                            Prefixes="@(_CsharpcAndroidSdkPrefix)">
+      <Output TaskParameter="Filtered" ItemName="_CsharpcAndroidFilteredLinkLibs" />
+    </CsharpcExcludeByPrefix>
+    <ItemGroup Condition="'@(_CsharpcAndroidSdkPrefix)' == ''">
+      <_CsharpcAndroidFilteredLinkLibs Include="@(_CsharpcAndroidLinkLibCandidate)" />
+    </ItemGroup>
+    <ItemGroup>
+      <_CsharpcAndroidFilteredLinkLibs Remove="@(_CsharpcAndroidFilteredLinkLibs)"
+          Condition="'%(Filename)%(Extension)' == 'libbootstrapper.o'
+                     or '%(Filename)%(Extension)' == 'libbootstrapperdll.o'
+                     or '%(Filename)%(Extension)' == 'libstdc++compat.a'
+                     or '%(Filename)%(Extension)' == 'libaotminipal.a'
+                     or '%(Filename)%(Extension)' == 'libeventpipe-disabled.a'
+                     or '%(Filename)%(Extension)' == 'libeventpipe-enabled.a'
+                     or '%(Filename)%(Extension)' == 'libstandalonegc-disabled.a'
+                     or '%(Filename)%(Extension)' == 'libstandalonegc-enabled.a'
+                     or '%(Filename)%(Extension)' == 'libRuntime.WorkstationGC.a'
+                     or '%(Filename)%(Extension)' == 'libRuntime.ServerGC.a'
+                     or '%(Filename)%(Extension)' == 'libRuntime.VxsortDisabled.a'
+                     or '%(Filename)%(Extension)' == 'libRuntime.VxsortEnabled.a'" />
+      <_NativeAotLinkLibraries Remove="@(_NativeAotLinkLibraries)" />
+      <_NativeAotLinkLibraries Include="@(_CsharpcAndroidFilteredLinkLibs)" />
+    </ItemGroup>
+
+    <Exec Condition="'$(CppCompilerAndLinker)' != '' and Exists('$(CppCompilerAndLinker)') and !$([MSBuild]::IsOSPlatform('Windows'))"
+          Command="'$(CppCompilerAndLinker.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --print-file-name=libunwind.a"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_CsharpcAndroidProbedLibUnwind" />
+    </Exec>
+    <Exec Condition="'$(CppCompilerAndLinker)' != '' and Exists('$(CppCompilerAndLinker)') and $([MSBuild]::IsOSPlatform('Windows'))"
+          Command="&quot;$(CppCompilerAndLinker)&quot; --print-file-name=libunwind.a"
+          IgnoreExitCode="true"
+          StandardOutputImportance="Low"
+          ConsoleToMSBuild="true">
+      <Output TaskParameter="ConsoleOutput" PropertyName="_CsharpcAndroidProbedLibUnwind" />
+    </Exec>
+    <PropertyGroup>
+      <_CsharpcAndroidLibUnwind Condition="'$(_CsharpcAndroidProbedLibUnwind)' != '' and Exists('$(_CsharpcAndroidProbedLibUnwind)')">$(_CsharpcAndroidProbedLibUnwind)</_CsharpcAndroidLibUnwind>
+      <_CsharpcAndroidLibUnwind Condition="'$(_CsharpcAndroidLibUnwind)' == '' and '$(_AndroidNdkClangRuntimeDirectory)' != '' and '$(_NdkAbi)' != '' and Exists('$(_AndroidNdkClangRuntimeDirectory)/$(_NdkAbi)/libunwind.a')">$(_AndroidNdkClangRuntimeDirectory)/$(_NdkAbi)/libunwind.a</_CsharpcAndroidLibUnwind>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_CsharpcAndroidLibUnwind)' != ''">
+      <_CsharpcAndroidExistingUnwind Remove="@(_CsharpcAndroidExistingUnwind)" />
+      <_CsharpcAndroidExistingUnwind Include="@(_NativeAotCompilerRtLibs)" Condition="'%(Filename)%(Extension)' == 'libunwind.a'" />
+      <_NativeAotCompilerRtLibs Include="$(_CsharpcAndroidLibUnwind)" Condition="'@(_CsharpcAndroidExistingUnwind)' == ''">
+        <NativeDontExportSymbols>true</NativeDontExportSymbols>
+      </_NativeAotCompilerRtLibs>
+    </ItemGroup>
   </Target>
 </Project>
