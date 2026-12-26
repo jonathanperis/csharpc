@@ -11,11 +11,11 @@ To measure real-world compatibility rather than just synthetic samples, `csharpc
 | NuGet IL survey (52 pure-IL packages) | Major libraries report 0 missing members | IL `TypedReference` opcodes supported; `jmp`, `arglist`, `ckfinite`, and source `__makeref`/`__reftype`/`__refvalue` stay diagnostics |
 | Roslyn and `csharpc` IL closure | `IlRoslynHostApp` matches `dotnet run`; self-compile green | Only the intentional `Assembly.LoadFrom` diagnostic remains |
 | ASP.NET Core TechEmpower (`Platform`, CLI) | **212 better, 224 ties, 20 worse** of 456 metrics (`0` errors, `37/37` levels) | Executable `15.90 vs 16.18 MiB`, container `32.19 vs 32.47 MiB`, start-up `631 vs 669 ms` (tie), `1.1×–5.9×` lower peak RSS |
-| ASP.NET Core TechEmpower (`Platform`, `PublishAot`) | **243 better, 177 ties, 36 worse** of 456 metrics (`0` errors, `37/37` levels; zero-ILCompiler fork SDK, `51568938590`) | Executable `16.16 vs 16.17 MiB`, container `32.44 vs 32.45 MiB`, start-up `318 vs 466 ms`, idle RSS `31.4 vs 38.7 MiB`, build `76 vs 21 s` |
+| ASP.NET Core TechEmpower (`Platform`, `PublishAot`) | **219 better, 226 ties, 11 worse** of 456 metrics (`0` errors, `37/37` levels; zero-ILCompiler fork SDK, `51881647095`; PGO `51881652145`: `174/270/12`, `Plaintext 19/30/0`) | Default: exe `16.24 vs 16.17 MiB`, image `32.52 vs 32.45 MiB`, start-up `457 vs 445 ms` (tie), idle RSS `31.2 vs 38.6 MiB`, build `91 vs 26 s` · PGO: exe `15.74`, image `32.03`, `428 ms`, `30.8 MiB`, `273 vs 34 s` |
 
 ## NativeAOT parity
 
-The headline metric ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)) asks a straightforward question: out of the programs that NativeAOT (`dotnet publish -p:PublishAot=true`) compiles and runs identically to the JIT, how many does `csharpc` match? See [Method & re-running](#method) for how the corpus is built and scored.
+The headline metric ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)) asks a straightforward question: out of the programs that NativeAOT (`dotnet publish -p:PublishAot=true`) compiles and runs identically to the JIT, how many does `csharpc` match? See [Method & re-running](#method--re-running) for how the corpus is built and scored.
 
 Latest run (scheduled `Compatibility` run of 2026-12-06 on `main`, hosted `ubuntu-24.04` runner, .NET SDK `11.0.100`, Linux x86-64, 320 programs):
 

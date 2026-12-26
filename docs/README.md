@@ -39,6 +39,6 @@ Guides, references, internals, and architecture decisions for **csharpc** (C# 14
 
 ## Architecture Decisions
 
-All 22 active ADRs live in [`adr/`](adr/). They record the design choices behind the front-end, CFG lowering, GC, exceptions, closed-world compilation, hardening, the IL front-end, WASI, stack traces, compile-time scaling, corelib IL, NativeAOT parity, the runtime boundary, reflection, `dynamic`, concurrent GC, finalizers, TLS, framework IL, and shared generics.
+All 26 active ADRs live in [`adr/`](adr/). They record the design choices behind the front-end, CFG lowering, GC, exceptions, closed-world compilation, hardening, the IL front-end, WASI, stack traces, compile-time scaling, corelib IL, NativeAOT parity, the runtime boundary, reflection, `dynamic`, concurrent GC, finalizers, TLS, framework IL, shared generics, PGO/layout, object cache/rebalancing, precise `MethodTable` bitmaps, and async handoff/socket I/O.
 
 **Preview the site locally:** `cd docs && bun install && bun run dev` (`http://localhost:4321/`).

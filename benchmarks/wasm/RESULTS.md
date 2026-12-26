@@ -49,3 +49,15 @@ All 5 workloads failed codegen identically under `<OptimizationPreference>Speed<
 | nbody | 218,504 | 5.31 | 524.6 | byte-identical |
 | binarytrees | 198,039 | 4.66 | 254.6 | byte-identical |
 | sieve | 195,462 | 4.56 | 181.3 | byte-identical |
+
+## Phase 7 Local Refresh with Wasm SIMD128 (`87cca083`, `2026-12-26`)
+
+Measured on Linux x86-64 (`t3-dev`), WASI SDK 27.0, Wasmtime `48.0.12`, median cold wall-clock ms (`RUNS=3`; `sieve` `wasip2` re-checked with `RUNS=5`). Every run matched `.expected` byte-identically.
+
+| workload | `wasip1` B / ms | `wasip1 +simd128` B / ms | `wasip2` B / ms | `wasip2 +simd128` B / ms | parity |
+|---|---:|---:|---:|---:|---|
+| hello | 50,888 / 8.8 | 50,947 / 10.3 | 82,912 / 11.6 | 82,971 / 10.5 | byte-identical |
+| fib | 194,979 / 68.3 | 196,752 / 75.0 | 227,005 / 77.7 | 228,777 / 70.3 | byte-identical |
+| nbody | 221,140 / 443.5 | 223,267 / 391.6 | 253,162 / 425.0 | 255,289 / 416.4 | byte-identical |
+| binarytrees | 198,352 / 260.8 | 200,035 / 211.3 | 230,378 / 217.9 | 232,060 / 211.9 | byte-identical |
+| sieve | 195,859 / 103.7 | 197,811 / 109.8 | 227,885 / 111.1 | 229,836 / 86.9 | byte-identical |
