@@ -83,7 +83,12 @@ for (int i = 0; i < tasks.Length; i++)
     {
         var sb = new StringBuilder();
         for (int j = 0; j < 200; j++) sb.Append(id).Append(':').Append(j);
-        return sb.Length;
+        TlsHolder.Count = id + 1;
+        TlsHolder.Value = sb.ToString();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        if (TlsHolder.Count != id + 1) throw new InvalidOperationException("tls-int-corrupted");
+        return TlsHolder.Value.Length;
     });
 }
 Task.WaitAll(tasks);
@@ -93,6 +98,12 @@ GC.Collect();
 Console.WriteLine($"total={total}");
 try { throw new InvalidOperationException("android-eh"); }
 catch (InvalidOperationException ex) { Console.WriteLine(ex.Message); }
+
+static class TlsHolder
+{
+    [ThreadStatic] public static int Count;
+    [ThreadStatic] public static string? Value;
+}
 CS
 # Each task appends 10*(3 chars) + 90*(4 chars) + 100*(5 chars) = 890 chars; 4 tasks = 3560.
 printf 'True False True android-x64\ntotal=3560\nandroid-eh\n' > "$WORK/stress.expected"

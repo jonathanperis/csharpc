@@ -26,6 +26,10 @@ struct csrt_GcThread {
     void* handle;               // HANDLE for SuspendThread / GetThreadContext
     void* context;              // CONTEXT: the registers of the stopped thread (scanned as roots)
 #endif
+#ifdef __ANDROID__
+    void* emutls;               // thread's csrt_EmutlsThread (GC-scanned emulated TLS)
+    void* log;                  // thread's ThreadLog, so foreign_thread_exit avoids touching TLS
+#endif
 };
 
 // Thread registration: the creator prepares an entry (rooting `managed`), the new thread attaches

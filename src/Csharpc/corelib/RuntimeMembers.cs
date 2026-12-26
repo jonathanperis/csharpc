@@ -6,6 +6,7 @@ using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -496,9 +497,13 @@ namespace CsharpcCoreLib
             lock (s_unhandledLock) handlers = s_unhandled;
             if (handlers == null) return;
             // An exception a handler throws is not reported again: the process is terminating with the first one.
-            // .NET Core raises it with a null sender (AppContext.OnUnhandledException).
-            try { handlers(null, new UnhandledExceptionEventArgs(exception, true)); }
-            catch (Exception) { }
+            // .NET Core raises it with a null sender (AppContext.OnUnhandledException) and isolates each handler.
+            var args = new UnhandledExceptionEventArgs(exception, true);
+            foreach (var d in handlers.GetInvocationList())
+            {
+                try { ((UnhandledExceptionEventHandler)d)(null, args); }
+                catch (Exception) { }
+            }
         }
 
         // The one app domain is never unloaded.
@@ -514,6 +519,22 @@ namespace CsharpcCoreLib
         /// dotnet.assembly.count gauge reads its length (#455), as System.Runtime's assembly-count counter reads Assembly.GetAssemblyCount.
         /// </summary>
         public Assembly[] GetAssemblies() => AssemblyImpl.LoadedAssemblies();
+    }
+
+    /// <summary>
+    /// System.Runtime.ExceptionServices.ExceptionHandling (.NET 9+): AppDomain.UnhandledException raiser
+    /// used by Microsoft.Android.Runtime.UncaughtExceptionMarshaler. SetUnhandledExceptionHandler is
+    /// intentionally left unimplemented (explicit CSLLVM0002 diagnostic) until global-handler runtime
+    /// interception is wired into eh.c.
+    /// </summary>
+    [ShadowMembers("System.Runtime.ExceptionServices.ExceptionHandling")]
+    internal static class ExceptionHandlingMembers
+    {
+        public static void RaiseAppDomainUnhandledExceptionEvent(object exception)
+        {
+            ArgumentNullException.ThrowIfNull(exception);
+            AppDomainImpl.RaiseUnhandledException(exception);
+        }
     }
 
     /// <summary>

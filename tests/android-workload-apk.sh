@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# End-to-end .NET Android workload PublishAot=true APK boot test (#1205).
+#
+# Builds a minimal net11.0-android APK using csharpc behind PublishAot=true
+# (Csharpc.PublishAot.targets), verifies the packaged lib/x86_64/libAndroidSmoke.so
+# was compiled by csharpc and exports JNI_OnLoad against bionic libc.so, installs
+# it on a booted x86_64 Android emulator via adb, launches MainActivity, and
+# verifies JavaInteropRuntime.init + trimmable typemap + OnCreate + GC.Collect
+# succeed without exceptions or SIGABRT.
+#
+# Usage:
+#   tests/android-workload-apk.sh                       # build + run in a temp dir
+#   tests/android-workload-apk.sh --build-only <dir>    # build APK & verify .so, save into <dir>
+#   tests/android-workload-apk.sh --run-only <dir>      # install & boot APK from <dir> via adb
+source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"  # bash >= 4.4 (#198)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DOTNET="${DOTNET:-dotnet}"
+export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+
+PKG_ID="dev.csharpc.android.smoke"
+ACTIVITY="dev.csharpc.android.smoke.MainActivity"
+APK_NAME="AndroidSmoke-Signed.apk"
+MODE="both"
+ARTIFACT_DIR=""
+
+if [[ $# -gt 0 ]]; then
+  case "$1" in
+    --build-only)
+      MODE="build"
+      ARTIFACT_DIR="${2:-}"
+      [[ -n "$ARTIFACT_DIR" ]] || { echo "usage: $0 --build-only <artifact_dir>" >&2; exit 2; }
+      ;;
+    --run-only)
+      MODE="run"
+      ARTIFACT_DIR="${2:-}"
+      [[ -n "$ARTIFACT_DIR" ]] || { echo "usage: $0 --run-only <artifact_dir>" >&2; exit 2; }
+      ;;
+    *)
+      echo "usage: $0 [--build-only <dir> | --run-only <dir>]" >&2
+      exit 2
+      ;;
+  esac
+fi
+
+WORK="$(cd "$(mktemp -d)" && pwd -P)"
+OWN_ARTIFACT=0
+if [[ -z "$ARTIFACT_DIR" ]]; then
+  ARTIFACT_DIR="$WORK/artifacts"
+  OWN_ARTIFACT=1
+fi
+mkdir -p "$ARTIFACT_DIR"
+ARTIFACT_DIR="$(cd "$ARTIFACT_DIR" && pwd -P)"
+
+cleanup() {
+  if [[ "$MODE" != "build" ]]; then
+    adb shell am force-stop "$PKG_ID" >/dev/null 2>&1 || true
+    adb uninstall "$PKG_ID" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORK"
+  if [[ $OWN_ARTIFACT == 1 ]]; then
+    rm -rf "$ARTIFACT_DIR"
+  fi
+}
+trap cleanup EXIT
+
+find_android_sdk() {
+  local d
+  for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk; do
+    [[ -n "$d" && -d "$d" ]] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+
+find_android_ndk() {
+  local d
+  for d in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}"; do
+    [[ -n "$d" && -d "$d/toolchains/llvm/prebuilt" ]] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+
+find_java_sdk() {
+  local d
+  for d in "${JAVA_HOME_21_X64:-}" "${JAVA_HOME:-}" "${JAVA_HOME_17_X64:-}"; do
+    [[ -n "$d" && -x "$d/bin/javac" ]] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+
+build_apk() {
+  local sdk ndk java_sdk
+  sdk="$(find_android_sdk || true)"
+  [[ -n "$sdk" ]] || { echo "Android SDK not found (set ANDROID_HOME or ANDROID_SDK_ROOT)" >&2; exit 1; }
+  ndk="$(find_android_ndk || true)"
+  local -a ndk_args=()
+  if [[ -n "$ndk" ]]; then
+    ndk_args=(-p:AndroidNdkDirectory="$ndk")
+  fi
+  java_sdk="$(find_java_sdk || true)"
+  [[ -n "$java_sdk" ]] || { echo "JDK not found (set JAVA_HOME to a JDK with bin/javac)" >&2; exit 1; }
+
+  echo "Using ANDROID_SDK=$sdk"
+  if [[ -n "$ndk" ]]; then
+    echo "Using ANDROID_NDK=$ndk"
+  else
+    echo "Using .NET Android workload default NDK selection"
+  fi
+  echo "Using JAVA_SDK=$java_sdk"
+
+  if [[ "${CSHARPC_NO_BUILD:-0}" != 1 || ! -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]]; then
+    "$DOTNET" build "$ROOT/src/Csharpc" -c Release -m:1 --disable-build-servers -v quiet -nologo >/dev/null
+  fi
+
+  local proj_dir="$WORK/AndroidSmoke"
+  mkdir -p "$proj_dir"
+  cat > "$proj_dir/AndroidSmoke.csproj" <<XML
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ApplicationId>$PKG_ID</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+    <PublishAot>true</PublishAot>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <AndroidEnableProfiler>false</AndroidEnableProfiler>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <UseCsharpcPublishAot>true</UseCsharpcPublishAot>
+  </PropertyGroup>
+</Project>
+XML
+
+  cat > "$proj_dir/MainActivity.cs" <<'CS'
+using System;
+using System.Runtime.InteropServices;
+using Android.App;
+using Android.OS;
+using Android.Util;
+using Android.Widget;
+
+namespace AndroidSmoke;
+
+[Activity(Name = "dev.csharpc.android.smoke.MainActivity", Label = "AndroidSmoke", MainLauncher = true, Exported = true)]
+public class MainActivity : Activity
+{
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+        var tv = new TextView(this) { Text = "CSHARPC_ANDROID_APK_OK" };
+        SetContentView(tv);
+        GC.Collect();
+        Log.Info("CsharpcAndroidSmoke", $"BOOT_OK android={OperatingSystem.IsAndroid()} rid={RuntimeInformation.RuntimeIdentifier} text={tv.Text}");
+    }
+}
+CS
+
+  local targets="$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.targets"
+  echo "Installing any missing Android SDK dependencies..."
+  env -u CSHARPC_CC "$DOTNET" build "$proj_dir/AndroidSmoke.csproj" \
+    -t:InstallAndroidDependencies \
+    -f net11.0-android \
+    -p:AcceptAndroidSDKLicenses=true \
+    -p:AndroidSdkDirectory="$sdk" \
+    "${ndk_args[@]}" \
+    -p:JavaSdkDirectory="$java_sdk" \
+    -nologo
+
+  echo "Publishing AndroidSmoke APK with csharpc PublishAot..."
+  local publish_log="$ARTIFACT_DIR/publish.log"
+  env -u CSHARPC_CC "$DOTNET" publish "$proj_dir/AndroidSmoke.csproj" \
+    -c Release \
+    -r android-x64 \
+    -p:PublishAot=true \
+    -p:AndroidPackageFormat=apk \
+    -p:AcceptAndroidSDKLicenses=true \
+    -p:AndroidSdkDirectory="$sdk" \
+    "${ndk_args[@]}" \
+    -p:JavaSdkDirectory="$java_sdk" \
+    -p:CustomAfterMicrosoftCommonTargets="$targets" \
+    -nologo 2>&1 | tee "$publish_log"
+
+  if ! grep -Fq "Generating native code (csharpc)" "$publish_log"; then
+    echo "FAIL: publish did not invoke csharpc (missing 'Generating native code (csharpc)' in publish.log)" >&2
+    exit 1
+  fi
+  echo "PASS: publish invoked csharpc"
+
+  local signed_apk=""
+  for dir in "$proj_dir/bin/Release/net11.0-android/android-x64/publish" "$proj_dir/bin/Release/net11.0-android/android-x64"; do
+    if [[ -d "$dir" ]]; then
+      signed_apk="$(find "$dir" -maxdepth 1 -type f -name '*-Signed.apk' | head -n 1 || true)"
+      [[ -n "$signed_apk" ]] && break
+    fi
+  done
+  [[ -n "$signed_apk" && -f "$signed_apk" ]] || { echo "FAIL: signed APK not found under $proj_dir/bin/Release/net11.0-android/android-x64" >&2; exit 1; }
+  cp "$signed_apk" "$ARTIFACT_DIR/$APK_NAME"
+  echo "PASS: packaged $APK_NAME ($(stat -c%s "$ARTIFACT_DIR/$APK_NAME") bytes)"
+
+  local apk_entries
+  apk_entries="$(unzip -Z1 "$ARTIFACT_DIR/$APK_NAME")"
+  if ! grep -Fxq 'lib/x86_64/libAndroidSmoke.so' <<< "$apk_entries"; then
+    echo "FAIL: APK missing lib/x86_64/libAndroidSmoke.so" >&2
+    printf '%s\n' "$apk_entries" >&2
+    exit 1
+  fi
+
+  local so_dir="$WORK/so"
+  mkdir -p "$so_dir"
+  unzip -qo "$ARTIFACT_DIR/$APK_NAME" 'lib/x86_64/libAndroidSmoke.so' -d "$so_dir"
+  local so="$so_dir/lib/x86_64/libAndroidSmoke.so"
+  local hdr dynsyms dyn
+  hdr="$(readelf -h "$so")"
+  grep -q 'ELF64' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not ELF64" >&2; echo "$hdr" >&2; exit 1; }
+  grep -q 'X86-64' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not X86-64" >&2; echo "$hdr" >&2; exit 1; }
+  grep -q 'DYN' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not ET_DYN" >&2; echo "$hdr" >&2; exit 1; }
+
+  dynsyms="$(readelf --dyn-syms -W "$so")"
+  if ! grep -Eq '[[:space:]]FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+JNI_OnLoad(@@[^[:space:]]+)?$' <<< "$dynsyms"; then
+    echo "FAIL: libAndroidSmoke.so does not export JNI_OnLoad" >&2
+    grep -E 'JNI_OnLoad|Java_' <<< "$dynsyms" >&2 || head -n 40 <<< "$dynsyms" >&2
+    exit 1
+  fi
+
+  dyn="$(readelf -d "$so")"
+  if ! grep -q 'Shared library: \[libc\.so\]' <<< "$dyn"; then
+    echo "FAIL: libAndroidSmoke.so missing DT_NEEDED libc.so" >&2
+    echo "$dyn" >&2
+    exit 1
+  fi
+  if grep -q 'libc\.so\.6' <<< "$dyn"; then
+    echo "FAIL: libAndroidSmoke.so unexpectedly depends on glibc libc.so.6" >&2
+    echo "$dyn" >&2
+    exit 1
+  fi
+  echo "PASS: lib/x86_64/libAndroidSmoke.so verified (ELF64 X86-64 DYN, JNI_OnLoad exported, bionic libc.so)"
+}
+
+dump_logcat() {
+  local raw="$1"
+  echo "--- Filtered logcat ---"
+  grep -E 'JavaInteropRuntime|AndroidRuntime|CsharpcAndroidSmoke|libc|DEBUG|monodroid' "$raw" || true
+  echo "--- Logcat tail (80 lines) ---"
+  tail -n 80 "$raw" || true
+}
+
+run_apk() {
+  local apk="$ARTIFACT_DIR/$APK_NAME"
+  [[ -f "$apk" ]] || { echo "FAIL: APK not found at $apk" >&2; exit 1; }
+
+  local fail_re='JavaInteropRuntime:.*error:|Fatal signal|FATAL EXCEPTION|System\.BadImageFormatException'
+  local ok_re='CsharpcAndroidSmoke.*BOOT_OK android=True rid=android-x64 text=CSHARPC_ANDROID_APK_OK'
+
+  adb wait-for-device
+  adb uninstall "$PKG_ID" >/dev/null 2>&1 || true
+  adb logcat -c
+  adb install -r "$apk"
+  echo "Launching $PKG_ID/$ACTIVITY..."
+  adb shell am start -W -n "$PKG_ID/$ACTIVITY"
+
+  local raw="$WORK/logcat.txt"
+  local booted=0 i
+  for ((i = 1; i <= 45; i++)); do
+    adb logcat -d | tr -d '\r' > "$raw"
+    if grep -Eq "$fail_re" "$raw"; then
+      echo "FAIL: Android workload APK crashed or reported a runtime error during startup (t=${i}s)" >&2
+      dump_logcat "$raw" >&2
+      exit 1
+    fi
+    if grep -Eq "$ok_re" "$raw"; then
+      booted=1
+      echo "PASS: APK booted and logged BOOT_OK (t=${i}s)"
+      break
+    fi
+    sleep 1
+  done
+
+  if [[ $booted != 1 ]]; then
+    adb logcat -d | tr -d '\r' > "$raw"
+    echo "FAIL: timed out waiting for BOOT_OK after 45s" >&2
+    dump_logcat "$raw" >&2
+    exit 1
+  fi
+
+  sleep 2
+  adb logcat -d | tr -d '\r' > "$raw"
+  if grep -Eq "$fail_re" "$raw"; then
+    echo "FAIL: Android workload APK reported a late error after BOOT_OK" >&2
+    dump_logcat "$raw" >&2
+    exit 1
+  fi
+
+  local pid
+  pid="$(adb shell pidof "$PKG_ID" 2>/dev/null | tr -d '\r' | xargs || true)"
+  if [[ -z "$pid" ]]; then
+    echo "FAIL: Android workload APK process exited after BOOT_OK" >&2
+    dump_logcat "$raw" >&2
+    exit 1
+  fi
+  echo "PASS: $PKG_ID stayed alive (pid=$pid) with zero JavaInteropRuntime errors or fatal signals"
+  grep -E 'CsharpcAndroidSmoke' "$raw" || true
+}
+
+case "$MODE" in
+  build) build_apk ;;
+  run) run_apk ;;
+  both) build_apk; run_apk ;;
+esac

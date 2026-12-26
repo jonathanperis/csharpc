@@ -137,6 +137,38 @@ else
   bad "aarch64-linux-android JavaMarshal IR lowering" "$WORK/log"
 fi
 
+# ---- 2c. Android emulated TLS lowering emits __emutls_* and zero __tls_get_addr (no NDK required) ----
+cat > "$WORK/emutls_check.cs" <<'CS'
+using System;
+using System.Runtime.InteropServices;
+
+public static class EmuTlsCheck
+{
+    [ThreadStatic] public static int Counter;
+    [ThreadStatic] public static string? Text;
+
+    [UnmanagedCallersOnly(EntryPoint = "emutls_tick")]
+    public static int Tick(int delta)
+    {
+        Counter += delta;
+        Text = "ok";
+        return Counter + Text.Length;
+    }
+}
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/emutls_check.cs" --target x86_64-linux-android --nativelib --no-runtime-lto --emit obj -O2 -o "$WORK/emutls_check.o" > "$WORK/log" 2>&1; then
+  readelf -sW "$WORK/emutls_check.o" > "$WORK/emutls_syms.txt" 2>&1
+  if grep -q '__emutls_get_address' "$WORK/emutls_syms.txt" \
+     && grep -q '__emutls_v\.' "$WORK/emutls_syms.txt" \
+     && ! grep -q '__tls_get_addr' "$WORK/emutls_syms.txt"; then
+    ok "x86_64-linux-android emits __emutls_get_address and __emutls_v.* with zero __tls_get_addr"
+  else
+    bad "x86_64-linux-android emulated TLS symbols" "$WORK/emutls_syms.txt"
+  fi
+else
+  bad "x86_64-linux-android --emit obj emulated TLS compile" "$WORK/log"
+fi
+
 # ---- 3. Clear error when no NDK is configured ----
 echo 'System.Console.WriteLine("hi");' > "$WORK/hello.cs"
 if [[ ! -d /usr/local/lib/android/sdk/ndk ]]; then

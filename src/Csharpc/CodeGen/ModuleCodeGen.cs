@@ -312,6 +312,7 @@ public sealed partial class ModuleCodeGen
             FinishConstantStringsTable();
             MarkVirtualDelegateAddressSignificant();
             CollapseIdenticalInstantiatingStubs();
+            CollectDgmlTypeMetadata();
             ClearFunctionCaches();
             MarkUnnamedAddrFunctions();
             ShrinkMethodTables();

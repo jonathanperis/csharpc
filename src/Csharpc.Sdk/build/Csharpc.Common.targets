@@ -169,6 +169,52 @@ Filtered = kept.ToArray();
     </Task>
   </UsingTask>
 
+  <UsingTask TaskName="CsharpcFilterAndroidIlcLibs" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <IlcSdkPath ParameterType="System.String" />
+      <IlcFrameworkNativePath ParameterType="System.String" />
+      <Filtered ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+Func<string, string> normalizeDir = delegate(string p)
+{
+    if (string.IsNullOrWhiteSpace(p)) return "";
+    return Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+};
+string sdkDir = normalizeDir(IlcSdkPath);
+string fwDir = normalizeDir(IlcFrameworkNativePath);
+bool separateSdkDir = sdkDir.Length > 0 && fwDir.Length > 0 && !string.Equals(sdkDir, fwDir, StringComparison.OrdinalIgnoreCase);
+var kept = new List<ITaskItem>(Items.Length);
+foreach (var item in Items)
+{
+    string full = item.GetMetadata("FullPath") ?? "";
+    if (full.Length == 0) full = item.ItemSpec ?? "";
+    string file = Path.GetFileName(full);
+    bool isIlcRuntime =
+        file.Equals("libbootstrapper.o", StringComparison.OrdinalIgnoreCase)
+        || file.Equals("libbootstrapperdll.o", StringComparison.OrdinalIgnoreCase)
+        || (file.StartsWith("libbootstrapper", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".o", StringComparison.OrdinalIgnoreCase))
+        || file.Equals("libstdc++compat.a", StringComparison.OrdinalIgnoreCase)
+        || file.Equals("libaotminipal.a", StringComparison.OrdinalIgnoreCase)
+        || (file.StartsWith("libRuntime.", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".a", StringComparison.OrdinalIgnoreCase))
+        || (file.StartsWith("libeventpipe-", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".a", StringComparison.OrdinalIgnoreCase))
+        || (file.StartsWith("libstandalonegc-", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".a", StringComparison.OrdinalIgnoreCase));
+    bool inSeparateSdkDir = separateSdkDir
+        && full.StartsWith(sdkDir, StringComparison.OrdinalIgnoreCase)
+        && !full.StartsWith(fwDir, StringComparison.OrdinalIgnoreCase);
+    if (!isIlcRuntime && !inSeparateSdkDir) kept.Add(item);
+}
+Filtered = kept.ToArray();
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <UsingTask TaskName="CsharpcExtractPrefixed" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
@@ -290,6 +336,207 @@ foreach (var item in Items)
         matched.Add(item);
 }
 Matches = matched.ToArray();
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcFindAndroidLibUnwind" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <CppCompilerAndLinker ParameterType="System.String" />
+      <NdkBinDir ParameterType="System.String" />
+      <NdkDirectory ParameterType="System.String" />
+      <NdkClangRuntimeDir ParameterType="System.String" />
+      <RuntimePackNativeDir ParameterType="System.String" />
+      <NdkAbi ParameterType="System.String" />
+      <TargetArch ParameterType="System.String" />
+      <LibUnwindPath ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.Diagnostics" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Runtime.InteropServices" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+Func<string, string, int> compareVersions = delegate(string a, string b)
+{
+    string[] pa = a.Split('.');
+    string[] pb = b.Split('.');
+    int n = Math.Max(pa.Length, pb.Length);
+    for (int i = 0; i < n; i++)
+    {
+        string sa = i < pa.Length ? pa[i] : "0";
+        string sb = i < pb.Length ? pb[i] : "0";
+        int ia, ib;
+        if (int.TryParse(sa, out ia) && int.TryParse(sb, out ib))
+        {
+            if (ia != ib) return ia.CompareTo(ib);
+        }
+        else
+        {
+            int c = StringComparer.Ordinal.Compare(sa, sb);
+            if (c != 0) return c;
+        }
+    }
+    return 0;
+};
+
+Func<string, string, string> findInClangDir = delegate(string clangDir, string targetAbi)
+{
+    if (string.IsNullOrEmpty(clangDir) || !Directory.Exists(clangDir)) return null;
+    string[] versions = Directory.GetDirectories(clangDir);
+    Array.Sort(versions, delegate(string a, string b)
+    {
+        return compareVersions(Path.GetFileName(b), Path.GetFileName(a));
+    });
+    for (int i = 0; i < versions.Length; i++)
+    {
+        string candidate = Path.Combine(versions[i], "lib", "linux", targetAbi, "libunwind.a");
+        if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+    }
+    return null;
+};
+
+string abi = NdkAbi;
+if (string.IsNullOrEmpty(abi))
+{
+    string arch = (TargetArch ?? "").ToLowerInvariant();
+    if (arch == "arm64") abi = "aarch64";
+    else if (arch == "x64" || arch == "x86_64") abi = "x86_64";
+    else if (arch == "arm" || arch == "armel") abi = "arm";
+    else abi = arch;
+}
+
+string found = null;
+if (!string.IsNullOrEmpty(RuntimePackNativeDir))
+{
+    string[] packDirs = RuntimePackNativeDir.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+    for (int i = 0; i < packDirs.Length && found == null; i++)
+    {
+        string dir = packDirs[i].Trim();
+        if (dir.Length == 0) continue;
+        string p = Path.Combine(dir, "libunwind.a");
+        if (File.Exists(p)) found = Path.GetFullPath(p);
+    }
+}
+if (found == null && !string.IsNullOrEmpty(NdkClangRuntimeDir))
+{
+    if (!string.IsNullOrEmpty(abi))
+    {
+        string p1 = Path.Combine(NdkClangRuntimeDir, abi, "libunwind.a");
+        if (File.Exists(p1)) found = Path.GetFullPath(p1);
+    }
+    if (found == null)
+    {
+        string p2 = Path.Combine(NdkClangRuntimeDir, "libunwind.a");
+        if (File.Exists(p2)) found = Path.GetFullPath(p2);
+    }
+}
+
+string clangPath = null;
+if (!string.IsNullOrEmpty(CppCompilerAndLinker))
+{
+    if (File.Exists(CppCompilerAndLinker)) clangPath = Path.GetFullPath(CppCompilerAndLinker);
+    else if (!string.IsNullOrEmpty(NdkBinDir))
+    {
+        string combined = Path.Combine(NdkBinDir, CppCompilerAndLinker);
+        if (File.Exists(combined)) clangPath = Path.GetFullPath(combined);
+    }
+}
+
+if (found == null && !string.IsNullOrEmpty(clangPath) && !string.IsNullOrEmpty(abi))
+{
+    string binDir = Path.GetDirectoryName(clangPath);
+    if (!string.IsNullOrEmpty(binDir))
+    {
+        string clangDir = Path.GetFullPath(Path.Combine(binDir, "..", "lib", "clang"));
+        found = findInClangDir(clangDir, abi);
+    }
+}
+
+if (found == null && !string.IsNullOrEmpty(clangPath))
+{
+    try
+    {
+        var psi = new ProcessStartInfo(clangPath);
+        psi.Arguments = "--print-file-name=libunwind.a";
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.UseShellExecute = false;
+        using (var proc = Process.Start(psi))
+        {
+            if (proc != null)
+            {
+                var errTask = proc.StandardError.ReadToEndAsync();
+                string stdout = proc.StandardOutput.ReadToEnd().Trim();
+                proc.WaitForExit();
+                errTask.Wait();
+                if (proc.ExitCode == 0 && !string.IsNullOrEmpty(stdout) && Path.IsPathRooted(stdout) && File.Exists(stdout))
+                    found = Path.GetFullPath(stdout);
+            }
+        }
+    }
+    catch
+    {
+    }
+}
+
+if (found == null && !string.IsNullOrEmpty(abi))
+{
+    var ndkCandidates = new List<string>();
+    if (!string.IsNullOrEmpty(NdkDirectory)) ndkCandidates.Add(NdkDirectory);
+    string[] ndkVars = new string[] { "ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK_LATEST_HOME" };
+    for (int i = 0; i < ndkVars.Length; i++)
+    {
+        string val = Environment.GetEnvironmentVariable(ndkVars[i]);
+        if (!string.IsNullOrEmpty(val)) ndkCandidates.Add(val);
+    }
+    var sdkRoots = new List<string>();
+    string ah = Environment.GetEnvironmentVariable("ANDROID_HOME");
+    if (!string.IsNullOrEmpty(ah)) sdkRoots.Add(ah);
+    string asr = Environment.GetEnvironmentVariable("ANDROID_SDK_ROOT");
+    if (!string.IsNullOrEmpty(asr)) sdkRoots.Add(asr);
+    sdkRoots.Add("/usr/local/lib/android/sdk");
+    for (int i = 0; i < sdkRoots.Count; i++)
+    {
+        string container = Path.Combine(sdkRoots[i], "ndk");
+        if (!Directory.Exists(container)) continue;
+        string[] dirs = Directory.GetDirectories(container);
+        Array.Sort(dirs, delegate(string a, string b)
+        {
+            return compareVersions(Path.GetFileName(b), Path.GetFileName(a));
+        });
+        ndkCandidates.AddRange(dirs);
+    }
+
+    string[] hostTags;
+    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) hostTags = new string[] { "windows-x86_64" };
+    else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) hostTags = new string[] { "darwin-x86_64", "darwin-arm64" };
+    else hostTags = new string[] { "linux-x86_64", "linux-aarch64" };
+
+    var seen = new HashSet<string>(StringComparer.Ordinal);
+    for (int i = 0; i < ndkCandidates.Count && found == null; i++)
+    {
+        string ndk = ndkCandidates[i];
+        if (!seen.Add(ndk)) continue;
+        string prebuiltRoot = Path.Combine(ndk, "toolchains", "llvm", "prebuilt");
+        if (!Directory.Exists(prebuiltRoot)) continue;
+        for (int h = 0; h < hostTags.Length && found == null; h++)
+        {
+            string clangDir = Path.Combine(prebuiltRoot, hostTags[h], "lib", "clang");
+            found = findInClangDir(clangDir, abi);
+        }
+        if (found == null)
+        {
+            string[] prebuilts = Directory.GetDirectories(prebuiltRoot);
+            Array.Sort(prebuilts, StringComparer.Ordinal);
+            for (int p = 0; p < prebuilts.Length && found == null; p++)
+                found = findInClangDir(Path.Combine(prebuilts[p], "lib", "clang"), abi);
+        }
+    }
+}
+
+LibUnwindPath = found ?? "";
 ]]></Code>
     </Task>
   </UsingTask>

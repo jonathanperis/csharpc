@@ -83,6 +83,10 @@ public sealed record CompilerOptions
     public List<string> RootAssemblies { get; } = [];
     /// <summary>--typemap-entry-assembly (MSBuild TypeMapEntryAssembly): assembly name supplying root [TypeMap] attributes.</summary>
     public string? TypeMapEntryAssembly { get; set; }
+    /// <summary>--dgmllog (ILC): optional path to write retained type metadata in DGML format.</summary>
+    public string? DgmlLogPath { get; set; }
+    /// <summary>--scandgmllog (ILC): optional path to write scanned/retained type metadata in DGML format.</summary>
+    public string? ScanDgmlLogPath { get; set; }
     /// <summary>--rdxml (MSBuild RdXmlFile): NativeAOT runtime directives (rd.xml) paths.</summary>
     public List<string> RdXmlFiles { get; } = [];
     /// <summary>--substitution: standalone ILLink substitution XML paths.</summary>

@@ -810,6 +810,20 @@ public static class IlcCompat
                     if (entryAsm.Length > 0) o.TypeMapEntryAssembly = entryAsm;
                     break;
                 }
+                case "--dgmllog":
+                {
+                    var path = TakeValue();
+                    if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException("missing value for '--dgmllog'");
+                    o.DgmlLogPath = Path.GetFullPath(path);
+                    break;
+                }
+                case "--scandgmllog":
+                {
+                    var path = TakeValue();
+                    if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException("missing value for '--scandgmllog'");
+                    o.ScanDgmlLogPath = Path.GetFullPath(path);
+                    break;
+                }
                 case "--root":
                 {
                     var rawRoot = TakeValue().Trim();
@@ -852,7 +866,7 @@ public static class IlcCompat
                     or "--systemmodule"
                     or "--conditionalroot" or "--trim" or "--initassembly"
                     or "-m" or "--mibc" or "--metadatalog" or "--map" or "--mstat"
-                    or "--dgmllog" or "--scandgmllog" or "--sourcelink"
+                    or "--sourcelink"
                     or "--methodbodyfolding" or "--max-vectort-bitwidth"
                     or "--win32resourcemodule" or "--ildump" or "--guard" or "--file-layout"
                     or "--codegenopt" or "--maxgenericcycle" or "--maxgenericcyclebreadth" or "--reachabilityuse"
