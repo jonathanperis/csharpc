@@ -582,10 +582,310 @@ static int32_t index_of_generic(const void* data, int32_t length, int64_t elemen
     return -1;
 }
 
+#if defined(__wasm_simd128__)
+static inline CSRT_NO_ASAN int32_t index_of_u8_wasm(const uint8_t* p, int32_t length, uint8_t val) {
+    if (length <= 0) return -1;
+    const uint8_t* block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)15);
+    uint32_t first = (uint32_t)(p - block);
+    for (const uint8_t* end = p + length; block < end; block += 16) {
+        u8x16 v = *(const u8x16*)block;
+        uint64_t mask = (hit_bits_u8((u8x16)(v == val)) >> first) << first;
+        first = 0;
+        if (mask) {
+            int64_t index = block - p + __builtin_ctzll(mask);
+            return index < length ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+#endif
+
+static inline int32_t count_u8_base(const uint8_t* p, int32_t length, uint8_t val) {
+    size_t i = 0, n = (size_t)length;
+    int32_t count = 0;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    for (; n - i >= 16; i += 16) {
+        u8x16 v;
+        memcpy(&v, p + i, sizeof v);
+        uint64_t mask = hit_bits_u8((u8x16)(v == val));
+        count += __builtin_popcountll(mask) >> LANE_BITS_LOG2_U8;
+    }
+#endif
+    for (; i < n; i++)
+        count += (p[i] == val);
+    return count;
+}
+
+static inline int32_t count_u16_base(const uint8_t* p, int32_t length, uint16_t val) {
+    size_t i = 0, n = (size_t)length;
+    int32_t count = 0;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    for (; n - i >= 8; i += 8) {
+        u16x8 v;
+        memcpy(&v, p + 2 * i, sizeof v);
+        uint64_t mask = hit_bits_u16((u16x8)(v == val));
+        count += __builtin_popcountll(mask) >> LANE_BITS_LOG2_U16;
+    }
+#endif
+    for (; i < n; i++) {
+        uint16_t x;
+        memcpy(&x, p + 2 * i, sizeof x);
+        count += (x == val);
+    }
+    return count;
+}
+
+static inline int32_t count_u32_base(const uint8_t* p, int32_t length, uint32_t val) {
+    size_t i = 0, n = (size_t)length;
+    uint32_t count = 0;
+#if !defined(__wasm__) || defined(__wasm_simd128__)
+    u32x4u acc0 = {0}, acc1 = {0};
+    for (; n - i >= 8; i += 8) {
+        u32x4u v0, v1;
+        memcpy(&v0, p + 4 * i, sizeof v0);
+        memcpy(&v1, p + 4 * i + 16, sizeof v1);
+        acc0 -= (u32x4u)(v0 == val);
+        acc1 -= (u32x4u)(v1 == val);
+    }
+    if (n - i >= 4) {
+        u32x4u v0;
+        memcpy(&v0, p + 4 * i, sizeof v0);
+        acc0 -= (u32x4u)(v0 == val);
+        i += 4;
+    }
+    acc0 += acc1;
+    count = acc0[0] + acc0[1] + acc0[2] + acc0[3];
+#endif
+    for (; i < n; i++) {
+        uint32_t x;
+        memcpy(&x, p + 4 * i, sizeof x);
+        count += (x == val);
+    }
+    return (int32_t)count;
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx2,popcnt"), noinline))
+static int32_t count_u8_avx2(const uint8_t* p, int32_t length, uint8_t val) {
+    size_t i = 0, n = (size_t)length;
+    int32_t count = 0;
+    for (; n - i >= 32; i += 32) {
+        u8x32 v;
+        memcpy(&v, p + i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u8_32((u8x32)(v == val)));
+    }
+    if (n - i >= 16) {
+        u8x16 v;
+        memcpy(&v, p + i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u8((u8x16)(v == val)));
+        i += 16;
+    }
+    for (; i < n; i++) count += (p[i] == val);
+    return count;
+}
+
+__attribute__((target("avx512f,avx512bw,popcnt"), noinline))
+static int32_t count_u8_avx512(const uint8_t* p, int32_t length, uint8_t val) {
+    size_t i = 0, n = (size_t)length;
+    int32_t count = 0;
+    for (; n - i >= 64; i += 64) {
+        u8x64 v;
+        memcpy(&v, p + i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u8_64((u8x64)(v == val)));
+    }
+    if (n - i >= 32) {
+        u8x32 v;
+        memcpy(&v, p + i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u8_32((u8x32)(v == val)));
+        i += 32;
+    }
+    if (n - i >= 16) {
+        u8x16 v;
+        memcpy(&v, p + i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u8((u8x16)(v == val)));
+        i += 16;
+    }
+    for (; i < n; i++) count += (p[i] == val);
+    return count;
+}
+
+__attribute__((target("avx2,popcnt"), noinline))
+static int32_t count_u16_avx2(const uint8_t* p, int32_t length, uint16_t val) {
+    size_t i = 0, n = (size_t)length;
+    int32_t count = 0;
+    for (; n - i >= 16; i += 16) {
+        u16x16 v;
+        memcpy(&v, p + 2 * i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u16_16((u16x16)(v == val)));
+    }
+    if (n - i >= 8) {
+        u16x8 v;
+        memcpy(&v, p + 2 * i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u16((u16x8)(v == val)));
+        i += 8;
+    }
+    for (; i < n; i++) {
+        uint16_t x;
+        memcpy(&x, p + 2 * i, sizeof x);
+        count += (x == val);
+    }
+    return count;
+}
+
+__attribute__((target("avx512f,avx512bw,popcnt"), noinline))
+static int32_t count_u16_avx512(const uint8_t* p, int32_t length, uint16_t val) {
+    size_t i = 0, n = (size_t)length;
+    int32_t count = 0;
+    for (; n - i >= 32; i += 32) {
+        u16x32 v;
+        memcpy(&v, p + 2 * i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u16_32((u16x32)(v == val)));
+    }
+    if (n - i >= 16) {
+        u16x16 v;
+        memcpy(&v, p + 2 * i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u16_16((u16x16)(v == val)));
+        i += 16;
+    }
+    if (n - i >= 8) {
+        u16x8 v;
+        memcpy(&v, p + 2 * i, sizeof v);
+        count += __builtin_popcountll(hit_bits_u16((u16x8)(v == val)));
+        i += 8;
+    }
+    for (; i < n; i++) {
+        uint16_t x;
+        memcpy(&x, p + 2 * i, sizeof x);
+        count += (x == val);
+    }
+    return count;
+}
+
+__attribute__((target("avx2"), noinline))
+static int32_t count_u32_avx2(const uint8_t* p, int32_t length, uint32_t val) {
+    size_t i = 0, n = (size_t)length;
+    uint32_t count = 0;
+    if (n >= 32 && ((uintptr_t)p & 3) == 0) {
+        while (i < n && (((uintptr_t)(p + 4 * i)) & 31) != 0) {
+            uint32_t x;
+            memcpy(&x, p + 4 * i, sizeof x);
+            count += (x == val);
+            i++;
+        }
+    }
+    u32x8u a0 = {0}, a1 = {0}, a2 = {0}, a3 = {0};
+    for (; n - i >= 32; i += 32) {
+        u32x8u v0, v1, v2, v3;
+        memcpy(&v0, p + 4 * i, sizeof v0);
+        memcpy(&v1, p + 4 * i + 32, sizeof v1);
+        memcpy(&v2, p + 4 * i + 64, sizeof v2);
+        memcpy(&v3, p + 4 * i + 96, sizeof v3);
+        a0 -= (u32x8u)(v0 == val);
+        a1 -= (u32x8u)(v1 == val);
+        a2 -= (u32x8u)(v2 == val);
+        a3 -= (u32x8u)(v3 == val);
+    }
+    for (; n - i >= 8; i += 8) {
+        u32x8u v0;
+        memcpy(&v0, p + 4 * i, sizeof v0);
+        a0 -= (u32x8u)(v0 == val);
+    }
+    a0 = (a0 + a1) + (a2 + a3);
+    for (int k = 0; k < 8; k++) count += a0[k];
+    for (; i < n; i++) {
+        uint32_t x;
+        memcpy(&x, p + 4 * i, sizeof x);
+        count += (x == val);
+    }
+    return (int32_t)count;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline))
+static int32_t count_u32_avx512(const uint8_t* p, int32_t length, uint32_t val) {
+    size_t i = 0, n = (size_t)length;
+    uint32_t count = 0;
+    if (n >= 64 && ((uintptr_t)p & 3) == 0) {
+        while (i < n && (((uintptr_t)(p + 4 * i)) & 63) != 0) {
+            uint32_t x;
+            memcpy(&x, p + 4 * i, sizeof x);
+            count += (x == val);
+            i++;
+        }
+    }
+    u32x16u a0 = {0}, a1 = {0}, a2 = {0}, a3 = {0};
+    for (; n - i >= 64; i += 64) {
+        u32x16u v0, v1, v2, v3;
+        memcpy(&v0, p + 4 * i, sizeof v0);
+        memcpy(&v1, p + 4 * i + 64, sizeof v1);
+        memcpy(&v2, p + 4 * i + 128, sizeof v2);
+        memcpy(&v3, p + 4 * i + 192, sizeof v3);
+        a0 -= (u32x16u)(v0 == val);
+        a1 -= (u32x16u)(v1 == val);
+        a2 -= (u32x16u)(v2 == val);
+        a3 -= (u32x16u)(v3 == val);
+    }
+    for (; n - i >= 16; i += 16) {
+        u32x16u v0;
+        memcpy(&v0, p + 4 * i, sizeof v0);
+        a0 -= (u32x16u)(v0 == val);
+    }
+    a0 = (a0 + a1) + (a2 + a3);
+    for (int k = 0; k < 16; k++) count += a0[k];
+    for (; i < n; i++) {
+        uint32_t x;
+        memcpy(&x, p + 4 * i, sizeof x);
+        count += (x == val);
+    }
+    return (int32_t)count;
+}
+#endif
+
+int32_t csrt_span_count_u8(const uint8_t* p, int32_t length, uint8_t val) {
+    if (length <= 0) return 0;
+#if defined(__x86_64__)
+    if (length >= 64) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (isa & CSRT_X86_ISA_AVX512) return count_u8_avx512(p, length, val);
+        if (isa & CSRT_X86_ISA_AVX2) return count_u8_avx2(p, length, val);
+    }
+#endif
+    return count_u8_base(p, length, val);
+}
+
+int32_t csrt_span_count_u16(const void* data, int32_t length, uint16_t val) {
+    if (length <= 0) return 0;
+    const uint8_t* p = (const uint8_t*)data;
+#if defined(__x86_64__)
+    if (length >= 32) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (isa & CSRT_X86_ISA_AVX512) return count_u16_avx512(p, length, val);
+        if (isa & CSRT_X86_ISA_AVX2) return count_u16_avx2(p, length, val);
+    }
+#endif
+    return count_u16_base(p, length, val);
+}
+
+int32_t csrt_span_count_u32(const void* data, int32_t length, uint32_t val) {
+    if (length <= 0) return 0;
+    const uint8_t* p = (const uint8_t*)data;
+#if defined(__x86_64__)
+    if (length >= 16) {
+        int32_t isa = csrt_x86_isa_fast();
+        if (isa & CSRT_X86_ISA_AVX512) return count_u32_avx512(p, length, val);
+        if (isa & CSRT_X86_ISA_AVX2) return count_u32_avx2(p, length, val);
+    }
+#endif
+    return count_u32_base(p, length, val);
+}
+
 int32_t csrt_span_index_of(const void* data, int32_t length, int64_t element_size, const void* value) {
     if (element_size == 1) {
+#if defined(__wasm_simd128__)
+        return index_of_u8_wasm((const uint8_t*)data, length, *(const uint8_t*)value);
+#else
         const void* hit = length > 0 ? memchr(data, *(const uint8_t*)value, (size_t)length) : NULL;
         return hit ? (int32_t)((const uint8_t*)hit - (const uint8_t*)data) : -1;
+#endif
     }
     if (element_size == 2) {
         uint16_t v;
@@ -1036,11 +1336,19 @@ static inline int32_t index_of_span_u8_base(const uint8_t* p, int32_t length, co
 #endif
     size_t rem_bytes = (size_t)(needle_length - 1);
     while (i < limit) {
+#if defined(__wasm_simd128__)
+        int32_t rel = index_of_u8_wasm(p + i, (int32_t)(limit - i), n0);
+        if (rel < 0) return -1;
+        size_t pos = i + (size_t)rel;
+        if (memcmp(p + pos + 1, n + 1, rem_bytes) == 0) return (int32_t)pos;
+        i = pos + 1;
+#else
         const uint8_t* hit = memchr(p + i, n0, limit - i);
         if (!hit) return -1;
         size_t pos = (size_t)(hit - p);
         if (memcmp(hit + 1, n + 1, rem_bytes) == 0) return (int32_t)pos;
         i = pos + 1;
+#endif
     }
     return -1;
 }

@@ -23,6 +23,7 @@ public sealed partial class ModuleCodeGen
     private readonly List<string> _pooledStrings = [];
     private int _coldStringWarmupChars;
     private LoweredFunction? _strPoolGetter;
+    internal LLVMValueRef StringPoolGetterFn => _strPoolGetter is { } g ? g.Fn : default;
     private LLVMValueRef _strPoolGlobal;
     private LLVMValueRef _constantStringsDesc;
 
@@ -62,6 +63,8 @@ public sealed partial class ModuleCodeGen
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         Llvm.AddFunctionAttribute(fn, "nounwind");
         Llvm.AddFunctionAttribute(fn, "noinline");
+        Llvm.AddReturnAttribute(fn, "nonnull");
+        Llvm.AddReturnAttribute(fn, "noundef");
         _noThrow.Add(fn.Handle);
         var lowered = new LoweredFunction(fn, type);
         _strPoolGetter = lowered;
@@ -72,6 +75,13 @@ public sealed partial class ModuleCodeGen
     private void FinishStringPool()
     {
         if (_strPoolGetter is not { } getter) return;
+        if (Native.LLVMGetFirstUse(getter.Fn) == 0)
+        {
+            _noThrow.Remove(getter.Fn.Handle);
+            Native.LLVMDeleteFunction(getter.Fn);
+            _strPoolGetter = null;
+            return;
+        }
 
         var chunkRaw = new MemoryStream(StringPoolChunkTarget);
         var compData = new MemoryStream();
@@ -211,7 +221,8 @@ public sealed partial class ModuleCodeGen
         var cached = b.Load(Llvm.Ptr, slot, "str");
         Native.LLVMSetOrdering(cached, LLVMAtomicOrdering.Acquire);
         Native.LLVMSetAlignment(cached, (uint)Types.PointerSize);
-        b.CondBr(b.ICmp(LLVMIntPredicate.NE, cached, LlvmContext.Null(Llvm.Ptr)), doneBb, slowBb);
+        var poolBr = b.CondBr(b.ICmp(LLVMIntPredicate.NE, cached, LlvmContext.Null(Llvm.Ptr)), doneBb, slowBb);
+        Native.LLVMSetMetadata(poolBr, ProfMetadataKind, BranchWeightsUnlikely(trueIsCold: false));
         b.PositionAtEnd(slowBb);
         var materialize = Runtime("csrt_str_pool_materialize", Llvm.Ptr, Llvm.Ptr, Llvm.I32);
         var made = b.Call(materialize.Type, materialize.Fn, [poolGlobal, idParam]);
