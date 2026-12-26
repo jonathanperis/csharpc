@@ -1,0 +1,327 @@
+---
+interface Props {
+  variant?: 'band' | 'compact';
+  idPrefix?: string;
+}
+
+const { variant = 'band', idPrefix = 'support' } = Astro.props;
+const BMC_URL = 'https://buymeacoffee.com/jonathanperis';
+const PIX_KEY = '19362f78-50ac-49fc-ad02-a67527d15e5a';
+const pixLabelId = `${idPrefix}-pix-label`;
+---
+
+<div class:list={['support-wrap', `support-${variant}`]}>
+  {variant === 'compact' ? (
+    <div class="support-compact-head">
+      <span class="support-kicker">Support csharpc</span>
+      <p>Free, open-source, and ad-free. Optional tips keep compiler development moving.</p>
+    </div>
+  ) : (
+    <p class="support-intro">
+      csharpc is free, open-source, and ad-free. If the compiler, benchmarks, or docs help your work, you can support ongoing development with a coffee or Pix tip.
+    </p>
+  )}
+
+  <div class="support-grid">
+    <a
+      id={variant === 'band' ? 'support-bmc' : undefined}
+      class="support-bmc"
+      href={BMC_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      <svg class="support-ico" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 8h12v5a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5V8z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" />
+        <path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.9" />
+        <path d="M8.5 3.5c0 1.2 1 1.3 1 2.5M12 3.5c0 1.2 1 1.3 1 2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        <path d="M4 21h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
+      </svg>
+      <span>Buy Me a Coffee</span>
+      <span class="support-ext" aria-hidden="true">↗</span>
+    </a>
+
+    <div class="support-pix" role="group" aria-labelledby={pixLabelId}>
+      <span class="pix-label" id={pixLabelId}>Pix · random key (Brazil)</span>
+      <div class="pix-row">
+        <code
+          id={variant === 'band' ? 'pix-key' : undefined}
+          class="pix-key"
+          data-pix-key
+          translate="no"
+        >{PIX_KEY}</code>
+        <button
+          id={variant === 'band' ? 'pix-copy' : undefined}
+          class="pix-copy-btn"
+          type="button"
+          data-pix-copy
+        >
+          <svg class="support-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.9" />
+            <path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" fill="none" stroke="currentColor" stroke-width="1.9" />
+          </svg>
+          <span>Copy Pix key</span>
+        </button>
+      </div>
+      <span class="pix-status" data-pix-status aria-live="polite"></span>
+    </div>
+  </div>
+
+  {variant === 'band' && (
+    <p class="support-thanks">Starring the repo, filing conformance issues, or sharing benchmarks helps just as much.</p>
+  )}
+</div>
+
+<script>
+  const copyText = async (value: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // fall through to execCommand fallback
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.setAttribute('aria-hidden', 'true');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, value.length);
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const selectKey = (el: HTMLElement | null) => {
+    const sel = window.getSelection?.();
+    if (!el || !sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+
+  document.querySelectorAll<HTMLButtonElement>('[data-pix-copy]').forEach((btn) => {
+    if (btn.dataset.pixBound === '1') return;
+    btn.dataset.pixBound = '1';
+    const label = btn.querySelector('span');
+    const group = btn.closest('.support-pix');
+    const keyEl = group?.querySelector<HTMLElement>('[data-pix-key]') ?? null;
+    const statusEl = group?.querySelector<HTMLElement>('[data-pix-status]') ?? null;
+    let timer = 0;
+
+    btn.addEventListener('click', async () => {
+      const value = (keyEl?.textContent ?? '').trim();
+      if (!value) return;
+      const ok = await copyText(value);
+      selectKey(keyEl);
+      if (ok) {
+        btn.classList.add('is-done');
+        if (label) label.textContent = 'Copied';
+        if (statusEl) statusEl.textContent = 'Pix key copied';
+      } else if (statusEl) {
+        statusEl.textContent = 'Key selected — press Ctrl/Cmd + C';
+      }
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        btn.classList.remove('is-done');
+        if (label) label.textContent = 'Copy Pix key';
+        if (statusEl) statusEl.textContent = '';
+      }, 2000);
+    });
+  });
+</script>
+
+<style>
+  .support-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .support-intro {
+    margin: 0;
+    max-width: 64ch;
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 0.98rem;
+    line-height: 1.65;
+  }
+
+  .support-grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.9rem 1rem;
+    align-items: stretch;
+  }
+
+  .support-bmc {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.55rem;
+    min-height: 44px;
+    padding: 0.85rem 1.35rem;
+    border: 1px solid var(--brand);
+    border-radius: var(--radius-sm);
+    background: var(--brand);
+    color: var(--ink-on-brand);
+    font-family: var(--font-sans);
+    font-size: 0.92rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, border-color 0.14s ease;
+  }
+
+  .support-bmc:hover {
+    border-color: var(--brand-strong);
+    background: var(--brand-strong);
+    color: var(--ink-on-brand);
+  }
+
+  .support-ext {
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+  }
+
+  .support-ico {
+    width: 17px;
+    height: 17px;
+    flex: none;
+  }
+
+  .support-pix {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.45rem;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+  }
+
+  .pix-label {
+    color: var(--text-subtle);
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .pix-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.9rem;
+    min-width: 0;
+  }
+
+  .pix-key {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-size: 0.84rem;
+    overflow-wrap: anywhere;
+    user-select: all;
+    -webkit-user-select: all;
+    cursor: text;
+  }
+
+  .pix-copy-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 36px;
+    padding: 0.35rem 0.7rem;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    color: var(--text-main);
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .pix-copy-btn:hover {
+    border-color: var(--brand);
+    color: var(--brand-fg);
+  }
+
+  .pix-copy-btn.is-done {
+    border-color: var(--brand);
+    background: var(--brand);
+    color: var(--ink-on-brand);
+  }
+
+  .pix-status {
+    color: var(--brand-fg);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+  }
+
+  .pix-status:empty {
+    display: none;
+  }
+
+  .support-thanks {
+    margin: 0;
+    color: var(--text-subtle);
+    font-size: 0.86rem;
+  }
+
+  .support-compact {
+    margin-top: 2rem;
+    padding-top: 1.4rem;
+    border-top: 1px solid var(--border-default);
+    gap: 0.8rem;
+  }
+
+  .support-compact-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 0.85rem;
+  }
+
+  .support-kicker {
+    color: var(--brand-fg);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .support-compact-head p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.9rem;
+  }
+
+  @media (max-width: 720px) {
+    .support-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .support-bmc {
+      width: 100%;
+    }
+  }
+</style>
