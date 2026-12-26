@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,41 @@ def normalize_exit(code: int, target_os: str) -> int:
     return code
 
 
+_ACTIVE_PROCS_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[subprocess.Popen[Any]] = set()
+_SHUTTING_DOWN = threading.Event()
+
+
+def _kill_proc_tree(proc: subprocess.Popen[Any]) -> None:
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
+def _kill_all_active() -> None:
+    with _ACTIVE_PROCS_LOCK:
+        procs = [p for p in _ACTIVE_PROCS if p.returncode is None]
+    for p in procs:
+        if p.poll() is None:
+            _kill_proc_tree(p)
+
+
 def run_process(
     cmd: list[str],
     timeout_s: int | None,
@@ -126,57 +162,44 @@ def run_process(
             stdin_fh = stdin_path.open("rb")
         else:
             stdin_fh = subprocess.DEVNULL  # type: ignore[assignment]
-        popen_kwargs: dict[str, Any] = {
-            "stdin": stdin_fh,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "env": env,
-        }
-        if os.name == "posix":
-            popen_kwargs["start_new_session"] = True
-        proc = subprocess.Popen(cmd, **popen_kwargs)
-        try:
-            out, err = proc.communicate(timeout=timeout_s)
-            return proc.returncode, out, err
-        except subprocess.TimeoutExpired:
+        with tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
+            popen_kwargs: dict[str, Any] = {
+                "stdin": stdin_fh,
+                "stdout": out_fh,
+                "stderr": err_fh,
+                "env": env,
+            }
             if os.name == "posix":
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            else:
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=10,
-                    )
-                except Exception:
-                    proc.kill()
+                popen_kwargs["start_new_session"] = True
+            with _ACTIVE_PROCS_LOCK:
+                if _SHUTTING_DOWN.is_set():
+                    raise KeyboardInterrupt
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+                _ACTIVE_PROCS.add(proc)
             try:
-                out, err = proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                for stream in (proc.stdout, proc.stderr):
-                    if stream is not None:
-                        stream.close()
                 try:
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=timeout_s)
+                    rc: int | str = proc.returncode
                 except subprocess.TimeoutExpired:
-                    pass
-                out, err = b"", b""
-            return "timeout", out or b"", err or b""
-        except BaseException:
-            if os.name == "posix":
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            else:
-                proc.kill()
-            proc.wait()
-            raise
+                    _kill_proc_tree(proc)
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    rc = "timeout"
+                except BaseException:
+                    _kill_proc_tree(proc)
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    raise
+                out_fh.seek(0)
+                err_fh.seek(0)
+                return rc, out_fh.read(), err_fh.read()
+            finally:
+                with _ACTIVE_PROCS_LOCK:
+                    _ACTIVE_PROCS.discard(proc)
     finally:
         if stdin_fh is not None and stdin_fh is not subprocess.DEVNULL:
             stdin_fh.close()
@@ -430,6 +453,12 @@ def chunked(items: list[str], size: int) -> list[list[str]]:
 
 
 def main() -> int:
+    if hasattr(signal, "SIGTERM"):
+        def _on_sigterm(signum: int, _frame: Any) -> None:
+            raise SystemExit(128 + signum)
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+
     if os.name == "posix":
         import resource
 
@@ -525,101 +554,114 @@ def main() -> int:
         flush=True,
     )
 
-    with tempfile.TemporaryDirectory(prefix="csharpc_batch_") as work_str:
-        work_root = Path(work_str)
+    try:
+        with tempfile.TemporaryDirectory(prefix="csharpc_batch_") as work_str:
+            work_root = Path(work_str)
 
-        # Warm ~/.cache/csharpc once with one fast item before parallelizing.
-        if standalone and weights.get(standalone[-1], 10) < 30:
-            first = standalone.pop()
-            results[first] = run_standalone_sample(first, cfg, work_root)
-        elif plain_eligible:
-            first_chunk = plain_eligible[:batch_size]
-            plain_eligible = plain_eligible[batch_size:]
-            results.update(run_batch("warm", PLAIN_DIRS, first_chunk, cfg, work_root))
-        elif unsafe_eligible:
-            first_chunk = unsafe_eligible[: min(10, batch_size)]
-            unsafe_eligible = unsafe_eligible[min(10, batch_size) :]
-            results.update(run_batch("warmu", UNSAFE_DIRS, first_chunk, cfg, work_root))
-        elif standalone:
-            first = standalone.pop()
-            results[first] = run_standalone_sample(first, cfg, work_root, log_progress=(weights.get(first, 10) >= 30))
+            # Warm ~/.cache/csharpc once with one fast item before parallelizing.
+            if standalone and weights.get(standalone[-1], 10) < 30:
+                first = standalone.pop()
+                results[first] = run_standalone_sample(first, cfg, work_root)
+            elif plain_eligible:
+                first_chunk = plain_eligible[:batch_size]
+                plain_eligible = plain_eligible[batch_size:]
+                results.update(run_batch("warm", PLAIN_DIRS, first_chunk, cfg, work_root))
+            elif unsafe_eligible:
+                first_chunk = unsafe_eligible[: min(10, batch_size)]
+                unsafe_eligible = unsafe_eligible[min(10, batch_size) :]
+                results.update(run_batch("warmu", UNSAFE_DIRS, first_chunk, cfg, work_root))
+            elif standalone:
+                first = standalone.pop()
+                results[first] = run_standalone_sample(first, cfg, work_root, log_progress=(weights.get(first, 10) >= 30))
 
-        # Heavy samples run standalone (max 1 active alongside ordinary work; serial on macOS 7 GB RAM).
-        serial_heavy: list[str] = []
-        if cfg.get("host_os") == "macos":
-            serial_heavy = heavy_standalone
-            heavy_tasks: list[str] = []
-        else:
-            heavy_tasks = heavy_standalone
+            # Heavy samples run standalone (max 1 active alongside ordinary work; serial on macOS 7 GB RAM).
+            serial_heavy: list[str] = []
+            if cfg.get("host_os") == "macos":
+                serial_heavy = heavy_standalone
+                heavy_tasks: list[str] = []
+            else:
+                heavy_tasks = heavy_standalone
 
-        normal_tasks: list[tuple[str, Any]] = []
-        for idx, ch in enumerate(chunked(plain_eligible, batch_size)):
-            normal_tasks.append(("batch", (f"plain_{idx}", PLAIN_DIRS, ch)))
-        for idx, ch in enumerate(chunked(unsafe_eligible, min(10, batch_size))):
-            normal_tasks.append(("batch", (f"unsafe_{idx}", UNSAFE_DIRS, ch)))
-        for n in standalone:
-            normal_tasks.append(("single", n))
+            normal_tasks: list[tuple[str, Any]] = []
+            for idx, ch in enumerate(chunked(plain_eligible, batch_size)):
+                normal_tasks.append(("batch", (f"plain_{idx}", PLAIN_DIRS, ch)))
+            for idx, ch in enumerate(chunked(unsafe_eligible, min(10, batch_size))):
+                normal_tasks.append(("batch", (f"unsafe_{idx}", UNSAFE_DIRS, ch)))
+            for n in standalone:
+                normal_tasks.append(("single", n))
 
-        # Keep at most 1 heavy sample running concurrently alongside ordinary tasks.
-        active_heavy: cf.Future[tuple[str, tuple[int, str]]] | None = None
-        active_normals: list[cf.Future[tuple[str, Any]]] = []
-        h_idx = 0
-        n_idx = 0
+            # Keep at most 1 heavy sample running concurrently alongside ordinary tasks.
+            active_heavy: cf.Future[tuple[str, tuple[int, str]]] | None = None
+            active_normals: list[cf.Future[tuple[str, Any]]] = []
+            h_idx = 0
+            n_idx = 0
 
-        with cf.ThreadPoolExecutor(max_workers=jobs) as pool:
-            while h_idx < len(heavy_tasks) or n_idx < len(normal_tasks) or active_heavy is not None or active_normals:
-                in_flight = (1 if active_heavy is not None else 0) + len(active_normals)
-                while in_flight < jobs and (h_idx < len(heavy_tasks) or n_idx < len(normal_tasks)):
-                    if active_heavy is None and h_idx < len(heavy_tasks):
-                        hname = heavy_tasks[h_idx]
-                        h_idx += 1
-                        active_heavy = pool.submit(
-                            lambda s=hname: (s, run_standalone_sample(s, cfg, work_root, is_heavy=True, log_progress=True))
-                        )
-                        in_flight += 1
-                    elif n_idx < len(normal_tasks):
-                        kind, payload = normal_tasks[n_idx]
-                        n_idx += 1
-                        if kind == "batch":
-                            bid, bdirs, bnames = payload
-                            active_normals.append(
-                                pool.submit(lambda a=bid, b=bdirs, c=bnames: ("batch", run_batch(a, b, c, cfg, work_root)))
+            pool = cf.ThreadPoolExecutor(max_workers=jobs)
+            try:
+                while h_idx < len(heavy_tasks) or n_idx < len(normal_tasks) or active_heavy is not None or active_normals:
+                    in_flight = (1 if active_heavy is not None else 0) + len(active_normals)
+                    while in_flight < jobs and (h_idx < len(heavy_tasks) or n_idx < len(normal_tasks)):
+                        if active_heavy is None and h_idx < len(heavy_tasks):
+                            hname = heavy_tasks[h_idx]
+                            h_idx += 1
+                            active_heavy = pool.submit(
+                                lambda s=hname: (s, run_standalone_sample(s, cfg, work_root, is_heavy=True, log_progress=True))
                             )
+                            in_flight += 1
+                        elif n_idx < len(normal_tasks):
+                            kind, payload = normal_tasks[n_idx]
+                            n_idx += 1
+                            if kind == "batch":
+                                bid, bdirs, bnames = payload
+                                active_normals.append(
+                                    pool.submit(lambda a=bid, b=bdirs, c=bnames: ("batch", run_batch(a, b, c, cfg, work_root)))
+                                )
+                            else:
+                                sname = payload
+                                lp = weights.get(sname, 10) >= 30
+                                active_normals.append(
+                                    pool.submit(lambda s=sname, p=lp: ("single", (s, run_standalone_sample(s, cfg, work_root, log_progress=p))))
+                                )
+                            in_flight += 1
                         else:
-                            sname = payload
-                            lp = weights.get(sname, 10) >= 30
-                            active_normals.append(
-                                pool.submit(lambda s=sname, p=lp: ("single", (s, run_standalone_sample(s, cfg, work_root, log_progress=p))))
-                            )
-                        in_flight += 1
-                    else:
+                            break
+
+                    wait_set: list[cf.Future[Any]] = list(active_normals)
+                    if active_heavy is not None:
+                        wait_set.append(active_heavy)
+                    if not wait_set:
                         break
-
-                wait_set: list[cf.Future[Any]] = list(active_normals)
-                if active_heavy is not None:
-                    wait_set.append(active_heavy)
-                if not wait_set:
-                    break
-                done, _ = cf.wait(wait_set, return_when=cf.FIRST_COMPLETED)
-                for fut in done:
-                    if fut is active_heavy:
-                        hname, res = fut.result()
-                        results[hname] = res
-                        active_heavy = None
-                    else:
-                        active_normals.remove(fut)
-                        kind, payload = fut.result()
-                        if kind == "batch":
-                            results.update(payload)
+                    done, _ = cf.wait(wait_set, return_when=cf.FIRST_COMPLETED)
+                    for fut in done:
+                        if fut is active_heavy:
+                            hname, res = fut.result()
+                            results[hname] = res
+                            active_heavy = None
                         else:
-                            sname, res = payload
-                            results[sname] = res
+                            active_normals.remove(fut)
+                            kind, payload = fut.result()
+                            if kind == "batch":
+                                results.update(payload)
+                            else:
+                                sname, res = payload
+                                results[sname] = res
+            except BaseException:
+                _SHUTTING_DOWN.set()
+                _kill_all_active()
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            else:
+                pool.shutdown(wait=True)
 
-        # Heavy samples on macOS and serial samples run alone at the end.
-        for name in serial_heavy:
-            results[name] = run_standalone_sample(name, cfg, work_root, is_heavy=True, log_progress=True)
-        for name in serial_list:
-            results[name] = run_standalone_sample(name, cfg, work_root, log_progress=(weights.get(name, 10) >= 30))
+            # Heavy samples on macOS and serial samples run alone at the end.
+            for name in serial_heavy:
+                results[name] = run_standalone_sample(name, cfg, work_root, is_heavy=True, log_progress=True)
+            for name in serial_list:
+                results[name] = run_standalone_sample(name, cfg, work_root, log_progress=(weights.get(name, 10) >= 30))
+    except BaseException:
+        _SHUTTING_DOWN.set()
+        _kill_all_active()
+        raise
 
     passed = 0
     failed = 0
