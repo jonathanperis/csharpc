@@ -169,6 +169,52 @@ Filtered = kept.ToArray();
     </Task>
   </UsingTask>
 
+  <UsingTask TaskName="CsharpcFilterAndroidIlcLibs" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <IlcSdkPath ParameterType="System.String" />
+      <IlcFrameworkNativePath ParameterType="System.String" />
+      <Filtered ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="Microsoft.Build.Framework" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+Func<string, string> normalizeDir = delegate(string p)
+{
+    if (string.IsNullOrWhiteSpace(p)) return "";
+    return Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+};
+string sdkDir = normalizeDir(IlcSdkPath);
+string fwDir = normalizeDir(IlcFrameworkNativePath);
+bool separateSdkDir = sdkDir.Length > 0 && fwDir.Length > 0 && !string.Equals(sdkDir, fwDir, StringComparison.OrdinalIgnoreCase);
+var kept = new List<ITaskItem>(Items.Length);
+foreach (var item in Items)
+{
+    string full = item.GetMetadata("FullPath") ?? "";
+    if (full.Length == 0) full = item.ItemSpec ?? "";
+    string file = Path.GetFileName(full);
+    bool isIlcRuntime =
+        file.Equals("libbootstrapper.o", StringComparison.OrdinalIgnoreCase)
+        || file.Equals("libbootstrapperdll.o", StringComparison.OrdinalIgnoreCase)
+        || (file.StartsWith("libbootstrapper", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".o", StringComparison.OrdinalIgnoreCase))
+        || file.Equals("libstdc++compat.a", StringComparison.OrdinalIgnoreCase)
+        || file.Equals("libaotminipal.a", StringComparison.OrdinalIgnoreCase)
+        || (file.StartsWith("libRuntime.", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".a", StringComparison.OrdinalIgnoreCase))
+        || (file.StartsWith("libeventpipe-", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".a", StringComparison.OrdinalIgnoreCase))
+        || (file.StartsWith("libstandalonegc-", StringComparison.OrdinalIgnoreCase) && file.EndsWith(".a", StringComparison.OrdinalIgnoreCase));
+    bool inSeparateSdkDir = separateSdkDir
+        && full.StartsWith(sdkDir, StringComparison.OrdinalIgnoreCase)
+        && !full.StartsWith(fwDir, StringComparison.OrdinalIgnoreCase);
+    if (!isIlcRuntime && !inSeparateSdkDir) kept.Add(item);
+}
+Filtered = kept.ToArray();
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <UsingTask TaskName="CsharpcExtractPrefixed" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />

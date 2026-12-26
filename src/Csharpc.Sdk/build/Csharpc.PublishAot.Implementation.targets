@@ -182,20 +182,18 @@
   </Target>
 
   <!--
-    Drop ILCompiler's runtime and bootstrapper archives before _AndroidLinkNativeAotSharedLibrary runs ld.lld,
-    keeping BCL native shims from IlcFrameworkNativePath and libnaot-android*.a. Supply NDK libunwind.a
-    (hidden via NativeDontExportSymbols) because csrt uses _Unwind_* directly rather than ILCompiler's private unwinder.
+    Drop ILCompiler's runtime and bootstrapper archives (and non-framework files in a separate IlcSdkPath)
+    before _AndroidLinkNativeAotSharedLibrary runs ld.lld. In .NET 9+ packs IlcSdkPath and
+    IlcFrameworkNativePath share runtimes/<rid>/native/, so filter by runtime archive name to keep BCL
+    native shims (libSystem.*.a, libz.a, libbrotli*.a, libzstd.a) and libnaot-android*.a intact. Supply
+    NDK libunwind.a (hidden via NativeDontExportSymbols) because csrt uses _Unwind_* directly rather than
+    ILCompiler's private unwinder.
   -->
   <Target Name="_CsharpcAndroidFilterNativeAotLinkInputs"
           AfterTargets="_AndroidLinkNativeAotSharedLibraryInputs"
           BeforeTargets="_AndroidLinkNativeAotSharedLibrary"
           Condition="'$(_CsharpcPublishAotActive)' == 'true' and '$(_AndroidRuntime)' == 'NativeAOT'">
-    <PropertyGroup>
-      <_CsharpcAndroidNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcSdkPath)))</_CsharpcAndroidNormalizedSdkPath>
-    </PropertyGroup>
     <ItemGroup>
-      <_CsharpcAndroidSdkPrefix Remove="@(_CsharpcAndroidSdkPrefix)" />
-      <_CsharpcAndroidSdkPrefix Include="$(_CsharpcAndroidNormalizedSdkPath)" Condition="'$(_CsharpcAndroidNormalizedSdkPath)' != ''" />
       <_CsharpcAndroidLinkLibCandidate Remove="@(_CsharpcAndroidLinkLibCandidate)" />
       <_CsharpcAndroidLinkLibCandidate Include="@(_NativeAotLinkLibraries)" />
       <_CsharpcAndroidFilteredLinkLibs Remove="@(_CsharpcAndroidFilteredLinkLibs)" />
@@ -209,51 +207,21 @@
       <_CsharpcAndroidPackNativeDir Condition="'$(_NativeAotRuntimePackNativeDir)' != ''">$(_NativeAotRuntimePackNativeDir)</_CsharpcAndroidPackNativeDir>
       <_CsharpcAndroidPackNativeDir Condition="'$(_CsharpcAndroidPackNativeDir)' == '' and '@(_CsharpcAndroidPackAsset)' != ''">@(_CsharpcAndroidPackAsset->'%(RootDir)%(Directory)')</_CsharpcAndroidPackNativeDir>
     </PropertyGroup>
-    <CsharpcExcludeByPrefix Condition="'@(_CsharpcAndroidLinkLibCandidate)' != '' and '@(_CsharpcAndroidSdkPrefix)' != ''"
-                            Items="@(_CsharpcAndroidLinkLibCandidate)"
-                            Prefixes="@(_CsharpcAndroidSdkPrefix)">
+    <CsharpcFilterAndroidIlcLibs Condition="'@(_CsharpcAndroidLinkLibCandidate)' != ''"
+                                 Items="@(_CsharpcAndroidLinkLibCandidate)"
+                                 IlcSdkPath="$(IlcSdkPath)"
+                                 IlcFrameworkNativePath="$(IlcFrameworkNativePath)">
       <Output TaskParameter="Filtered" ItemName="_CsharpcAndroidFilteredLinkLibs" />
-    </CsharpcExcludeByPrefix>
-    <ItemGroup Condition="'@(_CsharpcAndroidSdkPrefix)' == ''">
-      <_CsharpcAndroidFilteredLinkLibs Include="@(_CsharpcAndroidLinkLibCandidate)" />
-    </ItemGroup>
-    <CsharpcExcludeByPrefix Condition="'@(_CsharpcAndroidNativeLibCandidate)' != '' and '@(_CsharpcAndroidSdkPrefix)' != ''"
-                            Items="@(_CsharpcAndroidNativeLibCandidate)"
-                            Prefixes="@(_CsharpcAndroidSdkPrefix)">
+    </CsharpcFilterAndroidIlcLibs>
+    <CsharpcFilterAndroidIlcLibs Condition="'@(_CsharpcAndroidNativeLibCandidate)' != ''"
+                                 Items="@(_CsharpcAndroidNativeLibCandidate)"
+                                 IlcSdkPath="$(IlcSdkPath)"
+                                 IlcFrameworkNativePath="$(IlcFrameworkNativePath)">
       <Output TaskParameter="Filtered" ItemName="_CsharpcAndroidFilteredNativeLibs" />
-    </CsharpcExcludeByPrefix>
-    <ItemGroup Condition="'@(_CsharpcAndroidSdkPrefix)' == ''">
-      <_CsharpcAndroidFilteredNativeLibs Include="@(_CsharpcAndroidNativeLibCandidate)" />
-    </ItemGroup>
+    </CsharpcFilterAndroidIlcLibs>
     <ItemGroup>
-      <_CsharpcAndroidFilteredLinkLibs Remove="@(_CsharpcAndroidFilteredLinkLibs)"
-          Condition="'%(Filename)%(Extension)' == 'libbootstrapper.o'
-                     or '%(Filename)%(Extension)' == 'libbootstrapperdll.o'
-                     or '%(Filename)%(Extension)' == 'libstdc++compat.a'
-                     or '%(Filename)%(Extension)' == 'libaotminipal.a'
-                     or '%(Filename)%(Extension)' == 'libeventpipe-disabled.a'
-                     or '%(Filename)%(Extension)' == 'libeventpipe-enabled.a'
-                     or '%(Filename)%(Extension)' == 'libstandalonegc-disabled.a'
-                     or '%(Filename)%(Extension)' == 'libstandalonegc-enabled.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.WorkstationGC.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.ServerGC.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.VxsortDisabled.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.VxsortEnabled.a'" />
       <_NativeAotLinkLibraries Remove="@(_NativeAotLinkLibraries)" />
       <_NativeAotLinkLibraries Include="@(_CsharpcAndroidFilteredLinkLibs)" />
-      <_CsharpcAndroidFilteredNativeLibs Remove="@(_CsharpcAndroidFilteredNativeLibs)"
-          Condition="'%(Filename)%(Extension)' == 'libbootstrapper.o'
-                     or '%(Filename)%(Extension)' == 'libbootstrapperdll.o'
-                     or '%(Filename)%(Extension)' == 'libstdc++compat.a'
-                     or '%(Filename)%(Extension)' == 'libaotminipal.a'
-                     or '%(Filename)%(Extension)' == 'libeventpipe-disabled.a'
-                     or '%(Filename)%(Extension)' == 'libeventpipe-enabled.a'
-                     or '%(Filename)%(Extension)' == 'libstandalonegc-disabled.a'
-                     or '%(Filename)%(Extension)' == 'libstandalonegc-enabled.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.WorkstationGC.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.ServerGC.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.VxsortDisabled.a'
-                     or '%(Filename)%(Extension)' == 'libRuntime.VxsortEnabled.a'" />
       <NativeLibrary Remove="@(NativeLibrary)" />
       <NativeLibrary Include="@(_CsharpcAndroidFilteredNativeLibs)" />
     </ItemGroup>

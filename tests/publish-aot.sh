@@ -1422,6 +1422,7 @@ if should_run "android"; then
         "$WORK/android-targets/sdk/libRuntime.WorkstationGC.a" \
         "$WORK/android-targets/sdk/libaotminipal.a" \
         "$WORK/android-targets/sdk/libstdc++compat.a" \
+        "$WORK/android-targets/sdk/libilc-future.a" \
         "$WORK/android-targets/fw/libSystem.Security.Cryptography.Native.Android.a" \
         "$WORK/android-targets/ndk/libnaot-android.release-static-release.a" \
         "$WORK/android-targets/ndk/aarch64/libunwind.a"
@@ -1451,6 +1452,7 @@ if should_run "android"; then
     <NativeLibrary Include="$at_dir/sdk/libRuntime.WorkstationGC.a" />
     <NativeLibrary Include="$at_dir/sdk/libaotminipal.a" />
     <NativeLibrary Include="$at_dir/sdk/libstdc++compat.a" />
+    <NativeLibrary Include="$at_dir/sdk/libilc-future.a" />
     <NativeLibrary Include="$at_dir/fw/libSystem.Security.Cryptography.Native.Android.a" />
     <_NativeAotLinkLibraries Include="@(NativeLibrary);$at_dir/ndk/libnaot-android.release-static-release.a" />
   </ItemGroup>
@@ -1477,7 +1479,7 @@ XML
     check_true "android-targets: rsp file generated" 1 "$rsp_out missing"
   fi
   if [[ -f "$WORK/android-targets/link-libs.txt" ]]; then
-    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$WORK/android-targets/link-libs.txt" \
+    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a|libilc-future\.a" "$WORK/android-targets/link-libs.txt" \
       && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$WORK/android-targets/link-libs.txt" \
       && grep -q "libnaot-android.release-static-release.a" "$WORK/android-targets/link-libs.txt"
     check_true "android-targets: filters ILCompiler SDK libs while preserving BCL shims and libnaot-android" "$?" "$(cat "$WORK/android-targets/link-libs.txt")"
@@ -1485,7 +1487,7 @@ XML
     check_true "android-targets: link-libs.txt generated" 1 "missing"
   fi
   if [[ -f "$WORK/android-targets/native-libs.txt" ]]; then
-    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$WORK/android-targets/native-libs.txt" \
+    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a|libilc-future\.a" "$WORK/android-targets/native-libs.txt" \
       && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$WORK/android-targets/native-libs.txt"
     check_true "android-targets: filters ILCompiler SDK libs from NativeLibrary too (.NET 11 37.2.65)" "$?" "$(cat "$WORK/android-targets/native-libs.txt")"
   else
@@ -1498,16 +1500,23 @@ XML
     check_true "android-targets: crt-libs.txt generated" 1 "missing"
   fi
 
-  # .NET 11 (37.2.65) layout: relative CppCompilerAndLinker resolved via _NdkBinDir,
-  # NativeLibrary read directly by _AndroidLinkNativeAotSharedLibrary, libunwind.a under lib/clang/<ver>/lib/linux/<abi>.
-  mkdir -p "$WORK/android-targets-37/sdk" "$WORK/android-targets-37/fw" "$WORK/android-targets-37/obj/native" \
+  # .NET 11 (37.2.65) unified pack layout: IlcSdkPath and IlcFrameworkNativePath share runtimes/<rid>/native/,
+  # relative CppCompilerAndLinker resolved via _NdkBinDir, NativeLibrary read directly by _AndroidLinkNativeAotSharedLibrary,
+  # and libunwind.a under lib/clang/<ver>/lib/linux/<abi>.
+  mkdir -p "$WORK/android-targets-37/native" "$WORK/android-targets-37/obj/native" \
            "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin" \
            "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/19/lib/linux/x86_64"
-  touch "$WORK/android-targets-37/sdk/libbootstrapperdll.o" \
-        "$WORK/android-targets-37/sdk/libRuntime.WorkstationGC.a" \
-        "$WORK/android-targets-37/sdk/libaotminipal.a" \
-        "$WORK/android-targets-37/sdk/libstdc++compat.a" \
-        "$WORK/android-targets-37/fw/libSystem.Security.Cryptography.Native.Android.a" \
+  touch "$WORK/android-targets-37/native/libbootstrapperdll.o" \
+        "$WORK/android-targets-37/native/libRuntime.WorkstationGC.a" \
+        "$WORK/android-targets-37/native/libRuntime.VxsortDisabled.a" \
+        "$WORK/android-targets-37/native/libeventpipe-disabled.a" \
+        "$WORK/android-targets-37/native/libstandalonegc-disabled.a" \
+        "$WORK/android-targets-37/native/libaotminipal.a" \
+        "$WORK/android-targets-37/native/libstdc++compat.a" \
+        "$WORK/android-targets-37/native/libSystem.Security.Cryptography.Native.Android.a" \
+        "$WORK/android-targets-37/native/libSystem.Native.a" \
+        "$WORK/android-targets-37/native/libz.a" \
+        "$WORK/android-targets-37/ndk/libnaot-android.release-static-release.a" \
         "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android28-clang" \
         "$WORK/android-targets-37/ndk/toolchains/llvm/prebuilt/linux-x86_64/lib/clang/19/lib/linux/x86_64/libunwind.a"
   at37_dir="$(win_path "$WORK/android-targets-37")"
@@ -1524,8 +1533,8 @@ XML
     <NativeIntermediateOutputPath>$at37_dir/obj/native/</NativeIntermediateOutputPath>
     <NativeObject>$at37_dir/obj/native/TestApp.o</NativeObject>
     <NativeBinary>$at37_dir/libTestApp.a</NativeBinary>
-    <IlcSdkPath>$at37_dir/sdk</IlcSdkPath>
-    <IlcFrameworkNativePath>$at37_dir/fw</IlcFrameworkNativePath>
+    <IlcSdkPath>$at37_dir/native</IlcSdkPath>
+    <IlcFrameworkNativePath>$at37_dir/native</IlcFrameworkNativePath>
     <LinkNativeDependsOn></LinkNativeDependsOn>
     <_CsharpcPublishAotActive>true</_CsharpcPublishAotActive>
     <CppCompilerAndLinker>x86_64-linux-android28-clang</CppCompilerAndLinker>
@@ -1534,15 +1543,22 @@ XML
     <_NdkAbi>x86_64</_NdkAbi>
   </PropertyGroup>
   <ItemGroup>
-    <NativeLibrary Include="$at37_dir/sdk/libbootstrapperdll.o" />
-    <NativeLibrary Include="$at37_dir/sdk/libRuntime.WorkstationGC.a" />
-    <NativeLibrary Include="$at37_dir/sdk/libaotminipal.a" />
-    <NativeLibrary Include="$at37_dir/sdk/libstdc++compat.a" />
-    <NativeLibrary Include="$at37_dir/fw/libSystem.Security.Cryptography.Native.Android.a" />
+    <NativeLibrary Include="$at37_dir/native/libbootstrapperdll.o" />
+    <NativeLibrary Include="$at37_dir/native/libRuntime.WorkstationGC.a" />
+    <NativeLibrary Include="$at37_dir/native/libRuntime.VxsortDisabled.a" />
+    <NativeLibrary Include="$at37_dir/native/libeventpipe-disabled.a" />
+    <NativeLibrary Include="$at37_dir/native/libstandalonegc-disabled.a" />
+    <NativeLibrary Include="$at37_dir/native/libaotminipal.a" />
+    <NativeLibrary Include="$at37_dir/native/libstdc++compat.a" />
+    <NativeLibrary Include="$at37_dir/native/libSystem.Security.Cryptography.Native.Android.a" />
+    <NativeLibrary Include="$at37_dir/native/libSystem.Native.a" />
+    <NativeLibrary Include="$at37_dir/native/libz.a" />
+    <_NativeAotLinkLibraries Include="@(NativeLibrary);$at37_dir/ndk/libnaot-android.release-static-release.a" />
   </ItemGroup>
   <Import Project="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.PublishAot.Implementation.targets")" />
   <Target Name="_Verify" DependsOnTargets="_CsharpcPreparePublishAotRsp;_CsharpcAndroidFilterNativeAotLinkInputs">
     <WriteLinesToFile File="$at37_dir/native-libs.txt" Lines="@(NativeLibrary)" Overwrite="true" />
+    <WriteLinesToFile File="$at37_dir/link-libs.txt" Lines="@(_NativeAotLinkLibraries)" Overwrite="true" />
     <WriteLinesToFile File="$at37_dir/crt-libs.txt" Lines="@(_NativeAotCompilerRtLibs->'%(Identity)|%(NativeDontExportSymbols)')" Overwrite="true" />
   </Target>
 </Project>
@@ -1557,13 +1573,23 @@ XML
   else
     check_true "android-targets-37: rsp file generated" 1 "$rsp37_out missing"
   fi
-  if [[ -f "$WORK/android-targets-37/native-libs.txt" ]]; then
-    ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$WORK/android-targets-37/native-libs.txt" \
-      && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$WORK/android-targets-37/native-libs.txt"
-    check_true "android-targets-37: filters ILCompiler SDK libs from NativeLibrary" "$?" "$(cat "$WORK/android-targets-37/native-libs.txt")"
-  else
-    check_true "android-targets-37: native-libs.txt generated" 1 "missing"
-  fi
+  for list_name in native-libs link-libs; do
+    list_file="$WORK/android-targets-37/$list_name.txt"
+    if [[ -f "$list_file" ]]; then
+      extra_ok=1
+      if [[ "$list_name" == "link-libs" ]]; then
+        grep -q "libnaot-android.release-static-release.a" "$list_file" || extra_ok=0
+      fi
+      [[ $extra_ok == 1 ]] \
+        && ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libRuntime\.VxsortDisabled\.a|libeventpipe-disabled\.a|libstandalonegc-disabled\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$list_file" \
+        && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$list_file" \
+        && grep -q "libSystem.Native.a" "$list_file" \
+        && grep -q "libz.a" "$list_file"
+      check_true "android-targets-37: unified pack keeps BCL shims and drops ILCompiler libs ($list_name)" "$?" "$(cat "$list_file")"
+    else
+      check_true "android-targets-37: $list_name.txt generated" 1 "missing"
+    fi
+  done
   if [[ -f "$WORK/android-targets-37/crt-libs.txt" ]]; then
     tr '\\' '/' < "$WORK/android-targets-37/crt-libs.txt" > "$WORK/android-targets-37/crt.norm"
     grep -q "lib/clang/19/lib/linux/x86_64/libunwind\.a|true" "$WORK/android-targets-37/crt.norm"
@@ -1571,6 +1597,68 @@ XML
   else
     check_true "android-targets-37: crt-libs.txt generated" 1 "missing"
   fi
+
+  cat > "$WORK/android-targets-37/TestNativeAot.proj" <<XML
+<Project>
+  <PropertyGroup>
+    <TargetName>TestNativeAot</TargetName>
+    <PublishAot>true</PublishAot>
+    <_AndroidRuntime>NativeAOT</_AndroidRuntime>
+    <NativeLib>static</NativeLib>
+    <StripSymbols>false</StripSymbols>
+    <_targetOS>android</_targetOS>
+    <_targetArchitectureWithAbi>x64</_targetArchitectureWithAbi>
+    <NativeIntermediateOutputPath>$at37_dir/obj/native/</NativeIntermediateOutputPath>
+    <NativeObject>$at37_dir/obj/native/TestNativeAot.o</NativeObject>
+    <NativeBinary>$at37_dir/libTestNativeAot.a</NativeBinary>
+    <IlcSdkPath>$at37_dir/native</IlcSdkPath>
+    <IlcFrameworkNativePath>$at37_dir/native</IlcFrameworkNativePath>
+    <LinkNativeDependsOn></LinkNativeDependsOn>
+    <_CsharpcNativeAotActive>true</_CsharpcNativeAotActive>
+    <CppCompilerAndLinker>x86_64-linux-android28-clang</CppCompilerAndLinker>
+    <_NdkBinDir>$at37_dir/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/</_NdkBinDir>
+    <_AndroidNdkDirectory>$at37_dir/ndk/</_AndroidNdkDirectory>
+    <_NdkAbi>x86_64</_NdkAbi>
+  </PropertyGroup>
+  <ItemGroup>
+    <NativeLibrary Include="$at37_dir/native/libbootstrapperdll.o" />
+    <NativeLibrary Include="$at37_dir/native/libRuntime.WorkstationGC.a" />
+    <NativeLibrary Include="$at37_dir/native/libRuntime.VxsortDisabled.a" />
+    <NativeLibrary Include="$at37_dir/native/libeventpipe-disabled.a" />
+    <NativeLibrary Include="$at37_dir/native/libstandalonegc-disabled.a" />
+    <NativeLibrary Include="$at37_dir/native/libaotminipal.a" />
+    <NativeLibrary Include="$at37_dir/native/libstdc++compat.a" />
+    <NativeLibrary Include="$at37_dir/native/libSystem.Security.Cryptography.Native.Android.a" />
+    <NativeLibrary Include="$at37_dir/native/libSystem.Native.a" />
+    <NativeLibrary Include="$at37_dir/native/libz.a" />
+    <_NativeAotLinkLibraries Include="@(NativeLibrary);$at37_dir/ndk/libnaot-android.release-static-release.a" />
+  </ItemGroup>
+  <Import Project="$(win_path "$ROOT/src/Csharpc.Sdk/build/Csharpc.NativeAot.targets")" />
+  <Target Name="_Verify" DependsOnTargets="_CsharpcAndroidFilterNativeAotLinkInputs">
+    <WriteLinesToFile File="$at37_dir/naot-native-libs.txt" Lines="@(NativeLibrary)" Overwrite="true" />
+    <WriteLinesToFile File="$at37_dir/naot-link-libs.txt" Lines="@(_NativeAotLinkLibraries)" Overwrite="true" />
+  </Target>
+</Project>
+XML
+  "$DOTNET" msbuild "$(win_path "$WORK/android-targets-37/TestNativeAot.proj")" -t:_Verify -nologo -v:quiet > "$WORK/android-targets-37-naot.log" 2>&1
+  check_true "android-targets-37: Csharpc.NativeAot.targets unified pack filter succeeds" "$?" "$(tail -20 "$WORK/android-targets-37-naot.log")"
+  for list_name in naot-native-libs naot-link-libs; do
+    list_file="$WORK/android-targets-37/$list_name.txt"
+    if [[ -f "$list_file" ]]; then
+      extra_ok=1
+      if [[ "$list_name" == "naot-link-libs" ]]; then
+        grep -q "libnaot-android.release-static-release.a" "$list_file" || extra_ok=0
+      fi
+      [[ $extra_ok == 1 ]] \
+        && ! grep -qE "libbootstrapperdll\.o|libRuntime\.WorkstationGC\.a|libRuntime\.VxsortDisabled\.a|libeventpipe-disabled\.a|libstandalonegc-disabled\.a|libaotminipal\.a|libstdc\+\+compat\.a" "$list_file" \
+        && grep -q "libSystem.Security.Cryptography.Native.Android.a" "$list_file" \
+        && grep -q "libSystem.Native.a" "$list_file" \
+        && grep -q "libz.a" "$list_file"
+      check_true "android-targets-37: Csharpc.NativeAot.targets keeps BCL shims and drops ILCompiler libs ($list_name)" "$?" "$(cat "$list_file")"
+    else
+      check_true "android-targets-37: $list_name.txt generated" 1 "missing"
+    fi
+  done
 fi
 
 echo
