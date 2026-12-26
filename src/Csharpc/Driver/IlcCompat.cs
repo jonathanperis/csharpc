@@ -656,42 +656,30 @@ public static class IlcCompat
                 }
                 case "--pgo-gen":
                     o.PgoGenerate = true;
+                    if (inlineVal is not null)
+                    {
+                        if (string.IsNullOrWhiteSpace(inlineVal)) throw new InvalidOperationException("missing value for '--pgo-gen'");
+                        o.PgoGenOutputPath = Pgo.NormalizeGenOutputPath(inlineVal);
+                    }
                     break;
-                case var _ when a.StartsWith("--pgo-gen=", StringComparison.Ordinal) || a.StartsWith("--pgo-gen:", StringComparison.Ordinal):
-                {
-                    var pgoOut = a["--pgo-gen=".Length..];
-                    if (string.IsNullOrWhiteSpace(pgoOut)) throw new ArgumentException("missing value for '--pgo-gen'");
-                    o.PgoGenerate = true;
-                    o.PgoGenOutputPath = Pgo.NormalizeGenOutputPath(pgoOut);
-                    break;
-                }
                 case "--pgo-use":
-                    o.PgoUseProfile = Path.GetFullPath(TakeValue());
-                    break;
-                case var _ when a.StartsWith("--pgo-use=", StringComparison.Ordinal) || a.StartsWith("--pgo-use:", StringComparison.Ordinal):
                 {
-                    var pgoUse = a["--pgo-use=".Length..];
-                    if (string.IsNullOrWhiteSpace(pgoUse)) throw new ArgumentException("missing value for '--pgo-use'");
+                    var pgoUse = TakeValue();
+                    if (string.IsNullOrWhiteSpace(pgoUse)) throw new InvalidOperationException("missing value for '--pgo-use'");
                     o.PgoUseProfile = Path.GetFullPath(pgoUse);
                     break;
                 }
                 case "--sample-profile":
-                    o.SampleProfile = Path.GetFullPath(TakeValue());
-                    break;
-                case var _ when a.StartsWith("--sample-profile=", StringComparison.Ordinal) || a.StartsWith("--sample-profile:", StringComparison.Ordinal):
                 {
-                    var sampleProf = a["--sample-profile=".Length..];
-                    if (string.IsNullOrWhiteSpace(sampleProf)) throw new ArgumentException("missing value for '--sample-profile'");
+                    var sampleProf = TakeValue();
+                    if (string.IsNullOrWhiteSpace(sampleProf)) throw new InvalidOperationException("missing value for '--sample-profile'");
                     o.SampleProfile = Path.GetFullPath(sampleProf);
                     break;
                 }
                 case "--bolt":
-                    o.BoltProfile = Path.GetFullPath(TakeValue());
-                    break;
-                case var _ when a.StartsWith("--bolt=", StringComparison.Ordinal) || a.StartsWith("--bolt:", StringComparison.Ordinal):
                 {
-                    var boltProf = a["--bolt=".Length..];
-                    if (string.IsNullOrWhiteSpace(boltProf)) throw new ArgumentException("missing value for '--bolt'");
+                    var boltProf = TakeValue();
+                    if (string.IsNullOrWhiteSpace(boltProf)) throw new InvalidOperationException("missing value for '--bolt'");
                     o.BoltProfile = Path.GetFullPath(boltProf);
                     break;
                 }

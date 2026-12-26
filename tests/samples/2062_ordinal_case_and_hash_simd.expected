@@ -1,0 +1,12 @@
+bounds_eq=True hash_eq=True
+bracket_brace=False at_grave=False
+unicode_ok=7/7
+long_s_eq_s=False long_s_eq_S=False long_s_pad=False long_s_cmp=1
+deseret_ok=4/4
+lone_eq=True lone_hash=True
+const_eq=True const_eq2=True const_nonascii=False const_short=True
+mixed_lo=22:abcédef0123456789xyzé!
+mixed_hi=22:ABCÉDEF0123456789XYZÉ!
+short_lo=-1 short_hi=-1
+ov_lo=True ov_hi=True ok=15/15
+cmp_lt=-1 cmp_gt=1 cmp_len=-1

@@ -18,6 +18,26 @@ namespace CsharpcCoreLib
         [DllImport("__Internal", EntryPoint = "csrt_span_index_of_any_u16")]
         private static extern int AnyU16(ushort* p, int length, ushort a, ushort b, ushort c, int except);  // not char: P/Invoke would narrow it to an ANSI byte
 
+        [DllImport("__Internal", EntryPoint = "csrt_span_count_u8")]
+        private static extern int CountU8(byte* p, int length, byte value);
+
+        [DllImport("__Internal", EntryPoint = "csrt_span_count_u16")]
+        private static extern int CountU16(void* p, int length, ushort value);
+
+        [DllImport("__Internal", EntryPoint = "csrt_span_count_u32")]
+        private static extern int CountU32(void* p, int length, uint value);
+
+        internal static int Count<T>(ReadOnlySpan<T> span, T value)
+        {
+            if (span.Length == 0) return 0;
+            void* p = Unsafe.AsPointer(ref MemoryMarshal.GetReference(span));
+            if (typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte))
+                return CountU8((byte*)p, span.Length, Unsafe.As<T, byte>(ref value));
+            if (typeof(T) == typeof(char) || typeof(T) == typeof(ushort) || typeof(T) == typeof(short))
+                return CountU16(p, span.Length, Unsafe.As<T, ushort>(ref value));
+            return CountU32(p, span.Length, Unsafe.As<T, uint>(ref value));
+        }
+
         internal static int IndexOfAny<T>(ReadOnlySpan<T> span, T a, T b, T c, bool except)
         {
             // The collector doesn't move objects: the span's memory stays put during the call.
