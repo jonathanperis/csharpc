@@ -1,0 +1,60 @@
+val Delay(null): ArgumentNullException(timeProvider)
+val Delay(-2ms): ArgumentOutOfRangeException(delay)
+val Delay(null,ct): ArgumentNullException(timeProvider)
+val WaitAsync(null): ArgumentNullException(timeProvider)
+val WaitAsync(-2ms): ArgumentOutOfRangeException(timeout)
+val WaitAsyncT(null): ArgumentNullException(timeProvider)
+val WaitAsyncT(-2ms): ArgumentOutOfRangeException(timeout)
+val CTS(null): ArgumentNullException(timeProvider)
+val CTS(-2ms): ArgumentOutOfRangeException(delay)
+val DerivedCTS(null): ArgumentNullException(timeProvider)
+val CancelAfter(-2): ArgumentOutOfRangeException(millisecondsDelay)
+val CancelAfter(-2ms): ArgumentOutOfRangeException(delay)
+sys Delay(0): RanToCompletion
+sys Delay(inf,ct): Canceled
+sys WaitAsync(0): Faulted TimeoutException
+sys WaitAsyncT(inf,ct): Canceled
+sys CTS(0): canceled=True
+sys CTS(5s): canceled=False reset=True
+sys DerivedCTS(0): canceled=True
+delay zero: RanToCompletion timers=0
+delay zero+canceled: Canceled timers=0
+delay inf: WaitingForActivation timers=0
+delay inf+ct: Canceled timers=0
+delay 5s pre: WaitingForActivation timers=1 disp=0
+delay 5s post: RanToCompletion disp=1
+delay 30d pre: WaitingForActivation timers=2 dueDays=30
+delay 30d cancel: Canceled disp=2
+delay sync: RanToCompletion timers=1 disp=1
+wait done: same=True status=RanToCompletion timers=0
+wait inf+none: same=True timers=0
+wait zero+canceled: Canceled timers=0
+wait void timeout: Faulted TimeoutException disp=1
+wait void complete: RanToCompletion disp=2
+wait T complete: RanToCompletion val=ok disp=3
+wait T cancel: Canceled disp=4
+wait T timeout: Faulted TimeoutException disp=5
+wait sync: Faulted TimeoutException disp=1
+cts inf: timers=1 disp=0 reset=False
+cts CancelAfter(2000): timers=1 due=2000 disp=0 reset=False
+cts CancelAfter(inf): timers=1 changes=2 due=-1 disp=0 reset=False
+cts CancelAfter(30d): timers=1 changes=3 dueDays=30 disp=0
+cts Cancel(): canceled=True disp=1 reset=False
+cts CancelAfter post-cancel: changes=3 disp=1
+cts Dispose(): disp=1
+cts CancelAfter(0): canceled=False due=0 disp=0
+cts2 Dispose(): disp=1
+cts3 Fire(): canceled=True disp=1
+cts3 Dispose(): disp=1
+cts4 Dispose first: canceled=False disp=1
+cts4 stale Fire: canceled=True disp=1
+cts5 CancelAsync: canceled=True disp=1
+cts6 sync fire: canceled=True timers=1 disp=0
+cts6 Dispose(): disp=1
+cts7 Zero: canceled=True timers=0 reset=False
+derived pre: canceled=False timers=1 disp=0
+derived post: canceled=True disp=1
+null CancelAfter(int): eval=1 ex=NullReferenceException
+null CancelAfter(int throw): ex=InvalidOperationException(arg-int)
+null CancelAfter(TimeSpan): eval=1 ex=NullReferenceException
+null CancelAfter(TimeSpan throw): ex=InvalidOperationException(arg-span)

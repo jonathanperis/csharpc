@@ -892,6 +892,20 @@ internal static class Intrinsics
                 return g.CallCoreLibGenericMethod("TaskResultContinuations", "WaitAsync", [result], receiver, span, cancel);
             };
         }
+        foreach (var (suffix, token) in new (string, int)[] { ("System.TimeSpan, System.TimeProvider", -1), ($"System.TimeSpan, System.TimeProvider, {Tok}", 2) })
+        {
+            t[$"{Tr}.WaitAsync({suffix})"] = (g, inv) =>
+            {
+                var l = g.Module.Llvm;
+                var receiver = g.EmitValue(inv.Instance!);
+                var span = Arg(g, inv, 0);
+                var timeProvider = Arg(g, inv, 1);
+                var cancel = token >= 0 ? Arg(g, inv, token) : LlvmContext.Null(l.Ptr);
+                g.NullCheck(receiver);
+                var result = ResultTypeOf(g, inv);
+                return g.CallCoreLibGenericMethod("TaskResultContinuations", "WaitAsyncWithTimeProvider", [result], receiver, span, timeProvider, cancel);
+            };
+        }
 
         // Cancellation: a CancellationToken is its source pointer (CancellationToken.None == null).
         const string Th = "System.Threading";
@@ -910,14 +924,21 @@ internal static class Intrinsics
             g.CallRuntime("csrt_cts_try_reset", g.Module.Llvm.I1, [g.Module.Llvm.Ptr], g.EmitValue(inv.Instance!));
         t[$"{Th}.CancellationTokenSource.CancelAfter(int)"] = (g, inv) =>
         {
-            g.CallRuntime("csrt_cts_cancel_after", g.Module.Llvm.Void, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], g.EmitValue(inv.Instance!), Arg(g, inv, 0));
+            var l = g.Module.Llvm;
+            var self = g.EmitValue(inv.Instance!);
+            var ms = Arg(g, inv, 0);
+            g.NullCheck(self);
+            g.ThrowLibraryExceptionIf(g.Builder.ICmp(LLVMIntPredicate.SLT, ms, l.ConstInt(l.I32, -1)),
+                "System.ArgumentOutOfRangeException", "The value needs to be either -1 (signifying an infinite timeout), 0 or a positive integer.", "millisecondsDelay");
+            g.CallRuntime("csrt_cts_cancel_after", l.Void, [l.Ptr, l.I32], self, ms);
             return default;
         };
         t[$"{Th}.CancellationTokenSource.CancelAfter(System.TimeSpan)"] = (g, inv) =>
         {
             var self = g.EmitValue(inv.Instance!);
-            var ms = g.CallCoreLib("CancellationRuntime", "DelayMilliseconds", Arg(g, inv, 0));
-            g.CallRuntime("csrt_cts_cancel_after", g.Module.Llvm.Void, [g.Module.Llvm.Ptr, g.Module.Llvm.I32], self, ms);
+            var delay = Arg(g, inv, 0);
+            g.NullCheck(self);
+            g.CallCoreLib("CancellationRuntime", "CancelAfter", self, delay);
             return default;
         };
         t[$"{Th}.CancellationTokenSource.CreateLinkedTokenSource({Th}.CancellationToken, {Th}.CancellationToken)"] = (g, inv) =>
@@ -1261,6 +1282,8 @@ internal static class Intrinsics
         t["System.Threading.CancellationTokenSource..ctor(System.TimeSpan)"] = (g, c) =>
             g.CallRuntime("csrt_cts_new_after", g.Module.Llvm.Ptr, [g.Module.Llvm.I32],
                 g.CallCoreLib("CancellationRuntime", "DelayMilliseconds", CtorArg(g, c, 0)));
+        t["System.Threading.CancellationTokenSource..ctor(System.TimeSpan, System.TimeProvider)"] = (g, c) =>
+            g.CallCoreLib("CancellationRuntime", "CreateWithTimeProvider", CtorArg(g, c, 0), CtorArg(g, c, 1));
         // A non-generic ValueTask over an IValueTaskSource: bridged to a csrt task (corelib/AsyncIterators.cs).
         // ValueTask<TResult> is a struct (corelib/Tasks/ValueTaskOfT.cs) and holds its source as .NET does.
         t[$"{Tasks}.ValueTask..ctor({Tasks}.Sources.IValueTaskSource, short)"] = (g, c) =>

@@ -1004,6 +1004,23 @@ namespace CsharpcCoreLib
             return Task.Delay((int)milliseconds, cancellationToken);
         }
 
+        public static Task Delay(TimeSpan delay, TimeProvider timeProvider) => Delay(delay, timeProvider, CancellationToken.None);
+
+        public static Task Delay(TimeSpan delay, TimeProvider timeProvider, CancellationToken cancellationToken)
+        {
+            if (timeProvider == null) throw new ArgumentNullException("timeProvider");
+            long milliseconds = (long)delay.TotalMilliseconds;
+            if (milliseconds < -1 || milliseconds > 4294967294L)
+                throw new ArgumentOutOfRangeException("delay", "The value needs to translate in milliseconds to -1 (signifying an infinite timeout), 0, or a positive integer less than or equal to the maximum allowed timer duration.");
+            if (ReferenceEquals(timeProvider, TimeProvider.System)) return Delay(delay, cancellationToken);
+            if (cancellationToken.IsCancellationRequested) return FromCanceled(cancellationToken);
+            if (milliseconds == 0) return Task.CompletedTask;
+            if (milliseconds == -1) return Task.Delay(-1, cancellationToken);
+            var state = new TimeProviderDelayState(cancellationToken);
+            state.Start(timeProvider, delay);
+            return state.Task;
+        }
+
         // Task.Run with a token: .NET's Task.InternalStartNew(DenyChildAttach, TaskScheduler.Default); a
         // token that is already canceled still queues the task (WaitingToRun), which cancels when it would run.
         public static Task Run(Action action, CancellationToken cancellationToken)
@@ -1146,7 +1163,7 @@ namespace CsharpcCoreLib
         // WaitAsync (Task.cs): the task itself when it is done or nothing could interrupt the wait, otherwise a
         // task completed by whichever comes first of the task, the timeout (TimeoutException) and the token.
         [ShadowInstance] public static Task WaitAsync(Task task, CancellationToken cancellationToken) => WaitAsync(task, new TimeSpan(-TimeSpan.TicksPerMillisecond), cancellationToken);
-        [ShadowInstance] public static Task WaitAsync(Task task, TimeSpan timeout) => WaitAsync(task, timeout, default);
+        [ShadowInstance] public static Task WaitAsync(Task task, TimeSpan timeout) => WaitAsync(task, timeout, CancellationToken.None);
 
         [ShadowInstance]
         public static Task WaitAsync(Task task, TimeSpan timeout, CancellationToken cancellationToken)
@@ -1168,6 +1185,34 @@ namespace CsharpcCoreLib
                 else tcs.TrySetException(new TimeoutException());
             };
             OnFirst(task, ms, cancellationToken, complete);
+            return tcs.Task;
+        }
+
+        [ShadowInstance] public static Task WaitAsync(Task task, TimeSpan timeout, TimeProvider timeProvider) => WaitAsync(task, timeout, timeProvider, default);
+
+        [ShadowInstance]
+        public static Task WaitAsync(Task task, TimeSpan timeout, TimeProvider timeProvider, CancellationToken cancellationToken)
+        {
+            if (timeProvider == null) throw new ArgumentNullException("timeProvider");
+            uint ms = ValidateTimeout(timeout);
+            if (ReferenceEquals(timeProvider, TimeProvider.System)) return WaitAsync(task, timeout, cancellationToken);
+            if (task.IsCompleted || (!cancellationToken.CanBeCanceled && ms == uint.MaxValue)) return task;
+            TaskCompletionSource tcs = new TaskCompletionSource();
+            if (cancellationToken.IsCancellationRequested) { tcs.SetCanceled(cancellationToken); return tcs.Task; }
+            if (ms == 0) { tcs.SetException(new TimeoutException()); return tcs.Task; }
+            if (ms == uint.MaxValue) return WaitAsync(task, timeout, cancellationToken);
+            var state = new TimeProviderWaitState(cancellationToken, reason =>
+            {
+                if (reason == 0)
+                {
+                    if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
+                    else if (task.IsCanceled) tcs.TrySetCanceled();
+                    else tcs.TrySetResult();
+                }
+                else if (reason == 1) tcs.TrySetCanceled(cancellationToken);
+                else tcs.TrySetException(new TimeoutException());
+            });
+            state.Start(task, timeProvider, timeout);
             return tcs.Task;
         }
 
@@ -1308,6 +1353,31 @@ namespace CsharpcCoreLib
             return tcs.Task;
         }
 
+        public static Task<TResult> WaitAsyncWithTimeProvider<TResult>(Task<TResult> task, TimeSpan timeout, TimeProvider timeProvider, CancellationToken cancellationToken)
+        {
+            if (timeProvider == null) throw new ArgumentNullException("timeProvider");
+            uint ms = TaskMembers.ValidateTimeout(timeout);
+            if (ReferenceEquals(timeProvider, TimeProvider.System)) return WaitAsync(task, timeout, cancellationToken);
+            if (task.IsCompleted || (!cancellationToken.CanBeCanceled && ms == uint.MaxValue)) return task;
+            TaskCompletionSource<TResult> tcs = new TaskCompletionSource<TResult>();
+            if (cancellationToken.IsCancellationRequested) { tcs.SetCanceled(cancellationToken); return tcs.Task; }
+            if (ms == 0) { tcs.SetException(new TimeoutException()); return tcs.Task; }
+            if (ms == uint.MaxValue) return WaitAsync(task, timeout, cancellationToken);
+            var state = new TimeProviderWaitState(cancellationToken, reason =>
+            {
+                if (reason == 0)
+                {
+                    if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
+                    else if (task.IsCanceled) tcs.TrySetCanceled();
+                    else tcs.TrySetResult(task.Result);
+                }
+                else if (reason == 1) tcs.TrySetCanceled(cancellationToken);
+                else tcs.TrySetException(new TimeoutException());
+            });
+            state.Start(task, timeProvider, timeout);
+            return tcs.Task;
+        }
+
         public static Task ContinueWithAction<TResult>(Task<TResult> task, Action<Task<TResult>> continuationAction, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
             TaskSupport.ContinueWithResult(task, continuationAction, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
 
@@ -1319,5 +1389,113 @@ namespace CsharpcCoreLib
 
         public static Task<TNewResult> ContinueWithStateFunction<TResult, TNewResult>(Task<TResult> task, Func<Task<TResult>, object, TNewResult> continuationFunction, object state, CancellationToken cancellationToken, TaskContinuationOptions continuationOptions, TaskScheduler scheduler) =>
             TaskSupport.ContinueWithResult(task, continuationFunction, state, cancellationToken, continuationOptions, (TaskSchedulerImpl)(object)scheduler);
+    }
+
+    internal sealed class TimeProviderDelayState
+    {
+        private static readonly TimerCallback s_onTimer = static state => ((TimeProviderDelayState)state).Complete(canceled: false);
+        private static readonly Action<object> s_onCancel = static state => ((TimeProviderDelayState)state).Complete(canceled: true);
+
+        private readonly TaskCompletionSource _tcs = new TaskCompletionSource();
+        private readonly CancellationToken _token;
+        private CancellationTokenRegistration _registration;
+        private ITimer _timer;
+        private int _completed;
+
+        internal TimeProviderDelayState(CancellationToken token) => _token = token;
+        internal Task Task => _tcs.Task;
+
+        internal void Start(TimeProvider timeProvider, TimeSpan delay)
+        {
+            if (_token.CanBeCanceled)
+            {
+                _registration = _token.UnsafeRegister(s_onCancel, this);
+                if (Volatile.Read(ref _completed) != 0)
+                {
+                    _registration.Unregister();
+                    return;
+                }
+            }
+            ITimer timer;
+            try
+            {
+                timer = timeProvider.CreateTimer(s_onTimer, this, delay, Timeout.InfiniteTimeSpan);
+            }
+            catch
+            {
+                _registration.Unregister();
+                throw;
+            }
+            if (Interlocked.CompareExchange(ref _timer, timer, null) != null)
+                timer?.Dispose();
+            else if (Volatile.Read(ref _completed) != 0)
+                Interlocked.Exchange(ref _timer, null)?.Dispose();
+        }
+
+        private void Complete(bool canceled)
+        {
+            if (Interlocked.Exchange(ref _completed, 1) != 0) return;
+            Interlocked.Exchange(ref _timer, null)?.Dispose();
+            _registration.Unregister();
+            if (canceled) _tcs.TrySetCanceled(_token);
+            else _tcs.TrySetResult();
+        }
+    }
+
+    internal sealed class TimeProviderWaitState
+    {
+        private static readonly TimerCallback s_onTimer = static state => ((TimeProviderWaitState)state).Complete(2);
+        private static readonly Action<object> s_onCancel = static state => ((TimeProviderWaitState)state).Complete(1);
+
+        private readonly CancellationToken _token;
+        private readonly Action<int> _complete;
+        private CancellationTokenRegistration _registration;
+        private ITimer _timer;
+        private int _completed;
+
+        internal TimeProviderWaitState(CancellationToken token, Action<int> complete)
+        {
+            _token = token;
+            _complete = complete;
+        }
+
+        internal void Start(Task task, TimeProvider timeProvider, TimeSpan timeout)
+        {
+            if (_token.CanBeCanceled)
+            {
+                _registration = _token.UnsafeRegister(s_onCancel, this);
+                if (Volatile.Read(ref _completed) != 0)
+                {
+                    _registration.Unregister();
+                    return;
+                }
+            }
+            ITimer timer;
+            try
+            {
+                timer = timeProvider.CreateTimer(s_onTimer, this, timeout, Timeout.InfiniteTimeSpan);
+            }
+            catch
+            {
+                _registration.Unregister();
+                throw;
+            }
+            if (Interlocked.CompareExchange(ref _timer, timer, null) != null)
+                timer?.Dispose();
+            else if (Volatile.Read(ref _completed) != 0)
+                Interlocked.Exchange(ref _timer, null)?.Dispose();
+            if (Volatile.Read(ref _completed) == 0)
+            {
+                task.ContinueWith(_ => Complete(0), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+        }
+
+        private void Complete(int reason)
+        {
+            if (Interlocked.Exchange(ref _completed, 1) != 0) return;
+            Interlocked.Exchange(ref _timer, null)?.Dispose();
+            _registration.Unregister();
+            _complete(reason);
+        }
     }
 }
