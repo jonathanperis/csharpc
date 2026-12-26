@@ -244,6 +244,15 @@ internal static class Program
 
         if (globalStatements.Count > 0)
         {
+            if (otherMembers.SelectMany(m => m.DescendantNodesAndSelf())
+                .OfType<MethodDeclarationSyntax>()
+                .Any(md => md.Identifier.ValueText == "Main" &&
+                           md.Modifiers.Any(mod => mod.IsKind(SyntaxKind.StaticKeyword))))
+            {
+                skipReason = "top-level-with-static-main";
+                return false;
+            }
+
             // Check for top-level `args`, `return <expr>;`, and top-level `await`.
             var hasAwait = false;
             foreach (var gs in globalStatements)
@@ -268,8 +277,8 @@ internal static class Program
             if (usingsText.Length > 0)
                 sb.AppendLine(usingsText.ToString());
             sb.AppendLine(hasAwait
-                ? "public static class __Entry { public static async global::System.Threading.Tasks.Task __Run() {"
-                : "public static class __Entry { public static void __Run() {");
+                ? "internal static class __Entry { internal static async global::System.Threading.Tasks.Task __Run() {"
+                : "internal static class __Entry { internal static void __Run() {");
             foreach (var gs in globalStatements)
                 sb.AppendLine(gs.ToFullString());
             sb.AppendLine("} }");
@@ -285,33 +294,36 @@ internal static class Program
             return true;
         }
 
-        // Explicit Main method case.
-        var mainMatches = new List<(TypeDeclarationSyntax Type, MethodDeclarationSyntax Method)>();
-        foreach (var m in otherMembers)
-        {
-            if (m is ClassDeclarationSyntax or StructDeclarationSyntax)
-            {
-                var td = (TypeDeclarationSyntax)m;
-                if (td.TypeParameterList is not null) continue;
-                foreach (var mem in td.Members)
-                {
-                    if (mem is MethodDeclarationSyntax md &&
-                        md.Identifier.ValueText == "Main" &&
-                        md.Modifiers.Any(mod => mod.IsKind(SyntaxKind.StaticKeyword)))
-                    {
-                        mainMatches.Add((td, md));
-                    }
-                }
-            }
-        }
+        // Explicit Main method case: collect all static Main methods across the file.
+        var allMains = root.DescendantNodes()
+            .OfType<MethodDeclarationSyntax>()
+            .Where(md => md.Identifier.ValueText == "Main" &&
+                         md.Modifiers.Any(mod => mod.IsKind(SyntaxKind.StaticKeyword)))
+            .ToList();
 
-        if (mainMatches.Count != 1)
+        if (allMains.Count != 1)
         {
-            skipReason = $"main-count:{mainMatches.Count}";
+            skipReason = $"main-count:{allMains.Count}";
             return false;
         }
 
-        var (entryType, entryMethod) = mainMatches[0];
+        var entryMethod = allMains[0];
+        if (entryMethod.Parent is not (ClassDeclarationSyntax or StructDeclarationSyntax) entryType ||
+            !otherMembers.Contains(entryType) ||
+            entryType.TypeParameterList is not null)
+        {
+            skipReason = "nested-or-generic-main";
+            return false;
+        }
+
+        if (root.DescendantNodes()
+            .OfType<IdentifierNameSyntax>()
+            .Any(id => id.Identifier.ValueText == "Main"))
+        {
+            skipReason = "references-main";
+            return false;
+        }
+
         if (entryMethod.ParameterList.Parameters.Count != 0)
         {
             skipReason = "main-has-params";
@@ -328,27 +340,27 @@ internal static class Program
         switch (retText)
         {
             case "void":
-                dispatchCall = $"{ns}.{entryType.Identifier.ValueText}.Main(); return 0;";
+                dispatchCall = $"{ns}.{entryType.Identifier.ValueText}.__BatchMain(); return 0;";
                 break;
             case "int":
             case "Int32":
             case "System.Int32":
-                dispatchCall = $"return {ns}.{entryType.Identifier.ValueText}.Main();";
+                dispatchCall = $"return {ns}.{entryType.Identifier.ValueText}.__BatchMain();";
                 break;
             case "Task":
             case "System.Threading.Tasks.Task":
-                dispatchCall = $"{ns}.{entryType.Identifier.ValueText}.Main().GetAwaiter().GetResult(); return 0;";
+                dispatchCall = $"{ns}.{entryType.Identifier.ValueText}.__BatchMain().GetAwaiter().GetResult(); return 0;";
                 break;
             case "Task<int>":
             case "System.Threading.Tasks.Task<int>":
-                dispatchCall = $"return {ns}.{entryType.Identifier.ValueText}.Main().GetAwaiter().GetResult();";
+                dispatchCall = $"return {ns}.{entryType.Identifier.ValueText}.__BatchMain().GetAwaiter().GetResult();";
                 break;
             default:
                 skipReason = $"unsupported-main-return:{retText}";
                 return false;
         }
 
-        var rewriter = new PublicEntryRewriter(entryType, entryMethod);
+        var rewriter = new InternalEntryRewriter(entryType, entryMethod);
         var wrapped = new StringBuilder();
         wrapped.AppendLine($"namespace {ns}");
         wrapped.AppendLine("{");
@@ -365,14 +377,14 @@ internal static class Program
         return true;
     }
 
-    private sealed class PublicEntryRewriter(TypeDeclarationSyntax entryType, MethodDeclarationSyntax entryMethod)
+    private sealed class InternalEntryRewriter(TypeDeclarationSyntax entryType, MethodDeclarationSyntax entryMethod)
         : CSharpSyntaxRewriter
     {
         public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
         {
             var visited = (ClassDeclarationSyntax)base.VisitClassDeclaration(node)!;
             return ReferenceEquals(node, entryType)
-                ? visited.WithModifiers(MakePublic(visited.Modifiers))
+                ? visited.WithModifiers(MakeInternal(visited.Modifiers))
                 : visited;
         }
 
@@ -380,18 +392,20 @@ internal static class Program
         {
             var visited = (StructDeclarationSyntax)base.VisitStructDeclaration(node)!;
             return ReferenceEquals(node, entryType)
-                ? visited.WithModifiers(MakePublic(visited.Modifiers))
+                ? visited.WithModifiers(MakeInternal(visited.Modifiers))
                 : visited;
         }
 
         public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
         {
-            return ReferenceEquals(node, entryMethod)
-                ? node.WithModifiers(MakePublic(node.Modifiers))
-                : node;
+            if (!ReferenceEquals(node, entryMethod))
+                return node;
+            var renamed = node.WithIdentifier(
+                SyntaxFactory.Identifier(node.Identifier.LeadingTrivia, "__BatchMain", node.Identifier.TrailingTrivia));
+            return renamed.WithModifiers(MakeInternal(renamed.Modifiers));
         }
 
-        private static SyntaxTokenList MakePublic(SyntaxTokenList mods)
+        private static SyntaxTokenList MakeInternal(SyntaxTokenList mods)
         {
             var leading = mods.Count > 0 ? mods[0].LeadingTrivia : SyntaxTriviaList.Empty;
             var kept = mods
@@ -402,8 +416,8 @@ internal static class Program
                             !m.IsKind(SyntaxKind.FileKeyword))
                 .Select(m => m.WithLeadingTrivia(SyntaxTriviaList.Empty))
                 .ToList();
-            var pub = SyntaxFactory.Token(leading, SyntaxKind.PublicKeyword, SyntaxFactory.TriviaList(SyntaxFactory.Space));
-            kept.Insert(0, pub);
+            var internalTok = SyntaxFactory.Token(leading, SyntaxKind.InternalKeyword, SyntaxFactory.TriviaList(SyntaxFactory.Space));
+            kept.Insert(0, internalTok);
             return SyntaxFactory.TokenList(kept);
         }
     }

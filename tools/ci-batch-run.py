@@ -312,6 +312,7 @@ def run_batch(
         # Compile merged batch once without populating CSHARPC_CACHE_DIR.
         batch_ok = False
         compile_s = 0.0
+        err_note = ""
         exe = w / f"{batch_id}{opt}{exe_suffix}"
         if included:
             extra_flags = os.environ.get("CSHARPC_FLAGS", "").split()
@@ -326,7 +327,7 @@ def run_batch(
                 str(exe),
             ]
             tc0 = time.monotonic()
-            crc, _cout, _cerr = run_process(
+            crc, cout, cerr = run_process(
                 cmd,
                 timeout_s=max(timeout_s, 180),
                 extra_env=extra_env,
@@ -334,6 +335,12 @@ def run_batch(
             )
             compile_s = time.monotonic() - tc0
             batch_ok = crc == 0 and exe.is_file()
+            if not batch_ok:
+                err_text = (cerr or b"").decode("utf-8", errors="replace").splitlines()
+                out_text = (cout or b"").decode("utf-8", errors="replace").splitlines()
+                cand_lines = [ln.strip() for ln in (err_text or out_text) if ln.strip()]
+                first_err = next((ln for ln in cand_lines if "error " in ln), cand_lines[0] if cand_lines else f"rc={crc}")
+                err_note = f" err={first_err[:160]}"
 
         to_fallback = list(skipped_by_merger)
         tr0 = time.monotonic()
@@ -352,7 +359,7 @@ def run_batch(
         run_s = time.monotonic() - tr0
         print(
             f"[batch {batch_id}] {len(included)} incl, {len(to_fallback)} fb "
-            f"(compile={compile_s:.1f}s run={run_s:.1f}s ok={batch_ok})",
+            f"(compile={compile_s:.1f}s run={run_s:.1f}s ok={batch_ok}){err_note}",
             file=sys.stderr,
             flush=True,
         )

@@ -378,7 +378,15 @@ jobs:
   diff-cross:
     name: ${{ matrix.job_name }}
     needs: [plan, build-primary, build-cross]
-    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.two_stage == 'true' && needs.plan.outputs.has_cross_diff == 'true'
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build-primary.result == 'success' &&
+      needs.build-cross.result == 'success' &&
+      needs.plan.outputs.mode != 'docs' &&
+      needs.plan.outputs.mode != 'tree' &&
+      needs.plan.outputs.two_stage == 'true' &&
+      needs.plan.outputs.has_cross_diff == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
@@ -462,7 +470,14 @@ jobs:
   suites-cross:
     name: ${{ matrix.job_name }}
     needs: [plan, build-primary, build-cross]
-    if: needs.plan.result == 'success' && needs.build-primary.result == 'success' && needs.build-cross.result == 'success' && needs.plan.outputs.run_suites == 'true' && needs.plan.outputs.two_stage == 'true' && needs.plan.outputs.has_cross_suites == 'true'
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build-primary.result == 'success' &&
+      needs.build-cross.result == 'success' &&
+      needs.plan.outputs.run_suites == 'true' &&
+      needs.plan.outputs.two_stage == 'true' &&
+      needs.plan.outputs.has_cross_suites == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
