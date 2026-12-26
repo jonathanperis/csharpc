@@ -219,8 +219,9 @@ CS
   grep -q 'DYN' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not ET_DYN" >&2; echo "$hdr" >&2; exit 1; }
 
   dynsyms="$(readelf --dyn-syms -W "$so")"
-  if ! grep -Eq '\bJNI_OnLoad$' <<< "$dynsyms"; then
+  if ! grep -Eq '[[:space:]]FUNC[[:space:]]+GLOBAL[[:space:]]+DEFAULT[[:space:]]+[0-9]+[[:space:]]+JNI_OnLoad(@@[^[:space:]]+)?$' <<< "$dynsyms"; then
     echo "FAIL: libAndroidSmoke.so does not export JNI_OnLoad" >&2
+    grep -E 'JNI_OnLoad|Java_' <<< "$dynsyms" >&2 || head -n 40 <<< "$dynsyms" >&2
     exit 1
   fi
 
