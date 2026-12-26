@@ -1,2 +1,2 @@
-1950_canonical_unsupported_stub_no_canon_leak.cs(12,9): error CSLLVM0001: not supported by csharpc yet: struct 'System.Runtime.InteropServices.ArrayWithOffset'
+1950_canonical_unsupported_stub_no_canon_leak.cs(12,9): error CSLLVM0001: not supported by csharpc yet: struct 'System.Runtime.InteropServices.ArrayWithOffset' (System.Runtime.InteropServices is not compiled from IL: csharpc implements its type 'System.Runtime.InteropServices.RuntimeEnvironment' itself)
 csharpc: error : 1 construct(s) not supported by csharpc yet
