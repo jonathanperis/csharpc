@@ -372,108 +372,18 @@ static inline int32_t b64_decode_char(uint16_t c) {
     return c < 256 ? k_b64_dec_map[c] : -1;
 }
 
-static inline int32_t b64_decode_tail(
-    const uint8_t* src, size_t si, size_t sn,
-    uint8_t* dst, size_t di, size_t dn,
-    int32_t* consumed, int32_t* written,
-    int32_t is_final, int32_t is_u16)
-{
-    // Process all full 4-char quads except possibly a padded final quad.
-    while (sn - si >= 4) {
-        size_t rem_after = sn - (si + 4);
-        uint16_t c0 = b64_read_src(src, si, is_u16);
-        uint16_t c1 = b64_read_src(src, si + 1, is_u16);
-        uint16_t c2 = b64_read_src(src, si + 2, is_u16);
-        uint16_t c3 = b64_read_src(src, si + 3, is_u16);
-        if (c3 == '=') {
-            // Match .NET 11 Base64Helper.DecodeFrom: for non-final calls, capacity (< 3) wins over invalid data;
-            // for final calls with trailing quads, capacity == 0 wins over trailing-quad padding rejection.
-            if (!is_final && dn - di < 3) {
-                *consumed = (int32_t)si;
-                *written = (int32_t)di;
-                return B64_DST_TOO_SMALL;
-            }
-            if (is_final && rem_after != 0 && dn - di == 0) {
-                *consumed = (int32_t)si;
-                *written = (int32_t)di;
-                return B64_DST_TOO_SMALL;
-            }
-            if (!is_final || rem_after != 0) {
-                *consumed = (int32_t)si;
-                *written = (int32_t)di;
-                return B64_INVALID_DATA;
-            }
-            int32_t v0 = b64_decode_char(c0);
-            int32_t v1 = b64_decode_char(c1);
-            if (c2 == '=') {
-                if ((v0 | v1) < 0 || (v1 & 0x0F) != 0) {
-                    *consumed = (int32_t)si;
-                    *written = (int32_t)di;
-                    return B64_INVALID_DATA;
-                }
-                if (dn - di < 1) {
-                    *consumed = (int32_t)si;
-                    *written = (int32_t)di;
-                    return B64_DST_TOO_SMALL;
-                }
-                dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
-                *consumed = (int32_t)(si + 4);
-                *written = (int32_t)(di + 1);
-                return B64_DONE;
-            }
-            int32_t v2 = b64_decode_char(c2);
-            if ((v0 | v1 | v2) < 0 || (v2 & 0x03) != 0) {
-                *consumed = (int32_t)si;
-                *written = (int32_t)di;
-                return B64_INVALID_DATA;
-            }
-            if (dn - di < 2) {
-                *consumed = (int32_t)si;
-                *written = (int32_t)di;
-                return B64_DST_TOO_SMALL;
-            }
-            dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
-            dst[di + 1] = (uint8_t)(((v1 & 0x0F) << 4) | (v2 >> 2));
-            *consumed = (int32_t)(si + 4);
-            *written = (int32_t)(di + 2);
-            return B64_DONE;
-        }
-        int32_t v0 = b64_decode_char(c0);
-        int32_t v1 = b64_decode_char(c1);
-        int32_t v2 = b64_decode_char(c2);
-        int32_t v3 = b64_decode_char(c3);
-        if (!is_final && dn - di < 3) {
-            *consumed = (int32_t)si;
-            *written = (int32_t)di;
-            return B64_DST_TOO_SMALL;
-        }
-        if ((v0 | v1 | v2 | v3) < 0) {
-            *consumed = (int32_t)si;
-            *written = (int32_t)di;
-            return B64_INVALID_DATA;
-        }
-        if (dn - di < 3) {
-            *consumed = (int32_t)si;
-            *written = (int32_t)di;
-            return B64_DST_TOO_SMALL;
-        }
-        dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
-        dst[di + 1] = (uint8_t)(((v1 & 0x0F) << 4) | (v2 >> 2));
-        dst[di + 2] = (uint8_t)(((v2 & 0x03) << 6) | v3);
-        si += 4;
-        di += 3;
-    }
-    *consumed = (int32_t)si;
-    *written = (int32_t)di;
-    if (si == sn) return B64_DONE;
-    return is_final ? B64_INVALID_DATA : B64_NEED_MORE_DATA;
+static inline int b64_is_ws(uint16_t c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
+
+static int32_t b64_decode_ws_fallback(
+    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
+    int32_t* consumed, int32_t* written, int32_t is_final, int32_t is_u16);
 
 #if defined(__x86_64__)
 __attribute__((always_inline, target("avx2")))
-static inline int32_t b64_decode_avx2_impl(
-    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
-    int32_t* consumed, int32_t* written, int32_t is_final, int32_t is_u16)
+static inline size_t b64_decode_avx2_loop(
+    const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn, int32_t is_u16)
 {
     const __m256i zero = _mm256_setzero_si256();
     const __m256i mask0f = _mm256_set1_epi8(0x0F);
@@ -489,8 +399,8 @@ static inline int32_t b64_decode_avx2_impl(
         2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
     const __m256i lane_perm = _mm256_setr_epi32(0, 1, 2, 4, 5, 6, 3, 7);
     size_t si = 0, di = 0;
-    // Leave at least 4 chars for the scalar tail so padding in the final quad is always validated there.
-    while (sn - si >= 36 && dn - di >= 24) {
+    // loop_end <= src_len - tail_reserve and (loop_end / 4) * 3 <= dn, so SIMD never touches a final padded quad.
+    while (loop_end - si >= 32) {
         __m256i v;
         if (is_u16) {
             __m256i w0 = _mm256_loadu_si256((const __m256i*)(src + 2 * si));
@@ -529,7 +439,7 @@ static inline int32_t b64_decode_avx2_impl(
     const __m128i mul_merge128 = _mm256_castsi256_si128(mul_merge);
     const __m128i mul_pack128 = _mm256_castsi256_si128(mul_pack);
     const __m128i pack_shuf128 = _mm256_castsi256_si128(pack_shuf);
-    while (sn - si >= 20 && dn - di >= 12) {
+    while (loop_end - si >= 16) {
         __m128i v;
         if (is_u16) {
             __m128i w0 = _mm_loadu_si128((const __m128i*)(src + 2 * si));
@@ -558,13 +468,12 @@ static inline int32_t b64_decode_avx2_impl(
         si += 16;
         di += 12;
     }
-    return b64_decode_tail(src, si, sn, dst, di, dn, consumed, written, is_final, is_u16);
+    return si;
 }
 
 __attribute__((always_inline, target("ssse3")))
-static inline int32_t b64_decode_ssse3_impl(
-    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
-    int32_t* consumed, int32_t* written, int32_t is_final, int32_t is_u16)
+static inline size_t b64_decode_ssse3_loop(
+    const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn, int32_t is_u16)
 {
     const __m128i zero = _mm_setzero_si128();
     const __m128i mask0f = _mm_set1_epi8(0x0F);
@@ -577,7 +486,7 @@ static inline int32_t b64_decode_ssse3_impl(
     const __m128i mul_pack = _mm_set1_epi32(0x00011000);
     const __m128i pack_shuf = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
     size_t si = 0, di = 0;
-    while (sn - si >= 20 && dn - di >= 12) {
+    while (loop_end - si >= 16) {
         __m128i v;
         if (is_u16) {
             __m128i w0 = _mm_loadu_si128((const __m128i*)(src + 2 * si));
@@ -607,35 +516,35 @@ static inline int32_t b64_decode_ssse3_impl(
         si += 16;
         di += 12;
     }
-    return b64_decode_tail(src, si, sn, dst, di, dn, consumed, written, is_final, is_u16);
+    return si;
 }
 
 __attribute__((target("avx2"), noinline))
-static int32_t b64_decode_avx2_u8(const uint8_t* src, size_t sn, uint8_t* dst, size_t dn, int32_t* consumed, int32_t* written, int32_t is_final) {
-    return b64_decode_avx2_impl(src, sn, dst, dn, consumed, written, is_final, 0);
+static size_t b64_decode_avx2_loop_u8(const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn) {
+    return b64_decode_avx2_loop(src, loop_end, dst, dn, 0);
 }
 
 __attribute__((target("avx2"), noinline))
-static int32_t b64_decode_avx2_u16(const uint8_t* src, size_t sn, uint8_t* dst, size_t dn, int32_t* consumed, int32_t* written, int32_t is_final) {
-    return b64_decode_avx2_impl(src, sn, dst, dn, consumed, written, is_final, 1);
+static size_t b64_decode_avx2_loop_u16(const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn) {
+    return b64_decode_avx2_loop(src, loop_end, dst, dn, 1);
 }
 
 __attribute__((target("ssse3"), noinline))
-static int32_t b64_decode_ssse3_u8(const uint8_t* src, size_t sn, uint8_t* dst, size_t dn, int32_t* consumed, int32_t* written, int32_t is_final) {
-    return b64_decode_ssse3_impl(src, sn, dst, dn, consumed, written, is_final, 0);
+static size_t b64_decode_ssse3_loop_u8(const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn) {
+    return b64_decode_ssse3_loop(src, loop_end, dst, dn, 0);
 }
 
 __attribute__((target("ssse3"), noinline))
-static int32_t b64_decode_ssse3_u16(const uint8_t* src, size_t sn, uint8_t* dst, size_t dn, int32_t* consumed, int32_t* written, int32_t is_final) {
-    return b64_decode_ssse3_impl(src, sn, dst, dn, consumed, written, is_final, 1);
+static size_t b64_decode_ssse3_loop_u16(const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn) {
+    return b64_decode_ssse3_loop(src, loop_end, dst, dn, 1);
 }
 #endif
 
-static inline int32_t b64_decode_base(
-    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
-    int32_t* consumed, int32_t* written, int32_t is_final, int32_t is_u16)
+static inline size_t b64_decode_base_loop(
+    const uint8_t* src, size_t loop_end, uint8_t* dst, size_t dn, int32_t is_u16)
 {
     size_t si = 0, di = 0;
+    (void)src; (void)loop_end; (void)dst; (void)dn; (void)is_u16; (void)di;
 #if defined(__aarch64__)
     static const uint8_t pack_arr[16] = { 2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, 0, 0, 0, 0 };
     const uint8x16_t pack_shuf = vld1q_u8(pack_arr);
@@ -647,7 +556,7 @@ static inline int32_t b64_decode_base(
     const uint32x4_t m0 = vdupq_n_u32(0x000000FFu);
     const uint32x4_t m1 = vdupq_n_u32(0x0000FF00u);
     const uint32x4_t m2 = vdupq_n_u32(0x00FF0000u);
-    while (sn - si >= 20 && dn - di >= 12) {
+    while (loop_end - si >= 16) {
         uint8x16_t v;
         if (is_u16) {
             uint8x16x2_t p0 = vld2q_u8(src + 2 * si);
@@ -684,7 +593,7 @@ static inline int32_t b64_decode_base(
     const v128_t m0 = wasm_i32x4_splat(0x000000FF);
     const v128_t m1 = wasm_i32x4_splat(0x0000FF00);
     const v128_t m2 = wasm_i32x4_splat(0x00FF0000);
-    while (sn - si >= 20 && dn - di >= 12) {
+    while (loop_end - si >= 16) {
         v128_t v;
         if (is_u16) {
             v128_t w0 = wasm_v128_load(src + 2 * si);
@@ -714,7 +623,227 @@ static inline int32_t b64_decode_base(
         di += 12;
     }
 #endif
-    return b64_decode_tail(src, si, sn, dst, di, dn, consumed, written, is_final, is_u16);
+    return si;
+}
+
+// Mirrors .NET 11 Base64Helper.DecodeFrom: decode src_len = sn & ~3 first (validating padding only on
+// the final quad when is_final != 0), then defer whitespace skipping to b64_decode_ws_fallback.
+static int32_t b64_decode_core(
+    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
+    int32_t* consumed, int32_t* written,
+    int32_t is_final, int32_t is_u16, int32_t ignore_ws)
+{
+    if (sn == 0) {
+        *consumed = 0;
+        *written = 0;
+        return B64_DONE;
+    }
+    size_t src_len = sn & ~(size_t)3;
+    if (src_len == 0) {
+        *consumed = 0;
+        *written = 0;
+        if (!is_final) return B64_NEED_MORE_DATA;
+        if (ignore_ws) return b64_decode_ws_fallback(src, sn, dst, dn, consumed, written, is_final, is_u16);
+        return B64_INVALID_DATA;
+    }
+    size_t tail_reserve = is_final ? 4 : 0;
+    size_t max_decoded_len = (src_len >> 2) * 3;
+    size_t loop_end = (dn >= max_decoded_len) ? (src_len - tail_reserve) : (dn / 3) * 4;
+    size_t si = 0;
+    if (loop_end >= 16) {
+#if defined(__x86_64__)
+        int32_t isa = csrt_x86_isa_fast();
+        if (__builtin_expect(isa & CSRT_X86_ISA_AVX2, 1))
+            si = is_u16 ? b64_decode_avx2_loop_u16(src, loop_end, dst, dn)
+                        : b64_decode_avx2_loop_u8(src, loop_end, dst, dn);
+        else if (isa & CSRT_X86_ISA_SSSE3)
+            si = is_u16 ? b64_decode_ssse3_loop_u16(src, loop_end, dst, dn)
+                        : b64_decode_ssse3_loop_u8(src, loop_end, dst, dn);
+#else
+        si = b64_decode_base_loop(src, loop_end, dst, dn, is_u16);
+#endif
+    }
+    size_t di = (si >> 2) * 3;
+    while (si < loop_end) {
+        int32_t v0 = b64_decode_char(b64_read_src(src, si, is_u16));
+        int32_t v1 = b64_decode_char(b64_read_src(src, si + 1, is_u16));
+        int32_t v2 = b64_decode_char(b64_read_src(src, si + 2, is_u16));
+        int32_t v3 = b64_decode_char(b64_read_src(src, si + 3, is_u16));
+        if ((v0 | v1 | v2 | v3) < 0) goto invalid_data;
+        dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
+        dst[di + 1] = (uint8_t)(((v1 & 0x0F) << 4) | (v2 >> 2));
+        dst[di + 2] = (uint8_t)(((v2 & 0x03) << 6) | v3);
+        si += 4;
+        di += 3;
+    }
+    if (loop_end != src_len - tail_reserve) goto dst_too_small;
+    if (si == src_len) {
+        if (is_final) goto invalid_data;
+        *consumed = (int32_t)si;
+        *written = (int32_t)di;
+        return (si != sn) ? B64_NEED_MORE_DATA : B64_DONE;
+    }
+    {
+        uint16_t c0 = b64_read_src(src, si, is_u16);
+        uint16_t c1 = b64_read_src(src, si + 1, is_u16);
+        uint16_t c2 = b64_read_src(src, si + 2, is_u16);
+        uint16_t c3 = b64_read_src(src, si + 3, is_u16);
+        int32_t v0 = b64_decode_char(c0);
+        int32_t v1 = b64_decode_char(c1);
+        if ((v0 | v1) < 0) goto invalid_data;
+        if (c3 != '=') {
+            int32_t v2 = b64_decode_char(c2);
+            int32_t v3 = b64_decode_char(c3);
+            if ((v2 | v3) < 0) goto invalid_data;
+            if (di + 3 > dn) goto dst_too_small;
+            dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
+            dst[di + 1] = (uint8_t)(((v1 & 0x0F) << 4) | (v2 >> 2));
+            dst[di + 2] = (uint8_t)(((v2 & 0x03) << 6) | v3);
+            si += 4;
+            di += 3;
+        } else if (c2 != '=') {
+            int32_t v2 = b64_decode_char(c2);
+            if (v2 < 0 || (v2 & 0x03) != 0) goto invalid_data;
+            if (di + 2 > dn) goto dst_too_small;
+            dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
+            dst[di + 1] = (uint8_t)(((v1 & 0x0F) << 4) | (v2 >> 2));
+            si += 4;
+            di += 2;
+        } else {
+            if ((v1 & 0x0F) != 0) goto invalid_data;
+            if (di + 1 > dn) goto dst_too_small;
+            dst[di] = (uint8_t)((v0 << 2) | (v1 >> 4));
+            si += 4;
+            di += 1;
+        }
+        if (src_len != sn) goto invalid_data;
+        *consumed = (int32_t)si;
+        *written = (int32_t)di;
+        return B64_DONE;
+    }
+
+dst_too_small:
+    if ((src_len != sn && is_final) || ignore_ws) goto invalid_data;
+    *consumed = (int32_t)si;
+    *written = (int32_t)di;
+    return B64_DST_TOO_SMALL;
+
+invalid_data:
+    *consumed = (int32_t)si;
+    *written = (int32_t)di;
+    if (!ignore_ws) return B64_INVALID_DATA;
+    return b64_decode_ws_fallback(src, sn, dst, dn, consumed, written, is_final, is_u16);
+}
+
+// Mirrors .NET 11 Base64Helper.DecodeWithWhiteSpaceBlockwise, including the exact u8 vs u16
+// trailing-whitespace consumed count on InvalidData.
+static int32_t b64_decode_ws_blockwise(
+    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
+    int32_t* consumed, int32_t* written, int32_t is_final, int32_t is_u16)
+{
+    size_t elem_sz = is_u16 ? 2 : 1;
+    int32_t status = B64_DONE;
+    while (sn > 0) {
+        if (b64_is_ws(b64_read_src(src, 0, is_u16))) {
+            src += elem_sz;
+            sn--;
+            (*consumed)++;
+            continue;
+        }
+        uint8_t buf8[4] = { 0 };
+        uint16_t buf16[4] = { 0 };
+        size_t i = 0, count = 0, ws_count = 0;
+        while (i < sn && count < 4) {
+            uint16_t ch = b64_read_src(src, i, is_u16);
+            if (b64_is_ws(ch)) {
+                ws_count++;
+            } else {
+                if (is_u16) buf16[count] = ch;
+                else buf8[count] = (uint8_t)ch;
+                count++;
+            }
+            i++;
+        }
+        src += i * elem_sz;
+        sn -= i;
+        int has_more = (sn >= 4);
+        int local_final = !has_more;
+        if (has_more) {
+            uint16_t b2 = is_u16 ? buf16[2] : buf8[2];
+            uint16_t b3 = is_u16 ? buf16[3] : buf8[3];
+            if (b3 == '=' || b2 == '=') {
+                has_more = 0;
+                local_final = 1;
+            }
+        }
+        if (local_final && !is_final) local_final = 0;
+        int32_t c2 = 0, w2 = 0;
+        status = b64_decode_core(is_u16 ? (const uint8_t*)buf16 : buf8, count, dst, dn, &c2, &w2, local_final, is_u16, 0);
+        if (status != B64_DONE) return status;
+        *consumed += (int32_t)ws_count + c2;
+        *written += w2;
+        if (!has_more) {
+            if (!is_u16) {
+                for (size_t k = 0; k < sn; k++) {
+                    if (!b64_is_ws(src[k])) {
+                        *consumed -= c2;
+                        *written -= w2;
+                        return B64_INVALID_DATA;
+                    }
+                    (*consumed)++;
+                }
+            } else {
+                for (size_t k = 0; k < sn; k++) {
+                    if (!b64_is_ws(b64_read_src(src, k, 1))) {
+                        *consumed -= c2;
+                        *written -= w2;
+                        return B64_INVALID_DATA;
+                    }
+                }
+                *consumed += (int32_t)sn;
+            }
+            break;
+        }
+        dst += (size_t)w2;
+        dn -= (size_t)w2;
+    }
+    return status;
+}
+
+// Mirrors .NET 11 Base64Helper.<DecodeFrom>g__InvalidDataFallback|0_0.
+static int32_t b64_decode_ws_fallback(
+    const uint8_t* src, size_t sn, uint8_t* dst, size_t dn,
+    int32_t* consumed, int32_t* written, int32_t is_final, int32_t is_u16)
+{
+    size_t elem_sz = is_u16 ? 2 : 1;
+    src += (size_t)(*consumed) * elem_sz;
+    sn -= (size_t)(*consumed);
+    dst += (size_t)(*written);
+    dn -= (size_t)(*written);
+    int32_t status = B64_DONE;
+    do {
+        size_t idx = 0;
+        while (idx < sn && b64_is_ws(b64_read_src(src, idx, is_u16))) idx++;
+        if (idx == sn) {
+            *consumed += (int32_t)sn;
+            return B64_DONE;
+        }
+        if (idx == 0)
+            return b64_decode_ws_blockwise(src, sn, dst, dn, consumed, written, is_final, is_u16);
+        *consumed += (int32_t)idx;
+        src += idx * elem_sz;
+        sn -= idx;
+        int32_t c2 = 0, w2 = 0;
+        status = b64_decode_core(src, sn, dst, dn, &c2, &w2, is_final, is_u16, 0);
+        *consumed += c2;
+        *written += w2;
+        if (status == B64_DONE || status == B64_NEED_MORE_DATA) return status;
+        src += (size_t)c2 * elem_sz;
+        sn -= (size_t)c2;
+        dst += (size_t)w2;
+        dn -= (size_t)w2;
+    } while (sn > 0);
+    return status;
 }
 
 int32_t csrt_base64_encode_u8(const uint8_t* src, int32_t src_len, uint8_t* dst, int32_t dst_len, int32_t* consumed, int32_t* written, int32_t is_final) {
@@ -754,16 +883,7 @@ int32_t csrt_base64_decode_u8(const uint8_t* src, int32_t src_len, uint8_t* dst,
     if (src_len <= 0) { *consumed = 0; *written = 0; return B64_DONE; }
     size_t sn = (size_t)src_len;
     size_t dn = dst_len > 0 ? (size_t)dst_len : 0;
-#if defined(__x86_64__)
-    if (sn >= 20 && dn >= 12) {
-        int32_t isa = csrt_x86_isa_fast();
-        if (__builtin_expect(isa & CSRT_X86_ISA_AVX2, 1))
-            return b64_decode_avx2_u8(src, sn, dst, dn, consumed, written, is_final);
-        if (isa & CSRT_X86_ISA_SSSE3)
-            return b64_decode_ssse3_u8(src, sn, dst, dn, consumed, written, is_final);
-    }
-#endif
-    return b64_decode_base(src, sn, dst, dn, consumed, written, is_final, 0);
+    return b64_decode_core(src, sn, dst, dn, consumed, written, is_final, 0, 1);
 }
 
 int32_t csrt_base64_decode_u16(const void* src_raw, int32_t src_len, uint8_t* dst, int32_t dst_len, int32_t* consumed, int32_t* written, int32_t is_final) {
@@ -771,14 +891,5 @@ int32_t csrt_base64_decode_u16(const void* src_raw, int32_t src_len, uint8_t* ds
     size_t sn = (size_t)src_len;
     size_t dn = dst_len > 0 ? (size_t)dst_len : 0;
     const uint8_t* src = (const uint8_t*)src_raw;
-#if defined(__x86_64__)
-    if (sn >= 20 && dn >= 12) {
-        int32_t isa = csrt_x86_isa_fast();
-        if (__builtin_expect(isa & CSRT_X86_ISA_AVX2, 1))
-            return b64_decode_avx2_u16(src, sn, dst, dn, consumed, written, is_final);
-        if (isa & CSRT_X86_ISA_SSSE3)
-            return b64_decode_ssse3_u16(src, sn, dst, dn, consumed, written, is_final);
-    }
-#endif
-    return b64_decode_base(src, sn, dst, dn, consumed, written, is_final, 1);
+    return b64_decode_core(src, sn, dst, dn, consumed, written, is_final, 1, 1);
 }

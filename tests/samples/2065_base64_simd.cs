@@ -122,6 +122,70 @@ class Program
         }
         Console.WriteLine($"bad={badCheck} bytes256={byteMask}");
 
+        // Whitespace and trailing-partial-quad semantics matching .NET 11 Base64Helper
+        string[] wsCases = [
+            "SGVs bG8g\r\nd29ybGQ=",
+            "AQID BAUG\r\n",
+            "AQIDBA==x",
+            "A B C D",
+            "AA= =",
+            "AA==  ",
+            "AA==  AA==",
+            "AA==  !",
+            "AAAA   ",
+            "AAAA    ",
+            "AAAA    AAAA",
+            "    ",
+            "   ",
+            "  AAAA  ",
+            "  AAAA  A",
+            "AAAA\r\nAAA=",
+            "AAAA\r\nAA==\r\n",
+            "SGVs\fbG8=",
+            "SGVs\vbG8=",
+            "SGVs\tbG8=",
+        ];
+        byte[] wsOut = new byte[64];
+        long wsU8Check = 0, wsU16Check = 0;
+        foreach (string wc in wsCases)
+        {
+            byte[] u8 = Encoding.ASCII.GetBytes(wc);
+            for (int fin = 0; fin <= 1; fin++)
+            {
+                foreach (int cap in (int[])[0, 1, 2, 3, 4, 16, 64])
+                {
+                    Array.Clear(wsOut);
+                    var st8 = Base64.DecodeFromUtf8(u8, wsOut.AsSpan(0, cap), out int c8, out int w8, fin == 1);
+                    wsU8Check = wsU8Check * 131 + (int)st8 + c8 * 7 + w8 * 13 + (w8 > 0 ? wsOut[w8 - 1] : 0);
+
+                    Array.Clear(wsOut);
+                    var st16 = Base64.DecodeFromChars(wc.AsSpan(), wsOut.AsSpan(0, cap), out int c16, out int w16, fin == 1);
+                    wsU16Check = wsU16Check * 131 + (int)st16 + c16 * 7 + w16 * 13 + (w16 > 0 ? wsOut[w16 - 1] : 0);
+                }
+            }
+        }
+        // Multi-line PEM-style payload (>256 bytes, 64-char lines with \n and \r\n)
+        byte[] pemSrc = new byte[275];
+        for (int i = 0; i < pemSrc.Length; i++) pemSrc[i] = (byte)((i * 29 + 7) & 0xFF);
+        string pemRaw = Base64.EncodeToString(pemSrc);
+        var pemSb = new StringBuilder();
+        for (int i = 0; i < pemRaw.Length; i += 64)
+        {
+            int chunk = Math.Min(64, pemRaw.Length - i);
+            pemSb.Append(pemRaw, i, chunk);
+            pemSb.Append((i / 64) % 2 == 0 ? "\n" : "\r\n");
+        }
+        string pemText = pemSb.ToString();
+        byte[] pemU8 = Encoding.ASCII.GetBytes(pemText);
+        byte[] pemDec8 = new byte[pemSrc.Length];
+        byte[] pemDec16 = new byte[pemSrc.Length];
+        var pst8 = Base64.DecodeFromUtf8(pemU8, pemDec8, out int pc8, out int pw8, true);
+        var pst16 = Base64.DecodeFromChars(pemText.AsSpan(), pemDec16, out int pc16, out int pw16, true);
+        Span<byte> convBuf = stackalloc byte[16];
+        bool convOk = Convert.TryFromBase64Chars("SGVs bG8g\r\nd29ybGQ=".AsSpan(), convBuf, out int convWritten);
+        string convText = convOk ? Encoding.ASCII.GetString(convBuf[..convWritten]) : "";
+        Console.WriteLine($"ws={wsU8Check}/{wsU16Check} pem={pst8}/{pc8}/{pw8}/{pemDec8.AsSpan().SequenceEqual(pemSrc)}/{pst16}/{pc16}/{pw16}/{pemDec16.AsSpan().SequenceEqual(pemSrc)} conv={convOk}/{convWritten}/{convText}");
+
         // Odd-aligned Span<char> for both EncodeToChars and DecodeFromChars
         byte[] raw = new byte[600];
         Span<char> oddChars = MemoryMarshal.Cast<byte, char>(raw.AsSpan(1, 512));
