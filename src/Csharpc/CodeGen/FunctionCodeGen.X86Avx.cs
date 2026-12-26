@@ -221,7 +221,9 @@ public sealed partial class FunctionCodeGen
                 }
                 return Raw(acc);
             }
-            if (name is "PermuteVar8x64" or "PermuteVar16x32" or "PermuteVar32x16" or "PermuteVar64x8" or "PermuteVar4x64" or "PermuteVar8x32" or "PermuteVar16x16" or "PermuteVar32x8"
+            if (name is "PermuteVar8x64" or "PermuteVar16x32" or "PermuteVar32x16" or "PermuteVar64x8"
+                or "PermuteVar4x64" or "PermuteVar8x32" or "PermuteVar16x16" or "PermuteVar32x8"
+                or "PermuteVar8x16" or "PermuteVar16x8"
                 && a.Length == 2)
             {
                 return EmitVarPermute(a[0], a[1], opEl);
@@ -708,6 +710,20 @@ public sealed partial class FunctionCodeGen
     {
         var source = View(value, el);
         var idx = IntView(indices, el);
+        var intrinsic = (el.Width, el.Bits, el.IsFloat) switch
+        {
+            (256, 32, false) => "llvm.x86.avx2.permd",
+            (256, 32, true) => "llvm.x86.avx2.permps",
+            (512, 32, false) => "llvm.x86.avx512.permvar.si.512",
+            (512, 32, true) => "llvm.x86.avx512.permvar.sf.512",
+            (256 or 512, 64, false) => $"llvm.x86.avx512.permvar.di.{el.Width}",
+            (256 or 512, 64, true) => $"llvm.x86.avx512.permvar.df.{el.Width}",
+            (128 or 256 or 512, 16, false) => $"llvm.x86.avx512.permvar.hi.{el.Width}",
+            (128 or 256 or 512, 8, false) => $"llvm.x86.avx512.permvar.qi.{el.Width}",
+            _ => null,
+        };
+        if (intrinsic is not null)
+            return Raw(X86Intrinsic(intrinsic, source.Type, source, idx));
         var mask = L.ConstInt(el.Bits == 32 ? L.I32 : el.Bits == 64 ? L.I64 : el.Bits == 16 ? L.I16 : L.I8, el.Count - 1);
         var res = Native.LLVMGetPoison(VectorOf(el));
         for (var i = 0; i < el.Count; i++)
@@ -723,6 +739,18 @@ public sealed partial class FunctionCodeGen
         var lo = View(lower, el);
         var hi = View(upper, el);
         var idx = IntView(indices, el);
+        var suffix = (el.Bits, el.IsFloat) switch
+        {
+            (8, false) => "qi",
+            (16, false) => "hi",
+            (32, false) => "d",
+            (32, true) => "ps",
+            (64, false) => "q",
+            (64, true) => "pd",
+            _ => null,
+        };
+        if (suffix is not null && el.Width is 128 or 256 or 512)
+            return Raw(X86Intrinsic($"llvm.x86.avx512.vpermi2var.{suffix}.{el.Width}", lo.Type, lo, idx, hi));
         var twoN = el.Count * 2;
         var mask = L.ConstInt(el.Bits == 32 ? L.I32 : el.Bits == 64 ? L.I64 : el.Bits == 16 ? L.I16 : L.I8, twoN - 1);
         var half = L.ConstInt(mask.Type, el.Count);
