@@ -16,6 +16,10 @@ namespace CsharpcCoreLib
     {
         private const int Limbs = 16;  // 96-bit operands scaled by 10^28 or multiplied stay far below 512 bits
         private static readonly uint[] PowersOf10 = { 1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u, 100000000u, 1000000000u };
+        private static readonly UInt128 Max96Div10_9 = (((UInt128)1 << 96) - 1) / 1000000000u;
+        private static readonly UInt128 Max96Div10_4 = (((UInt128)1 << 96) - 1) / 10000u;
+        private static readonly UInt128 TwoTo96Div10Rounded = ((UInt128)0x19999999u << 64) | 0x999999999999999AUL;
+        private const ulong SmallDenMax = 18446744073UL;  // ulong.MaxValue / 10^9
 
         private static UInt128 Magnitude(decimal d) => ((UInt128)CoreIntrinsics.DecimalHi(d) << 64) | CoreIntrinsics.DecimalLo(d);
 
@@ -57,22 +61,116 @@ namespace CsharpcCoreLib
                 r.SetUInt64(q.DivRemSmall(b.W[0]));
                 return;
             }
-            int bits = a.BitLength();
-            int words = (bits + 31) / 32;
-            for (int i = 0; i < words; i++) q.W[i] = 0;
-            q.Len = words;
-            r.Len = 0;
-            for (int bit = bits - 1; bit >= 0; bit--)
+            if (a.Len < b.Len)
             {
-                r.ShiftLeft(1);
-                if (((a.W[bit >> 5] >> (bit & 31)) & 1) != 0) r.AddSmall(1);
-                if (BigNum.Compare(in r, in b) >= 0)
-                {
-                    r.Subtract(in b);
-                    q.W[bit >> 5] |= 1U << (bit & 31);
-                }
+                q.Len = 0;
+                r.CopyFrom(in a);
+                return;
             }
+            if (a.Len <= 4 && b.Len <= 4)
+            {
+                UInt128 ua = 0, ub = 0;
+                for (int i = a.Len - 1; i >= 0; i--) ua = (ua << 32) | a.W[i];
+                for (int i = b.Len - 1; i >= 0; i--) ub = (ub << 32) | b.W[i];
+                UInt128 uq = ua / ub;
+                UInt128 ur = ua - uq * ub;
+                q.W[0] = (uint)uq;
+                q.W[1] = (uint)(uq >> 32);
+                q.W[2] = (uint)(uq >> 64);
+                q.W[3] = (uint)(uq >> 96);
+                q.Len = 4;
+                q.Normalize();
+                r.W[0] = (uint)ur;
+                r.W[1] = (uint)(ur >> 32);
+                r.W[2] = (uint)(ur >> 64);
+                r.W[3] = (uint)(ur >> 96);
+                r.Len = 4;
+                r.Normalize();
+                return;
+            }
+            // Knuth Algorithm D in base 2^32.
+            int n = b.Len;
+            int m = a.Len - n;
+            int s = System.Numerics.BitOperations.LeadingZeroCount(b.W[n - 1]);
+            Span<uint> un = stackalloc uint[Limbs + 2];
+            Span<uint> vn = stackalloc uint[Limbs + 1];
+            if (s == 0)
+            {
+                for (int i = 0; i < n; i++) vn[i] = b.W[i];
+                for (int i = 0; i < a.Len; i++) un[i] = a.W[i];
+                un[a.Len] = 0;
+            }
+            else
+            {
+                int rs = 32 - s;
+                uint carry = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    uint w = b.W[i];
+                    vn[i] = (w << s) | carry;
+                    carry = w >> rs;
+                }
+                carry = 0;
+                for (int i = 0; i < a.Len; i++)
+                {
+                    uint w = a.W[i];
+                    un[i] = (w << s) | carry;
+                    carry = w >> rs;
+                }
+                un[a.Len] = carry;
+            }
+            uint vnTop = vn[n - 1];
+            uint vnNext = vn[n - 2];
+            for (int j = m; j >= 0; j--)
+            {
+                ulong numHi = ((ulong)un[j + n] << 32) | un[j + n - 1];
+                ulong qhat = numHi / vnTop;
+                ulong rhat = numHi - qhat * vnTop;
+                while (qhat >= 0x1_0000_0000UL || qhat * vnNext > ((rhat << 32) | un[j + n - 2]))
+                {
+                    qhat--;
+                    rhat += vnTop;
+                    if (rhat >= 0x1_0000_0000UL) break;
+                }
+                long k = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    ulong p = qhat * vn[i];
+                    long t = (long)un[j + i] - k - (uint)p;
+                    un[j + i] = (uint)t;
+                    k = (long)(p >> 32) - (t >> 32);
+                }
+                long tLast = (long)un[j + n] - k;
+                un[j + n] = (uint)tLast;
+                if (tLast < 0)
+                {
+                    qhat--;
+                    ulong c = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        ulong sum = (ulong)un[j + i] + vn[i] + c;
+                        un[j + i] = (uint)sum;
+                        c = sum >> 32;
+                    }
+                    un[j + n] += (uint)c;
+                }
+                q.W[j] = (uint)qhat;
+            }
+            q.Len = m + 1;
             q.Normalize();
+            if (s == 0)
+            {
+                for (int i = 0; i < n; i++) r.W[i] = un[i];
+            }
+            else
+            {
+                int rs = 32 - s;
+                for (int i = 0; i < n - 1; i++)
+                    r.W[i] = (un[i] >> s) | (un[i + 1] << rs);
+                r.W[n - 1] = un[n - 1] >> s;
+            }
+            r.Len = n;
+            r.Normalize();
         }
 
         private static void MultiplyMagnitudes(ref BigNum a, ref BigNum b, ref BigNum r)
@@ -108,31 +206,132 @@ namespace CsharpcCoreLib
             if (carry != 0) a.W[a.Len++] = (uint)carry;
         }
 
+        private static uint DivRem6Const1e9(ref uint u0, ref uint u1, ref uint u2, ref uint u3, ref uint u4, ref uint u5)
+        {
+            ulong cur = u5; u5 = (uint)(cur / 1000000000u); ulong rem = cur % 1000000000u;
+            cur = (rem << 32) | u4; u4 = (uint)(cur / 1000000000u); rem = cur % 1000000000u;
+            cur = (rem << 32) | u3; u3 = (uint)(cur / 1000000000u); rem = cur % 1000000000u;
+            cur = (rem << 32) | u2; u2 = (uint)(cur / 1000000000u); rem = cur % 1000000000u;
+            cur = (rem << 32) | u1; u1 = (uint)(cur / 1000000000u); rem = cur % 1000000000u;
+            cur = (rem << 32) | u0; u0 = (uint)(cur / 1000000000u); rem = cur % 1000000000u;
+            return (uint)rem;
+        }
+
+        private static uint DivRem6Const10(ref uint u0, ref uint u1, ref uint u2, ref uint u3, ref uint u4, ref uint u5)
+        {
+            ulong cur = u5; u5 = (uint)(cur / 10u); ulong rem = cur % 10u;
+            cur = (rem << 32) | u4; u4 = (uint)(cur / 10u); rem = cur % 10u;
+            cur = (rem << 32) | u3; u3 = (uint)(cur / 10u); rem = cur % 10u;
+            cur = (rem << 32) | u2; u2 = (uint)(cur / 10u); rem = cur % 10u;
+            cur = (rem << 32) | u1; u1 = (uint)(cur / 10u); rem = cur % 10u;
+            cur = (rem << 32) | u0; u0 = (uint)(cur / 10u); rem = cur % 10u;
+            return (uint)rem;
+        }
+
+        private static uint DivRem6Small(ref uint u0, ref uint u1, ref uint u2, ref uint u3, ref uint u4, ref uint u5, uint divisor)
+        {
+            ulong cur = u5; u5 = (uint)(cur / divisor); ulong rem = cur % divisor;
+            cur = (rem << 32) | u4; u4 = (uint)(cur / divisor); rem = cur % divisor;
+            cur = (rem << 32) | u3; u3 = (uint)(cur / divisor); rem = cur % divisor;
+            cur = (rem << 32) | u2; u2 = (uint)(cur / divisor); rem = cur % divisor;
+            cur = (rem << 32) | u1; u1 = (uint)(cur / divisor); rem = cur % divisor;
+            cur = (rem << 32) | u0; u0 = (uint)(cur / divisor); rem = cur % divisor;
+            return (uint)rem;
+        }
+
+        /// <summary>Fits an exact 192-bit (w2:w1:w0, scale) into 96 bits and scale &lt;= 28, rounding half to even.</summary>
+        private static decimal Fit192(ulong w0, ulong w1, ulong w2, int scale, bool negative)
+        {
+            int bitLen = w2 != 0 ? 192 - System.Numerics.BitOperations.LeadingZeroCount(w2)
+                : w1 != 0 ? 128 - System.Numerics.BitOperations.LeadingZeroCount(w1)
+                : w0 != 0 ? 64 - System.Numerics.BitOperations.LeadingZeroCount(w0)
+                : 0;
+            int k = scale > 28 ? scale - 28 : 0;
+            if (bitLen > 96)
+            {
+                int minK = (bitLen - 96) * 30103 / 100000;
+                if (minK > k) k = minK;
+            }
+            if (k == 0) k = 1;
+            if (k > scale) Overflow();
+
+            uint u0 = (uint)w0, u1 = (uint)(w0 >> 32);
+            uint u2 = (uint)w1, u3 = (uint)(w1 >> 32);
+            uint u4 = (uint)w2, u5 = (uint)(w2 >> 32);
+            bool sticky = false;
+            int remK = k - 1;
+            while (remK >= 9)
+            {
+                if (DivRem6Const1e9(ref u0, ref u1, ref u2, ref u3, ref u4, ref u5) != 0u) sticky = true;
+                remK -= 9;
+            }
+            if (remK > 0)
+            {
+                if (DivRem6Small(ref u0, ref u1, ref u2, ref u3, ref u4, ref u5, PowersOf10[remK]) != 0u) sticky = true;
+            }
+            uint lastDigit = DivRem6Const10(ref u0, ref u1, ref u2, ref u3, ref u4, ref u5);
+            while ((u3 | u4 | u5) != 0u)
+            {
+                if (++k > scale) Overflow();
+                if (lastDigit != 0u) sticky = true;
+                lastDigit = DivRem6Const10(ref u0, ref u1, ref u2, ref u3, ref u4, ref u5);
+            }
+            UInt128 q = ((UInt128)u2 << 64) | ((ulong)u1 << 32) | u0;
+            if (lastDigit > 5u || (lastDigit == 5u && (sticky || (u0 & 1u) != 0u)))
+            {
+                q++;
+                if ((q >> 96) != 0)
+                {
+                    if (k >= scale) Overflow();
+                    q = TwoTo96Div10Rounded;
+                    k++;
+                }
+            }
+            return CoreIntrinsics.MakeDecimal(((scale - k) << 16) | (negative ? int.MinValue : 0), (uint)(q >> 64), (ulong)q);
+        }
+
         /// <summary>Fits an exact (m, scale) into 96 bits and scale &lt;= 28, rounding half to even.</summary>
         private static decimal Fit(ref BigNum m, int scale, bool negative)
         {
             if (scale <= 28 && m.Len <= 3) return Pack(ref m, scale, negative);
             int k = scale > 28 ? scale - 28 : 0;
-            if (k == 0) k = 1;
             int excess = m.BitLength() - 96;  // each decimal digit is ~3.32 bits: skip hopeless tries
             if (excess > 0 && excess * 30103 / 100000 > k) k = excess * 30103 / 100000;
-            Span<uint> ds = stackalloc uint[Limbs];
-            Span<uint> qs = stackalloc uint[Limbs];
-            Span<uint> rs = stackalloc uint[Limbs];
-            var divisor = new BigNum(ds);
-            var q = new BigNum(qs);
-            var rem = new BigNum(rs);
-            for (;; k++)
+            if (k == 0) k = 1;
+            if (k > scale) Overflow();
+            bool sticky = false;
+            int remK = k - 1;
+            while (remK >= 9)
             {
-                if (k > scale) Overflow();
-                divisor.SetUInt64(1);
-                divisor.MulPow10(k);
-                DivMod(in m, in divisor, ref q, ref rem);
-                rem.ShiftLeft(1);
-                int c = BigNum.Compare(in rem, in divisor);
-                if (c > 0 || (c == 0 && IsOdd(ref q))) q.AddSmall(1);
-                if (q.Len <= 3) return Pack(ref q, scale - k, negative);
+                if (m.DivRemSmall(1000000000u) != 0u) sticky = true;
+                remK -= 9;
             }
+            if (remK > 0)
+            {
+                if (m.DivRemSmall(PowersOf10[remK]) != 0u) sticky = true;
+            }
+            uint lastDigit = m.DivRemSmall(10u);
+            while (m.Len > 3)
+            {
+                if (++k > scale) Overflow();
+                if (lastDigit != 0u) sticky = true;
+                lastDigit = m.DivRemSmall(10u);
+            }
+            ulong lo = m.Len > 0 ? m.W[0] : 0U;
+            if (m.Len > 1) lo |= (ulong)m.W[1] << 32;
+            uint hi = m.Len > 2 ? m.W[2] : 0U;
+            UInt128 q = ((UInt128)hi << 64) | lo;
+            if (lastDigit > 5u || (lastDigit == 5u && (sticky || ((uint)lo & 1u) != 0u)))
+            {
+                q++;
+                if ((q >> 96) != 0)
+                {
+                    if (k >= scale) Overflow();
+                    q = TwoTo96Div10Rounded;
+                    k++;
+                }
+            }
+            return CoreIntrinsics.MakeDecimal(((scale - k) << 16) | (negative ? int.MinValue : 0), (uint)(q >> 64), (ulong)q);
         }
 
         // ==========================================================================================
@@ -224,79 +423,148 @@ namespace CsharpcCoreLib
                 ulong prod64 = loA * loB;
                 if (scale <= 28)
                     return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), 0, prod64);
+                return Fit192(prod64, 0, 0, scale, negative);
             }
-            else
+            // DecCalc.VarDecMul's general path: a zero product (iHiProd < 0) returns unsigned 0m (scale 0).
+            if ((hiA == 0 && loA == 0) || (hiB == 0 && loB == 0)) return 0m;
+            if ((hiA | hiB) == 0)
             {
-                // DecCalc.VarDecMul's general path: a zero product (iHiProd < 0) returns unsigned 0m (scale 0).
-                if ((hiA == 0 && loA == 0) || (hiB == 0 && loB == 0)) return 0m;
-                if (scale <= 28 && hiA == 0 && hiB == 0)
-                {
-                    UInt128 prod = (UInt128)loA * loB;
-                    if ((prod >> 96) == 0)
-                        return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)(prod >> 64), (ulong)prod);
-                }
+                UInt128 prod = (UInt128)loA * loB;
+                if (scale <= 28 && (prod >> 96) == 0)
+                    return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)(prod >> 64), (ulong)prod);
+                return Fit192((ulong)prod, (ulong)(prod >> 64), 0, scale, negative);
             }
-            Span<uint> sa = stackalloc uint[Limbs];
-            Span<uint> sb = stackalloc uint[Limbs];
-            Span<uint> sp = stackalloc uint[Limbs];
-            var ma = new BigNum(sa);
-            var mb = new BigNum(sb);
-            var p = new BigNum(sp);
-            Load(a, ref ma);
-            Load(b, ref mb);
-            MultiplyMagnitudes(ref ma, ref mb, ref p);
-            return Fit(ref p, scale, negative);
+            UInt128 p0 = (UInt128)loA * loB;
+            UInt128 p1 = (UInt128)loA * hiB;
+            UInt128 p2 = (UInt128)hiA * loB;
+            ulong p3 = (ulong)hiA * hiB;
+            ulong w0 = (ulong)p0;
+            UInt128 mid = (p0 >> 64) + (ulong)p1 + (ulong)p2;
+            ulong w1 = (ulong)mid;
+            ulong w2 = (ulong)(mid >> 64) + (ulong)(p1 >> 64) + (ulong)(p2 >> 64) + p3;
+            if (scale <= 28 && w2 == 0 && (w1 >> 32) == 0)
+                return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)w1, w0);
+            return Fit192(w0, w1, w2, scale, negative);
         }
 
         internal static decimal Divide(decimal a, decimal b)
         {
             if (IsZero(b)) throw new DivideByZeroException();
-            Span<uint> sa = stackalloc uint[Limbs];
-            Span<uint> sb = stackalloc uint[Limbs];
-            Span<uint> sq = stackalloc uint[Limbs];
-            Span<uint> sr = stackalloc uint[Limbs];
-            Span<uint> sq10 = stackalloc uint[Limbs];
-            Span<uint> sr10 = stackalloc uint[Limbs];
-            Span<uint> sd = stackalloc uint[Limbs];
-            Span<uint> sn = stackalloc uint[Limbs];
-            var ma = new BigNum(sa);
-            var mb = new BigNum(sb);
-            Load(a, ref ma);
-            Load(b, ref mb);
             bool negative = IsNegative(a) != IsNegative(b);
             int scale = Scale(a) - Scale(b);
-            if (scale < 0) { ma.MulPow10(-scale); scale = 0; }
-            if (ma.IsZero) return Pack(ref ma, scale, negative);
-
-            var q = new BigNum(sq);
-            var rem = new BigNum(sr);
-            DivMod(in ma, in mb, ref q, ref rem);
-            // Extend the quotient digit by digit while it's inexact, the scale allows and it still fits.
-            var q10 = new BigNum(sq10);
-            var r10 = new BigNum(sr10);
-            var digit = new BigNum(sd);
-            var nrem = new BigNum(sn);
-            while (!rem.IsZero && scale < 28)
+            UInt128 rem = Magnitude(a);
+            if (rem == 0)
+                return CoreIntrinsics.MakeDecimal(((scale < 0 ? 0 : scale) << 16) | (negative ? int.MinValue : 0), 0, 0);
+            UInt128 den = Magnitude(b);
+            bool smallDen = (den >> 64) == 0 && (ulong)den <= SmallDenMax;
+            UInt128 q;
+            if (((rem | den) >> 64) == 0)
             {
-                q10.CopyFrom(in q);
-                q10.MulSmall(10);
-                r10.CopyFrom(in rem);
-                r10.MulSmall(10);
-                DivMod(in r10, in mb, ref digit, ref nrem);
-                AddMagnitudes(ref q10, ref digit);
-                if (q10.Len > 3) break;
-                q.CopyFrom(in q10);
-                rem.CopyFrom(in nrem);
-                scale++;
+                ulong q64 = (ulong)rem / (ulong)den;
+                q = q64;
+                rem = (ulong)rem - q64 * (ulong)den;
             }
-            if (!rem.IsZero)
+            else
             {
-                rem.ShiftLeft(1);
-                int c = BigNum.Compare(in rem, in mb);
-                if (c > 0 || (c == 0 && IsOdd(ref q))) q.AddSmall(1);
+                q = rem / den;
+                rem -= q * den;
             }
-            if (q.IsZero) scale = 0;  // .NET: 1e-28m / 3 == 0 (scale 0)
-            return Fit(ref q, scale, negative);
+            while (scale < 0)
+            {
+                int step = -scale >= 9 ? 9 : -scale;
+                uint p = PowersOf10[step];
+                if (rem == 0)
+                {
+                    q *= p;
+                }
+                else if (smallDen)
+                {
+                    ulong num64 = (ulong)rem * p;
+                    ulong den64 = (ulong)den;
+                    ulong d64 = num64 / den64;
+                    rem = num64 - d64 * den64;
+                    q = q * p + d64;
+                }
+                else
+                {
+                    UInt128 num = rem * p;
+                    UInt128 d = num / den;
+                    rem = num - d * den;
+                    q = q * p + d;
+                }
+                if ((q >> 96) != 0) Overflow();
+                scale += step;
+            }
+            while (rem != 0 && scale < 28)
+            {
+                int avail = 28 - scale;
+                int step = avail >= 9 && q < Max96Div10_9 ? 9 : avail >= 4 && q < Max96Div10_4 ? 4 : 1;
+                uint p = PowersOf10[step];
+                uint d;
+                UInt128 newRem;
+                if (smallDen)
+                {
+                    ulong num64 = (ulong)rem * p;
+                    ulong den64 = (ulong)den;
+                    d = (uint)(num64 / den64);
+                    newRem = num64 - (ulong)d * den64;
+                }
+                else
+                {
+                    UInt128 num = rem * p;
+                    UInt128 d128 = num / den;
+                    d = (uint)d128;
+                    newRem = num - d128 * den;
+                }
+                if (newRem == 0)
+                {
+                    while (d % 10u == 0u) { d /= 10u; step--; }
+                    UInt128 exactQ = q * PowersOf10[step] + d;
+                    if ((exactQ >> 96) != 0) break;
+                    q = exactQ;
+                    rem = 0;
+                    scale += step;
+                    break;
+                }
+                UInt128 nextQ = q * p + d;
+                if ((nextQ >> 96) != 0) break;
+                q = nextQ;
+                rem = newRem;
+                scale += step;
+            }
+            if (rem != 0)
+            {
+                UInt128 rem2 = rem << 1;
+                if (rem2 > den || (rem2 == den && ((uint)q & 1u) != 0u))
+                {
+                    q++;
+                    if ((q >> 96) != 0)
+                    {
+                        if (scale == 0) Overflow();
+                        q = TwoTo96Div10Rounded;
+                        scale--;
+                    }
+                }
+                if (q == 0)
+                {
+                    scale = 0;  // .NET: 1e-28m / 3 == 0 (scale 0)
+                }
+                else if (scale > 0 && ((uint)q & 1u) == 0u)
+                {
+                    // .NET DecCalc.VarDecDiv strips trailing zeros after inexact division/rounding.
+                    while (scale >= 9 && ((uint)q & 0x1FFu) == 0u && (q % 1000000000u) == 0u)
+                    {
+                        q /= 1000000000u;
+                        scale -= 9;
+                    }
+                    while (scale > 0 && ((uint)q & 1u) == 0u && (q % 10u) == 0u)
+                    {
+                        q /= 10u;
+                        scale--;
+                    }
+                }
+            }
+            return CoreIntrinsics.MakeDecimal((scale << 16) | (negative ? int.MinValue : 0), (uint)(q >> 64), (ulong)q);
         }
 
         internal static decimal Remainder(decimal a, decimal b)
