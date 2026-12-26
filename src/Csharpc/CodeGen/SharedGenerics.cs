@@ -918,13 +918,13 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
 
     private static bool HasValueTypeOverParameterArgument(IMethodSymbol callee) =>
         (callee.ContainingType is { } owner && AnyValueTypeOverParameterArg(owner))
-        || AnyArgument(callee.TypeArguments, static a => a.IsValueType && MentionsTypeParameter(a));
+        || AnyArgument(callee.TypeArguments, static a => a.IsValueType && (MentionsTypeParameter(a) || MentionsReferenceArgument(a)));
 
     private static bool AnyValueTypeOverParameterArg(INamedTypeSymbol type)
     {
         var source = NormalizeTuple(type);
         if (source.ContainingType is { } outer && AnyValueTypeOverParameterArg(outer)) return true;
-        return AnyArgument(source.TypeArguments, static a => a.IsValueType && MentionsTypeParameter(a));
+        return AnyArgument(source.TypeArguments, static a => a.IsValueType && (MentionsTypeParameter(a) || MentionsReferenceArgument(a)));
     }
 
     private IMethodSymbol? ProbeCanonical(IMethodSymbol callee)

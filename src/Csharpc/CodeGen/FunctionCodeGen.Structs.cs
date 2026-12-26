@@ -222,7 +222,7 @@ public sealed partial class FunctionCodeGen
         var payload = isTryCast
             ? BoxPayload(obj) // BOX_PAYLOAD (src/runtime/csrt.c): mt already matched above
             : CallRuntime("csrt_unbox_exact", L.Ptr, [L.Ptr, L.Ptr], obj, underlyingMt);
-        _b.Store(MakeNullable(nullableType, L.True, LoadValue(payload, underlying)), result);
+        _b.Store(MakeNullable(nullableType, L.True, LoadPayload(payload, underlying)), result);
         _b.Br(done);
         _b.PositionAtEnd(done);
         return _b.Load(T.Value(nullableType), result);

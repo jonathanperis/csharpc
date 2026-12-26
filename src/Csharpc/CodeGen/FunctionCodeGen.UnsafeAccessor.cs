@@ -19,7 +19,8 @@ public sealed partial class FunctionCodeGen
     private AttributeData? UnsafeAccessorOf(IMethodSymbol method)
     {
         if (!(method.IsExtern || (method.IsStatic && method.OriginalDefinition.MetadataToken != 0 && !method.IsAbstract && method.MethodKind == MethodKind.Ordinary
-            && method.DeclaredAccessibility is Accessibility.Private or Accessibility.Internal)))
+            && (method.DeclaredAccessibility is Accessibility.Private or Accessibility.Internal
+                || (_m.Il.OwnerOf(method.ContainingType) is { } ilOwner && ilOwner.Body(method) is null)))))
             return null;
         var def = method.OriginalDefinition;
         if (_m.UnsafeAccessorCache.TryGetValue(def, out var cached)) return cached;

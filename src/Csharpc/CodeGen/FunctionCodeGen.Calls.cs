@@ -1058,6 +1058,7 @@ public sealed partial class FunctionCodeGen
         INamedTypeSymbol { TypeKind: TypeKind.Interface } itf => _m.InterfaceMethodTable(itf),
         INamedTypeSymbol { IsTupleType: true } tuple => _m.TupleMethodTable(tuple, null!),
         INamedTypeSymbol memory when TypeMapper.IsMemory(memory) => _m.MemoryMethodTable(memory),
+        INamedTypeSymbol simd when IsSimdStruct(simd, _m.Types.Target) && IsSupportedVectorElement(simd.TypeArguments[0]) => _m.SimdMethodTable(simd),
         // Every delegate of a type shares that type's method table (DelegateMethodTable). Non-variant delegates
         // match by table identity at any arity; variant delegates up to 21 type arguments register variance
         // descriptors with csrt_isinst_class (ModuleCodeGen.cs).
