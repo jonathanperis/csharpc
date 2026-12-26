@@ -450,6 +450,7 @@ jobs:
         with:
           ref: ${{ needs.setup.outputs.sha }}
           sparse-checkout: |
+            .github/actions/apt-install
             tools/smoke-sdk.sh
           sparse-checkout-cone-mode: true
 
@@ -458,9 +459,26 @@ jobs:
           name: sdk-package
           path: sdk
 
-      - uses: ./.github/actions/setup-toolchain
+      - name: Install LLVM 20, clang and lld (Linux)
+        uses: ./.github/actions/apt-install
         with:
-          os: linux
+          packages: llvm-20 clang-20 libllvm20 lld-20
+          link-clang: "true"
+
+      - name: Cache .NET 11 SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dotnet11
+          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+
+      - name: Install .NET 11 SDK
+        run: |
+          if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+            curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+            bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          fi
+          echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
+          echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 
       - name: Smoke-test Csharpc.Sdk package
         run: |
