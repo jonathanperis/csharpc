@@ -13,6 +13,8 @@ sudo apt install clang-20 lld-20
 curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 ```
 
+On Ubuntu 26.04 (where `libxml2-16` replaced `libxml2.so.2`), also install the distro `libllvm20` package so `csharpc` falls back automatically (or set `CSHARPC_LIBLLVM=/usr/lib/$(uname -m)-linux-gnu/libLLVM.so.20.1`).
+
 ### macOS (ARM64)
 
 Make sure the Xcode Command Line Tools are installed, then install LLVM 20 via Homebrew:

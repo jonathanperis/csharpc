@@ -89,7 +89,7 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
                 : n.Name == "Vector" ? Native.LLVMVectorType(Llvm.I8, bytes)
                 : bytes == 8 ? Native.LLVMVectorType(Llvm.I8, 8)
                 : Target.IsX86_64 ? Native.LLVMVectorType(Llvm.I8, bytes) : LlvmContext.Array(Native.LLVMVectorType(Llvm.I8, 16), bytes / 16),
-            { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'", type),
+            { TypeKind: TypeKind.Struct } => throw CompileError.Unsupported($"struct '{type}'{CompileError.NotCompiledHint(type)}", type),
             { TypeKind: TypeKind.TypeParameter } => throw CompileError.Unsupported($"generic type parameter '{type}'", type),
             _ => throw CompileError.Unsupported($"type '{type}'", type),
         };

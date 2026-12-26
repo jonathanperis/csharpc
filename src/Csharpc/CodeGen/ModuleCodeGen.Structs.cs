@@ -282,13 +282,13 @@ public sealed partial class ModuleCodeGen
             return bufferLayout;
         }
 
-        // Padding structs ([StructLayout(Explicit, Size = N)] with no fields, Internal.PaddingFor32 in the
-        // framework's concurrent collections): N bytes, so the fields around them keep their cache lines.
-        if (custom is { Pack: 0, Size: > 0 } && Il.OwnerOf(type) is not null && !InstanceFields(type).Any())
+        // Padding structs ([StructLayout(Explicit|Sequential, Size = N)] with no fields, e.g. Internal.PaddingFor32):
+        // N bytes with 1-byte alignment, matching .NET 11. LayoutKind.Auto ignores Size (1 byte).
+        if (custom is { Size: > 0 } && !InstanceFields(type).Any())
         {
             var paddingLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
             _structs[type] = paddingLayout;
-            LlvmContext.SetBody(paddingLayout.LlvmType, [LlvmContext.Array(Llvm.I8, (uint)custom.Size)]);
+            LlvmContext.SetBody(paddingLayout.LlvmType, IsAutoLayout(type) ? [Llvm.I8] : [LlvmContext.Array(Llvm.I8, (uint)custom.Size)]);
             return paddingLayout;
         }
 
@@ -380,6 +380,21 @@ public sealed partial class ModuleCodeGen
             elements.Add(StructFieldStorage(f));
         }
         if (elements.Count == 0) elements.Add(Llvm.I8); // an empty struct still occupies a byte, as in the CLR
+        if (custom is { Explicit: false, Size: > 0 } && !IsAutoLayout(type))
+        {
+            var natural = Llvm.Struct([.. elements]);
+            var naturalSize = Types.Target.SizeOf(natural);
+            var maxAlign = 1UL;
+            foreach (var elem in elements) maxAlign = Math.Max(maxAlign, Types.Target.AlignOf(elem));
+            var last = (uint)(elements.Count - 1);
+            var rawEnd = Types.Target.OffsetOf(natural, last) + Types.Target.SizeOf(elements[(int)last]);
+            if ((custom.Pack == 0 || (ulong)custom.Pack >= maxAlign)
+                && (ulong)custom.Size > naturalSize
+                && (ulong)custom.Size % maxAlign == 0)
+            {
+                elements.Add(LlvmContext.Array(Llvm.I8, CheckedUInt((ulong)custom.Size - rawEnd, custom.Rejection)));
+            }
+        }
         LlvmContext.SetBody(layout.LlvmType, [.. elements]);
         if (custom is not null && !MatchesSequentialLayout(layout, custom)) throw custom.Rejection;
         return layout;
@@ -501,6 +516,7 @@ public sealed partial class ModuleCodeGen
             }
         }
         var size = Math.Max(CheckedAlignUp(end, align, custom.Rejection), (ulong)custom.Size);
+        if (custom.Size > 0 && (ulong)custom.Size > end && (ulong)custom.Size < CheckedAlignUp(end, align, custom.Rejection)) return null;
         if (size % align != 0 || align is 0 or > 16) return null;
         var carrier = Llvm.IntTypeOf((int)(align * 8));
         var layout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)), ByteOffset = offsets };
@@ -602,7 +618,21 @@ public sealed partial class ModuleCodeGen
         for (uint i = 0; i < Native.LLVMCountStructElementTypes(layout.LlvmType); i++)
             maxAlign = Math.Max(maxAlign, target.AlignOf(Native.LLVMStructGetTypeAtIndex(layout.LlvmType, i)));
         if (custom.Pack != 0 && custom.Pack < maxAlign) return false;
-        if (custom.Size != 0 && (ulong)custom.Size != target.SizeOf(layout.LlvmType)) return false;
+        if (custom.Size != 0)
+        {
+            var actualSize = target.SizeOf(layout.LlvmType);
+            if (custom.Explicit)
+            {
+                if ((ulong)custom.Size != actualSize) return false;
+            }
+            else if ((ulong)custom.Size != actualSize)
+            {
+                var count = Native.LLVMCountStructElementTypes(layout.LlvmType);
+                var lastIdx = count - 1;
+                var rawEnd = target.OffsetOf(layout.LlvmType, lastIdx) + target.SizeOf(Native.LLVMStructGetTypeAtIndex(layout.LlvmType, lastIdx));
+                if ((ulong)custom.Size > rawEnd) return false;
+            }
+        }
         foreach (var (field, offset) in custom.Offsets)
             if (offset < 0 || !layout.FieldIndex.TryGetValue(field.OriginalDefinition, out var index) || target.OffsetOf(layout.LlvmType, index) != (ulong)offset)
                 return false;

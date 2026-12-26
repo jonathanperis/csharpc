@@ -51,12 +51,22 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef EmitCancellationSourceBaseConstructor(IMethodSymbol constructor, IInvocationOperation inv)
     {
         var self = EmitValue(inv.Instance!);
+        var args = new LLVMValueRef[inv.Arguments.Length];
+        foreach (var argument in inv.Arguments)
+            args[argument.Parameter!.Ordinal] = EmitArgument(argument, constructor);
         switch (constructor.Parameters)
         {
             case []:
                 return default;
             case [{ Type.SpecialType: SpecialType.System_Int32 }]:
-                CallRuntime("csrt_cts_init_after", L.Void, [L.Ptr, L.I32], self, EmitArgument(inv.Arguments[0]));
+                CallRuntime("csrt_cts_init_after", L.Void, [L.Ptr, L.I32], self, args[0]);
+                return default;
+            case [{ Type: { Name: "TimeSpan", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }]:
+                CallRuntime("csrt_cts_init_after", L.Void, [L.Ptr, L.I32], self, CallCoreLib("CancellationRuntime", "DelayMilliseconds", args[0]));
+                return default;
+            case [{ Type: { Name: "TimeSpan", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } },
+                  { Type: { Name: "TimeProvider", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } }]:
+                CallCoreLib("CancellationRuntime", "InitWithTimeProvider", self, args[0], args[1]);
                 return default;
             default:
                 throw CompileError.Unsupported($"deriving from CancellationTokenSource with the base constructor '{constructor}'", inv);

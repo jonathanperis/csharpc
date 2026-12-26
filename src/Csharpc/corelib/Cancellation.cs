@@ -8,6 +8,7 @@
 #nullable disable
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -59,15 +60,132 @@ namespace CsharpcCoreLib
     {
         /// <summary>
         /// new CancellationTokenSource(TimeSpan) / CancelAfter(TimeSpan): .NET's range check ("delay", -1 to
-        /// Timer.MaxSupportedTimeout ms); delays beyond int.MaxValue ms (~24.8 days) wait int.MaxValue ms.
+        /// Timer.MaxSupportedTimeout ms).
         /// </summary>
-        internal static int DelayMilliseconds(TimeSpan delay)
+        internal static long ValidateDelayMilliseconds(TimeSpan delay)
         {
             long totalMilliseconds = (long)delay.TotalMilliseconds;
             if (totalMilliseconds < -1 || totalMilliseconds > 0xFFFFFFFE) throw new ArgumentOutOfRangeException("delay");
+            return totalMilliseconds;
+        }
+
+        /// <summary>
+        /// new CancellationTokenSource(TimeSpan) / CancelAfter(TimeSpan) on the system timer: delays beyond
+        /// int.MaxValue ms (~24.8 days) are not supported yet.
+        /// </summary>
+        internal static int DelayMilliseconds(TimeSpan delay)
+        {
+            long totalMilliseconds = ValidateDelayMilliseconds(delay);
             if (totalMilliseconds > int.MaxValue)
                 throw new NotSupportedException("Delay beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
             return (int)totalMilliseconds;
+        }
+
+        internal static void CancelAfter(object source, TimeSpan delay)
+        {
+            long totalMilliseconds = ValidateDelayMilliseconds(delay);
+            if (CoreIntrinsics.csrt_cts_has_custom_timer(source))
+            {
+                CoreIntrinsics.csrt_cts_cancel_after_custom(source, totalMilliseconds);
+                return;
+            }
+            if (totalMilliseconds > int.MaxValue)
+                throw new NotSupportedException("Delay beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
+            CoreIntrinsics.csrt_cts_cancel_after(source, (int)totalMilliseconds);
+        }
+
+        private sealed class CustomCtsTimerState
+        {
+            internal ITimer Timer;
+        }
+
+        private static class CustomTimerStore
+        {
+            internal static readonly ConditionalWeakTable<object, CustomCtsTimerState> Table = new ConditionalWeakTable<object, CustomCtsTimerState>();
+            internal static readonly TimerCallback Callback = static state => CoreIntrinsics.csrt_cts_cancel(state);
+        }
+
+        internal static CancellationTokenSource CreateWithTimeProvider(TimeSpan delay, TimeProvider timeProvider)
+        {
+            if (timeProvider == null) throw new ArgumentNullException("timeProvider");
+            long totalMilliseconds = ValidateDelayMilliseconds(delay);
+            if (ReferenceEquals(timeProvider, TimeProvider.System))
+            {
+                if (totalMilliseconds > int.MaxValue)
+                    throw new NotSupportedException("Delay beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
+                return CoreIntrinsics.csrt_cts_new_after((int)totalMilliseconds);
+            }
+            CancellationTokenSource source = CoreIntrinsics.csrt_cts_new();
+            if (totalMilliseconds == 0)
+            {
+                CoreIntrinsics.csrt_cts_init_after(source, 0);
+                return source;
+            }
+            AttachCustomTimer(source, delay, timeProvider);
+            return source;
+        }
+
+        internal static void InitWithTimeProvider(object source, TimeSpan delay, TimeProvider timeProvider)
+        {
+            if (timeProvider == null) throw new ArgumentNullException("timeProvider");
+            long totalMilliseconds = ValidateDelayMilliseconds(delay);
+            if (ReferenceEquals(timeProvider, TimeProvider.System))
+            {
+                if (totalMilliseconds > int.MaxValue)
+                    throw new NotSupportedException("Delay beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
+                CoreIntrinsics.csrt_cts_init_after(source, (int)totalMilliseconds);
+                return;
+            }
+            if (totalMilliseconds == 0)
+            {
+                CoreIntrinsics.csrt_cts_init_after(source, 0);
+                return;
+            }
+            AttachCustomTimer(source, delay, timeProvider);
+        }
+
+        private static void AttachCustomTimer(object source, TimeSpan delay, TimeProvider timeProvider)
+        {
+            var state = new CustomCtsTimerState();
+            CustomTimerStore.Table.Add(source, state);
+            CoreIntrinsics.csrt_cts_mark_custom_timer(source);
+            ITimer timer;
+            try
+            {
+                timer = timeProvider.CreateTimer(CustomTimerStore.Callback, source, delay, Timeout.InfiniteTimeSpan);
+            }
+            catch
+            {
+                CustomTimerStore.Table.Remove(source);
+                CoreIntrinsics.csrt_cts_clear_custom_timer(source);
+                throw;
+            }
+            Interlocked.CompareExchange(ref state.Timer, timer, null);
+            if (CoreIntrinsics.csrt_cts_is_disposed(source))
+                Interlocked.Exchange(ref state.Timer, null)?.Dispose();
+        }
+
+        /// <summary>
+        /// Disposes the custom TimeProvider timer for a CancellationTokenSource once canceled or disposed.
+        /// Keeps the table entry so a timer returned after a synchronous fire in CreateTimer is still
+        /// disposed when CancellationTokenSource.Dispose() runs.
+        /// </summary>
+        [RuntimeExport("csrt_cts_custom_dispose", "csrt_cts_mark_custom_timer")]
+        public static void CustomDispose(object source)
+        {
+            if (CustomTimerStore.Table.TryGetValue(source, out CustomCtsTimerState state))
+                Interlocked.Exchange(ref state.Timer, null)?.Dispose();
+        }
+
+        [RuntimeExport("csrt_cts_custom_cancel_after", "csrt_cts_mark_custom_timer")]
+        public static void CustomCancelAfter(object source, long millisecondsDelay)
+        {
+            if (CustomTimerStore.Table.TryGetValue(source, out CustomCtsTimerState state))
+            {
+                ITimer timer = Volatile.Read(ref state.Timer);
+                if (timer != null)
+                    timer.Change(millisecondsDelay == -1 ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(millisecondsDelay), Timeout.InfiniteTimeSpan);
+            }
         }
 
         internal static CancellationTokenRegistrationImpl Register(object source, CancellationCallbackNode node)

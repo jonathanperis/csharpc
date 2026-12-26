@@ -7,6 +7,7 @@ import Sidebar from '../../components/docs/Sidebar.astro';
 import TableOfContents from '../../components/docs/TableOfContents.astro';
 import SearchPalette from '../../components/docs/SearchPalette.astro';
 import DocsHub from '../../components/docs/DocsHub.astro';
+import SupportBlock from '../../components/SupportBlock.astro';
 import '../../styles/docs.css';
 import { LEGACY_REDIRECTS } from '../../lib/redirects.mjs';
 import {
@@ -209,6 +210,8 @@ const breadcrumbs = redirect
             </a>
           )}
         </nav>
+
+        <SupportBlock variant="compact" idPrefix="docs-support" />
       </main>
     </div>
 

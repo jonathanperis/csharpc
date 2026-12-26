@@ -1,0 +1,3 @@
+recv: count=4 type=Text eom=True text=ping
+state=Closed status=NormalClosure desc=done
+client: state=None keepAlive=15

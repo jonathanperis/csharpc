@@ -5,6 +5,7 @@ import Navbar from '../components/home/Navbar.astro';
 import HeroWorkbench from '../components/home/HeroWorkbench.astro';
 import PerformanceSection from '../components/home/PerformanceSection.astro';
 import QuickStart from '../components/home/QuickStart.astro';
+import SupportBlock from '../components/SupportBlock.astro';
 import Footer from '../components/home/Footer.astro';
 import { loadEvidence } from '../lib/evidence';
 import { loadShowcase } from '../lib/showcase';
@@ -165,6 +166,14 @@ const guarantees = [
 
     <PerformanceSection />
     <QuickStart />
+
+    <section class="section" id="support" aria-labelledby="support-title">
+      <div class="section-head">
+        <p class="section-eyebrow">Support</p>
+        <h2 class="section-title" id="support-title">Support csharpc</h2>
+      </div>
+      <SupportBlock variant="band" idPrefix="home-support" />
+    </section>
   </main>
   <Footer />
 </BaseLayout>
