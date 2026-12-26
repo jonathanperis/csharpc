@@ -354,6 +354,8 @@
       <_CsharpcIlcArg Condition="'$(CsharpcSampleProfile)' != ''" Include="--sample-profile:$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcSampleProfile)))" />
       <_CsharpcIlcArg Condition="'$(CsharpcBoltProfile)' != ''" Include="--bolt:$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcBoltProfile)))" />
       <_CsharpcIlcArg Condition="'$(TypeMapEntryAssembly)' != ''" Include="--typemap-entry-assembly:$(TypeMapEntryAssembly)" />
+      <_CsharpcIlcArg Condition="'$(IlcGenerateDgmlFile)' == 'true'" Include="--dgmllog:$(NativeIntermediateOutputPath)$(TargetName).codegen.dgml.xml" />
+      <_CsharpcIlcArg Condition="'$(IlcGenerateDgmlFile)' == 'true' and '$(Optimize)' == 'true'" Include="--scandgmllog:$(NativeIntermediateOutputPath)$(TargetName).scan.dgml.xml" />
       <_CsharpcIlcArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
       <_CsharpcIlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false" />
       <_CsharpcIlcArg Include="@(IlcArg)" />

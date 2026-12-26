@@ -1370,9 +1370,34 @@ if "$DOTNET" build "$WORK/tma/Gen/Gen.csproj" -c Release -m:1 --disable-build-se
         -r:"$WORK/tma/pe/_Fake.Android.TypeMaps.dll" \
         -r:"$WORK/tma/pe/_Fake.App.TypeMap.dll" \
         --typemap-entry-assembly:_Fake.Android.TypeMaps \
+        --scandgmllog:"$WORK/tma/dgml/Host.scan.dgml.xml" \
+        --dgmllog:"$WORK/tma/dgml/Host.codegen.dgml.xml" \
         -o:"$WORK/tma/Host.out$EXE_SUFFIX" > "$WORK/tma-compile.log" 2>&1 \
    && "$WORK/tma/Host.out$EXE_SUFFIX" 2>&1 | tr -d '\r' | sed 's/^ext-generic=Extra\.Box`2.*/ext-generic=Extra.Box`2/' > "$WORK/tma-actual.out"; then
   check "ilc typemap PE without PublicKeyToken decodes self/cross/generic/nested/proxy attrs (#1204)" "$WORK/tma/expected-norm.out" "$WORK/tma-actual.out"
+  if python3 - "$WORK/tma/dgml/Host.scan.dgml.xml" "$WORK/tma/dgml/Host.codegen.dgml.xml" > "$WORK/tma-dgml.log" 2>&1 <<'PY'; then
+import sys, xml.etree.ElementTree as ET
+ns = {"d": "http://schemas.microsoft.com/vs/2009/dgml"}
+expected = [
+    "Type metadata: [App]App.MainActivity",
+    "Type metadata: [_Fake.App.TypeMap]_TypeMap.Outer+NestedProxy",
+    "Type metadata: [ExtraPeers]Extra.Box`2",
+    "Type metadata: [ExtraPeers]Extra.UsedPeer",
+]
+for path in sys.argv[1:]:
+    root = ET.parse(path).getroot()
+    labels = {n.attrib.get("Label", "") for n in root.findall("./d:Nodes/d:Node", ns)}
+    missing = [e for e in expected if e not in labels]
+    assert not missing, f"{path}: missing {missing}"
+    assert not any("Extra.UnusedPeer" in l for l in labels), f"{path}: unexpectedly retained Extra.UnusedPeer"
+PY
+    echo "PASS ilc --scandgmllog and --dgmllog emit valid DGML type metadata (#1205)"
+    pass=$((pass + 1))
+  else
+    echo "FAIL ilc --scandgmllog and --dgmllog (#1205)"
+    sed 's/^/     /' "$WORK/tma-dgml.log"
+    fail=$((fail + 1))
+  fi
 else
   echo "FAIL ilc typemap PE without PublicKeyToken (#1204)"
   sed 's/^/     /' "$WORK/tma-gen.log" "$WORK/tma-host.log" "$WORK/tma-emit.log" "$WORK/tma-compile.log" 2>/dev/null | head -40

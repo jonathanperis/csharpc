@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Text;
+using System.Xml;
 using Csharpc.CodeGen;
 using Csharpc.Frontend;
 using Csharpc.Frontend.Il;
@@ -96,6 +98,7 @@ public sealed class Compiler(CompilerOptions options)
         var nativeAssets = lowered.NativeAssets;
         var assemblyNames = lowered.AssemblyNames;
         var orderEntries = lowered.OrderEntries;
+        var dgmlTypes = lowered.DgmlTypeMetadata;
         // Front-end and lowering state (Roslyn compilations, IL assemblies, ModuleCodeGen) is now out of scope
         // and disposed; collect before LLVM allocates its own peak (#667), when working set is significant.
         if (lowered.ReleaseMemory && Environment.WorkingSet >= MemoryBudget.BudgetBytes() / 3)
@@ -498,8 +501,47 @@ public sealed class Compiler(CompilerOptions options)
                 if (!string.Equals(Path.GetFullPath(asset), destination, StringComparison.Ordinal)) File.Copy(asset, destination, overwrite: true);
                 if (options.Verbose) Console.Error.WriteLine($"csharpc: native asset {destination}");
             }
+        foreach (var dgmlPath in new[] { options.DgmlLogPath, options.ScanDgmlLogPath }.OfType<string>().Distinct(StringComparer.Ordinal))
+        {
+            WriteDgmlLog(dgmlPath, dgmlTypes);
+            if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {dgmlPath}");
+        }
         if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {output}");
         return 0;
+    }
+
+    private static void WriteDgmlLog(string path, IReadOnlyList<(string Assembly, string TypeName)> types)
+    {
+        if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var textWriter = new StreamWriter(stream, new UTF8Encoding(false));
+        using var xml = XmlWriter.Create(textWriter, new XmlWriterSettings { Indent = true, IndentChars = " ", Encoding = new UTF8Encoding(false) });
+        xml.WriteStartDocument();
+        xml.WriteStartElement("DirectedGraph", "http://schemas.microsoft.com/vs/2009/dgml");
+        xml.WriteStartElement("Nodes");
+        for (var i = 0; i < types.Count; i++)
+        {
+            var (asm, typeName) = types[i];
+            xml.WriteStartElement("Node");
+            xml.WriteAttributeString("Id", i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            xml.WriteAttributeString("Label", $"Type metadata: [{asm}]{typeName}");
+            xml.WriteEndElement();
+        }
+        xml.WriteEndElement();
+        xml.WriteStartElement("Links");
+        xml.WriteEndElement();
+        xml.WriteStartElement("Properties");
+        foreach (var prop in new[] { "Label", "Reason" })
+        {
+            xml.WriteStartElement("Property");
+            xml.WriteAttributeString("Id", prop);
+            xml.WriteAttributeString("Label", prop);
+            xml.WriteAttributeString("DataType", "String");
+            xml.WriteEndElement();
+        }
+        xml.WriteEndElement();
+        xml.WriteEndElement();
+        xml.WriteEndDocument();
     }
 
     private sealed record LoweredProgram(
@@ -514,7 +556,8 @@ public sealed class Compiler(CompilerOptions options)
         string[] NativeAssets,
         bool ReleaseMemory,
         IReadOnlyList<string> OrderEntries,
-        string[] AssemblyNames);
+        string[] AssemblyNames,
+        IReadOnlyList<(string Assembly, string TypeName)> DgmlTypeMetadata);
 
     /// <summary>
     /// Runs the front-end (project evaluation, IL loading, Roslyn binding) and CFG/IL -> LLVM IR lowering
@@ -969,6 +1012,7 @@ public sealed class Compiler(CompilerOptions options)
                 DescriptorFiles = [.. descriptors],
                 RootAssemblies = [.. options.RootAssemblies],
                 TypeMapEntryAssembly = options.TypeMapEntryAssembly,
+                CollectDgmlTypes = options.DgmlLogPath is not null || options.ScanDgmlLogPath is not null,
                 RdXmlFiles = [.. rdXmlFiles.Distinct(StringComparer.Ordinal)],
                 SubstitutionFiles = [.. options.Substitutions],
                 LinkedShims = linkedShims,
@@ -1038,7 +1082,8 @@ public sealed class Compiler(CompilerOptions options)
                 [.. settings.NativeAssets],
                 ReleaseMemory: codegen.Stats.CfgBuilt + codegen.Stats.IlMethods >= 500,
                 OrderEntries: orderEntries,
-                AssemblyNames: [.. new[] { mainProgram?.Name, compilation.AssemblyName }.Concat(settings.Projects.Select(p => p.AssemblyName)).Concat(il.Assemblies.Select(a => a.Name)).Where(n => !string.IsNullOrEmpty(n)).Distinct(StringComparer.Ordinal)!]);
+                AssemblyNames: [.. new[] { mainProgram?.Name, compilation.AssemblyName }.Concat(settings.Projects.Select(p => p.AssemblyName)).Concat(il.Assemblies.Select(a => a.Name)).Where(n => !string.IsNullOrEmpty(n)).Distinct(StringComparer.Ordinal)!],
+                DgmlTypeMetadata: codegen.DgmlTypeMetadata);
             // Ownership transfers to the caller; prevent finally from disposing them.
             llvm = null!;
             target = null;
