@@ -842,6 +842,7 @@ enum {
     CSRT_X86_ISA_LZCNT       = 1 << 8,
     CSRT_X86_ISA_AVX512      = 1 << 9,   // F + CD + BW + DQ + VL (+ AVX2 + FMA + F16C + OS ZMM state)
     CSRT_X86_ISA_AVX512_VBMI = 1 << 10,
+    CSRT_X86_ISA_SSSE3       = 1 << 11,
 };
 #if defined(__x86_64__) || defined(_M_X64)
 extern int32_t csrt_x86_isa_cache;
