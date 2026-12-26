@@ -8,14 +8,27 @@ inputs:
     description: "full, none, or space-separated test filters for tests/check-oracle.sh on Windows"
     required: false
     default: "full"
+  batch:
+    description: "Enable Roslyn batching in conformance suites (CSHARPC_BATCH=1)"
+    required: false
+    default: "false"
+  il-levels:
+    description: "Override default opt levels for tests/il.sh (e.g. -O2 on PRs)"
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
     - name: Build
       shell: bash
       run: |
-        dotnet build src/Csharpc -c Release
-        echo "CSHARPC_NO_BUILD=1" >> "$GITHUB_ENV"
+        if [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f src/Csharpc/bin/Release/net11.0/csharpc.dll ]]; then
+          echo "Using prebuilt csharpc (CSHARPC_NO_BUILD=1)"
+          dotnet restore src/Csharpc/Csharpc.csproj -v quiet -nologo
+        else
+          dotnet build src/Csharpc -c Release
+          echo "CSHARPC_NO_BUILD=1" >> "$GITHUB_ENV"
+        fi
 
     - name: Binary-size budgets
       shell: bash
@@ -26,6 +39,8 @@ runs:
     - name: Conformance corpus
       if: success() || failure()
       shell: bash
+      env:
+        CSHARPC_BATCH: ${{ inputs.batch == 'true' && '1' || '0' }}
       run: tests/conformance.sh -j 4
 
     # The adversarial corpus: gated on tests/conformance2/known-failures.txt (new failures and
@@ -34,6 +49,8 @@ runs:
     - name: Adversarial conformance corpus
       if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'wasm') }}
       shell: bash
+      env:
+        CSHARPC_BATCH: ${{ inputs.batch == 'true' && '1' || '0' }}
       run: tests/conformance2.sh -j 4
 
     - name: Real-world programs
@@ -135,6 +152,8 @@ runs:
       shell: bash
       env:
         CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
+        CSHARPC_IL_LEVELS: ${{ inputs.il-levels }}
+        CSHARPC_SKIP_PUBLISH_AOT: "1"
       run: tests/il.sh
 
     # Genuine `dotnet publish -p:PublishAot=true` wired to `csharpc --ilc` (#924).
@@ -142,6 +161,14 @@ runs:
       if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
       shell: bash
       run: tests/publish-aot.sh
+
+    # Build the patched .NET 11 fork SDK once and reuse it across dotnet-fork.sh and sdk-publish-aot.sh.
+    - name: Build patched .NET 11 fork SDK
+      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
+      shell: bash
+      run: |
+        bash tools/dotnet-fork/build-sdk.sh --no-build --out "$RUNNER_TEMP/fork-sdk"
+        echo "CSHARPC_FORK_SDK_DIR=$RUNNER_TEMP/fork-sdk" >> "$GITHUB_ENV"
 
     # Patched .NET 11 fork SDK with ILCompiler removed and csharpc wired behind `PublishAot=true` (#963).
     - name: Fork PublishAot integration

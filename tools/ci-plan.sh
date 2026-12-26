@@ -11,13 +11,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # the counts were first measured on (run 40310822368, docs/05-testing.md), so a platform needs only
 # as many shards as it takes to finish near its suites job (7-26 min). That keeps the gate's wall
 # clock where the suites job puts it and spends fewer runner minutes, which are what queue.
-# Measured on run 42269384295 (docs/05-testing.md, "Shard counts"); raised when the suite grew to
-# 40-75 min shards against the 100 min job limit (#403, main runs at 5b790596 and f98a33e6).
+# Measured on run 42269384295 (docs/05-testing.md, "Shard counts"); lowered after sample batching,
+# per-OS compiler reuse, and -O2-only PR diffs cut per-shard work dramatically.
 shard_count() {
   case "$1" in
-    x86-64|windows-x64) echo 6 ;;
-    arm64|wasm32-wasi) echo 5 ;;
-    macos-arm64) echo 4 ;;
+    x86-64|windows-x64) echo 4 ;;
+    arm64|wasm32-wasi|macos-arm64) echo 3 ;;
     *) echo "unknown platform: $1" >&2; return 1 ;;
   esac
 }
@@ -57,10 +56,10 @@ platform_runner() {
 
 ALL_PLATFORMS="x86-64 arm64 macos-arm64 windows-x64 wasm32-wasi"
 
-# macOS runners are the scarce ones (a few at once for the whole account, while every PR needs several). A pull request runs the
-# macOS differential suite at -O2 only, in fewer shards; the nightly full run on main (schedule) and every push run both opts there,
-# like every other platform. The gate's coverage check expects exactly the opts that ran (reduced_platforms).
-REDUCED_PR_PLATFORMS="macos-arm64"
+# On pull requests, every platform runs the differential suite at -O2 only in 2 batched shards;
+# nightly runs (schedule), pushes to main, and workflow_dispatch run both -O0 and -O2.
+# The gate's coverage check expects exactly the opts that ran (reduced_platforms).
+REDUCED_PR_PLATFORMS="x86-64 arm64 macos-arm64 windows-x64 wasm32-wasi"
 
 is_reduced_platform() {
   [[ "${CI_EVENT:-}" == pull_request ]] || return 1
@@ -219,25 +218,37 @@ selected_platforms() {
   fi
 }
 
+platform_bin_artifact() {
+  case "$1" in
+    x86-64|wasm32-wasi) echo csharpc-bin-linux-x64 ;;
+    arm64) echo csharpc-bin-arm64 ;;
+    macos-arm64) echo csharpc-bin-macos-arm64 ;;
+    windows-x64) echo csharpc-bin-windows-x64 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Print matrix rows. Kind is "diff" (one job per platform; partial runs are not sharded, so a
 # repeat's log stays in one place) or the full gate's sharded rows.
 write_matrix_lines() {
-  local mode="$1" p os runner shards shard job artifact
+  local mode="$1" p os runner shards shard job artifact bin_art
   if [[ "$mode" == partial ]]; then
     for p in $(selected_platforms); do
       os="$(platform_os "$p")"
       runner="$(platform_runner "$p")"
+      bin_art="$(platform_bin_artifact "$p")"
       job="partial ($p)"
       artifact="partial-$p"
-      printf 'diff\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$job" "$p" "$os" "$runner" "0" "1" "$OPT" "$artifact"
+      printf 'diff\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$job" "$p" "$os" "$runner" "0" "1" "$OPT" "$artifact" "$bin_art"
     done
     if [[ "$SKIP_OTHER" == false ]]; then
       for p in $(selected_platforms); do
         os="$(platform_os "$p")"
         runner="$(platform_runner "$p")"
-        printf 'suites\t%s\t%s\t%s\t%s\t%s\n' \
-          "partial suites ($p)" "$p" "$os" "$runner" "suites-$p"
+        bin_art="$(platform_bin_artifact "$p")"
+        printf 'suites\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+          "partial suites ($p)" "$p" "$os" "$runner" "suites-$p" "$bin_art"
       done
     fi
     return 0
@@ -245,21 +256,21 @@ write_matrix_lines() {
   for p in $ALL_PLATFORMS; do
     os="$(platform_os "$p")"
     runner="$(platform_runner "$p")"
+    bin_art="$(platform_bin_artifact "$p")"
     shards="$(shard_count "$p")"
     local opt=all
-    # A reduced platform runs -O2 only on pull requests; keep 4 shards (4 diff + 1 suites = 5 concurrent macOS runners)
-    # so macOS diff shards finish near suites (macos-arm64) (~20 min) instead of stretching to 45 min (#671).
-    if is_reduced_platform "$p"; then opt=-O2; shards=4; fi
+    # Reduced platforms (all 5 on pull requests) run -O2 only in 2 batched shards.
+    if is_reduced_platform "$p"; then opt=-O2; if [[ "$p" == x86-64 ]]; then shards=3; else shards=2; fi; fi
     shard=0
     while (( shard < shards )); do
       job="diff ($p $shard/$shards)"
       artifact="diff-$p-$shard"
-      printf 'diff\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$job" "$p" "$os" "$runner" "$shard" "$shards" "$opt" "$artifact"
+      printf 'diff\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$job" "$p" "$os" "$runner" "$shard" "$shards" "$opt" "$artifact" "$bin_art"
       shard=$((shard + 1))
     done
-    printf 'suites\t%s\t%s\t%s\t%s\t%s\n' \
-      "suites ($p)" "$p" "$os" "$runner" "suites-$p"
+    printf 'suites\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "suites ($p)" "$p" "$os" "$runner" "suites-$p" "$bin_art"
   done
 }
 
@@ -267,6 +278,14 @@ rows_to_json() {
   python3 -c '
 import json, sys
 diff, suites = [], []
+p_diff, p_suites, c_diff, c_suites = [], [], [], []
+two_stage = sys.argv[1] == "true"
+cross_defs = {
+    "arm64": {"platform": "arm64", "os": "linux", "runner": "ubuntu-24.04-arm", "bin_artifact": "csharpc-bin-arm64"},
+    "macos-arm64": {"platform": "macos-arm64", "os": "macos", "runner": "macos-15", "bin_artifact": "csharpc-bin-macos-arm64"},
+    "windows-x64": {"platform": "windows-x64", "os": "windows", "runner": "windows-2025", "bin_artifact": "csharpc-bin-windows-x64"},
+}
+seen_platforms = set()
 for line in sys.stdin:
     line = line.rstrip("\n")
     if not line:
@@ -274,8 +293,9 @@ for line in sys.stdin:
     parts = line.split("\t")
     kind = parts[0]
     if kind == "diff":
-        _, job, platform, os_, runner, shard, shards, opt, artifact = parts
-        diff.append({
+        _, job, platform, os_, runner, shard, shards, opt, artifact, bin_art = parts
+        seen_platforms.add(platform)
+        item = {
             "job_name": job,
             "platform": platform,
             "os": os_,
@@ -284,21 +304,35 @@ for line in sys.stdin:
             "shards": shards,
             "opt": opt,
             "artifact": artifact,
-        })
+            "bin_artifact": bin_art,
+        }
+        diff.append(item)
+        if two_stage:
+            (p_diff if platform == "x86-64" else c_diff).append(item)
+        else:
+            p_diff.append(item)
     elif kind == "suites":
-        _, job, platform, os_, runner, artifact = parts
-        suites.append({
+        _, job, platform, os_, runner, artifact, bin_art = parts
+        seen_platforms.add(platform)
+        item = {
             "job_name": job,
             "platform": platform,
             "os": os_,
             "runner": runner,
             "artifact": artifact,
-        })
+            "bin_artifact": bin_art,
+        }
+        suites.append(item)
+        if two_stage:
+            (p_suites if platform == "x86-64" else c_suites).append(item)
+        else:
+            p_suites.append(item)
     else:
         raise SystemExit(f"bad matrix row {line!r}")
-print(json.dumps({"include": diff}, separators=(",", ":")))
-print(json.dumps({"include": suites}, separators=(",", ":")))
-'
+build_cross = [cross_defs[p] for p in ("arm64", "macos-arm64", "windows-x64") if p in seen_platforms]
+for group in (diff, suites, p_diff, p_suites, c_diff, c_suites, build_cross):
+    print(json.dumps({"include": group}, separators=(",", ":")))
+' "${TWO_STAGE:-false}"
 }
 
 _CI_PLAN_TMPS=()
@@ -456,18 +490,28 @@ windows_oracle_scope() {
 
 emit_outputs() {
   local dest="${GITHUB_OUTPUT:-}"
-  local diff_json suites_json
+  local diff_json suites_json p_diff_json p_suites_json c_diff_json c_suites_json build_cross_json
   {
     read -r diff_json
     read -r suites_json
+    read -r p_diff_json
+    read -r p_suites_json
+    read -r c_diff_json
+    read -r c_suites_json
+    read -r build_cross_json
   } < <(write_matrix_lines "$MODE" | rows_to_json)
   # An empty include is a workflow error, and a skipped job still needs a parseable matrix.
-  if [[ "$diff_json" == '{"include":[]}' ]]; then
-    diff_json='{"include":[{"job_name":"unused","platform":"x86-64","os":"linux","runner":"ubuntu-24.04","shard":"0","shards":"1","opt":"all","artifact":"unused-diff"}]}'
-  fi
-  if [[ "$suites_json" == '{"include":[]}' ]]; then
-    suites_json='{"include":[{"job_name":"unused","platform":"x86-64","os":"linux","runner":"ubuntu-24.04","artifact":"unused-suites"}]}'
-  fi
+  local unused_diff='{"include":[{"job_name":"unused","platform":"x86-64","os":"linux","runner":"ubuntu-24.04","shard":"0","shards":"1","opt":"all","artifact":"unused-diff","bin_artifact":"csharpc-bin-linux-x64"}]}'
+  local unused_suites='{"include":[{"job_name":"unused","platform":"x86-64","os":"linux","runner":"ubuntu-24.04","artifact":"unused-suites","bin_artifact":"csharpc-bin-linux-x64"}]}'
+  local unused_build_cross='{"include":[{"platform":"arm64","os":"linux","runner":"ubuntu-24.04-arm","bin_artifact":"csharpc-bin-arm64"}]}'
+  local has_primary_diff=true has_primary_suites=true has_cross_diff=true has_cross_suites=true has_build_cross=true
+  [[ "$diff_json" == '{"include":[]}' ]] && diff_json="$unused_diff"
+  [[ "$suites_json" == '{"include":[]}' ]] && suites_json="$unused_suites"
+  [[ "$p_diff_json" == '{"include":[]}' ]] && { p_diff_json="$unused_diff"; has_primary_diff=false; }
+  [[ "$p_suites_json" == '{"include":[]}' ]] && { p_suites_json="$unused_suites"; has_primary_suites=false; }
+  [[ "$c_diff_json" == '{"include":[]}' ]] && { c_diff_json="$unused_diff"; has_cross_diff=false; }
+  [[ "$c_suites_json" == '{"include":[]}' ]] && { c_suites_json="$unused_suites"; has_cross_suites=false; }
+  [[ "$build_cross_json" == '{"include":[]}' ]] && { build_cross_json="$unused_build_cross"; has_build_cross=false; }
   local out="$dest"
   [[ -n "$out" ]] || out=/dev/stdout
   {
@@ -480,6 +524,14 @@ emit_outputs() {
     echo "repeat=$REPEAT"
     echo "skip_other=$SKIP_OTHER"
     echo "run_suites=$RUN_SUITES"
+    echo "batch=${BATCH:-false}"
+    echo "il_levels=${IL_LEVELS:-}"
+    echo "two_stage=${TWO_STAGE:-false}"
+    echo "has_primary_diff=$has_primary_diff"
+    echo "has_primary_suites=$has_primary_suites"
+    echo "has_cross_diff=$has_cross_diff"
+    echo "has_cross_suites=$has_cross_suites"
+    echo "has_build_cross=$has_build_cross"
     echo "reason<<EOF_REASON"
     printf '%s\n' "$REASON"
     echo "EOF_REASON"
@@ -492,6 +544,21 @@ emit_outputs() {
     echo "suites_matrix<<EOF_SUITES"
     printf '%s\n' "$suites_json"
     echo "EOF_SUITES"
+    echo "primary_diff_matrix<<EOF_PDIFF"
+    printf '%s\n' "$p_diff_json"
+    echo "EOF_PDIFF"
+    echo "primary_suites_matrix<<EOF_PSUITES"
+    printf '%s\n' "$p_suites_json"
+    echo "EOF_PSUITES"
+    echo "cross_diff_matrix<<EOF_CDIFF"
+    printf '%s\n' "$c_diff_json"
+    echo "EOF_CDIFF"
+    echo "cross_suites_matrix<<EOF_CSUITES"
+    printf '%s\n' "$c_suites_json"
+    echo "EOF_CSUITES"
+    echo "build_cross_matrix<<EOF_BCROSS"
+    printf '%s\n' "$build_cross_json"
+    echo "EOF_BCROSS"
   } >>"$out"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
@@ -502,6 +569,9 @@ emit_outputs() {
       echo "- platforms: \`$PLATFORMS\`"
       echo "- filter: \`${FILTER:-<all>}\`"
       echo "- opt: \`$OPT\`"
+      echo "- batch: \`${BATCH:-false}\`"
+      echo "- two-stage PR gate: \`${TWO_STAGE:-false}\`"
+      echo "- il levels: \`${IL_LEVELS:-<default>}\`"
       echo "- repeat: \`$REPEAT\`"
       echo "- skip other suites: \`$SKIP_OTHER\`"
       echo "- windows oracle: \`${WINDOWS_ORACLE:-full}\`"
@@ -524,8 +594,17 @@ cmd_emit() {
   RUN_SUITES=true
   DOCS_PARENT=""
   WINDOWS_ORACLE="full"
+  BATCH=false
+  IL_LEVELS=""
+  TWO_STAGE=false
   local event="${CI_EVENT:?}"
   local ref="${CI_REF:-}"
+  if [[ "$event" == pull_request || "$event" == push ]]; then
+    BATCH=true
+  fi
+  if [[ "$event" == pull_request ]]; then
+    IL_LEVELS="-O2"
+  fi
 
   if [[ "$event" == workflow_dispatch ]]; then
     FILTER="${INPUT_FILTER:-}"
@@ -601,6 +680,10 @@ cmd_emit() {
         REASON="identical tree: commit $TREE_TWIN has the same files as this push and already has a green test (*) gate on a tree that contains main's previous tip. Compiler suite skipped; the five merge-bar checks report success."
       fi
     fi
+  fi
+
+  if [[ "$MODE" == full && "$event" == pull_request ]]; then
+    TWO_STAGE=true
   fi
 
   if [[ "$RUN_SUITES" == true ]]; then
@@ -789,8 +872,8 @@ cmd_self_check() {
   is_docs_path "src/Csharpc/Driver/Program.cs" && fail=1
   is_docs_path ".github/workflows/ci.yml" && fail=1
   is_docs_path ".github/workflows/pages.yml" || fail=1
-  (CI_EVENT=pull_request; is_reduced_platform macos-arm64 && ! is_reduced_platform x86-64) || { echo "reduced platform check failed"; fail=1; }
-  (CI_EVENT=push; ! is_reduced_platform macos-arm64) || { echo "push must run every platform fully"; fail=1; }
+  (CI_EVENT=pull_request; is_reduced_platform macos-arm64 && is_reduced_platform x86-64 && is_reduced_platform windows-x64 && is_reduced_platform arm64 && is_reduced_platform wasm32-wasi) || { echo "reduced platform check failed"; fail=1; }
+  (CI_EVENT=push; ! is_reduced_platform macos-arm64 && ! is_reduced_platform x86-64) || { echo "push must run every platform fully"; fail=1; }
   (CI_EVENT=schedule; [[ -z "$(reduced_platforms)" ]]) || { echo "the nightly run must be full"; fail=1; }
   is_docs_path "ci/targets" && fail=1
   printf '%s\n' "docs/20-status.md" "README.md" | is_docs_list || fail=1
@@ -911,7 +994,50 @@ EOF
   local listed pairs
   listed="$(bash "$ROOT/tests/run.sh" --list --shard 0/4 | wc -l)"
   pairs="$(wc -l <"$tmp/man")"
-  [[ "$pairs" == $((listed * 2)) ]] || { echo "manifest pair count $pairs vs $listed"; fail=1; }
+  [[ "$pairs" -eq $((listed * 2)) ]] || { echo "manifest pair count $pairs vs $listed"; fail=1; }
+
+  # Two-stage vs parallel matrix split and dynamic build_cross_matrix.
+  check_matrix_split() {
+    local label="$1" two_stage="$2" mode="$3" platforms="$4" skip_other="$5" check_py="$6"
+    local mlines
+    mlines="$(TWO_STAGE="$two_stage" PLATFORMS="$platforms" OPT=all SKIP_OTHER="$skip_other" CI_EVENT=push write_matrix_lines "$mode" | TWO_STAGE="$two_stage" rows_to_json)"
+    python3 -c "$check_py" "$label" <<<"$mlines" || fail=1
+  }
+  check_matrix_split "two-stage full" true full all false '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
+assert {r["platform"] for r in p_diff} == {"x86-64"}, (sys.argv[1], p_diff)
+assert {r["platform"] for r in p_suites} == {"x86-64"}, (sys.argv[1], p_suites)
+assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], c_diff)
+assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], c_suites)
+assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
+'
+  check_matrix_split "parallel full" false full all false '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
+assert {r["platform"] for r in p_diff} == {"x86-64", "arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], p_diff)
+assert {r["platform"] for r in p_suites} == {"x86-64", "arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], p_suites)
+assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
+'
+  check_matrix_split "partial macos-arm64" false partial macos-arm64 true '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, _, c_diff, c_suites, bcross = lines
+assert [r["platform"] for r in p_diff] == ["macos-arm64"], (sys.argv[1], p_diff)
+assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert [r["platform"] for r in bcross] == ["macos-arm64"], (sys.argv[1], bcross)
+'
+  check_matrix_split "partial x86-64" false partial x86-64 true '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+_, _, p_diff, _, c_diff, c_suites, bcross = lines
+assert [r["platform"] for r in p_diff] == ["x86-64"], (sys.argv[1], p_diff)
+assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert bcross == [], (sys.argv[1], bcross)
+'
 
   # Every platform has a parallelism, every name in serial/heavy/weight lists is a real sample, and
   # heavy samples are not also in serial-samples.txt (which would defeat heavy-sample concurrency).

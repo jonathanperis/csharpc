@@ -14,6 +14,42 @@ runs:
       shell: bash
       run: echo "NuGetAudit=false" >> "$GITHUB_ENV"
 
+    - name: Cache .NET 11 SDK
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.dotnet11
+        key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+
+    - name: Cache NuGet packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.nuget/packages
+        key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/Csharpc/Csharpc.csproj', 'global.json') }}
+        restore-keys: |
+          nuget-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Cache csharpc runtime and corelib
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/csharpc
+        key: csharpc-rt-${{ inputs.os }}-${{ runner.arch }}-${{ hashFiles('src/runtime/**', 'src/Csharpc/corelib/**', 'src/Csharpc/upstream-types/**', '.github/actions/setup-toolchain/action.yml') }}
+        restore-keys: |
+          csharpc-rt-${{ inputs.os }}-${{ runner.arch }}-
+
+    - name: Cache LLVM-MinGW (Windows)
+      if: inputs.os == 'windows'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/llvm-mingw-20250709
+        key: llvm-mingw-20250709-ucrt-x86_64-v1
+
+    - name: Cache WASI toolchain (WebAssembly)
+      if: inputs.os == 'wasm'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/wasi-toolchain-27
+        key: wasi-toolchain-27-48.0.12-1.264.0-v2
+
     - name: Install LLVM 20, clang and lld (Linux)
       if: inputs.os == 'linux'
       uses: ./.github/actions/apt-install
@@ -27,9 +63,20 @@ runs:
     - name: Install LLVM 20, bash and GNU coreutils (macOS)
       if: inputs.os == 'macos'
       shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_CLEANUP: "1"
       run: |
         set -euo pipefail
-        brew install llvm@20 bash coreutils
+        missing=()
+        for pkg in llvm@20 bash coreutils; do
+          if ! brew list --formula "$pkg" >/dev/null 2>&1; then
+            missing+=("$pkg")
+          fi
+        done
+        if (( ${#missing[@]} > 0 )); then
+          brew install "${missing[@]}"
+        fi
         # TLS, X.509 and RSA use .NET's own macOS code over Security.framework, as NativeAOT does (docs/adr/0022-tls.md, "macOS
         # without OpenSSL", #144): the runner's preinstalled openssl@3 is moved away so that nothing can quietly depend on it.
         for d in "$(brew --prefix)/opt/openssl@3" "$(brew --prefix)/Cellar/openssl@3"; do
@@ -49,16 +96,21 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
-        echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
-        if command -v unzip >/dev/null 2>&1; then
-          unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$RUNNER_TEMP"
-        elif command -v 7z >/dev/null 2>&1; then
-          7z x -y -bd "$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")" "-o$(cygpath -w "$RUNNER_TEMP")" >/dev/null
-        else
-          pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP")' -Force"
+        cache_dir="$HOME/.cache/llvm-mingw-20250709"
+        bin_posix="$cache_dir/llvm-mingw-20250709-ucrt-x86_64/bin"
+        if [[ ! -x "$bin_posix/clang.exe" ]]; then
+          mkdir -p "$cache_dir"
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
+          echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$cache_dir"
+          elif command -v 7z >/dev/null 2>&1; then
+            7z x -y -bd "$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")" "-o$(cygpath -w "$cache_dir")" >/dev/null
+          else
+            pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$(cygpath -w "$RUNNER_TEMP/llvm-mingw.zip")' -DestinationPath '$(cygpath -w "$cache_dir")' -Force"
+          fi
         fi
-        bin="$(cygpath -w "$RUNNER_TEMP/llvm-mingw-20250709-ucrt-x86_64/bin")"
+        bin="$(cygpath -w "$bin_posix")"
         echo "$bin" >> "$GITHUB_PATH"
         echo "CSHARPC_LIBLLVM=$bin\\libLLVM-20.dll" >> "$GITHUB_ENV"
 
@@ -78,29 +130,36 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi-sdk.tar.gz" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-27/wasi-sdk-27.0-x86_64-linux.tar.gz
-        echo "b7d4d944c88503e4f21d84af07ac293e3440b1b6210bfd7fe78e0afd92c23bc2  $RUNNER_TEMP/wasi-sdk.tar.gz" | sha256sum -c -
-        tar xf "$RUNNER_TEMP/wasi-sdk.tar.gz" -C "$RUNNER_TEMP"
-        echo "WASI_SDK_PATH=$RUNNER_TEMP/wasi-sdk-27.0-x86_64-linux" >> "$GITHUB_ENV"
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasmtime.tar.xz" https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.12/wasmtime-v48.0.12-x86_64-linux.tar.xz
-        echo "192000198d9ea5b543d4a4d8623fe222ac6648ee75537cb040a0677334d128d3  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c -
-        tar xf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$RUNNER_TEMP"
-        echo "$RUNNER_TEMP/wasmtime-v48.0.12-x86_64-linux" >> "$GITHUB_PATH"
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.12/wasi_snapshot_preview1.reactor.wasm
-        echo "79d7fa6d03982cf826aa8cbcae7cac095af25b4d33d29ecf3bfd22a864b44601  $RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" | sha256sum -c -
-        echo "WASI_REACTOR_ADAPTER=$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" >> "$GITHUB_ENV"
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasm-tools.tar.gz" https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz
-        echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  $RUNNER_TEMP/wasm-tools.tar.gz" | sha256sum -c -
-        tar xf "$RUNNER_TEMP/wasm-tools.tar.gz" -C "$RUNNER_TEMP"
-        echo "$RUNNER_TEMP/wasm-tools-1.264.0-x86_64-linux" >> "$GITHUB_PATH"
+        cache_dir="$HOME/.cache/wasi-toolchain-27"
+        if [[ ! -d "$cache_dir/wasi-sdk-27.0-x86_64-linux" || ! -x "$cache_dir/wasmtime-v48.0.12-x86_64-linux/wasmtime" || ! -f "$cache_dir/wasi_snapshot_preview1.reactor.wasm" || ! -x "$cache_dir/wasm-tools-1.264.0-x86_64-linux/wasm-tools" ]]; then
+          mkdir -p "$cache_dir"
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi-sdk.tar.gz" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-27/wasi-sdk-27.0-x86_64-linux.tar.gz
+          echo "b7d4d944c88503e4f21d84af07ac293e3440b1b6210bfd7fe78e0afd92c23bc2  $RUNNER_TEMP/wasi-sdk.tar.gz" | sha256sum -c -
+          tar xf "$RUNNER_TEMP/wasi-sdk.tar.gz" -C "$cache_dir"
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasmtime.tar.xz" https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.12/wasmtime-v48.0.12-x86_64-linux.tar.xz
+          echo "192000198d9ea5b543d4a4d8623fe222ac6648ee75537cb040a0677334d128d3  $RUNNER_TEMP/wasmtime.tar.xz" | sha256sum -c -
+          tar xf "$RUNNER_TEMP/wasmtime.tar.xz" -C "$cache_dir"
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" https://github.com/bytecodealliance/wasmtime/releases/download/v48.0.12/wasi_snapshot_preview1.reactor.wasm
+          echo "79d7fa6d03982cf826aa8cbcae7cac095af25b4d33d29ecf3bfd22a864b44601  $RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" | sha256sum -c -
+          cp "$RUNNER_TEMP/wasi_snapshot_preview1.reactor.wasm" "$cache_dir/wasi_snapshot_preview1.reactor.wasm"
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/wasm-tools.tar.gz" https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/wasm-tools-1.264.0-x86_64-linux.tar.gz
+          echo "cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1  $RUNNER_TEMP/wasm-tools.tar.gz" | sha256sum -c -
+          tar xf "$RUNNER_TEMP/wasm-tools.tar.gz" -C "$cache_dir"
+        fi
+        echo "WASI_SDK_PATH=$cache_dir/wasi-sdk-27.0-x86_64-linux" >> "$GITHUB_ENV"
+        echo "$cache_dir/wasmtime-v48.0.12-x86_64-linux" >> "$GITHUB_PATH"
+        echo "WASI_REACTOR_ADAPTER=$cache_dir/wasi_snapshot_preview1.reactor.wasm" >> "$GITHUB_ENV"
+        echo "$cache_dir/wasm-tools-1.264.0-x86_64-linux" >> "$GITHUB_PATH"
 
     - name: Install .NET 11 SDK
       if: inputs.os != 'windows'
       shell: bash
       run: |
         set -euo pipefail
-        curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-        bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+        if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+        fi
         echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
         echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 
@@ -108,7 +167,9 @@ runs:
       if: inputs.os == 'windows'
       shell: pwsh
       run: |
-        Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
-        ./dotnet-install.ps1 -Channel 11.0.1xx -InstallDir "$env:USERPROFILE\.dotnet11"
+        if (-not (Test-Path "$env:USERPROFILE\.dotnet11\dotnet.exe")) {
+          Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
+          ./dotnet-install.ps1 -Channel 11.0.1xx -InstallDir "$env:USERPROFILE\.dotnet11"
+        }
         "$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
         "DOTNET_ROOT=$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

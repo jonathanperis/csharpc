@@ -235,9 +235,11 @@ existing open issues first so the backlog stays small and every open issue is ac
 - Do not commit build output (`bin/`, `obj/`), caches or local tool configuration.
 - Keep `tests/run.sh --all-opts` and `tests/conformance.sh` green on every commit to `main`.
 - CI's merge bar is the five `test (<platform>)` jobs and, for a PR that touches `src/**`, the Bootstrap
-  checks on the same head ("Roslyn hosted from IL", "csharpc compiles csharpc" at -O0 and -O2; the native
-  suite shards run nightly on `main` and on `ci/m6-**` pushes). Docs-only pushes skip the suite only when
-  those checks are already green on an ancestor, and the same job names still pass. A targeted run
-  (`CI-Only:` trailer or `ci/targets` on a `ci/**` branch, or the "CI (targeted)" workflow) is
-  labeled partial and is not that gate. `gh workflow run` is HTTP 403 from this checkout. See
+  checks on the same head ("Roslyn hosted from IL" and "csharpc compiles csharpc (-O2)"; pushes to `main`
+  and nightly runs add `-O0`, and the native suite shards run nightly on `main` and on `ci/m6-**` pushes).
+  PRs run two-stage (`x86-64` first, then `arm64`, `macos-arm64`, `windows-x64`, `wasm32-wasi`) at `-O2`
+  with Roslyn sample batching (`CSHARPC_BATCH=1`, automatic standalone fallback); nightly runs stay unbatched
+  at `-O0` and `-O2`. Docs-only and identical-tree pushes skip suites when those checks are already green.
+  A targeted run (`CI-Only:` trailer or `ci/targets` on a `ci/**` branch, or the "CI (targeted)" workflow)
+  is labeled partial and is not that gate. `gh workflow run` is HTTP 403 from this checkout. See
   [docs/testing.md](docs/testing.md).
