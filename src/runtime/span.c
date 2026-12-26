@@ -169,6 +169,114 @@ static int32_t index_of_any_u16_avx512(const uint16_t* p, int32_t length, uint16
 }
 
 __attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_any_u8_avx2(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+    const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)31);
+    const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)31);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u8x32 v = *(const u8x32*)block;
+    u8x32 hit = (u8x32)((v == a) | (v == b) | (v == c));
+    if (except) hit = ~hit;
+    uint64_t mask = hit_bits_u8_32(hit) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 32;
+        v = *(const u8x32*)block;
+        hit = (u8x32)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        mask = hit_bits_u8_32(hit);
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_any_u8_avx512(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+    const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)63);
+    const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)63);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u8x64 v = *(const u8x64*)block;
+    u8x64 hit = (u8x64)((v == a) | (v == b) | (v == c));
+    if (except) hit = ~hit;
+    uint64_t mask = hit_bits_u8_64(hit) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 64;
+        v = *(const u8x64*)block;
+        hit = (u8x64)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        mask = hit_bits_u8_64(hit);
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_any_u16_avx2(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    const uint16_t* p_block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)31);
+    const uint16_t* block = (const uint16_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)31);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u16x16 v = *(const u16x16*)block;
+    u16x16 hit = (u16x16)((v == a) | (v == b) | (v == c));
+    if (except) hit = ~hit;
+    uint64_t mask = hit_bits_u16_16(hit) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 16;
+        v = *(const u16x16*)block;
+        hit = (u16x16)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        mask = hit_bits_u16_16(hit);
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx512f,avx512bw"), noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_any_u16_avx512(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    const uint16_t* p_block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)63);
+    const uint16_t* block = (const uint16_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)63);
+    uint64_t hi_mask = ~0ULL >> (64 - (uint32_t)((p + length) - block));
+    u16x32 v = *(const u16x32*)block;
+    u16x32 hit = (u16x32)((v == a) | (v == b) | (v == c));
+    if (except) hit = ~hit;
+    uint64_t mask = hit_bits_u16_32(hit) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + (63 - __builtin_clzll(mask));
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 32;
+        v = *(const u16x32*)block;
+        hit = (u16x32)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        mask = hit_bits_u16_32(hit);
+        if (mask) {
+            int64_t index = block - p + (63 - __builtin_clzll(mask));
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+}
+
+__attribute__((target("avx2"), noinline)) CSRT_NO_ASAN
 static int32_t last_index_of_u8_avx2(const uint8_t* p, int32_t length, uint8_t val) {
     const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)31);
     const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)31);
@@ -495,6 +603,129 @@ CSRT_NO_ASAN int32_t csrt_span_index_of_any_u16(const uint16_t* p, int32_t lengt
     }
 #endif
     return index_of_any_u16_base(p, length, a, b, c, except);
+}
+
+static inline CSRT_NO_ASAN int32_t last_index_of_any_u8_base(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+#if defined(__wasm__) && !defined(__wasm_simd128__)
+    for (int32_t i = length - 1; i >= 0; i--) {
+        uint8_t x = p[i];
+        if ((x == a || x == b || x == c) != (except != 0)) return i;
+    }
+    return -1;
+#else
+    const uint8_t* p_block = (const uint8_t*)((uintptr_t)p & ~(uintptr_t)15);
+    const uint8_t* block = (const uint8_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)15);
+    uint64_t hi_mask = ~0ULL >> (64 - ((uint32_t)((p + length) - block) << LANE_BITS_LOG2_U8));
+    u8x16 v = *(const u8x16*)block;
+    u8x16 hit = (u8x16)((v == a) | (v == b) | (v == c));
+    if (except) hit = ~hit;
+    uint64_t mask = hit_bits_u8(hit) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U8);
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 16;
+        v = *(const u8x16*)block;
+        hit = (u8x16)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        mask = hit_bits_u8(hit);
+        if (mask) {
+            int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U8);
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+#endif
+}
+
+#if defined(__x86_64__)
+__attribute__((noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_any_u8_wide(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+    if (length <= 0) return -1;
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return last_index_of_any_u8_avx512(p, length, a, b, c, except);
+    if (isa & CSRT_X86_ISA_AVX2) return last_index_of_any_u8_avx2(p, length, a, b, c, except);
+    return last_index_of_any_u8_base(p, length, a, b, c, except);
+}
+#endif
+
+CSRT_NO_ASAN int32_t csrt_span_last_index_of_any_u8(const uint8_t* p, int32_t length, uint8_t a, uint8_t b, uint8_t c, int32_t except) {
+#if defined(__x86_64__)
+    if (__builtin_expect(((uint32_t)length - 1u) >= 127u, 0))
+        return last_index_of_any_u8_wide(p, length, a, b, c, except);
+#else
+    if (length <= 0) return -1;
+#endif
+    return last_index_of_any_u8_base(p, length, a, b, c, except);
+}
+
+static inline CSRT_NO_ASAN int32_t last_index_of_any_u16_base(const uint16_t* p, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+#if defined(__wasm__) && !defined(__wasm_simd128__)
+    for (int32_t i = length - 1; i >= 0; i--) {
+        uint16_t x = p[i];
+        if ((x == a || x == b || x == c) != (except != 0)) return i;
+    }
+    return -1;
+#else
+    const uint16_t* p_block = (const uint16_t*)((uintptr_t)p & ~(uintptr_t)15);
+    const uint16_t* block = (const uint16_t*)((uintptr_t)(p + length - 1) & ~(uintptr_t)15);
+    uint64_t hi_mask = ~0ULL >> (64 - ((uint32_t)((p + length) - block) << LANE_BITS_LOG2_U16));
+    u16x8 v = *(const u16x8*)block;
+    u16x8 hit = (u16x8)((v == a) | (v == b) | (v == c));
+    if (except) hit = ~hit;
+    uint64_t mask = hit_bits_u16(hit) & hi_mask;
+    if (mask) {
+        int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U16);
+        return index >= 0 ? (int32_t)index : -1;
+    }
+    while (block != p_block) {
+        block -= 8;
+        v = *(const u16x8*)block;
+        hit = (u16x8)((v == a) | (v == b) | (v == c));
+        if (except) hit = ~hit;
+        mask = hit_bits_u16(hit);
+        if (mask) {
+            int64_t index = block - p + ((63 - __builtin_clzll(mask)) >> LANE_BITS_LOG2_U16);
+            return index >= 0 ? (int32_t)index : -1;
+        }
+    }
+    return -1;
+#endif
+}
+
+static int32_t last_index_of_any_u16_unaligned(const void* data, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    const uint8_t* raw = (const uint8_t*)data;
+    for (int32_t i = length - 1; i >= 0; i--) {
+        uint16_t x;
+        memcpy(&x, raw + 2 * (size_t)i, 2);
+        if ((x == a || x == b || x == c) != (except != 0)) return i;
+    }
+    return -1;
+}
+
+#if defined(__x86_64__)
+__attribute__((noinline)) CSRT_NO_ASAN
+static int32_t last_index_of_any_u16_wide(const void* data, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+    if (length <= 0) return -1;
+    if ((uintptr_t)data & 1u) return last_index_of_any_u16_unaligned(data, length, a, b, c, except);
+    const uint16_t* p = (const uint16_t*)data;
+    int32_t isa = csrt_x86_isa_fast();
+    if (isa & CSRT_X86_ISA_AVX512) return last_index_of_any_u16_avx512(p, length, a, b, c, except);
+    if (isa & CSRT_X86_ISA_AVX2) return last_index_of_any_u16_avx2(p, length, a, b, c, except);
+    return last_index_of_any_u16_base(p, length, a, b, c, except);
+}
+#endif
+
+CSRT_NO_ASAN int32_t csrt_span_last_index_of_any_u16(const void* data, int32_t length, uint16_t a, uint16_t b, uint16_t c, int32_t except) {
+#if defined(__x86_64__)
+    if (__builtin_expect((((uint32_t)length - 1u) >= 63u) | ((uintptr_t)data & 1u), 0))
+        return last_index_of_any_u16_wide(data, length, a, b, c, except);
+#else
+    if (length <= 0) return -1;
+    if ((uintptr_t)data & 1u) return last_index_of_any_u16_unaligned(data, length, a, b, c, except);
+#endif
+    return last_index_of_any_u16_base((const uint16_t*)data, length, a, b, c, except);
 }
 
 // 4- and 8-byte elements (int, uint, float bits, long, ...: MemoryExtensions.IndexOf/Contains, Enumerable.Contains
