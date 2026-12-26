@@ -51,7 +51,7 @@ Project builds forward `/analyzer`, `/additionalfile`, `/analyzerconfig`, and `/
 
 `System.Net.Sockets`, `NameResolution`, `NetworkInformation`, and `Primitives` run from framework IL and back `HttpClient` and `SslStream` ([corelib.md](corelib.md)):
 
-- **Linux and macOS:** Built on `epoll` or `kqueue` over `corelib/Net/SystemNative.Net.cs`. Connecting to `localhost` tries `::1` before `127.0.0.1`, swapping descriptors via `SafeSocketHandle.LastConnectFailed` if the first attempt is refused.
+- **Linux and macOS:** Built on edge-triggered `epoll` or `kqueue` over `corelib/Net/SystemNative.Net.cs`. On Linux, `FcntlSetIsNonBlocking` skips redundant `fcntl(F_SETFL)` calls and `TryChangeSocketEventRegistration` zeroes `epoll_event` directly; `io_uring` was evaluated and deferred because `SYS_io_uring_setup` returns `EPERM` under container seccomp while `epoll` matches NativeAOT ([ADR 0030](adr/0030-async-handoff-and-socket-io.md)). Connecting to `localhost` tries `::1` before `127.0.0.1`, swapping descriptors via `SafeSocketHandle.LastConnectFailed` if the first attempt is refused.
 - **Windows:** Built on Winsock and `src/runtime/iocp.c` (`WindowsCompletionRoutines.cs`).
 - **WASI:** Throws `PlatformNotSupportedException`.
 

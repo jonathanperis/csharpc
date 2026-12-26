@@ -31,16 +31,22 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
   `361 vs 1,716 KiB`), and `tools/m8-libs-aot-suite/` passing `src/libraries/**/TrimmingTests` (`59/59`,
   `58/59` smaller than NativeAOT, median `1,485 vs 2,455 KiB`).
 - **TechEmpower via ordinary `dotnet publish -p:PublishAot=true` on the zero-ILCompiler fork SDK**
-  (`2026-12-24`, `f0d19c9d`, run `51568938590`, 14/14 jobs green, `.NET 11.0.101`, `zero_ilcompiler: true`): **243
-  better, 177 ties, 36 worse** of 456 metrics vs NativeAOT (**92.1 %** beating/tying; `+55` more wins vs
-  `50214550289`), `0` errors across `37/37` load levels, byte-identical verification across all 7 test types,
-  up to `7.2×` lower run peak RSS (`36` better, `1` tie, `0` worse across `37` load levels), smaller executable (`16.16 vs 16.17 MiB`) and container image (`32.44 vs
-  32.45 MiB`), faster start-up (`318 vs 466 ms`, `1.47×`), lower idle RSS (`31.4 vs 38.7 MiB`, `-7.3 MiB`),
-  build time `76 vs 21 s` (down `-36.1 %` from `119 s`).
-- **CI microbenchmarks** (`2026-12-24`, `f0d19c9d`, run `51568945797`, 6/6 jobs green, 24 programs):
-  x86-64 `-O2` beats `.NET 11 JIT` `24/24` and NativeAOT `21/24` (`2` ties, `1` loss: `matmul`); ARM64 `-O2`
-  beats `.NET 11 JIT` `23/24` and NativeAOT `20/24` (`1` tie, `3` losses).
-- **Differential & real-world parity:** `1,127` differential samples (`tests/samples/*.cs`), `453`
+  (`2026-12-26`, `87cca083`, default run `51881647095` + PGO run `51881652145`, `.NET 11.0.101`,
+  `zero_ilcompiler: true`): default **219 better, 226 ties, 11 worse** of 456 metrics vs NativeAOT
+  (**97.6 %** beating/tying; worse cells cut `36 -> 11`), `0` errors across `37/37` load levels, clean
+  sweeps on `JSON` (`61/12/0`), `Single query` (`48/25/0`), `Data updates` (`19/42/0`), and `Cached queries`
+  (`16/45/0`), `1.23×–8.97×` lower load-level peak RSS (`37/37` better, `0` worse), idle RSS `31.2 vs 38.6 MiB`,
+  start-up `457 vs 445 ms` (tie), executable `16.24 vs 16.17 MiB`, container `32.52 vs 32.45 MiB`, build
+  `91 vs 26 s` (`report` exited `1` solely on a transient `interim` JIT image build failure). With 2-pass
+  LLVM PGO (`51881652145`, `14/14` `SUCCESS`): **174 better, 270 ties, 12 worse** (**97.4 %**), `Deployment
+  4/0/1` (`428 vs 445 ms`, `30.8 vs 38.6 MiB`, `15.74 vs 16.17 MiB`, `32.03 vs 32.45 MiB`, build `273 vs 34 s`),
+  clean sweep on `Plaintext` (`19/30/0`), and `interim` `96/15/16` (vs `70/38/19` default).
+- **CI microbenchmarks** (`2026-12-26`, `87cca083`, run `51881642354`, 6/6 jobs green, 24 programs):
+  x86-64 `-O2` beats `.NET 11 JIT` **`24/24`** and NativeAOT **`23/24`** (`1` tie, **`0` losses** — `matmul`
+  `32 vs 39 ms`, `spectralnorm` `59 vs 94 ms`, `spectralnorm_parallel` `395 vs 697 ms`); ARM64 `-O2` beats
+  `.NET 11 JIT` `23/24` and NativeAOT `20/24` (`4` losses: `asyncfanout`, `quicksort`, `spectralnorm`,
+  `spectralnorm_parallel`; `matmul` won `45 vs 46 ms`).
+- **Differential & real-world parity:** `1,146` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
   corpus parity (remaining 2 resolved on `main` via #1171), and `-O0`/`-O2` self-hosting.
 

@@ -15,7 +15,7 @@ struct csrt_MethodTable {          // 40 B on 64-bit (ptr-sized on wasm32)
     uint32_t instance_size;        // bytes including header
     uint32_t flags;                // abstract, iface, no-refs, array
     const csrt_InterfaceMapEntry* interfaces; // { iface MT, slots }[]
-    uint32_t interface_count, reserved;       // rank or 1-D elem size
+    uint32_t interface_count, reserved;       // rank, 1-D elem size, or CSRT_MT_REF_BITMAP
     // void* vtable[] at +40: ToString, Equals, GetHashCode
 };
 object: { mt; fields... }
@@ -105,7 +105,7 @@ Static, non-generic `[UnmanagedCallersOnly(EntryPoint)]` methods (`ModuleCodeGen
 `src/runtime/gc.c` is a conservative, non-moving, stop-the-world mark-sweep collector.
 
 - **Size classes and large objects:** Small objects up to `LARGE_LIMIT` fall into 30 size classes (`16 B` to `65,552 B`). Threads allocate lock-free from per-thread `tl_cache` bitmap words carved out of 256 KiB chunks (16-byte aligned above 4 KiB). Larger objects are tracked in a sorted table, allocated with `calloc` at `>= 128 KiB` (`mallopt` below 32 MiB on glibc, or a bounded zeroed cache elsewhere).
-- **Roots and triggers:** Marking scans writable data segments, thread stacks (`setjmp` or `GetThreadContext`), and TLS (excluding `tl_cache`). Types marked `CSRT_MT_NO_REFERENCES`, such as strings and primitive arrays, are never scanned. The major collection floor `MIN_TRIGGER` is `32 MiB` (capped at `2×` live heap in multithreaded runs). A `500 ms` idle trimmer returns unused pages (`madvise`, `MADV_FREE_REUSABLE`, or decommit) and calls `malloc_trim` when allocation drops below `1 MiB` per period.
+- **Roots and triggers:** Marking scans writable data segments, thread stacks (`setjmp` or `GetThreadContext`), and TLS (excluding `tl_cache`). Types marked `CSRT_MT_NO_REFERENCES`, such as strings and primitive arrays, are never scanned; non-array reference+scalar types set `CSRT_MT_REF_BITMAP` in `reserved` to skip scalar words, and 1D reference arrays bound scanning to live elements ([ADR 0029](adr/0029-precise-methodtable-bitmaps.md)). On Linux, 2 MiB-aligned GC arena chunks advise `MADV_HUGEPAGE` when supported. The major collection floor `MIN_TRIGGER` is `32 MiB` (capped at `2×` live heap in multithreaded runs). A `500 ms` idle trimmer returns unused pages (`madvise`, `MADV_FREE_REUSABLE`, or decommit) and calls `malloc_trim` when allocation drops below `1 MiB` per period.
 - **Opt-in modes:**
   - `--gc-nursery` (or `CSHARPC_GC_NURSERY=1`; override at runtime with `CSRT_GC_NURSERY=0`) enables the generational nursery ([ADR 0004](adr/0004-memory-management.md)). It adds 512-byte card barriers with `csrt.root` elision (`NurseryBarrierElision.cs`), sticky-mark young chunks, an adaptive minor trigger (`16 MiB` native, `8 MiB` wasm32, configurable via `CSRT_GC_NURSERY_MB`), major collection after `32` minors or `2×` old-gen growth, and minor `GC.Collect(0)`.
   - `--gc-concurrent` enables mostly-concurrent marking ([ADR 0020](adr/0020-concurrent-marking.md)).

@@ -90,6 +90,11 @@ Most flags in this section also have an environment-variable override, which is 
 | `--gc-concurrent` | off | `CSHARPC_GC_CONCURRENT=1` | Enables experimental concurrent GC marking. Cannot be combined with `--gc-nursery` or `wasm32` (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`). |
 | `--shared-generics` | on | — | Shares canonical code across reference-type generic instantiations (`__Canon`). |
 | `--no-shared-generics` | off | `CSHARPC_SHARED_GENERICS=0` | Monomorphizes every generic instantiation instead of sharing reference-type generics. |
+| `--pgo-gen[=<path>]` | off | — | Instruments with LLVM IR PGO counters (`CsharpcPgoGenerate`). Writes `<path>` or `$LLVM_PROFILE_FILE` ([ADR 0027](adr/0027-pgo-and-layout.md)). |
+| `--pgo-use <profdata>` | off | — | Optimizes using an indexed `.profdata` or text `:ir` LLVM IR profile (`PgoDataFile` / `CsharpcPgoUse`). |
+| `--sample-profile <prof>` | off | — | Optimizes using an LLVM SamplePGO profile (`CsharpcSampleProfile`). |
+| `--bolt <profile>` | off | — | Runs post-link `llvm-bolt` layout optimization on ELF executables/shared libraries (`CsharpcBoltProfile`). |
+| `--cache-dir <dir>` | off | `CSHARPC_CACHE_DIR` | Content-addressed object cache for incremental builds (`CsharpcCacheDir`, [ADR 0028](adr/0028-object-cache-and-compile-scaling.md)). |
 | `--hardening <level>` | `default` | — | Sets exploit mitigations: `none` (or `off`), `default` (or `on`), or `max` (adds CET on x86-64, BTI+PAC on AArch64, and Spectre v1 SLH). Also accepted as `--hardening=<level>`. |
 | `--sanitize <list>` | off | `CSHARPC_SANITIZE` | Compiles `csrt` with LLVM sanitizers, for example `--sanitize=address,undefined`. Also accepted as `--sanitize=<list>`. |
 
@@ -144,6 +149,10 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_SHARED_GENERICS=0` | Same as `--no-shared-generics`. |
 | `CSHARPC_SANITIZE` | Same as `--sanitize=<list>`. |
 | `CSHARPC_WASM_EH=polling` | Forces explicit pending-exception polling on WebAssembly instead of finalized `exnref` Wasm EH on LLVM 20+. |
+| `CSHARPC_ORDERED_REDUCTIONS=0` | Disables default LLVM `-force-ordered-reductions` vectorization for ordered floating-point reductions. |
+| `CSHARPC_CACHE_DIR` | Default directory for `--cache-dir`. |
+| `CSHARPC_LLVM_PROFDATA` | Overrides the `llvm-profdata` binary path used by `--pgo-use` when indexing text `:ir` profiles. |
+| `CSHARPC_BOLT` | Overrides the `llvm-bolt` binary path used by `--bolt`. |
 
 ### Runtime
 
