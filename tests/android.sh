@@ -287,6 +287,118 @@ else
   bad "x86_64-linux-android hello world compile/link" "$WORK/log"
 fi
 
+# 9. Direct NDK ld.lld link matching dotnet/android's LinkNativeAotSharedLibrary (#1202, #1203)
+find_aarch64_ndk_clang() {
+  local base found=""
+  for base in "${ANDROID_NDK_HOME:-}" "${ANDROID_NDK_ROOT:-}" "${ANDROID_NDK_LATEST_HOME:-}"; do
+    if [[ -n "$base" && -d "$base/toolchains/llvm/prebuilt" ]]; then
+      found="$(find "$base/toolchains/llvm/prebuilt" -maxdepth 4 -type f -name 'aarch64-linux-android28-clang' 2>/dev/null | head -n 1 || true)"
+      [[ -n "$found" ]] && { echo "$found"; return 0; }
+    fi
+  done
+  for base in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk; do
+    if [[ -n "$base" && -d "$base/ndk" ]]; then
+      found="$(find "$base/ndk" -maxdepth 6 -type f -name 'aarch64-linux-android28-clang' 2>/dev/null | sort -V | tail -n 1 || true)"
+      [[ -n "$found" ]] && { echo "$found"; return 0; }
+    fi
+  done
+  return 1
+}
+
+NDK_ARM64_CLANG="$(find_aarch64_ndk_clang || true)"
+if [[ -n "$NDK_ARM64_CLANG" && -x "$NDK_ARM64_CLANG" ]]; then
+  mkdir -p "$WORK/objlib"
+  cat > "$WORK/objlib/ObjLib.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>
+PROJ
+  cat > "$WORK/objlib/Exports.cs" <<'CS'
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class Exports
+{
+    [UnmanagedCallersOnly(EntryPoint = "android_add")]
+    public static int Add(int a, int b) => a + b;
+
+    [UnmanagedCallersOnly(EntryPoint = "android_sb_len")]
+    public static int SbLen(int count)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < count; i++) sb.Append("hi");
+        return sb.Length;
+    }
+}
+CS
+  if "$DOTNET" build "$WORK/objlib/ObjLib.csproj" -c Release -m:1 --disable-build-servers -v quiet -nologo > "$WORK/objbuild.log" 2>&1; then
+    NDK_LLD="$("$NDK_ARM64_CLANG" --print-prog-name=ld.lld)"
+    CRTBEGIN="$("$NDK_ARM64_CLANG" --print-file-name=crtbegin_so.o)"
+    CRTEND="$("$NDK_ARM64_CLANG" --print-file-name=crtend_so.o)"
+    LIBUNWIND="$("$NDK_ARM64_CLANG" --print-file-name=libunwind.a)"
+    CRT_LIB_DIR="$(dirname "$CRTBEGIN")"
+    LIBBUILTINS="$("$NDK_ARM64_CLANG" --print-file-name=libclang_rt.builtins-aarch64-android.a)"
+    if [[ ! -f "$LIBBUILTINS" ]]; then
+      LIBBUILTINS="$(find "$(dirname "$NDK_ARM64_CLANG")/.." -name 'libclang_rt.builtins-aarch64-android.a' 2>/dev/null | head -n 1 || true)"
+    fi
+    cat > "$WORK/objlib/sections.ld" <<'LD'
+OVERWRITE_SECTIONS { __modules : { KEEP(*(__modules)) } }
+LD
+    for mode in lto nolto; do
+      extra_flag=()
+      label_suffix="runtime-LTO"
+      if [[ "$mode" == "nolto" ]]; then
+        extra_flag=(--no-runtime-lto)
+        label_suffix="--no-runtime-lto CombineObjects"
+      fi
+      obj_out="$WORK/objlib/ObjLib.$mode.o"
+      exp_out="$WORK/objlib/ObjLib.$mode.exports"
+      so_out="$WORK/objlib/libObjLib.$mode.so"
+      if env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" --ilc \
+           "$WORK/objlib/bin/Release/net11.0/ObjLib.dll" \
+           --target aarch64-linux-android --emit:obj --nativelib:shared \
+           --exportsfile:"$exp_out" --export-unmanaged-entrypoints \
+           "${extra_flag[@]}" -O2 -o:"$obj_out" > "$WORK/obj.$mode.log" 2>&1; then
+        if [[ -x "$NDK_LLD" && -f "$CRTBEGIN" && -f "$CRTEND" && -f "$LIBUNWIND" && -f "$LIBBUILTINS" ]]; then
+          if "$NDK_LLD" \
+               --shared --gc-sections -z relro -z noexecstack -z now \
+               --enable-new-dtags --build-id=sha1 --warn-shared-textrel \
+               --fatal-warnings --no-rosegment --export-dynamic --no-undefined \
+               --eh-frame-hdr -EL --hash-style=both --discard-all --as-needed -e 0x0 \
+               -soname "libObjLib.$mode.so" -m aarch64linux -z max-page-size=16384 \
+               --fix-cortex-a53-843419 \
+               --version-script="$exp_out" -T "$WORK/objlib/sections.ld" \
+               -L "$CRT_LIB_DIR" -L "$(dirname "$CRT_LIB_DIR")" \
+               "$CRTBEGIN" "$obj_out" -ldl -lz -llog -lm -lc \
+               "$LIBUNWIND" "$LIBBUILTINS" --exclude-libs=libunwind.a \
+               "$CRTEND" -o "$so_out" > "$WORK/lld.$mode.log" 2>&1; then
+            check_android_elf "$so_out" "AArch64" "so" "aarch64-linux-android --emit:obj + LinkNativeAotSharedLibrary ld.lld ($label_suffix)"
+            readelf -W --dyn-syms "$so_out" > "$WORK/dynsyms.$mode.txt" 2>&1
+            if grep -Eq '[[:space:]]android_add($|@@)' "$WORK/dynsyms.$mode.txt" \
+               && grep -Eq '[[:space:]]android_sb_len($|@@)' "$WORK/dynsyms.$mode.txt" \
+               && ! grep -Eq '[[:space:]]_Unwind_' "$WORK/dynsyms.$mode.txt"; then
+              ok "aarch64-linux-android --emit:obj exports JNI symbols without leaking _Unwind_* ($label_suffix)"
+            else
+              bad "aarch64-linux-android --emit:obj dynamic symbol table ($label_suffix)" "$WORK/dynsyms.$mode.txt"
+            fi
+          else
+            bad "aarch64-linux-android LinkNativeAotSharedLibrary ld.lld link ($label_suffix)" "$WORK/lld.$mode.log"
+          fi
+        else
+          bad "aarch64-linux-android NDK ld.lld / crt / libunwind / builtins discovery ($label_suffix)" "$WORK/obj.$mode.log"
+        fi
+      else
+        bad "aarch64-linux-android --emit:obj compile ($label_suffix)" "$WORK/obj.$mode.log"
+      fi
+    done
+  else
+    bad "ObjLib.csproj build for --emit:obj test" "$WORK/objbuild.log"
+  fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
