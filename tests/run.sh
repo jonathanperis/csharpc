@@ -43,6 +43,7 @@ OPTS=("${CSHARPC_OPT:--O2}")
 REGEN=0
 LIST_ONLY=0
 FILTER=""
+EXACT=0
 SHARD_INDEX=0
 SHARD_COUNT=1
 REPEAT=1
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --regen) REGEN=1 ;;
     --list) LIST_ONLY=1 ;;
     --via-il) VIA_IL=1 ;;
+    --exact) EXACT=1 ;;
     --opt) shift; OPTS=("$1") ;;
     --all-opts) OPTS=(-O0 -O2) ;;
     --shard)
@@ -90,7 +92,13 @@ while IFS= read -r src; do
   if [[ -n "$FILTER" ]]; then
     matched=0
     IFS='|' read -ra alternatives <<< "$FILTER"
-    for alternative in "${alternatives[@]}"; do [[ "$name" == *"$alternative"* ]] && { matched=1; break; }; done
+    for alternative in "${alternatives[@]}"; do
+      if (( EXACT == 1 )); then
+        [[ "$name" == "$alternative" ]] && { matched=1; break; }
+      else
+        [[ "$name" == *"$alternative"* ]] && { matched=1; break; }
+      fi
+    done
     [[ $matched == 1 ]] || continue
   fi
   filtered+=("$name")
@@ -328,8 +336,8 @@ record() { # rc label
 # in ~/.cache/csharpc once instead of N compilations doing it side by side.
 JOBS="${CSHARPC_JOBS:-1}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
-# --repeat is for flake hunts, where concurrent neighbours would change what is measured; --via-il has its own build pool.
-(( REPEAT > 1 || VIA_IL == 1 )) && JOBS=1
+# --repeat is for flake hunts, where concurrent neighbours would change what is measured.
+(( REPEAT > 1 )) && JOBS=1
 SERIAL=" " HEAVY=" "
 declare -A SAMPLE_WEIGHT=()
 if (( JOBS > 1 )); then
@@ -374,6 +382,49 @@ sort_queue_by_weight() { # queue array name -> reorder elements heaviest-first (
 
 run_pass() { # opt rep
   local opt="$1" rep="$2" name i n=${#selected[@]} next=0 running=0 res heavy=""
+  local merger_dll="$ROOT/tools/batch-merger/bin/Release/net11.0/BatchMerger.dll"
+  if [[ "${CSHARPC_BATCH:-0}" == "1" ]] && (( REPEAT == 1 && VIA_IL == 0 && n >= 2 )) && [[ -f "$merger_dll" ]] && command -v python3 >/dev/null 2>&1; then
+    local batch_summary="$OUT/batch-summary.$rep.${opt#-}.json"
+    local batch_cfg="$OUT/batch-cfg.$rep.${opt#-}.json"
+    python3 - "$batch_cfg" "$ROOT" "$opt" "$TARGET_OS" "$TARGET_ARCH" "$HOST_OS" "$EXE_SUFFIX" "$JOBS" "${CSHARPC_TEST_TIMEOUT:-90}" "${CSHARPC_DIFF_LINES:-60}" "${CSHARPC_HEAVY_MEMORY_MB:-8192}" "$DOTNET" "$merger_dll" <<'PYCFG' "${#CSHARPC[@]}" "${CSHARPC[@]}" "${#TARGET_FLAGS[@]}" "${TARGET_FLAGS[@]}" "${#CULTURE_PIN[@]}" "${CULTURE_PIN[@]}" "${#RUN_PREFIX[@]}" "${RUN_PREFIX[@]}" "${selected[@]}"
+import json, sys
+out_path, root, opt, target_os, target_arch, host_os, exe_suffix, jobs, timeout_s, diff_lines, heavy_mb, dotnet, merger_dll = sys.argv[1:14]
+idx = 14
+def take_list():
+    global idx
+    cnt = int(sys.argv[idx]); idx += 1
+    vals = sys.argv[idx:idx+cnt]; idx += cnt
+    return vals
+csharpc_cmd = take_list()
+target_flags = take_list()
+culture_pin = take_list()
+run_prefix = take_list()
+selected = sys.argv[idx:]
+cfg = {
+    "root": root, "opt": opt, "target_os": target_os, "target_arch": target_arch, "host_os": host_os,
+    "exe_suffix": exe_suffix, "jobs": int(jobs), "timeout_s": int(timeout_s),
+    "diff_lines": int(diff_lines), "heavy_memory_mb": int(heavy_mb),
+    "dotnet": dotnet, "merger_dll": merger_dll,
+    "csharpc_cmd": csharpc_cmd, "target_flags": target_flags,
+    "culture_pin": culture_pin, "run_prefix": run_prefix,
+    "selected": selected,
+}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(cfg, fh)
+PYCFG
+    CSHARPC_BATCH_SUMMARY_OUT="$batch_summary" python3 "$ROOT/tools/ci-batch-run.py" < "$batch_cfg" || true
+    if [[ -f "$batch_summary" ]]; then
+      local bp bf bname
+      bp="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["passed"])' "$batch_summary")"
+      bf="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["failed"])' "$batch_summary")"
+      pass=$((pass + bp))
+      fail=$((fail + bf))
+      while IFS= read -r bname; do
+        [[ -n "$bname" ]] && failed+=("$bname")
+      done < <(python3 -c 'import json,sys; [print(x) for x in json.load(open(sys.argv[1]))["failed_names"]]' "$batch_summary")
+      return
+    fi
+  fi
   if (( JOBS <= 1 )); then
     for name in "${selected[@]}"; do
       run_sample "$name" "$opt" "$rep" "$OUT"

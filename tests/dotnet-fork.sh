@@ -102,19 +102,24 @@ check_no_dlls() { # name dir [allowed_dll_basename]
   fi
 }
 
-# Build the patched fork SDK into $WORK/sdk BEFORE isolating NUGET_PACKAGES.
-BUILD_SDK_ARGS=(--out "$WORK/sdk")
-if [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]]; then
-  BUILD_SDK_ARGS+=(--no-build)
-fi
-if ! "$ROOT/tools/dotnet-fork/build-sdk.sh" "${BUILD_SDK_ARGS[@]}" > "$WORK/build-sdk.log" 2>&1; then
-  echo "FAIL build-sdk: tools/dotnet-fork/build-sdk.sh failed"
-  sed 's/^/     /' "$WORK/build-sdk.log" | tail -40
-  exit 1
+# Reuse a prebuilt fork SDK when CSHARPC_FORK_SDK_DIR is provided; otherwise build into $WORK/sdk BEFORE isolating NUGET_PACKAGES.
+if [[ -n "${CSHARPC_FORK_SDK_DIR:-}" && -x "${CSHARPC_FORK_SDK_DIR}/dotnet$EXE_SUFFIX" ]]; then
+  SDK_DIR="$CSHARPC_FORK_SDK_DIR"
+else
+  SDK_DIR="$WORK/sdk"
+  BUILD_SDK_ARGS=(--out "$SDK_DIR")
+  if [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]]; then
+    BUILD_SDK_ARGS+=(--no-build)
+  fi
+  if ! "$ROOT/tools/dotnet-fork/build-sdk.sh" "${BUILD_SDK_ARGS[@]}" > "$WORK/build-sdk.log" 2>&1; then
+    echo "FAIL build-sdk: tools/dotnet-fork/build-sdk.sh failed"
+    sed 's/^/     /' "$WORK/build-sdk.log" | tail -40
+    exit 1
+  fi
 fi
 
-FORK_DOTNET="$WORK/sdk/dotnet$EXE_SUFFIX"
-FORK_DOTNET_ROOT="$(win_path "$WORK/sdk")"
+FORK_DOTNET="$SDK_DIR/dotnet$EXE_SUFFIX"
+FORK_DOTNET_ROOT="$(win_path "$SDK_DIR")"
 NUGET_DIR="$WORK/nuget"
 mkdir -p "$NUGET_DIR"
 NUGET_DIR_WIN="$(win_path "$NUGET_DIR")"
@@ -142,19 +147,19 @@ run_fork_cmd() { # log subcommand args...
 }
 
 # ---------------------------------------------------------------------------
-# 1. SDK layout: Base Path resolves inside $WORK/sdk and no ilc exists
+# 1. SDK layout: Base Path resolves inside $SDK_DIR and no ilc exists
 # ---------------------------------------------------------------------------
 if should_run "sdk_layout"; then
   base_path_raw="$(DOTNET_ROOT="$FORK_DOTNET_ROOT" "$FORK_DOTNET" --info | sed -n 's/^[[:space:]]*Base Path:[[:space:]]*//p' | head -n 1 | tr -d '\r')"
   base_path="$(posix_path "$base_path_raw" | tr '\\' '/')"
-  work_sdk_posix="$(posix_path "$WORK/sdk" | tr '\\' '/')"
+  work_sdk_posix="$(posix_path "$SDK_DIR" | tr '\\' '/')"
   if [[ -n "$base_path" && "$base_path" == "$work_sdk_posix"/sdk/* ]]; then
-    check_true "sdk_layout: fork dotnet resolves Base Path inside $WORK/sdk ($base_path)" 0
+    check_true "sdk_layout: fork dotnet resolves Base Path inside $SDK_DIR ($base_path)" 0
   else
-    check_true "sdk_layout: fork dotnet resolves Base Path inside $WORK/sdk" 1 "got '$base_path'"
+    check_true "sdk_layout: fork dotnet resolves Base Path inside $SDK_DIR" 1 "got '$base_path'"
   fi
 
-  ilc_leftovers="$(find "$WORK/sdk" \( -iname 'ilc' -o -iname 'ilc.exe' -o -iname 'ILCompiler.Build.Tasks.dll' \) | sort)"
+  ilc_leftovers="$(find "$SDK_DIR" \( -iname 'ilc' -o -iname 'ilc.exe' -o -iname 'ILCompiler.Build.Tasks.dll' \) | sort)"
   if [[ -z "$ilc_leftovers" ]]; then
     check_true "sdk_layout: zero ilc / ILCompiler.Build.Tasks.dll in fork SDK" 0
   else

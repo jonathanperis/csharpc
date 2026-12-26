@@ -94,8 +94,20 @@ run_il_app() { # idx proj
     echo "SKIP $app (runs on $(tr '\n' ' ' < "$dir/os")only)"
     printf '0 0\n' > "$WORK/app-$idx.meta"; rm -rf "$w"; return
   fi
-  levels="-O0 -O2"
-  [[ -s "$dir/levels" ]] && levels="$(cat "$dir/levels")"
+  levels="${CSHARPC_IL_LEVELS:--O0 -O2}"
+  if [[ -s "$dir/levels" ]]; then
+    file_levels="$(cat "$dir/levels")"
+    if [[ -n "${CSHARPC_IL_LEVELS:-}" ]]; then
+      # Honor explicit single-level overrides like IlKestrelErrorsApp's `-O0`.
+      if [[ "$file_levels" == "-O0" || "$file_levels" == "-O2" ]]; then
+        levels="$file_levels"
+      else
+        levels="$CSHARPC_IL_LEVELS"
+      fi
+    else
+      levels="$file_levels"
+    fi
+  fi
   if [[ -f "$dir/heavy" ]]; then
     if [[ -z "${CSHARPC_HEAVY_IL:-}" ]]; then
       echo "SKIP $app (heavy: CSHARPC_HEAVY_IL=1 runs it; .github/workflows/bootstrap.yml)"
@@ -281,9 +293,11 @@ if [[ -z "$FILTER" ]]; then
   echo
   echo "--- ilc-compat.sh ---"
   if CSHARPC_NO_BUILD=1 "$ROOT/tests/ilc-compat.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
-  echo
-  echo "--- publish-aot.sh ---"
-  if CSHARPC_NO_BUILD=1 "$ROOT/tests/publish-aot.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+  if [[ "${CSHARPC_SKIP_PUBLISH_AOT:-0}" != 1 ]]; then
+    echo
+    echo "--- publish-aot.sh ---"
+    if CSHARPC_NO_BUILD=1 "$ROOT/tests/publish-aot.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+  fi
 fi
 
 echo
