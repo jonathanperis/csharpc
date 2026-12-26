@@ -71,6 +71,7 @@ internal static unsafe partial class Native
             Path.Combine(dir, "libLLVM-20.so"), Path.Combine(dir, "libLLVM-18.so"),
             Path.Combine(dir, "libLLVM.dylib"), Path.Combine(dir, "libLLVM-20.dll"), Path.Combine(dir, "libLLVM-18.dll"),
             "libLLVM-20.so", "libLLVM.so.20.1", "/usr/lib/llvm-20/lib/libLLVM.so",
+            "/usr/lib/llvm-20/lib/libLLVM.so.20.1", "/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1", "/usr/lib/aarch64-linux-gnu/libLLVM.so.20.1",
             "libLLVM-19.so", "libLLVM.so.19.1",
             "libLLVM-18.so", "libLLVM.so.18.1", "/usr/lib/llvm-18/lib/libLLVM.so",
             "libLLVM.so",
@@ -86,8 +87,12 @@ internal static unsafe partial class Native
                 LoadedLibraryPath = TryResolveLoadedPath(handle) ?? candidate;
                 return handle;
             }
+        var bundledPresent = File.Exists(Path.Combine(lib, "libLLVM.so.20.1")) || File.Exists(Path.Combine(lib, "libLLVM-20.so"));
+        var bundledHint = bundledPresent
+            ? " A bundled libLLVM was found in lib/ but failed to load (for example, missing host libxml2.so.2 on Ubuntu 26.04 where libxml2-16 replaced it)."
+            : "";
         throw new DllNotFoundException(
-            "csharpc could not locate libLLVM (tried the release bundle's lib/, then LLVM 20-18 on the system). " +
+            "csharpc could not locate libLLVM (tried the release bundle's lib/, then LLVM 20-18 on the system)." + bundledHint + " " +
             "Install LLVM 20 (apt: libllvm20; brew: llvm@20; Windows: LLVM-MinGW) or set CSHARPC_LIBLLVM to the shared library path. " +
             "See https://github.com/jonathanperis/csharpc#install");
     }

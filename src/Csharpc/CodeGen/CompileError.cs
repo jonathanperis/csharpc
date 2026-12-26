@@ -18,8 +18,12 @@ public sealed class CompileError(string id, string message, Location? location) 
     public static CompileError Unsupported(string what, ISymbol symbol) =>
         new("CSLLVM0001", $"not supported by csharpc yet: {what}", symbol.Locations.FirstOrDefault());
 
+    public static string NotCompiledHint(ITypeSymbol? type) =>
+        type?.ContainingAssembly is { } asm && Frontend.FrameworkIl.NotCompiledFromIl.TryGetValue(asm.Name, out var why)
+            ? $" ({asm.Name} is not compiled from IL: {why})" : "";
+
     public static CompileError MissingIntrinsic(IMethodSymbol method, IOperation at) =>
-        new("CSLLVM0002", $"'{Intrinsics.Key(method)}' has no implementation in the csharpc runtime yet", at.Syntax.GetLocation());
+        new("CSLLVM0002", $"'{Intrinsics.Key(method)}' has no implementation in the csharpc runtime yet{NotCompiledHint(method.ContainingType)}", at.Syntax.GetLocation());
 
     public string Format()
     {

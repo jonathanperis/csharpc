@@ -418,3 +418,4 @@ wasi 2033_tcs_atomic_result            needs threads: Thread.Start throws Platfo
 wasi 2034_monitor_wait_timespan          needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2041_avalonia_remaining_gaps  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2055_async_handoff_stress  needs threads and loopback sockets: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 2075_websockets_framework_il  known gap: System.Net.WebSockets needs libSystem.IO.Compression.Native.a, which the default wasm32-wasi target does not link
