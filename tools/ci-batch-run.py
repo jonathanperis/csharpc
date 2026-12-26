@@ -21,13 +21,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
 DIRECTIVE_RE = re.compile(r"^#:.*$", re.M)
 PLAIN_DIRS: tuple[str, ...] = ()
 UNSAFE_DIRS: tuple[str, ...] = ("#:property AllowUnsafeBlocks=true",)
-JSON_DIRS: tuple[str, ...] = ("#:property JsonSerializerIsReflectionEnabledByDefault=true",)
 
 
 def load_list(path: Path) -> set[str]:
@@ -38,6 +38,23 @@ def load_list(path: Path) -> set[str]:
         item = raw.split("#", 1)[0].strip()
         if item:
             out.add(item)
+    return out
+
+
+def load_weights(path: Path) -> dict[str, int]:
+    out: dict[str, int] = {}
+    if not path.is_file():
+        return out
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            try:
+                out[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
     return out
 
 
@@ -95,8 +112,11 @@ def run_process(
     timeout_s: int,
     stdin_path: Path | None = None,
     extra_env: dict[str, str] | None = None,
+    unset_env: tuple[str, ...] = (),
 ) -> tuple[int | str, bytes, bytes]:
     env = os.environ.copy()
+    for key in unset_env:
+        env.pop(key, None)
     if extra_env:
         env.update(extra_env)
     stdin_fh = None
@@ -133,8 +153,11 @@ def run_standalone_sample(
     cfg: dict[str, Any],
     work_root: Path,
     extra_env: dict[str, str] | None = None,
+    is_heavy: bool = False,
+    log_progress: bool = False,
 ) -> tuple[int, str]:
     """Run one sample via tests/run.sh's exact single-file contract."""
+    t0 = time.monotonic()
     root = Path(cfg["root"])
     samples_dir = root / "tests" / "samples"
     src = samples_dir / f"{name}.cs"
@@ -150,6 +173,17 @@ def run_standalone_sample(
     skips: dict[str, str] = cfg["skips"]
     label = f"{name} [{opt}]"
 
+    merged_env = dict(extra_env or {})
+    if is_heavy and not os.environ.get("CSHARPC_MEMORY_MB"):
+        merged_env["CSHARPC_MEMORY_MB"] = str(cfg["heavy_memory_mb"])
+    if not is_heavy and int(cfg["jobs"]) > 1 and not os.environ.get("CSHARPC_THREADS"):
+        merged_env["CSHARPC_THREADS"] = "2"
+
+    def _finish(rc: int, text: str) -> tuple[int, str]:
+        if log_progress:
+            print(f"[standalone {name}] rc={rc} ({time.monotonic() - t0:.1f}s)", file=sys.stderr, flush=True)
+        return rc, text
+
     # Defer live / complex platform-env / diagnostics samples to bash tests/run.sh helper mode.
     if (
         (samples_dir / f"{name}.diagnostics").is_file()
@@ -157,8 +191,7 @@ def run_standalone_sample(
         or skips.get(name, "").startswith("live:")
     ):
         env = os.environ.copy()
-        if extra_env:
-            env.update(extra_env)
+        env.update(merged_env)
         env["CSHARPC_JOBS"] = "1"
         env["CSHARPC_BATCH"] = "0"
         proc = subprocess.run(
@@ -176,30 +209,30 @@ def run_standalone_sample(
         pass_prefix = f"PASS {label}"
         skip_prefix = f"SKIP {label}"
         if proc.returncode == 0 and any(ln == pass_prefix or ln.startswith(pass_prefix + " ") for ln in out_lines):
-            return 0, "\n".join(out_lines) + "\n"
+            return _finish(0, "\n".join(out_lines) + "\n")
         if proc.returncode == 0 and any(ln == skip_prefix or ln.startswith(skip_prefix + " ") for ln in out_lines):
-            return 2, "\n".join(out_lines) + "\n"
-        return 1, ("\n".join(out_lines) + "\n") if out_lines else f"FAIL {label} (standalone failed)\n"
+            return _finish(2, "\n".join(out_lines) + "\n")
+        return _finish(1, ("\n".join(out_lines) + "\n") if out_lines else f"FAIL {label} (standalone failed)\n")
 
     reason = skips.get(name, "")
     if reason:
-        return 2, f"SKIP {label} (platform-dependent on {target_os}: {reason})\n"
+        return _finish(2, f"SKIP {label} (platform-dependent on {target_os}: {reason})\n")
 
     expected_path = samples_dir / f"{name}.expected"
     if not expected_path.is_file():
-        return 1, f"FAIL {label} (no .expected — record it with --regen)\n"
+        return _finish(1, f"FAIL {label} (no .expected — record it with --regen)\n")
 
     w = Path(tempfile.mkdtemp(prefix=f"s_{name}_", dir=str(work_root)))
     try:
         exe = w / f"{name}{opt}{exe_suffix}"
         extra_flags = os.environ.get("CSHARPC_FLAGS", "").split()
         cmd = [*csharpc_cmd, *target_flags, opt, *extra_flags, str(src), *culture_pin, "-o", str(exe)]
-        rc, _out, err = run_process(cmd, timeout_s=max(timeout_s, 300), extra_env=extra_env)
+        rc, _out, err = run_process(cmd, timeout_s=max(timeout_s, 300), extra_env=merged_env)
         if rc != 0:
             detail = "\n".join(
                 f"     {ln}" for ln in err.decode("utf-8", errors="replace").splitlines()[:8]
             )
-            return 1, f"FAIL {label} (compile error)\n{detail}\n" if detail else f"FAIL {label} (compile error)\n"
+            return _finish(1, f"FAIL {label} (compile error)\n{detail}\n" if detail else f"FAIL {label} (compile error)\n")
 
         want = normalize_expected(expected_path.read_bytes(), target_os)
         ec_path = samples_dir / f"{name}.exitcode"
@@ -214,7 +247,7 @@ def run_standalone_sample(
         )
         got_code = rrc if isinstance(rrc, str) else normalize_exit(rrc, target_os)
         if rout == want and got_code == want_code:
-            return 0, f"PASS {label}\n"
+            return _finish(0, f"PASS {label}\n")
         lines = [f"FAIL {label} (exit {got_code}, expected {want_code})\n"]
         diff_txt = format_diff(want, rout, diff_lines)
         if diff_txt:
@@ -222,7 +255,7 @@ def run_standalone_sample(
         if rerr:
             err_lines = rerr.decode("utf-8", errors="replace").splitlines()[:10]
             lines.extend(f"     stderr: {ln}\n" for ln in err_lines)
-        return 1, "".join(lines)
+        return _finish(1, "".join(lines))
     finally:
         shutil.rmtree(w, ignore_errors=True)
 
@@ -231,7 +264,6 @@ def run_batch(
     batch_id: str,
     directives: tuple[str, ...],
     names: list[str],
-    is_heavy: bool,
     cfg: dict[str, Any],
     work_root: Path,
 ) -> dict[str, tuple[int, str]]:
@@ -249,8 +281,8 @@ def run_batch(
     merger_dll = cfg["merger_dll"]
     dotnet = cfg["dotnet"]
     extra_env: dict[str, str] = {}
-    if is_heavy and not os.environ.get("CSHARPC_MEMORY_MB"):
-        extra_env["CSHARPC_MEMORY_MB"] = str(cfg["heavy_memory_mb"])
+    if int(cfg["jobs"]) > 1 and not os.environ.get("CSHARPC_THREADS"):
+        extra_env["CSHARPC_THREADS"] = "2"
 
     results: dict[str, tuple[int, str]] = {}
     w = Path(tempfile.mkdtemp(prefix=f"b_{batch_id}_", dir=str(work_root)))
@@ -277,8 +309,9 @@ def run_batch(
         included: list[str] = mres.get("included", [])
         skipped_by_merger: list[str] = list((mres.get("skipped") or {}).keys())
 
-        # Compile merged batch once.
+        # Compile merged batch once without populating CSHARPC_CACHE_DIR.
         batch_ok = False
+        compile_s = 0.0
         exe = w / f"{batch_id}{opt}{exe_suffix}"
         if included:
             extra_flags = os.environ.get("CSHARPC_FLAGS", "").split()
@@ -292,10 +325,18 @@ def run_batch(
                 "-o",
                 str(exe),
             ]
-            crc, _cout, _cerr = run_process(cmd, timeout_s=max(timeout_s, 600), extra_env=extra_env)
+            tc0 = time.monotonic()
+            crc, _cout, _cerr = run_process(
+                cmd,
+                timeout_s=max(timeout_s, 180),
+                extra_env=extra_env,
+                unset_env=("CSHARPC_CACHE_DIR",),
+            )
+            compile_s = time.monotonic() - tc0
             batch_ok = crc == 0 and exe.is_file()
 
         to_fallback = list(skipped_by_merger)
+        tr0 = time.monotonic()
         if not batch_ok:
             to_fallback.extend(included)
         else:
@@ -308,6 +349,13 @@ def run_batch(
                     results[n] = (0, f"PASS {n} [{opt}]\n")
                 else:
                     to_fallback.append(n)
+        run_s = time.monotonic() - tr0
+        print(
+            f"[batch {batch_id}] {len(included)} incl, {len(to_fallback)} fb "
+            f"(compile={compile_s:.1f}s run={run_s:.1f}s ok={batch_ok})",
+            file=sys.stderr,
+            flush=True,
+        )
 
         for n in to_fallback:
             results[n] = run_standalone_sample(n, cfg, work_root, extra_env)
@@ -330,6 +378,7 @@ def main() -> int:
         except Exception:
             pass
 
+    t_start = time.monotonic()
     cfg = json.loads(sys.stdin.read())
     root = Path(cfg["root"])
     samples_dir = root / "tests" / "samples"
@@ -338,19 +387,19 @@ def main() -> int:
     target_os: str = cfg["target_os"]
     target_arch: str = cfg.get("target_arch", "")
     jobs: int = max(1, int(cfg["jobs"]))
-    batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "24")))
-    json_batch_size: int = max(2, int(os.environ.get("CSHARPC_JSON_BATCH_SIZE", "6")))
+    batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "16")))
 
     skips = load_platform_skips(root / "tests" / "platform-skips.txt", target_os, target_arch)
     serial = load_list(root / "tests" / "serial-samples.txt")
     heavy = load_list(root / "tests" / "heavy-samples.txt")
     no_batch = load_list(root / "tests" / "no-batch-samples.txt")
+    weights = load_weights(root / "tests" / "sample-weights.txt")
     cfg["skips"] = skips
 
     results: dict[str, tuple[int, str]] = {}
     plain_eligible: list[str] = []
     unsafe_eligible: list[str] = []
-    json_eligible: list[str] = []
+    heavy_standalone: list[str] = []
     standalone: list[str] = []
     serial_list: list[str] = []
 
@@ -370,70 +419,72 @@ def main() -> int:
         if name in serial:
             serial_list.append(name)
             continue
+        if name in heavy:
+            heavy_standalone.append(name)
+            continue
         if (
             name in no_batch
             or any((samples_dir / f"{name}.{ext}").is_file() for ext in ("diagnostics", "stdin", "env", "exitcode", "aot"))
+            or weights.get(name, 10) >= 30
         ):
             standalone.append(name)
             continue
 
         dirs = extract_leading_directives(samples_dir / f"{name}.cs")
         if dirs == PLAIN_DIRS:
-            if name in heavy:
-                standalone.append(name)
-            else:
-                plain_eligible.append(name)
+            plain_eligible.append(name)
         elif dirs == UNSAFE_DIRS:
-            if name in heavy:
-                standalone.append(name)
-            else:
-                unsafe_eligible.append(name)
-        elif dirs == JSON_DIRS:
-            json_eligible.append(name)
+            unsafe_eligible.append(name)
         else:
             standalone.append(name)
+
+    heavy_standalone.sort(key=lambda n: (-weights.get(n, 180), n))
+    standalone.sort(key=lambda n: (-weights.get(n, 10), n))
+    print(
+        f"[batch-plan] selected={len(selected)} plain={len(plain_eligible)} "
+        f"unsafe={len(unsafe_eligible)} heavy={len(heavy_standalone)} "
+        f"standalone={len(standalone)} serial={len(serial_list)}",
+        file=sys.stderr,
+        flush=True,
+    )
 
     with tempfile.TemporaryDirectory(prefix="csharpc_batch_") as work_str:
         work_root = Path(work_str)
 
-        # Warm ~/.cache/csharpc once with one sample/batch before parallelizing.
-        if standalone:
-            first = standalone.pop(0)
+        # Warm ~/.cache/csharpc once with one fast item before parallelizing.
+        if standalone and weights.get(standalone[-1], 10) < 30:
+            first = standalone.pop()
             results[first] = run_standalone_sample(first, cfg, work_root)
         elif plain_eligible:
             first_chunk = plain_eligible[:batch_size]
             plain_eligible = plain_eligible[batch_size:]
-            results.update(run_batch("warm", PLAIN_DIRS, first_chunk, False, cfg, work_root))
+            results.update(run_batch("warm", PLAIN_DIRS, first_chunk, cfg, work_root))
         elif unsafe_eligible:
-            first_chunk = unsafe_eligible[: min(20, batch_size)]
-            unsafe_eligible = unsafe_eligible[min(20, batch_size) :]
-            results.update(run_batch("warmu", UNSAFE_DIRS, first_chunk, False, cfg, work_root))
-        elif json_eligible:
-            first_chunk = json_eligible[:json_batch_size]
-            json_eligible = json_eligible[json_batch_size:]
-            results.update(run_batch("warmj", JSON_DIRS, first_chunk, True, cfg, work_root))
+            first_chunk = unsafe_eligible[: min(16, batch_size)]
+            unsafe_eligible = unsafe_eligible[min(16, batch_size) :]
+            results.update(run_batch("warmu", UNSAFE_DIRS, first_chunk, cfg, work_root))
+        elif standalone:
+            first = standalone.pop()
+            results[first] = run_standalone_sample(first, cfg, work_root, log_progress=(weights.get(first, 10) >= 30))
 
-        # Build work items: heavy JSON batches (max 1 active at a time; serial on macOS 7 GB RAM),
-        # ordinary batches, standalone.
-        heavy_tasks: list[tuple[str, tuple[str, ...], list[str]]] = []
-        for idx, ch in enumerate(chunked(json_eligible, json_batch_size)):
-            heavy_tasks.append((f"json_{idx}", JSON_DIRS, ch))
-
-        serial_heavy_tasks: list[tuple[str, tuple[str, ...], list[str]]] = []
+        # Heavy samples run standalone (max 1 active alongside ordinary work; serial on macOS 7 GB RAM).
+        serial_heavy: list[str] = []
         if cfg.get("host_os") == "macos":
-            serial_heavy_tasks = heavy_tasks
-            heavy_tasks = []
+            serial_heavy = heavy_standalone
+            heavy_tasks: list[str] = []
+        else:
+            heavy_tasks = heavy_standalone
 
         normal_tasks: list[tuple[str, Any]] = []
         for idx, ch in enumerate(chunked(plain_eligible, batch_size)):
             normal_tasks.append(("batch", (f"plain_{idx}", PLAIN_DIRS, ch)))
-        for idx, ch in enumerate(chunked(unsafe_eligible, min(20, batch_size))):
+        for idx, ch in enumerate(chunked(unsafe_eligible, min(16, batch_size))):
             normal_tasks.append(("batch", (f"unsafe_{idx}", UNSAFE_DIRS, ch)))
         for n in standalone:
             normal_tasks.append(("single", n))
 
-        # Keep at most 1 heavy task running concurrently alongside ordinary tasks.
-        active_heavy: cf.Future[dict[str, tuple[int, str]]] | None = None
+        # Keep at most 1 heavy sample running concurrently alongside ordinary tasks.
+        active_heavy: cf.Future[tuple[str, tuple[int, str]]] | None = None
         active_normals: list[cf.Future[tuple[str, Any]]] = []
         h_idx = 0
         n_idx = 0
@@ -443,9 +494,11 @@ def main() -> int:
                 in_flight = (1 if active_heavy is not None else 0) + len(active_normals)
                 while in_flight < jobs and (h_idx < len(heavy_tasks) or n_idx < len(normal_tasks)):
                     if active_heavy is None and h_idx < len(heavy_tasks):
-                        bid, bdirs, bnames = heavy_tasks[h_idx]
+                        hname = heavy_tasks[h_idx]
                         h_idx += 1
-                        active_heavy = pool.submit(run_batch, bid, bdirs, bnames, True, cfg, work_root)
+                        active_heavy = pool.submit(
+                            lambda s=hname: (s, run_standalone_sample(s, cfg, work_root, is_heavy=True, log_progress=True))
+                        )
                         in_flight += 1
                     elif n_idx < len(normal_tasks):
                         kind, payload = normal_tasks[n_idx]
@@ -453,12 +506,13 @@ def main() -> int:
                         if kind == "batch":
                             bid, bdirs, bnames = payload
                             active_normals.append(
-                                pool.submit(lambda a=bid, b=bdirs, c=bnames: ("batch", run_batch(a, b, c, False, cfg, work_root)))
+                                pool.submit(lambda a=bid, b=bdirs, c=bnames: ("batch", run_batch(a, b, c, cfg, work_root)))
                             )
                         else:
                             sname = payload
+                            lp = weights.get(sname, 10) >= 30
                             active_normals.append(
-                                pool.submit(lambda s=sname: ("single", (s, run_standalone_sample(s, cfg, work_root))))
+                                pool.submit(lambda s=sname, p=lp: ("single", (s, run_standalone_sample(s, cfg, work_root, log_progress=p))))
                             )
                         in_flight += 1
                     else:
@@ -472,7 +526,8 @@ def main() -> int:
                 done, _ = cf.wait(wait_set, return_when=cf.FIRST_COMPLETED)
                 for fut in done:
                     if fut is active_heavy:
-                        results.update(fut.result())
+                        hname, res = fut.result()
+                        results[hname] = res
                         active_heavy = None
                     else:
                         active_normals.remove(fut)
@@ -483,11 +538,11 @@ def main() -> int:
                             sname, res = payload
                             results[sname] = res
 
-        # Heavy batches on macOS and serial samples run alone at the end.
-        for bid, bdirs, bnames in serial_heavy_tasks:
-            results.update(run_batch(bid, bdirs, bnames, True, cfg, work_root))
+        # Heavy samples on macOS and serial samples run alone at the end.
+        for name in serial_heavy:
+            results[name] = run_standalone_sample(name, cfg, work_root, is_heavy=True, log_progress=True)
         for name in serial_list:
-            results[name] = run_standalone_sample(name, cfg, work_root)
+            results[name] = run_standalone_sample(name, cfg, work_root, log_progress=(weights.get(name, 10) >= 30))
 
     passed = 0
     failed = 0
@@ -501,6 +556,11 @@ def main() -> int:
             failed += 1
             failed_names.append(f"{name} [{opt}]")
     sys.stdout.flush()
+    print(
+        f"[batch-summary] total={len(selected)} passed={passed} failed={failed} elapsed={time.monotonic() - t_start:.1f}s",
+        file=sys.stderr,
+        flush=True,
+    )
 
     summary_path = os.environ.get("CSHARPC_BATCH_SUMMARY_OUT", "")
     if summary_path:

@@ -293,9 +293,11 @@ if [[ -z "$FILTER" ]]; then
   echo
   echo "--- ilc-compat.sh ---"
   if CSHARPC_NO_BUILD=1 "$ROOT/tests/ilc-compat.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
-  echo
-  echo "--- publish-aot.sh ---"
-  if CSHARPC_NO_BUILD=1 "$ROOT/tests/publish-aot.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+  if [[ "${CSHARPC_SKIP_PUBLISH_AOT:-0}" != 1 ]]; then
+    echo
+    echo "--- publish-aot.sh ---"
+    if CSHARPC_NO_BUILD=1 "$ROOT/tests/publish-aot.sh"; then pass=$((pass+1)); else fail=$((fail+1)); fi
+  fi
 fi
 
 echo

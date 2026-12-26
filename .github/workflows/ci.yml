@@ -322,11 +322,11 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Stage 2 build: on pull requests, starts only after x86-64 diff and suites pass so broken or
-  # superseded PRs never burn arm64, macos-arm64, or windows-x64 runners.
+  # Stage 2 build: on pull requests, starts once x86-64 diff passes (overlapping Stage 2 with
+  # suites (x86-64)) so broken PRs never burn arm64, macos-arm64, or windows-x64 runners.
   build-cross:
     name: build (${{ matrix.platform }})
-    needs: [plan, diff, suites]
+    needs: [plan, diff]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
@@ -334,8 +334,7 @@ jobs:
       needs.plan.outputs.mode != 'tree' &&
       needs.plan.outputs.two_stage == 'true' &&
       needs.plan.outputs.has_build_cross == 'true' &&
-      needs.diff.result == 'success' &&
-      (needs.plan.outputs.run_suites != 'true' || needs.suites.result == 'success')
+      needs.diff.result == 'success'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:

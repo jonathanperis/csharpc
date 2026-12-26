@@ -24,6 +24,7 @@ runs:
       run: |
         if [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f src/Csharpc/bin/Release/net11.0/csharpc.dll ]]; then
           echo "Using prebuilt csharpc (CSHARPC_NO_BUILD=1)"
+          dotnet restore src/Csharpc/Csharpc.csproj -v quiet -nologo
         else
           dotnet build src/Csharpc -c Release
           echo "CSHARPC_NO_BUILD=1" >> "$GITHUB_ENV"
@@ -152,6 +153,7 @@ runs:
       env:
         CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
         CSHARPC_IL_LEVELS: ${{ inputs.il-levels }}
+        CSHARPC_SKIP_PUBLISH_AOT: "1"
       run: tests/il.sh
 
     # Genuine `dotnet publish -p:PublishAot=true` wired to `csharpc --ilc` (#924).
