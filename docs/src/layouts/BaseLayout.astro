@@ -220,7 +220,6 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
     <meta name="twitter:image:alt" content={ogImageAlt} />
     {!noindex && <script type="application/ld+json" set:html={jsonLdString} />}
     <title>{title}</title>
-    <Analytics />
   </head>
   <body class={bodyClass}>
     <a class="skip-link" href="#main-content">Skip to content</a>
@@ -274,5 +273,6 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
         });
       })();
     </script>
+    <Analytics />
   </body>
 </html>
