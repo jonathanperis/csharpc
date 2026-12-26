@@ -1,3 +1,6 @@
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using Csharpc.Frontend.Il;
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
 
@@ -76,16 +79,23 @@ public sealed partial class ModuleCodeGen
 
     private enum TypeMapAttributeKind { None, TypeMap, Association, AssemblyTarget }
 
-    private static TypeMapAttributeKind TypeMapKindOf(INamedTypeSymbol? attribute) =>
-        attribute is { Arity: 1, ContainingType: null, ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }
-            ? attribute.Name switch
+    private static TypeMapAttributeKind TypeMapKindOf(string? ns, string? name) =>
+        ns == "System.Runtime.InteropServices"
+            ? name switch
             {
-                "TypeMapAttribute" => TypeMapAttributeKind.TypeMap,
-                "TypeMapAssociationAttribute" => TypeMapAttributeKind.Association,
-                "TypeMapAssemblyTargetAttribute" => TypeMapAttributeKind.AssemblyTarget,
+                "TypeMapAttribute`1" or "TypeMapAttribute" => TypeMapAttributeKind.TypeMap,
+                "TypeMapAssociationAttribute`1" or "TypeMapAssociationAttribute" => TypeMapAttributeKind.Association,
+                "TypeMapAssemblyTargetAttribute`1" or "TypeMapAssemblyTargetAttribute" => TypeMapAttributeKind.AssemblyTarget,
                 _ => TypeMapAttributeKind.None,
             }
             : TypeMapAttributeKind.None;
+
+    private static TypeMapAttributeKind TypeMapKindOf(INamedTypeSymbol? attribute) =>
+        attribute is { Arity: 1, ContainingType: null, ContainingNamespace: { Name: "InteropServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } } } }
+            ? TypeMapKindOf("System.Runtime.InteropServices", attribute.Name)
+            : TypeMapAttributeKind.None;
+
+    private sealed record TypeMapAssemblySource(IlAssembly? Il, IEnumerable<AttributeData>? SourceAttributes);
 
     /// <summary>The group's entries, from the entry assembly and the assemblies its [TypeMapAssemblyTarget&lt;G&gt;] attributes reach.</summary>
     private void ScanTypeMapAttributes(TypeMapGroupState state)
@@ -96,11 +106,16 @@ public sealed partial class ModuleCodeGen
             ? TypeMapEntryAssembly
             : MainIl?.Symbol.Identity.Name ?? ProgramAssemblies.FirstOrDefault(a => a.IsRoot)?.Name ?? Compilation.AssemblyName ?? "";
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { entryName };
-        var queue = new Queue<IEnumerable<AttributeData>>();
-        if (TypeMapAttributesOf(entryName) is { } entryAttributes) queue.Enqueue(entryAttributes);
-        while (queue.TryDequeue(out var attributes))
+        var queue = new Queue<TypeMapAssemblySource>();
+        if (TypeMapSourceOf(entryName) is { } entrySource) queue.Enqueue(entrySource);
+        while (queue.TryDequeue(out var source))
         {
-            foreach (var attribute in attributes)
+            if (source.Il is { } il)
+            {
+                ScanIlTypeMapAttributes(il, state, keys, sources, visited, queue);
+                continue;
+            }
+            foreach (var attribute in source.SourceAttributes!)
             {
                 var kind = TypeMapKindOf(attribute.AttributeClass);
                 if (kind == TypeMapAttributeKind.None || !SymbolEqualityComparer.Default.Equals(attribute.AttributeClass!.TypeArguments[0], state.Group)) continue;
@@ -108,51 +123,165 @@ public sealed partial class ModuleCodeGen
                 switch (kind)
                 {
                     case TypeMapAttributeKind.TypeMap
-                        when args.Length is 2 or 3 && args[0].Value is string key && args[1].Value is ITypeSymbol target
-                            && (args.Length == 2 || args[2].Value is ITypeSymbol):
+                        when args.Length is 2 or 3 && args[0].Value is string key && IsValidTypeMapType(args[1].Value, out var target)
+                            && (args.Length == 2 || IsValidTypeMapType(args[2].Value, out _)):
+                        var trim = args.Length == 3 ? (ITypeSymbol)args[2].Value! : null;
                         if (!keys.Add(key)) state.ExternalError ??= (-1, BadImageFormatGenericMessage);
-                        else state.External.Add(new TypeMapExternalEntry(key, target, args.Length == 3 ? (ITypeSymbol)args[2].Value! : null));
+                        else state.External.Add(new TypeMapExternalEntry(key, target, trim));
                         break;
-                    case TypeMapAttributeKind.Association when args.Length == 2 && args[0].Value is ITypeSymbol source && args[1].Value is ITypeSymbol proxy:
-                        if (!sources.Add(source)) state.ProxyError ??= (-1, BadImageFormatGenericMessage);
-                        else state.Proxy.Add(new TypeMapProxyEntry(source, proxy));
+                    case TypeMapAttributeKind.Association when args.Length == 2 && IsValidTypeMapType(args[0].Value, out var assocSource) && IsValidTypeMapType(args[1].Value, out var proxy):
+                        if (!sources.Add(assocSource)) state.ProxyError ??= (-1, BadImageFormatGenericMessage);
+                        else state.Proxy.Add(new TypeMapProxyEntry(assocSource, proxy));
                         break;
                     case TypeMapAttributeKind.AssemblyTarget when args.Length == 1 && args[0].Value is string assemblyName:
-                        var name = assemblyName.Split(',')[0].Trim();
-                        if (!visited.Add(name)) break;
-                        if (TypeMapAttributesOf(name) is { } targetAttributes) queue.Enqueue(targetAttributes);
-                        else
-                        {
-                            var message = $"Could not load file or assembly '{assemblyName}'. The system cannot find the file specified.";
-                            state.ExternalError = (-2, message);
-                            state.ProxyError = (-2, message);
-                        }
+                        EnqueueTypeMapAssemblyTarget(assemblyName, state, visited, queue);
                         break;
                     default:
-                        state.ExternalError ??= (-1, BadImageFormatGenericMessage);
-                        state.ProxyError ??= (-1, BadImageFormatGenericMessage);
+                        RecordTypeMapError(kind, state);
                         break;
                 }
             }
         }
     }
 
-    /// <summary>The assembly attributes of the program's assembly <paramref name="name"/>, or null when the program has no such assembly.</summary>
-    private IEnumerable<AttributeData>? TypeMapAttributesOf(string name)
+    private static bool IsValidTypeMapType(object? value, out ITypeSymbol type)
+    {
+        if (value is ITypeSymbol t && t.TypeKind != TypeKind.Error)
+        {
+            type = t;
+            return true;
+        }
+        type = null!;
+        return false;
+    }
+
+    private static void RecordTypeMapError(TypeMapAttributeKind kind, TypeMapGroupState state)
+    {
+        if (kind is TypeMapAttributeKind.TypeMap or TypeMapAttributeKind.AssemblyTarget)
+            state.ExternalError ??= (-1, BadImageFormatGenericMessage);
+        if (kind is TypeMapAttributeKind.Association or TypeMapAttributeKind.AssemblyTarget)
+            state.ProxyError ??= (-1, BadImageFormatGenericMessage);
+    }
+
+    private void EnqueueTypeMapAssemblyTarget(string assemblyName, TypeMapGroupState state, HashSet<string> visited, Queue<TypeMapAssemblySource> queue)
+    {
+        var name = assemblyName.Split(',')[0].Trim();
+        if (!visited.Add(name)) return;
+        if (TypeMapSourceOf(name) is { } targetSource) queue.Enqueue(targetSource);
+        else
+        {
+            var message = $"Could not load file or assembly '{assemblyName}'. The system cannot find the file specified.";
+            state.ExternalError = (-2, message);
+            state.ProxyError = (-2, message);
+        }
+    }
+
+    /// <summary>
+    /// Reads [assembly: TypeMap&lt;G&gt;], [TypeMapAssociation&lt;G&gt;] and [TypeMapAssemblyTarget&lt;G&gt;] directly from an IL
+    /// assembly's metadata so assemblies emitted without PublicKeyTokens (dotnet/android's PEAssemblyBuilder) or with
+    /// simple assembly-qualified names (self-qualified, cross-reference, or closed generics) decode cleanly instead of
+    /// becoming Roslyn IErrorTypeSymbols.
+    /// </summary>
+    private void ScanIlTypeMapAttributes(IlAssembly il, TypeMapGroupState state, HashSet<string> keys, HashSet<ITypeSymbol> sources,
+        HashSet<string> visited, Queue<TypeMapAssemblySource> queue)
+    {
+        var reader = il.Reader;
+        AttributeTypeProvider? provider = null;
+        foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
+        {
+            var row = reader.GetCustomAttribute(handle);
+            if (row.Constructor.Kind != HandleKind.MemberReference) continue;
+            var mref = reader.GetMemberReference((MemberReferenceHandle)row.Constructor);
+            if (mref.GetKind() != MemberReferenceKind.Method || !reader.StringComparer.Equals(mref.Name, ".ctor")) continue;
+            if (mref.Parent.Kind != HandleKind.TypeSpecification) continue;
+            var kind = PeekTypeMapAttributeKind(reader, (TypeSpecificationHandle)mref.Parent);
+            if (kind == TypeMapAttributeKind.None) continue;
+
+            INamedTypeSymbol? attrType;
+            try { attrType = il.ResolveType(mref.Parent, default).Type as INamedTypeSymbol; }
+            catch (Exception e) when (e is IlException or BadImageFormatException or InvalidOperationException or NotSupportedException)
+            {
+                continue;
+            }
+            if (attrType is not { Arity: 1 } || !SymbolEqualityComparer.Default.Equals(attrType.TypeArguments[0], state.Group)) continue;
+
+            CustomAttributeValue<ITypeSymbol> value;
+            try { value = row.DecodeValue(provider ??= new AttributeTypeProvider(this, il)); }
+            catch (Exception e) when (e is BadImageFormatException or InvalidOperationException or NotSupportedException or IlException)
+            {
+                RecordTypeMapError(kind, state);
+                continue;
+            }
+            var args = value.FixedArguments;
+            switch (kind)
+            {
+                case TypeMapAttributeKind.TypeMap
+                    when args.Length is 2 or 3 && args[0].Value is string key && IsValidTypeMapType(args[1].Value, out var target)
+                        && (args.Length == 2 || IsValidTypeMapType(args[2].Value, out _)):
+                    var trim = args.Length == 3 ? (ITypeSymbol)args[2].Value! : null;
+                    if (!keys.Add(key)) state.ExternalError ??= (-1, BadImageFormatGenericMessage);
+                    else state.External.Add(new TypeMapExternalEntry(key, target, trim));
+                    break;
+                case TypeMapAttributeKind.Association when args.Length == 2 && IsValidTypeMapType(args[0].Value, out var assocSource) && IsValidTypeMapType(args[1].Value, out var proxy):
+                    if (!sources.Add(assocSource)) state.ProxyError ??= (-1, BadImageFormatGenericMessage);
+                    else state.Proxy.Add(new TypeMapProxyEntry(assocSource, proxy));
+                    break;
+                case TypeMapAttributeKind.AssemblyTarget when args.Length == 1 && args[0].Value is string assemblyName:
+                    EnqueueTypeMapAssemblyTarget(assemblyName, state, visited, queue);
+                    break;
+                default:
+                    RecordTypeMapError(kind, state);
+                    break;
+            }
+        }
+    }
+
+    private static TypeMapAttributeKind PeekTypeMapAttributeKind(MetadataReader reader, TypeSpecificationHandle specHandle)
+    {
+        var blob = reader.GetBlobReader(reader.GetTypeSpecification(specHandle).Signature);
+        if (blob.RemainingBytes < 3 || (SignatureTypeCode)blob.ReadByte() != SignatureTypeCode.GenericTypeInstance)
+            return TypeMapAttributeKind.None;
+        // ECMA-335 II.23.2.12: GENERICINST (0x15) CLASS (0x12) TypeDefOrRefOrSpecEncoded GenArgCount Type*.
+        if (blob.ReadByte() != 0x12 || !blob.TryReadCompressedInteger(out var coded))
+            return TypeMapAttributeKind.None;
+        var row = coded >> 2;
+        if (row <= 0) return TypeMapAttributeKind.None;
+        string ns, name;
+        switch (coded & 3)
+        {
+            case 0:
+                var td = reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(row));
+                ns = reader.GetString(td.Namespace);
+                name = reader.GetString(td.Name);
+                break;
+            case 1:
+                var tr = reader.GetTypeReference(MetadataTokens.TypeReferenceHandle(row));
+                ns = reader.GetString(tr.Namespace);
+                name = reader.GetString(tr.Name);
+                break;
+            default:
+                return TypeMapAttributeKind.None;
+        }
+        return TypeMapKindOf(ns, name);
+    }
+
+    /// <summary>The program's assembly <paramref name="name"/> (IL metadata reader or source attributes), or null when absent.</summary>
+    private TypeMapAssemblySource? TypeMapSourceOf(string name)
     {
         if (MainIl is not null && string.Equals(MainIl.Symbol.Identity.Name, name, StringComparison.OrdinalIgnoreCase))
-            return MainIl.Symbol.GetAttributes();
+            return new TypeMapAssemblySource(MainIl, null);
         if (MainIl is null)
         {
             // Projects folded into the source compilation: each one's [assembly: ...] attributes are in its own files.
             var project = ProgramAssemblies.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
             if (project is not null || (ProgramAssemblies.Count == 0 && string.Equals(Compilation.AssemblyName, name, StringComparison.OrdinalIgnoreCase)))
-                return Compilation.Assembly.GetAttributes().Where(a => ProgramAssemblies.Count <= 1 || project is null
+                return new TypeMapAssemblySource(null, Compilation.Assembly.GetAttributes().Where(a => ProgramAssemblies.Count <= 1 || project is null
                     || a.ApplicationSyntaxReference?.SyntaxTree.FilePath is not { } path
-                    || (project.IsRoot ? path == Frontend.RoslynFrontend.AssemblyInfoTreePath || project.Files.Contains(Path.GetFullPath(path)) : project.Files.Contains(Path.GetFullPath(path))));
+                    || (project.IsRoot ? path == Frontend.RoslynFrontend.AssemblyInfoTreePath || project.Files.Contains(Path.GetFullPath(path)) : project.Files.Contains(Path.GetFullPath(path)))));
         }
         foreach (var il in Il.Assemblies)
-            if (string.Equals(il.Symbol.Identity.Name, name, StringComparison.OrdinalIgnoreCase)) return il.Symbol.GetAttributes();
+            if (string.Equals(il.Symbol.Identity.Name, name, StringComparison.OrdinalIgnoreCase))
+                return new TypeMapAssemblySource(il, null);
         return null;
     }
 

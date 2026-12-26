@@ -22,6 +22,10 @@ namespace CsharpcCoreLib
             return ReflectionRuntime.GetMethodNameFlagsTypes(type, name, flags, types);
         }
 
+        public static MethodInfo GetMethodBinderCallingConvention(Type type, string name, BindingFlags flags, Binder binder, CallingConventions callConvention, Type[] types, ParameterModifier[] modifiers) =>
+            // CoreCLR and NativeAOT ignore callConvention in RuntimeType.GetMethodImpl.
+            GetMethodBinder(type, name, flags, binder, types, modifiers);
+
         /// <summary>
         /// Type.GetMemberWithSameMetadataDefinitionAs: the member of `type` that comes from the same metadata row as `member`
         /// (a constructed generic's member and its definition's). Members are matched by kind and name; overloads by parameter

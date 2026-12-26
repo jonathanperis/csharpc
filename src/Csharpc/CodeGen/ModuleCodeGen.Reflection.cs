@@ -2585,67 +2585,109 @@ public sealed partial class ModuleCodeGen
         public bool IsSystemType(ITypeSymbol type) => IsType(type, "System", "Type");
 
         // CLR type names: "Ns.Type, Assembly, ...", "Ns.Outer+Inner", "Ns.Generic`1[[System.String, System.Runtime, ...]]"
-        // (type arguments are bracketed assembly-qualified names, themselves possibly generic) and "T[]" / "T[,]".
+        // (type arguments are bracketed assembly-qualified names, themselves possibly generic) and "T[]" / "T[,]" / "T*".
         private ITypeSymbol? ResolveSerialized(string name)
         {
             var position = 0;
             return ParseSerialized(name, ref position, nested: false);
         }
 
+        private static void SkipWhitespace(string s, ref int pos)
+        {
+            while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++;
+        }
+
         private ITypeSymbol? ParseSerialized(string s, ref int pos, bool nested, bool bare = false)
         {
-            var start = pos;
-            while (pos < s.Length && s[pos] != '[' && s[pos] != ',' && s[pos] != ']') pos++;
-            var typeName = s[start..pos].Trim();
-            var pointers = typeName.Length - typeName.TrimEnd('*').Length; // "System.Int32*"
-            typeName = typeName[..^pointers];
-            List<ITypeSymbol> arguments = [];
-            List<int> ranks = [];
-            while (pos < s.Length && s[pos] == '[')
+            SkipWhitespace(s, ref pos);
+            var nameBuilder = new System.Text.StringBuilder();
+            while (pos < s.Length)
             {
-                if (pos + 1 < s.Length && s[pos + 1] == '[')
+                var ch = s[pos];
+                if (ch is '[' or ',' or ']' or '*') break;
+                if (ch == '\\' && pos + 1 < s.Length)
                 {
-                    pos++; // the list's '['; each argument is "[type, assembly]"
-                    while (true)
+                    pos++;
+                    nameBuilder.Append(s[pos++]);
+                    continue;
+                }
+                nameBuilder.Append(ch);
+                pos++;
+            }
+            var typeName = nameBuilder.ToString().Trim();
+            if (typeName.Length == 0) return null;
+
+            List<ITypeSymbol> arguments = [];
+            // Modifiers in postfix order: -1 for pointer '*', >= 1 for array rank.
+            List<int> modifiers = [];
+            while (pos < s.Length)
+            {
+                var ch = s[pos];
+                if (ch == '*')
+                {
+                    modifiers.Add(-1);
+                    pos++;
+                }
+                else if (ch == '[')
+                {
+                    if (pos + 1 < s.Length && s[pos + 1] == '[')
                     {
-                        if (pos >= s.Length || s[pos] != '[') return null;
-                        pos++;
-                        if (ParseSerialized(s, ref pos, nested: true) is not { } argument) return null;
+                        if (arguments.Count > 0 || modifiers.Count > 0) return null;
+                        pos++; // the list's '['; each argument is "[type, assembly]"
+                        while (true)
+                        {
+                            SkipWhitespace(s, ref pos);
+                            if (pos >= s.Length || s[pos] != '[') return null;
+                            pos++;
+                            if (ParseSerialized(s, ref pos, nested: true) is not { } argument) return null;
+                            SkipWhitespace(s, ref pos);
+                            if (pos >= s.Length || s[pos] != ']') return null;
+                            pos++;
+                            arguments.Add(argument);
+                            SkipWhitespace(s, ref pos);
+                            if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                            break;
+                        }
                         if (pos >= s.Length || s[pos] != ']') return null;
                         pos++;
-                        arguments.Add(argument);
-                        if (pos < s.Length && s[pos] == ',') { pos++; continue; }
-                        break;
                     }
-                    if (pos >= s.Length || s[pos] != ']') return null;
-                    pos++;
-                }
-                else if (pos + 1 < s.Length && (s[pos + 1] == ',' || s[pos + 1] == ']' || s[pos + 1] == '*'))
-                {
-                    var close = s.IndexOf(']', pos);
-                    if (close < 0) return null;
-                    ranks.Add(s[pos..close].Count(c => c == ',') + 1);
-                    pos = close + 1;
-                }
-                else
-                {
-                    // Type arguments of the attribute's own assembly or the core library, written without assembly names: "Gen`1[A,B`1[C]]".
-                    pos++;
-                    while (true)
+                    else if (pos + 1 < s.Length && (s[pos + 1] == ',' || s[pos + 1] == ']' || s[pos + 1] == '*'))
                     {
-                        if (ParseSerialized(s, ref pos, nested: true, bare: true) is not { } argument) return null;
-                        arguments.Add(argument);
-                        if (pos < s.Length && s[pos] == ',') { pos++; continue; }
-                        break;
+                        var close = s.IndexOf(']', pos);
+                        if (close < 0) return null;
+                        modifiers.Add(s[pos..close].Count(c => c == ',') + 1);
+                        pos = close + 1;
                     }
-                    if (pos >= s.Length || s[pos] != ']') return null;
-                    pos++;
+                    else
+                    {
+                        // Type arguments of the attribute's own assembly or the core library, written without assembly names: "Gen`1[A,B`1[C]]".
+                        if (arguments.Count > 0 || modifiers.Count > 0) return null;
+                        pos++;
+                        while (true)
+                        {
+                            if (ParseSerialized(s, ref pos, nested: true, bare: true) is not { } argument) return null;
+                            arguments.Add(argument);
+                            SkipWhitespace(s, ref pos);
+                            if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                            break;
+                        }
+                        if (pos >= s.Length || s[pos] != ']') return null;
+                        pos++;
+                    }
                 }
+                else break;
             }
-            // ", Assembly, Version=..., Culture=..., PublicKeyToken=...": not needed to find the type
+            string? assemblyName = null;
             if (!bare && pos < s.Length && s[pos] == ',')
+            {
+                pos++;
+                SkipWhitespace(s, ref pos);
+                var asmStart = pos;
+                while (pos < s.Length && s[pos] != ',' && (!nested || s[pos] != ']')) pos++;
+                assemblyName = s[asmStart..pos].Trim();
                 while (pos < s.Length && (!nested || s[pos] != ']')) pos++;
-            if ((m.Compilation.GetTypeByMetadataName(typeName) ?? il.Compilation.GetTypeByMetadataName(typeName)) is not { } definition) return null;
+            }
+            if (m.ResolveSerializedMetadataType(typeName, assemblyName, il) is not { } definition) return null;
             ITypeSymbol type = definition;
             if (arguments.Count > 0)
             {
@@ -2665,10 +2707,48 @@ public sealed partial class ModuleCodeGen
                 }
                 type = built!;
             }
-            for (; pointers > 0; pointers--) type = m.Compilation.CreatePointerTypeSymbol(type);
-            foreach (var rank in ranks) type = m.Compilation.CreateArrayTypeSymbol(type, rank);
+            foreach (var modifier in modifiers)
+                type = modifier < 0 ? m.Compilation.CreatePointerTypeSymbol(type) : m.Compilation.CreateArrayTypeSymbol(type, modifier);
             return type;
         }
+    }
+
+    private INamedTypeSymbol? ResolveSerializedMetadataType(string typeName, string? assemblyName, IlAssembly? owner)
+    {
+        static INamedTypeSymbol? Lookup(IAssemblySymbol? asm, string metadataName) =>
+            asm?.GetTypeByMetadataName(metadataName) ?? asm?.ResolveForwardedType(metadataName);
+
+        if (!string.IsNullOrEmpty(assemblyName))
+        {
+            if (owner is not null && string.Equals(owner.Symbol.Identity.Name, assemblyName, StringComparison.OrdinalIgnoreCase)
+                && Lookup(owner.Symbol, typeName) is { } inOwner)
+                return inOwner;
+            if (MainIl is not null && string.Equals(MainIl.Symbol.Identity.Name, assemblyName, StringComparison.OrdinalIgnoreCase)
+                && Lookup(MainIl.Symbol, typeName) is { } inMain)
+                return inMain;
+            foreach (var il in Il.Assemblies)
+                if (string.Equals(il.Symbol.Identity.Name, assemblyName, StringComparison.OrdinalIgnoreCase)
+                    && Lookup(il.Symbol, typeName) is { } inIl)
+                    return inIl;
+            if (string.Equals(Compilation.Assembly.Identity.Name, assemblyName, StringComparison.OrdinalIgnoreCase)
+                && Lookup(Compilation.Assembly, typeName) is { } inComp)
+                return inComp;
+            foreach (var referenced in Compilation.SourceModule.ReferencedAssemblySymbols)
+                if (string.Equals(referenced.Identity.Name, assemblyName, StringComparison.OrdinalIgnoreCase)
+                    && Lookup(referenced, typeName) is { } inRef)
+                    return inRef;
+            if (assemblyName.Equals("System.Runtime", StringComparison.OrdinalIgnoreCase)
+                || assemblyName.Equals("mscorlib", StringComparison.OrdinalIgnoreCase)
+                || assemblyName.Equals("netstandard", StringComparison.OrdinalIgnoreCase)
+                || assemblyName.Equals("System.Private.CoreLib", StringComparison.OrdinalIgnoreCase))
+                return Compilation.GetTypeByMetadataName(typeName) ?? owner?.Compilation.GetTypeByMetadataName(typeName);
+            return null;
+        }
+
+        return Lookup(owner?.Symbol, typeName)
+            ?? Compilation.GetTypeByMetadataName(typeName)
+            ?? owner?.Compilation.GetTypeByMetadataName(typeName)
+            ?? Lookup(Compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly, typeName);
     }
 
     // ======================================================================================
