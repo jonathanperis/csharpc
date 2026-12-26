@@ -29,7 +29,7 @@ jobs:
   android-x64:
     name: android (x86_64 emulator)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -37,13 +37,22 @@ jobs:
         with:
           os: linux
 
+      - name: Build csharpc
+        run: dotnet build src/Csharpc -c Release -m:1 --disable-build-servers -v quiet -nologo
+
+      - name: Install .NET Android workload
+        run: dotnet workload install android
+
+      - name: Build and verify Android workload PublishAot APK
+        run: CSHARPC_NO_BUILD=1 bash tests/android-workload-apk.sh --build-only "$RUNNER_TEMP/android-apk"
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run x86_64-linux-android runtime tests
+      - name: Run x86_64-linux-android runtime and workload APK boot tests
         uses: ReactiveCircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
         with:
           api-level: 34
@@ -51,4 +60,4 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: bash tests/android-emulator.sh
+          script: CSHARPC_NO_BUILD=1 bash tests/android-emulator.sh && bash tests/android-workload-apk.sh --run-only "$RUNNER_TEMP/android-apk"
