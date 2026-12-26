@@ -96,7 +96,6 @@ jobs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       publish_nuget_org: ${{ steps.meta.outputs.publish_nuget_org }}
-      sha: ${{ steps.meta.outputs.sha }}
       matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,7 +243,6 @@ jobs:
             echo "release_tag=$release_tag"
             echo "prerelease=$prerelease"
             echo "publish_nuget_org=$publish_nuget_org"
-            echo "sha=$sha"
           } >> "$GITHUB_OUTPUT"
           echo "Publish setup: run=$should_run publish=$should_publish channel=$channel version=$version tag=$release_tag nuget.org=$publish_nuget_org sha=$sha"
 
@@ -268,7 +266,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.setup.outputs.sha }}
+          ref: ${{ github.sha }}
 
       - uses: ./.github/actions/setup-toolchain
         with:
@@ -308,7 +306,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.setup.outputs.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: |
             tests/samples
             tools/smoke-release.sh
@@ -407,7 +405,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.setup.outputs.sha }}
+          ref: ${{ github.sha }}
 
       - name: Cache .NET 11 SDK
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -448,7 +446,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.setup.outputs.sha }}
+          ref: ${{ github.sha }}
           sparse-checkout: |
             .github/actions/apt-install
             tools/smoke-sdk.sh
@@ -502,7 +500,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.setup.outputs.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -566,38 +564,6 @@ jobs:
             release-assets/*.tar.gz
             release-assets/*.zip
 
-      # latest-main is a rolling release: delete it and its tag so the new one points at this commit
-      # and carries only this build's assets (softprops never moves a tag or removes old assets).
-      - name: Replace the rolling latest-main release
-        if: needs.setup.outputs.channel == 'main'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view latest-main --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release delete latest-main --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
-          fi
-
-      - name: Create or update GitHub Release
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
-        with:
-          tag_name: ${{ needs.setup.outputs.release_tag }}
-          target_commitish: ${{ needs.setup.outputs.sha }}
-          name: ${{ needs.setup.outputs.channel == 'main' && format('csharpc latest-main ({0})', needs.setup.outputs.version) || format('csharpc {0}', needs.setup.outputs.release_tag) }}
-          generate_release_notes: ${{ needs.setup.outputs.channel == 'tag' }}
-          prerelease: ${{ needs.setup.outputs.prerelease == 'true' }}
-          make_latest: ${{ needs.setup.outputs.channel == 'tag' && needs.setup.outputs.prerelease != 'true' }}
-          body: ${{ needs.setup.outputs.channel == 'main' && format('Rolling main prerelease. Package version `{0}`. Assets replaced on every green main CI. Prefer a `v*` tag for a frozen release.', needs.setup.outputs.version) || '' }}
-          files: |
-            release-assets/*.tar.gz
-            release-assets/*.zip
-            release-assets/SHA256SUMS
-            release-assets/*.sizes.txt
-            release-assets/csharpc.*.nupkg
-            release-assets/Csharpc.Sdk.*.nupkg
-          fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Push packages to GitHub Packages
         run: |
           set -euo pipefail
@@ -653,6 +619,40 @@ jobs:
           file: Dockerfile
           push: true
           tags: ${{ steps.image_tags.outputs.tags }}
+
+      # GitHub Packages and GHCR publish first so latest-main only advances to github.sha after
+      # every nightly artifact is published (nuget.org remains last since v* packages are immutable).
+      # latest-main is a rolling release: delete it and its tag so the new one points at this commit
+      # and carries only this build's assets (softprops never moves a tag or removes old assets).
+      - name: Replace the rolling latest-main release
+        if: needs.setup.outputs.channel == 'main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-main --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete latest-main --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+          fi
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          tag_name: ${{ needs.setup.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.setup.outputs.channel == 'main' && format('csharpc latest-main ({0})', needs.setup.outputs.version) || format('csharpc {0}', needs.setup.outputs.release_tag) }}
+          generate_release_notes: ${{ needs.setup.outputs.channel == 'tag' }}
+          prerelease: ${{ needs.setup.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.setup.outputs.channel == 'tag' && needs.setup.outputs.prerelease != 'true' }}
+          body: ${{ needs.setup.outputs.channel == 'main' && format('Rolling main prerelease. Package version `{0}`. Assets replaced on every green main CI. Prefer a `v*` tag for a frozen release.', needs.setup.outputs.version) || '' }}
+          files: |
+            release-assets/*.tar.gz
+            release-assets/*.zip
+            release-assets/SHA256SUMS
+            release-assets/*.sizes.txt
+            release-assets/csharpc.*.nupkg
+            release-assets/Csharpc.Sdk.*.nupkg
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: NuGet.org Trusted Publishing login
         id: nuget_login
