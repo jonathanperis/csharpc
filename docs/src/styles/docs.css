@@ -840,9 +840,12 @@ details[open] > summary .cat-caret { transform: rotate(90deg); }
 :is(.doc-prose blockquote, .callout) > :last-child { margin-bottom: 0; }
 
 /* Footer meta & pager */
-.doc-footer-meta { margin-top: 3rem; font-size: 0.84rem; }
+.doc-footer-meta { display: flex; flex-wrap: wrap; gap: 0.75rem 1.25rem; align-items: center; margin-top: 3rem; font-size: 0.84rem; }
 .doc-footer-meta a { color: var(--text-muted); }
 .doc-footer-meta a:hover { color: var(--brand-fg); }
+.doc-footer-meta .analytics-settings-btn { color: var(--text-muted); }
+.doc-footer-meta .analytics-settings-btn:hover { color: var(--brand-fg); }
+.doc-footer-meta .analytics-settings-btn[hidden] { display: none; }
 
 .doc-pager {
   display: grid;

@@ -182,8 +182,8 @@ const breadcrumbs = redirect
           </article>
         )}
 
-        {!isRoot && (
-          <div class="doc-footer-meta">
+        <div class="doc-footer-meta">
+          {!isRoot && (
             <a
               href={`https://github.com/jonathanperis/csharpc/blob/main/docs/${source}`}
               target="_blank"
@@ -191,8 +191,9 @@ const breadcrumbs = redirect
             >
               Edit this page on GitHub ↗
             </a>
-          </div>
-        )}
+          )}
+          <button type="button" class="analytics-settings-btn" data-analytics-settings hidden>Analytics settings</button>
+        </div>
 
         <nav class="doc-pager" aria-label="Previous and next document">
           {prev && (
