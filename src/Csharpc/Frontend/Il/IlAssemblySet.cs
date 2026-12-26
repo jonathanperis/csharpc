@@ -49,10 +49,13 @@ public sealed class IlAssemblySet : IDisposable
         }
         // An implementation whose types the reference pack keeps in System.Runtime (System.Private.Uri) binds with them hidden (ImplementationTwin.cs).
         ImplementationTwin.Prepare(images);
+        Dictionary<string, byte[]>? knownTokens = null;
         foreach (var (path, bytes) in images)
         {
             var image = ImmutableCollectionsMarshal.AsImmutableArray(bytes);
             var pe = new PEReader(image);
+            AssemblyMetadata? patchedMetadata = null;
+            GCHandle patchedHandle = default;
             try
             {
                 if (!pe.HasMetadata) throw new InvalidOperationException($"'{path}' is not a .NET assembly");
@@ -64,11 +67,18 @@ public sealed class IlAssemblySet : IDisposable
                 if (!reader.IsAssembly) throw new InvalidOperationException($"'{path}' is a module, not an assembly");
                 if (IsReferenceAssembly(reader))
                     throw new InvalidOperationException($"'{path}' is a reference assembly (no method bodies); reference the implementation assembly instead");
-                var reference = MetadataReference.CreateFromImage(image, filePath: path);
-                set._assemblies.Add(new IlAssembly(path, pe, reader, reference));
+                MetadataReference reference;
+                if (AssemblyRefTokenPatcher.HasNilAssemblyRefToken(reader)
+                    && AssemblyRefTokenPatcher.TryCreatePatchedReference(pe, reader, bytes, path, knownTokens ??= AssemblyRefTokenPatcher.CollectKnownTokens(images), out var patchedRef, out patchedMetadata, out patchedHandle))
+                    reference = patchedRef;
+                else
+                    reference = MetadataReference.CreateFromImage(image, filePath: path);
+                set._assemblies.Add(new IlAssembly(path, pe, reader, reference, patchedMetadata, patchedHandle));
             }
             catch
             {
+                patchedMetadata?.Dispose();
+                if (patchedHandle.IsAllocated) patchedHandle.Free();
                 pe.Dispose();
                 throw;
             }
@@ -224,12 +234,17 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     private readonly Dictionary<(TypeSpecificationHandle, IlGenericContext), IlType> _typeSpecs = [];
     private readonly Dictionary<(EntityHandle, IlGenericContext), ISymbol> _members = [];
 
-    internal IlAssembly(string path, PEReader pe, MetadataReader reader, MetadataReference reference)
+    private readonly AssemblyMetadata? _patchedMetadata;
+    private readonly GCHandle _patchedMetadataHandle;
+
+    internal IlAssembly(string path, PEReader pe, MetadataReader reader, MetadataReference reference, AssemblyMetadata? patchedMetadata = null, GCHandle patchedMetadataHandle = default)
     {
         Path = path;
         Pe = pe;
         Reader = reader;
         Reference = reference;
+        _patchedMetadata = patchedMetadata;
+        _patchedMetadataHandle = patchedMetadataHandle;
         IsCoreLib = Name == CoreLibAssembly.Name;
         var normalized = path.Replace('\\', '/');
         IsFramework = normalized.Contains("/shared/Microsoft.", StringComparison.Ordinal);
@@ -300,7 +315,12 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     /// <summary>Starts the value of a resource entry that is not a string: the prefix, the type's full name, U+0001 and the value's text (corelib/Resources.cs reads it).</summary>
     public const string NonStringPrefix = "\uFFFF\u0001";
 
-    public void Dispose() => Pe.Dispose();
+    public void Dispose()
+    {
+        _patchedMetadata?.Dispose();
+        if (_patchedMetadataHandle.IsAllocated) _patchedMetadataHandle.Free();
+        Pe.Dispose();
+    }
 
     // ======================================================================================
     // Definitions: token -> symbol (resolved lazily per declaring type)
@@ -458,6 +478,7 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
     public List<ModuleConstructorStep> ModuleConstructorSteps()
     {
         List<ModuleConstructorStep> steps = [];
+        if (Reader.TypeDefinitions.Count == 0) return steps;
         var module = Reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(1)); // <Module> is always row 1
         foreach (var handle in module.GetMethods())
         {

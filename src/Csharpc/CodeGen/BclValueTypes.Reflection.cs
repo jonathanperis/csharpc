@@ -187,6 +187,7 @@ internal static partial class BclValueTypes
         BclHandler extras(string method) => (g, _, self, a, _) => g.CallCoreLib("TypeExtras", method, [self, .. a]);
         BclHandler staticExtras(string method) => (g, _, _, a, _) => g.CallCoreLib("TypeExtras", method, a);
         t[$"{Type}.GetMethod(string, System.Reflection.BindingFlags, System.Reflection.Binder, System.Type[], System.Reflection.ParameterModifier[])"] = extras("GetMethodBinder");
+        t[$"{Type}.GetMethod(string, System.Reflection.BindingFlags, System.Reflection.Binder, System.Reflection.CallingConventions, System.Type[], System.Reflection.ParameterModifier[])"] = extras("GetMethodBinderCallingConvention");
         t[$"{Type}.GetMemberWithSameMetadataDefinitionAs(System.Reflection.MemberInfo)"] = extras("GetMemberWithSameMetadataDefinitionAs");
         t[$"{Type}.HasSameMetadataDefinitionAs(System.Reflection.MemberInfo)"] = extras("HasSameMetadataDefinitionAs");
         // GetMember(s) and TypeInfo's Declared* lookups (corelib/Reflection/MemberLookup.cs).

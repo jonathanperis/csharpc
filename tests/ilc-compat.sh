@@ -1062,6 +1062,352 @@ else
   fail=$((fail + 1))
 fi
 
+# ---------------------------------------------------------------------------
+# Synthetic PEAssemblyBuilder-style typemap DLLs (dotnet/android, #1204):
+# - AssemblyRefs to System.Runtime / System.Runtime.InteropServices with NO PublicKeyToken
+# - Self-qualified names, unreferenced assemblies, multi-arg closed generics with ", " spacing,
+#   nested proxy types, self-applied custom attribute proxy instantiation -> proxy map fixed point
+# - Negative checks: duplicate key throws BadImageFormatException, missing target throws FileNotFoundException
+# ---------------------------------------------------------------------------
+mkdir -p "$WORK/tma/Contracts" "$WORK/tma/App" "$WORK/tma/ExtraPeers" "$WORK/tma/Gen" "$WORK/tma/Host"
+cat > "$WORK/tma/Contracts/Contracts.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+cat > "$WORK/tma/Contracts/Contracts.cs" <<'CS'
+namespace AndroidFake;
+
+public abstract class PeerProxy : System.Attribute
+{
+    public abstract object CreateInstance();
+}
+
+public class TypeMapGroup { }
+CS
+cat > "$WORK/tma/App/App.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Contracts/Contracts.csproj" />
+  </ItemGroup>
+</Project>
+PROJ
+cat > "$WORK/tma/App/Peers.cs" <<'CS'
+namespace App;
+
+public class MainActivity { }
+CS
+cat > "$WORK/tma/ExtraPeers/ExtraPeers.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+cat > "$WORK/tma/ExtraPeers/Peers.cs" <<'CS'
+namespace Extra;
+
+public class UsedPeer { }
+public class UnusedPeer { }
+public class Box<T1, T2> { }
+CS
+cat > "$WORK/tma/Gen/Gen.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+PROJ
+cat > "$WORK/tma/Gen/Program.cs" <<'CS'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+
+static class EmitFakeAndroidTypeMaps
+{
+    static void Main(string[] args)
+    {
+        var outDir = args[0];
+        EmitEntryAsm(Path.Combine(outDir, "_Fake.Android.TypeMaps.dll"), "_Fake.Android.TypeMaps", "_Fake.App.TypeMap");
+        EmitEntryAsm(Path.Combine(outDir, "_Fake.Missing.TypeMaps.dll"), "_Fake.Missing.TypeMaps", "_No.Such.Assembly");
+        EmitPayloadAsm(Path.Combine(outDir, "_Fake.App.TypeMap.dll"), "_Fake.App.TypeMap", duplicateKey: false);
+        EmitPayloadAsm(Path.Combine(outDir, "_Fake.Dup.TypeMap.dll"), "_Fake.Dup.TypeMap", duplicateKey: true);
+        EmitEntryAsm(Path.Combine(outDir, "_Fake.Dup.Entry.dll"), "_Fake.Dup.Entry", "_Fake.Dup.TypeMap");
+    }
+
+    static MemberReferenceHandle AddTypeMapCtor(MetadataBuilder md, AssemblyReferenceHandle interopRef, AssemblyReferenceHandle runtimeRef,
+        TypeReferenceHandle groupRef, string attrName, int paramCount, bool firstIsType)
+    {
+        var attrRef = md.AddTypeReference(interopRef, md.GetOrAddString("System.Runtime.InteropServices"), md.GetOrAddString(attrName));
+        var sysTypeRef = md.AddTypeReference(runtimeRef, md.GetOrAddString("System"), md.GetOrAddString("Type"));
+        var specBlob = new BlobBuilder();
+        new BlobEncoder(specBlob).TypeSpecificationSignature()
+            .GenericInstantiation(attrRef, 1, isValueType: false)
+            .AddArgument().Type(groupRef, isValueType: false);
+        var specHandle = md.AddTypeSpecification(md.GetOrAddBlob(specBlob));
+
+        var sig = new BlobBuilder();
+        new BlobEncoder(sig).MethodSignature(isInstanceMethod: true)
+            .Parameters(paramCount,
+                ret => ret.Void(),
+                ps =>
+                {
+                    if (firstIsType)
+                        ps.AddParameter().Type().Type(sysTypeRef, isValueType: false);
+                    else
+                        ps.AddParameter().Type().String();
+                    if (paramCount >= 2)
+                        ps.AddParameter().Type().Type(sysTypeRef, isValueType: false);
+                    if (paramCount >= 3)
+                        ps.AddParameter().Type().Type(sysTypeRef, isValueType: false);
+                });
+        return md.AddMemberReference(specHandle, md.GetOrAddString(".ctor"), md.GetOrAddBlob(sig));
+    }
+
+    static BlobHandle AttrStrings(MetadataBuilder md, params string[] values)
+    {
+        var b = new BlobBuilder();
+        b.WriteUInt16(1);
+        foreach (var v in values) b.WriteSerializedString(v);
+        b.WriteUInt16(0);
+        return md.GetOrAddBlob(b);
+    }
+
+    static void WritePe(MetadataBuilder md, BlobBuilder il, string path)
+    {
+        var peHeader = new PEHeaderBuilder(imageCharacteristics: Characteristics.Dll);
+        var peBuilder = new ManagedPEBuilder(peHeader, new MetadataRootBuilder(md), il);
+        var outBlob = new BlobBuilder();
+        peBuilder.Serialize(outBlob);
+        using var fs = File.Create(path);
+        outBlob.WriteContentTo(fs);
+    }
+
+    static void EmitEntryAsm(string path, string asmName, string targetAsm)
+    {
+        var md = new MetadataBuilder();
+        md.AddModule(0, md.GetOrAddString(asmName + ".dll"), md.GetOrAddGuid(Guid.NewGuid()), default, default);
+        var asmDef = md.AddAssembly(md.GetOrAddString(asmName), new Version(0, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+        // Deliberately omit PublicKeyToken (default) just like dotnet/android's PEAssemblyBuilder.
+        var runtimeRef = md.AddAssemblyReference(md.GetOrAddString("System.Runtime"), new Version(11, 0, 0, 0), default, default, 0, default);
+        var interopRef = md.AddAssemblyReference(md.GetOrAddString("System.Runtime.InteropServices"), new Version(11, 0, 0, 0), default, default, 0, default);
+        var contractsRef = md.AddAssemblyReference(md.GetOrAddString("Contracts"), new Version(1, 0, 0, 0), default, default, 0, default);
+        var groupRef = md.AddTypeReference(contractsRef, md.GetOrAddString("AndroidFake"), md.GetOrAddString("TypeMapGroup"));
+
+        var ctor = AddTypeMapCtor(md, interopRef, runtimeRef, groupRef, "TypeMapAssemblyTargetAttribute`1", 1, firstIsType: false);
+        md.AddCustomAttribute(asmDef, ctor, AttrStrings(md, targetAsm));
+        WritePe(md, new BlobBuilder(), path);
+    }
+
+    static void EmitPayloadAsm(string path, string asmName, bool duplicateKey)
+    {
+        var md = new MetadataBuilder();
+        md.AddModule(0, md.GetOrAddString(asmName + ".dll"), md.GetOrAddGuid(Guid.NewGuid()), default, default);
+        var asmDef = md.AddAssembly(md.GetOrAddString(asmName), new Version(0, 0, 0, 0), default, default, 0, AssemblyHashAlgorithm.None);
+        // Deliberately omit PublicKeyToken on System.Runtime and System.Runtime.InteropServices
+        // and use Version(0, 0, 0, 0) like dotnet/android's PEAssemblyBuilder,
+        // and deliberately do NOT add an AssemblyRef to "ExtraPeers" (passed only via -r).
+        var runtimeRef = md.AddAssemblyReference(md.GetOrAddString("System.Runtime"), new Version(0, 0, 0, 0), default, default, 0, default);
+        var interopRef = md.AddAssemblyReference(md.GetOrAddString("System.Runtime.InteropServices"), new Version(0, 0, 0, 0), default, default, 0, default);
+        var contractsRef = md.AddAssemblyReference(md.GetOrAddString("Contracts"), new Version(1, 0, 0, 0), default, default, 0, default);
+        var appRef = md.AddAssemblyReference(md.GetOrAddString("App"), new Version(1, 0, 0, 0), default, default, 0, default);
+
+        var objRef = md.AddTypeReference(runtimeRef, md.GetOrAddString("System"), md.GetOrAddString("Object"));
+        var groupRef = md.AddTypeReference(contractsRef, md.GetOrAddString("AndroidFake"), md.GetOrAddString("TypeMapGroup"));
+        var peerProxyRef = md.AddTypeReference(contractsRef, md.GetOrAddString("AndroidFake"), md.GetOrAddString("PeerProxy"));
+        var mainActRef = md.AddTypeReference(appRef, md.GetOrAddString("App"), md.GetOrAddString("MainActivity"));
+
+        var emptyCtorSig = new BlobBuilder();
+        new BlobEncoder(emptyCtorSig).MethodSignature(isInstanceMethod: true).Parameters(0, r => r.Void(), _ => { });
+        var emptyCtorSigBlob = md.GetOrAddBlob(emptyCtorSig);
+        var peerProxyCtor = md.AddMemberReference(peerProxyRef, md.GetOrAddString(".ctor"), emptyCtorSigBlob);
+        var mainActCtor = md.AddMemberReference(mainActRef, md.GetOrAddString(".ctor"), emptyCtorSigBlob);
+        var objCtor = md.AddMemberReference(objRef, md.GetOrAddString(".ctor"), emptyCtorSigBlob);
+
+        var createSig = new BlobBuilder();
+        new BlobEncoder(createSig).MethodSignature(isInstanceMethod: true).Parameters(0, r => r.Type().Object(), _ => { });
+        var createSigBlob = md.GetOrAddBlob(createSig);
+
+        md.AddTypeDefinition(0, default, md.GetOrAddString("<Module>"), default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
+
+        var il = new BlobBuilder();
+        var bodyEncoder = new MethodBodyStreamEncoder(il);
+
+        var ctorIl = new BlobBuilder();
+        var cg = new InstructionEncoder(ctorIl);
+        cg.OpCode(ILOpCode.Ldarg_0);
+        cg.Call(peerProxyCtor);
+        cg.OpCode(ILOpCode.Ret);
+        var ctorOff = bodyEncoder.AddMethodBody(cg);
+
+        var objCtorIl = new BlobBuilder();
+        var ocg = new InstructionEncoder(objCtorIl);
+        ocg.OpCode(ILOpCode.Ldarg_0);
+        ocg.Call(objCtor);
+        ocg.OpCode(ILOpCode.Ret);
+        var objCtorOff = bodyEncoder.AddMethodBody(ocg);
+
+        var createIl = new BlobBuilder();
+        var cr = new InstructionEncoder(createIl);
+        cr.OpCode(ILOpCode.Newobj);
+        cr.Token(mainActCtor);
+        cr.OpCode(ILOpCode.Ret);
+        var createOff = bodyEncoder.AddMethodBody(cr);
+
+        // Emit sealed class _TypeMap.MainActivity_Proxy : PeerProxy with self-applied [_TypeMap.MainActivity_Proxy]
+        var proxyCtor = md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+            MethodImplAttributes.IL, md.GetOrAddString(".ctor"), emptyCtorSigBlob, ctorOff, MetadataTokens.ParameterHandle(1));
+        md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig,
+            MethodImplAttributes.IL, md.GetOrAddString("CreateInstance"), createSigBlob, createOff, MetadataTokens.ParameterHandle(1));
+        var proxyTd = md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            md.GetOrAddString("_TypeMap"), md.GetOrAddString("MainActivity_Proxy"), peerProxyRef,
+            MetadataTokens.FieldDefinitionHandle(1), proxyCtor);
+        // Self-applied attribute matching dotnet/android TrimmableTypeMap.
+        var selfAttrBlob = new BlobBuilder();
+        selfAttrBlob.WriteUInt16(1);
+        selfAttrBlob.WriteUInt16(0);
+        md.AddCustomAttribute(proxyTd, proxyCtor, md.GetOrAddBlob(selfAttrBlob));
+
+        // Emit nested proxy _TypeMap.Outer+NestedProxy : System.Object
+        var outerCtor = md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+            MethodImplAttributes.IL, md.GetOrAddString(".ctor"), emptyCtorSigBlob, objCtorOff, MetadataTokens.ParameterHandle(1));
+        var outerTd = md.AddTypeDefinition(TypeAttributes.Public | TypeAttributes.BeforeFieldInit,
+            md.GetOrAddString("_TypeMap"), md.GetOrAddString("Outer"), objRef,
+            MetadataTokens.FieldDefinitionHandle(1), outerCtor);
+        var nestedCtor = md.AddMethodDefinition(MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+            MethodImplAttributes.IL, md.GetOrAddString(".ctor"), emptyCtorSigBlob, objCtorOff, MetadataTokens.ParameterHandle(1));
+        var nestedTd = md.AddTypeDefinition(TypeAttributes.NestedPublic | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            default, md.GetOrAddString("NestedProxy"), objRef,
+            MetadataTokens.FieldDefinitionHandle(1), nestedCtor);
+        md.AddNestedType(nestedTd, outerTd);
+
+        // Assembly-level typemap attributes (without PublicKeyToken in System.Runtime / InteropServices refs)
+        var tm2 = AddTypeMapCtor(md, interopRef, runtimeRef, groupRef, "TypeMapAttribute`1", 2, firstIsType: false);
+        var tm3 = AddTypeMapCtor(md, interopRef, runtimeRef, groupRef, "TypeMapAttribute`1", 3, firstIsType: false);
+        var assoc = AddTypeMapCtor(md, interopRef, runtimeRef, groupRef, "TypeMapAssociationAttribute`1", 2, firstIsType: true);
+
+        md.AddCustomAttribute(asmDef, tm2, AttrStrings(md, "com/example/MainActivity", $"_TypeMap.MainActivity_Proxy, {asmName}"));
+        md.AddCustomAttribute(asmDef, tm2, AttrStrings(md, "com/example/Nested", $"_TypeMap.Outer+NestedProxy, {asmName}"));
+        md.AddCustomAttribute(asmDef, tm2, AttrStrings(md, "com/example/Generic", "Extra.Box`2[[System.Int32, System.Runtime], [System.String, System.Runtime]], ExtraPeers"));
+        md.AddCustomAttribute(asmDef, tm3, AttrStrings(md, "com/example/Used", "Extra.UsedPeer, ExtraPeers", "Extra.UsedPeer, ExtraPeers"));
+        md.AddCustomAttribute(asmDef, tm3, AttrStrings(md, "com/example/Unused", "Extra.UnusedPeer, ExtraPeers", "Extra.UnusedPeer, ExtraPeers"));
+        if (duplicateKey)
+            md.AddCustomAttribute(asmDef, tm2, AttrStrings(md, "com/example/MainActivity", $"_TypeMap.Outer+NestedProxy, {asmName}"));
+        md.AddCustomAttribute(asmDef, assoc, AttrStrings(md, "App.MainActivity, App", $"_TypeMap.MainActivity_Proxy, {asmName}"));
+
+        WritePe(md, il, path);
+    }
+}
+CS
+cat > "$WORK/tma/Host/Host.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Contracts/Contracts.csproj" />
+    <ProjectReference Include="../App/App.csproj" />
+    <ProjectReference Include="../ExtraPeers/ExtraPeers.csproj" />
+  </ItemGroup>
+</Project>
+PROJ
+cat > "$WORK/tma/Host/Program.cs" <<'CS'
+using System;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using AndroidFake;
+using Extra;
+
+GC.KeepAlive(typeof(UsedPeer));
+try
+{
+    var ext = TypeMapping.GetOrCreateExternalTypeMapping<TypeMapGroup>();
+    Console.WriteLine($"ext-main={ext["com/example/MainActivity"].FullName}");
+    Console.WriteLine($"ext-nested={ext["com/example/Nested"].FullName}");
+    Console.WriteLine($"ext-generic={ext["com/example/Generic"].FullName}");
+    Console.WriteLine($"ext-used={ext["com/example/Used"].FullName}");
+    Console.WriteLine($"ext-unused={ext.TryGetValue("com/example/Unused", out _)}");
+    var proxyAttr = ext["com/example/MainActivity"].GetCustomAttribute<PeerProxy>();
+    var created = proxyAttr!.CreateInstance();
+    Console.WriteLine($"created={created.GetType().FullName}");
+    var proxy = TypeMapping.GetOrCreateProxyTypeMapping<TypeMapGroup>();
+    Console.WriteLine($"proxy-main={proxy[created.GetType()].FullName}");
+}
+catch (Exception ex)
+{
+    Console.WriteLine($"EX:{ex.GetType().Name}");
+}
+CS
+cat > "$WORK/tma/expected-norm.out" <<'EOF'
+ext-main=_TypeMap.MainActivity_Proxy
+ext-nested=_TypeMap.Outer+NestedProxy
+ext-generic=Extra.Box`2
+ext-used=Extra.UsedPeer
+ext-unused=False
+created=App.MainActivity
+proxy-main=_TypeMap.MainActivity_Proxy
+EOF
+printf 'EX:FileNotFoundException\n' > "$WORK/tma/expected-missing.out"
+printf 'EX:BadImageFormatException\n' > "$WORK/tma/expected-dup.out"
+if "$DOTNET" build "$WORK/tma/Gen/Gen.csproj" -c Release -m:1 --disable-build-servers -v quiet -nologo > "$WORK/tma-gen.log" 2>&1 \
+   && "$DOTNET" build "$WORK/tma/Host/Host.csproj" -c Release -m:1 --disable-build-servers -v quiet -nologo > "$WORK/tma-host.log" 2>&1 \
+   && mkdir -p "$WORK/tma/pe" \
+   && "$DOTNET" "$WORK/tma/Gen/bin/Release/net11.0/Gen.dll" "$WORK/tma/pe" > "$WORK/tma-emit.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tma/Host/bin/Release/net11.0/Host.dll" \
+        -r:"$WORK/tma/Host/bin/Release/net11.0/Contracts.dll" \
+        -r:"$WORK/tma/Host/bin/Release/net11.0/App.dll" \
+        -r:"$WORK/tma/Host/bin/Release/net11.0/ExtraPeers.dll" \
+        -r:"$WORK/tma/pe/_Fake.Android.TypeMaps.dll" \
+        -r:"$WORK/tma/pe/_Fake.App.TypeMap.dll" \
+        --typemap-entry-assembly:_Fake.Android.TypeMaps \
+        -o:"$WORK/tma/Host.out$EXE_SUFFIX" > "$WORK/tma-compile.log" 2>&1 \
+   && "$WORK/tma/Host.out$EXE_SUFFIX" 2>&1 | tr -d '\r' | sed 's/^ext-generic=Extra\.Box`2.*/ext-generic=Extra.Box`2/' > "$WORK/tma-actual.out"; then
+  check "ilc typemap PE without PublicKeyToken decodes self/cross/generic/nested/proxy attrs (#1204)" "$WORK/tma/expected-norm.out" "$WORK/tma-actual.out"
+else
+  echo "FAIL ilc typemap PE without PublicKeyToken (#1204)"
+  sed 's/^/     /' "$WORK/tma-gen.log" "$WORK/tma-host.log" "$WORK/tma-emit.log" "$WORK/tma-compile.log" 2>/dev/null | head -40
+  fail=$((fail + 1))
+fi
+if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tma/Host/bin/Release/net11.0/Host.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/Contracts.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/App.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/ExtraPeers.dll" \
+     -r:"$WORK/tma/pe/_Fake.Missing.TypeMaps.dll" \
+     --typemap-entry-assembly:_Fake.Missing.TypeMaps \
+     -o:"$WORK/tma/HostMissing.out$EXE_SUFFIX" > "$WORK/tma-missing.log" 2>&1 \
+   && "$WORK/tma/HostMissing.out$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/tma-missing-actual.out"; then
+  check "ilc typemap missing target assembly throws FileNotFoundException (#1204)" "$WORK/tma/expected-missing.out" "$WORK/tma-missing-actual.out"
+else
+  echo "FAIL ilc typemap missing target assembly (#1204)"
+  sed 's/^/     /' "$WORK/tma-missing.log" 2>/dev/null | head -30
+  fail=$((fail + 1))
+fi
+if "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tma/Host/bin/Release/net11.0/Host.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/Contracts.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/App.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/ExtraPeers.dll" \
+     -r:"$WORK/tma/pe/_Fake.Dup.Entry.dll" \
+     -r:"$WORK/tma/pe/_Fake.Dup.TypeMap.dll" \
+     --typemap-entry-assembly:_Fake.Dup.Entry \
+     -o:"$WORK/tma/HostDup.out$EXE_SUFFIX" > "$WORK/tma-dup.log" 2>&1 \
+   && "$WORK/tma/HostDup.out$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/tma-dup-actual.out"; then
+  check "ilc typemap duplicate key throws BadImageFormatException (#1204)" "$WORK/tma/expected-dup.out" "$WORK/tma-dup-actual.out"
+else
+  echo "FAIL ilc typemap duplicate key (#1204)"
+  sed 's/^/     /' "$WORK/tma-dup.log" 2>/dev/null | head -30
+  fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
