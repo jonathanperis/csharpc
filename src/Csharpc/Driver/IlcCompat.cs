@@ -50,6 +50,7 @@ public static class IlcCompat
           --feature:<k>=<v> | --runtimeopt:<k>=<v> | --runtimeknob:<k>=<v>
           --framework-native-path <dir>          Directory of .NET native shim archives
           --cache-dir:<dir>                      Content-addressed object cache (also $CSHARPC_CACHE_DIR)
+          --verbose                              Print compiler steps and diagnostics
           -v, --version | -?, -h, --help         Print version or help
         """;
 

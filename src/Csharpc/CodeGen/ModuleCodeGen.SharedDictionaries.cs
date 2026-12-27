@@ -992,7 +992,7 @@ public sealed partial class ModuleCodeGen
             case SharedHandle.DelegateType:
                 return DelegateMethodTable((INamedTypeSymbol)exact);
             case SharedHandle.TaskTable:
-                return TaskMethodTable(TaskTypeOf(exact)!, observed: false);
+                return TaskTypeOf(exact) is { } taskType ? TaskMethodTable(taskType, observed: false) : ExternalGlobal("csrt_Task_MT");
             case SharedHandle.EqualsFn:
                 return RefEqualsFunction(exact);
             case SharedHandle.DefaultComparer:

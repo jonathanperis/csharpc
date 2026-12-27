@@ -552,7 +552,7 @@ public static class ProjectLoader
             item.TryGetProperty(name, out var v) && v.GetString() is { Length: > 0 } s ? s : null;
 
         if (Prop("TargetFramework") is null && Prop("TargetFrameworks") is { } tfms)
-            throw new ArgumentException($"multi-targeted project ({tfms}); pass -p:TargetFramework=<tfm>");
+            throw new InvalidOperationException($"multi-targeted project ({tfms}); pass -p:TargetFramework=<tfm>");
 
         var info = new ProjectInfo
         {
