@@ -97,6 +97,7 @@ public sealed partial class ModuleCodeGen
 
     public void RequestArrayInterface(INamedTypeSymbol itf)
     {
+        itf = TypeSubstitution.EraseTupleNames(itf, Compilation);
         if (IsCanonDependent(itf))
         {
             if (_currentCaller is not null && SharedGenericsInfo.IsShared(_currentCaller))
@@ -109,7 +110,9 @@ public sealed partial class ModuleCodeGen
             }
             return;
         }
-        foreach (var i in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
+        foreach (var raw in (IEnumerable<INamedTypeSymbol>)[itf, .. itf.AllInterfaces])
+        {
+            var i = TypeSubstitution.EraseTupleNames(raw, Compilation);
             if ((i.IsGenericType ? IsGenericArrayInterface(i) : IsNonGenericArrayInterface(i))
                 && _arrayInterfaces.Add(i))
             {
@@ -117,6 +120,7 @@ public sealed partial class ModuleCodeGen
                 _pendingBuiltinInterfaces.Enqueue(i);
                 if (s_whyLowered is not null) Console.Error.WriteLine($"array interface {i.ToDisplayString()} (as {itf.ToDisplayString()}) by {_currentCaller?.ToDisplayString() ?? _whyContext}");
             }
+        }
     }
 
     private static bool IsGenericArrayInterface(INamedTypeSymbol itf) =>
@@ -143,7 +147,9 @@ public sealed partial class ModuleCodeGen
         var kind = ArrayInterfaceKindOf(itf);
         if (kind.Always) return true;
         if (kind.Element is not { } u) return false;
-        // Compare as codegen sees types: List<T> and its corelib shadow are the same element type.
+        // Compare as codegen sees types: List<T> and its corelib shadow are the same element type,
+        // and ValueTuple element names do not affect runtime type identity.
+        element = TypeSubstitution.EraseTupleNames(element, Compilation);
         if (!_mappedElements.TryGetValue(element, out var mapped)) _mappedElements[element] = mapped = CoreLib.Map(element);
         element = mapped;
         if (SymbolEqualityComparer.Default.Equals(element, u)) return true;
@@ -189,13 +195,14 @@ public sealed partial class ModuleCodeGen
     /// </summary>
     private HashSet<ITypeSymbol>? ReferenceSupertypes(ITypeSymbol element)
     {
+        element = TypeSubstitution.EraseTupleNames(element, Compilation);
         if (_referenceSupertypes.TryGetValue(element, out var set)) return set;
         // An array element converts by array covariance too (string[] is an IList<object>, which string[]'s own interface list does not
         // name): only a named type keeps to inheritance.
         if (element is not INamedTypeSymbol) return _referenceSupertypes[element] = null;
         set = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default) { element, Compilation.GetSpecialType(SpecialType.System_Object) };
-        for (var t = element.BaseType; t is not null; t = t.BaseType) set.Add(t);
-        foreach (var i in element.AllInterfaces) set.Add(i);
+        for (var t = element.BaseType; t is not null; t = t.BaseType) set.Add(TypeSubstitution.EraseTupleNames(t, Compilation));
+        foreach (var i in element.AllInterfaces) set.Add(TypeSubstitution.EraseTupleNames(i, Compilation));
         return _referenceSupertypes[element] = set;
     }
 
@@ -235,9 +242,11 @@ public sealed partial class ModuleCodeGen
 
     private (bool Always, ITypeSymbol? Element) ArrayInterfaceKindOf(INamedTypeSymbol itf)
     {
+        itf = TypeSubstitution.EraseTupleNames(itf, Compilation);
         if (!_arrayInterfaceKinds.TryGetValue(itf, out var kind))
             _arrayInterfaceKinds[itf] = kind = !itf.IsGenericType ? (true, null)
-                : itf.TypeArguments.Length == 1 && s_arrayGenericInterfaces.Contains(itf.OriginalDefinition.ToDisplayString()) ? (false, CoreLib.Map(itf.TypeArguments[0]))
+                : itf.TypeArguments.Length == 1 && s_arrayGenericInterfaces.Contains(itf.OriginalDefinition.ToDisplayString())
+                    ? (false, CoreLib.Map(TypeSubstitution.EraseTupleNames(itf.TypeArguments[0], Compilation)))
                 : (false, null);
         return kind;
     }
@@ -347,7 +356,8 @@ public sealed partial class ModuleCodeGen
             {
                 var array = _taggedArrays[_taggedArraysIndexed];
                 foreach (var itf in _alwaysArrayInterfaces) changed |= AddImplementedInterface(array, itf);
-                if (!_mappedElements.TryGetValue(array.ElementType, out var element)) _mappedElements[array.ElementType] = element = CoreLib.Map(array.ElementType);
+                var arrayElement = TypeSubstitution.EraseTupleNames(array.ElementType, Compilation);
+                if (!_mappedElements.TryGetValue(arrayElement, out var element)) _mappedElements[arrayElement] = element = CoreLib.Map(arrayElement);
                 if (!element.IsReferenceType)
                 {
                     if (!_taggedArraysByValueElement.TryGetValue(element, out var byElem)) _taggedArraysByValueElement[element] = byElem = [];
