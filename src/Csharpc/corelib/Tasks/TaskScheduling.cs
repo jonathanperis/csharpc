@@ -1219,7 +1219,12 @@ namespace CsharpcCoreLib
         /// <summary>Runs `complete` once, when `task` finishes or the wait times out or is canceled.</summary>
         internal static void OnFirst(Task task, uint ms, CancellationToken cancellationToken, Action complete)
         {
-            if (ms != uint.MaxValue && ms > int.MaxValue)
+            if (ms == uint.MaxValue)
+            {
+                new WaitAsyncTokenState(cancellationToken, complete).Start(task);
+                return;
+            }
+            if (ms > int.MaxValue)
                 throw new NotSupportedException("WaitAsync timeout beyond Int32.MaxValue milliseconds is not supported by csharpc yet.");
             CancellationTokenSource linked = cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : new CancellationTokenSource();
             Task delay = Task.Delay(ms == uint.MaxValue ? -1 : (int)ms, linked.Token);
@@ -1496,6 +1501,46 @@ namespace CsharpcCoreLib
             Interlocked.Exchange(ref _timer, null)?.Dispose();
             _registration.Unregister();
             _complete(reason);
+        }
+    }
+
+    internal sealed class WaitAsyncTokenState
+    {
+        private static readonly Action<object> s_onCancel = static state => ((WaitAsyncTokenState)state).Complete();
+
+        private readonly CancellationToken _token;
+        private readonly Action _complete;
+        private readonly Action _onTask;
+        private CancellationTokenRegistration _registration;
+        private int _completed;
+
+        internal WaitAsyncTokenState(CancellationToken token, Action complete)
+        {
+            _token = token;
+            _complete = complete;
+            _onTask = Complete;
+        }
+
+        internal void Start(Task task)
+        {
+            if (_token.CanBeCanceled)
+            {
+                _registration = _token.UnsafeRegister(s_onCancel, this);
+                if (Volatile.Read(ref _completed) != 0)
+                {
+                    _registration.Unregister();
+                    return;
+                }
+            }
+            if (Volatile.Read(ref _completed) == 0)
+                task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(_onTask);
+        }
+
+        private void Complete()
+        {
+            if (Interlocked.Exchange(ref _completed, 1) != 0) return;
+            _registration.Unregister();
+            _complete();
         }
     }
 }
