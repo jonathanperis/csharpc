@@ -22,6 +22,19 @@ public sealed partial class ModuleCodeGen
     private readonly List<string> _mtNames = [];
     private int _mtNameWarmupBytes;
     private LLVMValueRef _mtNameRegister;
+    private bool _threadAllocTrackingEnabled;
+    private bool _threadAllocTrackingEmitted;
+
+    internal void EnableThreadAllocTracking()
+    {
+        _threadAllocTrackingEnabled = true;
+        if (_threadAllocTrackingEmitted || _mtNameRegister.IsNull) return;
+        _threadAllocTrackingEmitted = true;
+        using var rb = new IrBuilder(Llvm);
+        rb.PositionBefore(Native.LLVMGetBasicBlockTerminator(Native.LLVMGetFirstBasicBlock(_mtNameRegister)));
+        var enable = Runtime("csrt_gc_enable_thread_alloc_tracking", Llvm.Void);
+        rb.Call(enable.Type, enable.Fn, []);
+    }
 
     /// <summary>
     /// Returns the <c>(nameField, flagBit)</c> pair for a <c>csrt_MethodTable</c>: a plain C-string for short names,

@@ -179,13 +179,29 @@ public sealed partial class FunctionCodeGen
             && m.Parameters.Select(p => p.Type).SequenceEqual(parameters, SymbolEqualityComparer.Default);
 
         // decimal predicates: compare with 0m (all-zero bits); the sign bit of `flags` means negative (-0m too).
-        if (concrete.SpecialType == SpecialType.System_Decimal && parameters.Length == 1 && target.Name is "IsZero" or "IsNegative" or "IsPositive")
+        if (concrete.SpecialType == SpecialType.System_Decimal && parameters.Length == 1)
         {
-            var x = Coerce(EmitValue(inv.Arguments[0].Value), TypeOf(inv.Arguments[0].Value), concrete);
-            if (target.Name == "IsZero")
-                return _b.ICmp(LLVMIntPredicate.EQ, CallRuntime("csrt_decimal_compare", L.I32, [L.Ptr, L.Ptr], Spill(x), Spill(LlvmContext.Null(x.Type))), L.ConstInt(L.I32, 0));
-            var negative = _b.ICmp(LLVMIntPredicate.SLT, _b.ExtractValue(x, 0), L.ConstInt(L.I32, 0));
-            return target.Name == "IsNegative" ? negative : _b.Not(negative);
+            if (target.Name is "IsFinite" or "IsRealNumber")
+            {
+                EmitValue(inv.Arguments[0].Value);
+                return L.True;
+            }
+            if (target.Name is "IsNaN" or "IsInfinity" or "IsPositiveInfinity" or "IsNegativeInfinity"
+                or "IsSubnormal" or "IsImaginaryNumber" or "IsComplexNumber")
+            {
+                EmitValue(inv.Arguments[0].Value);
+                return L.False;
+            }
+            if (target.Name is "IsZero" or "IsNormal" or "IsNegative" or "IsPositive")
+            {
+                var x = Coerce(EmitValue(inv.Arguments[0].Value), TypeOf(inv.Arguments[0].Value), concrete);
+                if (target.Name == "IsZero")
+                    return _b.ICmp(LLVMIntPredicate.EQ, CallRuntime("csrt_decimal_compare", L.I32, [L.Ptr, L.Ptr], Spill(x), Spill(LlvmContext.Null(x.Type))), L.ConstInt(L.I32, 0));
+                if (target.Name == "IsNormal")
+                    return _b.ICmp(LLVMIntPredicate.NE, CallRuntime("csrt_decimal_compare", L.I32, [L.Ptr, L.Ptr], Spill(x), Spill(LlvmContext.Null(x.Type))), L.ConstInt(L.I32, 0));
+                var negative = _b.ICmp(LLVMIntPredicate.SLT, _b.ExtractValue(x, 0), L.ConstInt(L.I32, 0));
+                return target.Name == "IsNegative" ? negative : _b.Not(negative);
+            }
         }
         // Simple predicates, inline (no BCL method needed).
         if (parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(parameters[0], concrete)

@@ -555,6 +555,36 @@ public sealed partial class FunctionCodeGen
                     Native.LLVMConstVector([.. Enumerable.Range(0, wide.Count * 2).Select(i => L.ConstInt(L.I32, i))], (uint)(wide.Count * 2)));
                 return Raw(_b.Cast(wide.IsFloat ? LLVMOpcode.FPTrunc : LLVMOpcode.Trunc, both, Native.LLVMVectorType(e.Llvm, (uint)(wide.Count * 2))));
             }
+            case "NarrowWithSaturation" when a.Length == 2: // NarrowWithSaturation(lower, upper): clamped to narrow range (FPTrunc for double->float)
+            {
+                var wide = ElementOfVector((INamedTypeSymbol)target.Parameters[0].Type, at);
+                var n2 = (uint)(wide.Count * 2);
+                var both = _b.ShuffleVector(View(a[0], wide), View(a[1], wide),
+                    Native.LLVMConstVector([.. Enumerable.Range(0, (int)n2).Select(i => L.ConstInt(L.I32, i))], n2));
+                var dstVec = Native.LLVMVectorType(e.Llvm, n2);
+                if (wide.IsFloat)
+                    return Raw(_b.Cast(LLVMOpcode.FPTrunc, both, dstVec));
+                var wideVec = Native.LLVMVectorType(wide.Llvm, n2);
+                LLVMValueRef clamped;
+                if (e.IsSigned)
+                {
+                    var minScalar = L.ConstInt(wide.Llvm, -(1L << (e.Bits - 1)));
+                    var maxScalar = L.ConstInt(wide.Llvm, (1L << (e.Bits - 1)) - 1);
+                    var minVec = Native.LLVMConstVector([.. Enumerable.Repeat(minScalar, (int)n2)], n2);
+                    var maxVec = Native.LLVMConstVector([.. Enumerable.Repeat(maxScalar, (int)n2)], n2);
+                    var smax = _m.Intrinsic($"llvm.smax.v{n2}i{wide.Bits}", wideVec, wideVec, wideVec);
+                    var smin = _m.Intrinsic($"llvm.smin.v{n2}i{wide.Bits}", wideVec, wideVec, wideVec);
+                    clamped = _b.Call(smin.Type, smin.Fn, [_b.Call(smax.Type, smax.Fn, [both, minVec]), maxVec]);
+                }
+                else
+                {
+                    var maxScalar = L.ConstUInt(wide.Llvm, (1UL << e.Bits) - 1);
+                    var maxVec = Native.LLVMConstVector([.. Enumerable.Repeat(maxScalar, (int)n2)], n2);
+                    var umin = _m.Intrinsic($"llvm.umin.v{n2}i{wide.Bits}", wideVec, wideVec, wideVec);
+                    clamped = _b.Call(umin.Type, umin.Fn, [both, maxVec]);
+                }
+                return Raw(_b.Cast(LLVMOpcode.Trunc, clamped, dstVec));
+            }
             case "AddSaturate" or "SubtractSaturate" when a.Length == 2:
             {
                 if (e.IsFloat) return Arith(name == "AddSaturate" ? LLVMOpcode.Add : LLVMOpcode.Sub, name == "AddSaturate" ? LLVMOpcode.FAdd : LLVMOpcode.FSub);

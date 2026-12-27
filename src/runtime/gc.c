@@ -269,6 +269,8 @@ typedef struct {
 enum { THREAD_STARTING, THREAD_RUNNING };
 
 static CSRT_TLS csrt_GcThread* tl_self;
+static bool thread_alloc_active;
+static CSRT_TLS size_t tl_allocated_claimed;
 
 #if defined(__APPLE__)
 #define SIG_SUSPEND SIGUSR1  // Darwin has no SIGPWR; .NET programs can't handle SIGUSR1 themselves
@@ -1114,6 +1116,7 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
             c->live += (uint32_t)count;
 #endif
             g.total_allocated += bytes;
+            if (__builtin_expect(thread_alloc_active, 0)) tl_allocated_claimed += bytes;
             return true;
         }
         sc->chunk = NULL;
@@ -1135,6 +1138,10 @@ static void release_cache(csrt_GcThread* t) {
         if (ac->word_base && ac->free_bits) {
             size_t w;
             Chunk* c = cache_word(ac, &w);
+            if (__builtin_expect(thread_alloc_active, 0) && t == tl_self) {
+                size_t returned = (size_t)__builtin_popcountll(ac->free_bits) * c->object_size;
+                tl_allocated_claimed = tl_allocated_claimed > returned ? tl_allocated_claimed - returned : 0;
+            }
 #if CSRT_HAS_NURSERY
             uint64_t back = c->allocated[w] & ac->free_bits;
             uint64_t old_back = c->marked[w] & back;
@@ -1887,6 +1894,7 @@ CSRT_MINSIZE static bool large_register_locked(void* p, size_t size) {
     note_range((uintptr_t)p, (uintptr_t)p + size);
     g.allocated_since_gc += size;
     g.total_allocated += size;
+    if (__builtin_expect(thread_alloc_active, 0)) tl_allocated_claimed += size;
     size_t heap = g.live_bytes + g.allocated_since_gc;
     if (heap > g.peak_heap) g.peak_heap = heap;
     return true;
@@ -1931,6 +1939,10 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint3
         uint64_t back = bits & (bits - 1);
         c->allocated[w] &= ~back;
         c->live -= (uint32_t)__builtin_popcountll(back);
+        if (__builtin_expect(thread_alloc_active, 0)) {
+            size_t returned = (size_t)__builtin_popcountll(back) * k_size_classes[cls];
+            tl_allocated_claimed = tl_allocated_claimed > returned ? tl_allocated_claimed - returned : 0;
+        }
         bits &= -bits;
         if (tl_self) tl_self->claimed[cls] = bits;
     }
@@ -1970,7 +1982,12 @@ __attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint3
         // Hand back all but one slot, so that the next allocation of this class is slow too.
         size_t w;
         Chunk* c = cache_word(cache, &w);
-        c->allocated[w] &= ~(bits & (bits - 1));
+        uint64_t back = bits & (bits - 1);
+        c->allocated[w] &= ~back;
+        if (__builtin_expect(thread_alloc_active, 0)) {
+            size_t returned = (size_t)__builtin_popcountll(back) * k_size_classes[cls];
+            tl_allocated_claimed = tl_allocated_claimed > returned ? tl_allocated_claimed - returned : 0;
+        }
         bits &= -bits;
         if (tl_self) tl_self->claimed[cls] = bits;
     }
@@ -2088,6 +2105,22 @@ int64_t csrt_gc_collection_count(int32_t generation) {
 
 /// GC.GetTotalAllocatedBytes: every byte handed out so far (allocation caches count when they claim slots).
 int64_t csrt_gc_total_allocated(void) { return (int64_t)__atomic_load_n(&g.total_allocated, __ATOMIC_RELAXED); }
+
+/// Enables per-thread claimed-byte tracking when the program calls GC.GetAllocatedBytesForCurrentThread().
+/// Programs that never reference this helper keep thread_alloc_active constant false so LTO folds the updates away.
+void csrt_gc_enable_thread_alloc_tracking(void) { thread_alloc_active = true; }
+
+/// GC.GetAllocatedBytesForCurrentThread: bytes allocated on the managed heap by the calling thread.
+/// Computed from thread-local claimed bytes minus unused slots still in tl_cache (zero hot-path cost).
+int64_t csrt_gc_allocated_bytes_for_current_thread(void) {
+    size_t unused = 0;
+    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
+        uint64_t free_bits = tl_cache[cls].free_bits;
+        if (free_bits) unused += (size_t)__builtin_popcountll(free_bits) * k_size_classes[cls];
+    }
+    size_t claimed = tl_allocated_claimed;
+    return (int64_t)(claimed > unused ? claimed - unused : 0);
+}
 
 /// GC.GetTotalPauseDuration in 100-ns ticks: the collections' stop-the-world time.
 int64_t csrt_gc_total_pause_ticks(void) {

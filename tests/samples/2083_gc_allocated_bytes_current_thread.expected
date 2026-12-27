@@ -1,0 +1,5 @@
+nonNegative=True
+allIncreased=True
+largeTracked=True
+monotonicAcrossGc=True
+isolated=True
