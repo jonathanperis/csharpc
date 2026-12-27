@@ -163,6 +163,11 @@
 #else
 #define CSRT_HAS_CONCURRENT 0
 #endif
+#if !defined(__wasi__) && !defined(_WIN32) && !defined(CSRT_GC_NO_PARALLEL_MARK)
+#define CSRT_HAS_PARALLEL_MARK 1
+#else
+#define CSRT_HAS_PARALLEL_MARK 0
+#endif
 #define CALLOC_THRESHOLD ((size_t)128 * 1024)
 #ifdef __clang__
 #define CSRT_MINSIZE __attribute__((minsize))
@@ -225,9 +230,6 @@ struct Chunk {
     uint8_t old;           // 1: has sticky-marked old survivors (write barrier dirties cards here)
     uint8_t dirty;         // old→young card: set by the write barrier, cleared when scanned
     uint8_t remembered;    // may hold a coroutine frame: minors scan those objects (csrt_gc_remember)
-#endif
-#if defined(CSRT_GC_PARALLEL_MARK)
-    uint8_t owner;         // which parallel marker writes this chunk's mark bits
 #endif
 #if CSRT_HAS_CONCURRENT
     uint8_t remembered;    // may hold a coroutine frame: the remark rescans those objects (csrt_gc_remember)
@@ -2550,28 +2552,18 @@ __attribute__((noinline)) static void drain(void) {
     }
 }
 
-// Parallel marking (native targets only). The serial marker above is unchanged and is what runs for
-// a small live set, under CSRT_GC_STRESS, and on wasm32. Helpers are not managed threads: they are
-// not registered, not stopped, and they never allocate, so a collection can mark with every CPU
-// while the mutators sit in the suspend handler.
-//
-// Mark bits stay plain stores. Each chunk, and each large object (by its index in the sorted
-// table), has one owner for this collection and only that owner sets its bits. A pointer into
-// another worker's object is batched across to that owner. Workers go idle under the same lock
-// that publishes an inbox, and the last idle worker rechecks every inbox before the mark is done.
-// A fetch_or on the shared mark bitmap was slower than the serial marker: every object in a chunk
-// hits the same few cache lines. Not in the default runtime: on a 4-core machine it was slower
-// than the serial marker and it costs several KiB in every binary. Build the runtime with
-// -DCSRT_GC_PARALLEL_MARK (CSHARPC_RUNTIME_CFLAGS) to enable it; CSRT_GC_PARALLEL then selects
-// the mode (1 always, -1 after a 3 ms mark, 0 serial). wasm32 has no threads.
-#if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
+// Parallel marking (native pthread targets). Uses atomic mark-bit claiming (fast non-atomic read
+// check before relaxed atomic fetch_or) with thread-local mark stacks + prefetch FIFO and a coarse
+// mutex-guarded shared work-stealing stack, avoiding per-object ownership routing and hardware
+// division. Supports both major STW and nursery minor collections.
+// CSRT_GC_PARALLEL=0 forces serial, =1 forces always-parallel, unset/-1 auto-engages once
+// g_mark_heavy or live_bytes >= 32 MiB (and mark_count >= 64 so tiny minors stay serial).
+#if CSRT_HAS_PARALLEL_MARK
 typedef struct { uint8_t* start; size_t size; } MarkItem;
 #define MAX_HELPERS 7
-#define MAX_WORKERS (MAX_HELPERS + 1)
-#define OUT_BATCH 64
-#define ABSORB_MAX 256
-// A mark-stack entry whose size has this bit set is a raw pointer range (a slice of a large
-// array), not an object. Object sizes never use the bit.
+#define SHARED_PUBLISH_THRESH 256
+#define SHARED_PUBLISH_BATCH  128
+#define SHARED_STEAL_BATCH    64
 #define RAW_SCAN ((size_t)1 << (sizeof(size_t) * 8 - 1))
 
 extern int32_t csrt_processor_count(void);
@@ -2579,23 +2571,16 @@ extern int32_t csrt_processor_count(void);
 typedef struct {
     MarkItem* items;
     size_t count, capacity;
-    MarkItem out[MAX_WORKERS][OUT_BATCH];
-    uint16_t out_n[MAX_WORKERS];
-    int id;
 } MarkBuf;
 
-typedef struct {
-    MarkItem* items;
-    size_t count, capacity;
-} Inbox;
-
-static int g_mark_heavy;  // set once a serial mark exceeds a few milliseconds
+static int g_mark_heavy;
 static int g_nworkers;
-static int nwait;          // idle workers, guarded by work_mu
+static int nwait;
+static atomic_int nwait_hint;
 static atomic_int mark_done;
 static pthread_mutex_t work_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t work_cv = PTHREAD_COND_INITIALIZER;
-static Inbox inboxes[MAX_WORKERS];
+static MarkBuf shared_work;
 
 static struct {
     int n, idle, epoch, exit_flag, ready;
@@ -2617,27 +2602,25 @@ static void cpu_relax(void) {
 #endif
 }
 
-static int parallel_setting(void) {
+static bool (*g_parallel_prepare_fn)(void);
+static void (*g_parallel_drain_fn)(void);
+static void (*g_parallel_after_fn)(double mark_s, bool was_parallel);
+static void (*g_parallel_shutdown_fn)(void);
+
+CSRT_MINSIZE static int parallel_setting(void) {
     static int cached = -2;
     if (cached != -2) return cached;
     const char* e = getenv("CSRT_GC_PARALLEL");
-    // Serial unless asked. On a 4-core machine the ownership marker was slower than one thread:
-    // the serial scan is a handful of instructions per word, and copying an object to its owner
-    // costs more than scanning it. =1 marks with every CPU (a larger machine can still win),
-    // =-1 is the old auto policy (parallel after a mark has taken 3 ms).
-    cached = (e && *e) ? atoi(e) : 0;
+    cached = (e && *e) ? atoi(e) : -1;
     return cached;
 }
 
-static bool want_parallel(void) {
+CSRT_MINSIZE static bool want_parallel(void) {
     if (g.stress) return false;
     int mode = parallel_setting();
     if (mode == 0 || csrt_processor_count() < 2) return false;
-    // Auto mode waits until a mark has already cost a few milliseconds. Waking helpers for a
-    // short list walk is slower than doing it alone, and the previous mark predicts the next one
-    // while the live set stays large.
-    if (mode < 0 && !g_mark_heavy) return false;
-    return true;
+    if (mode > 0) return true;
+    return g_mark_heavy || g.live_bytes >= (size_t)48 * 1024 * 1024;
 }
 
 static LargeObject* find_large(uintptr_t word, size_t* index_out) {
@@ -2655,48 +2638,34 @@ static LargeObject* find_large(uintptr_t word, size_t* index_out) {
     return NULL;
 }
 
-static void local_push(MarkBuf* b, uint8_t* start, size_t size) {
-    if (__builtin_expect(b->count == b->capacity, 0)) {
-        size_t cap = b->capacity ? b->capacity * 2 : 4096;
-        b->items = mmap_grow(b->items, b->capacity * sizeof(MarkItem), cap * sizeof(MarkItem));
-        b->capacity = cap;
-    }
+static inline void markbuf_grow(MarkBuf* b, size_t need) {
+    size_t cap = b->capacity ? b->capacity * 2 : 4096;
+    while (cap < need) cap *= 2;
+    b->items = mmap_grow(b->items, b->capacity * sizeof(MarkItem), cap * sizeof(MarkItem));
+    b->capacity = cap;
+}
+
+static inline void local_push(MarkBuf* b, uint8_t* start, size_t size) {
+    if (__builtin_expect(b->count == b->capacity, 0))
+        markbuf_grow(b, b->count + 1);
     b->items[b->count].start = start;
     b->items[b->count].size = size;
     b->count++;
 }
 
-static void inbox_grow(Inbox* in, size_t need) {
-    size_t cap = in->capacity ? in->capacity * 2 : 1024;
-    while (cap < need) cap *= 2;
-    in->items = mmap_grow(in->items, in->capacity * sizeof(MarkItem), cap * sizeof(MarkItem));
-    in->capacity = cap;
-}
-
-static void flush_dest(MarkBuf* b, int dest) {
-    uint16_t n = b->out_n[dest];
-    if (!n) return;
+static inline void shared_publish(MarkBuf* b, size_t max_batch) {
+    if (b->count < 2) return;
+    size_t batch = b->count / 2;
+    if (batch > max_batch) batch = max_batch;
+    if (!batch) return;
     pthread_mutex_lock(&work_mu);
-    Inbox* in = &inboxes[dest];
-    if (in->count + n > in->capacity) inbox_grow(in, in->count + n);
-    memcpy(in->items + in->count, b->out[dest], n * sizeof(MarkItem));
-    in->count += n;
+    if (shared_work.count + batch > shared_work.capacity)
+        markbuf_grow(&shared_work, shared_work.count + batch);
+    memcpy(shared_work.items + shared_work.count, b->items + b->count - batch, batch * sizeof(MarkItem));
+    shared_work.count += batch;
+    b->count -= batch;
     pthread_cond_broadcast(&work_cv);
     pthread_mutex_unlock(&work_mu);
-    b->out_n[dest] = 0;
-}
-
-static void flush_all(MarkBuf* b) {
-    for (int i = 0; i < g_nworkers; i++)
-        if (b->out_n[i]) flush_dest(b, i);
-}
-
-static void queue_foreign(MarkBuf* b, int owner, uint8_t* start, size_t size) {
-    uint16_t n = b->out_n[owner];
-    b->out[owner][n].start = start;
-    b->out[owner][n].size = size;
-    b->out_n[owner] = (uint16_t)(n + 1);
-    if (n + 1 == OUT_BATCH) flush_dest(b, owner);
 }
 
 static inline bool chunk_exists_stw(uintptr_t base) {
@@ -2708,48 +2677,90 @@ static inline bool chunk_exists_stw(uintptr_t base) {
 #endif
 }
 
-/// Resolves `word` the same way the serial marker does, then either marks it (when this worker
-/// owns the chunk) or copies the object start to the owner. The bit is set by the owner only.
-static inline void consider(MarkBuf* b, uintptr_t word) {
-    if (word < g.heap_min || word >= g.heap_max) return;
-    uintptr_t base = word & ~(CHUNK_SIZE - 1);
-    if (chunk_exists_stw(base)) {
-        Chunk* c = (Chunk*)base;
-        size_t offset = word - base;
-        if (c->object_size == 0 || offset < CHUNK_HEADER) return;
-        size_t index = (offset - CHUNK_HEADER) / c->object_size;
-        if (index >= c->slots || !bit_get(c->allocated, index)) return;
-        uint8_t* start = (uint8_t*)base + CHUNK_HEADER + index * c->object_size;
-        if (c->owner == (uint8_t)b->id) {
-            if (bit_get(c->marked, index)) return;
-            bit_set(c->marked, index);
-            local_push(b, start, c->object_size);
-        } else {
-            queue_foreign(b, c->owner, start, c->object_size);
+static inline void mark_candidate_parallel(MarkBuf* b, uintptr_t word) {
+    if (!word) return;
+#if CSRT_HAS_ARENA
+    Chunk* c = NULL;
+    if (__builtin_expect(word - g.arena_base < g.arena_used, 1)) {
+        c = (Chunk*)(word & ~(CHUNK_SIZE - 1));
+    } else {
+        if (word < g.heap_min || word >= g.heap_max) return;
+        if (__builtin_expect(g.arena_overflow, 0)) {
+            uintptr_t base = word & ~(CHUNK_SIZE - 1);
+            if (word >= g.chunk_min && word < g.chunk_max && chunk_set_contains(base))
+                c = (Chunk*)base;
         }
+    }
+    if (c) {
+#if CSRT_HAS_NURSERY
+        if (g.minor && !c->young) return;
+#endif
+        size_t offset = word - (uintptr_t)c;
+        uint32_t obj_size = c->object_size;
+        if (obj_size == 0 || offset < CHUNK_HEADER) return;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        if (index >= c->slots) return;
+        uint64_t bit = (uint64_t)1 << (index & 63);
+        size_t wi = index >> 6;
+        if (!(c->allocated[wi] & bit)) return;
+        if (__atomic_load_n(&c->marked[wi], __ATOMIC_RELAXED) & bit) return;
+        if (__atomic_fetch_or(&c->marked[wi], bit, __ATOMIC_RELAXED) & bit) return;
+        local_push(b, (uint8_t*)c + CHUNK_HEADER + index * obj_size, obj_size);
         return;
     }
-    size_t idx = 0;
-    LargeObject* obj = find_large(word, &idx);
-    if (!obj) return;
-    int owner = (int)(idx % (size_t)g_nworkers);
-    if (owner == b->id) {
-        if (obj->marked) return;
-        obj->marked = 1;
-        local_push(b, obj->start, obj->size);
-    } else {
-        queue_foreign(b, owner, obj->start, obj->size);
+#else
+    if (word < g.heap_min || word >= g.heap_max) return;
+    uintptr_t base = word & ~(CHUNK_SIZE - 1);
+    if (word >= g.chunk_min && word < g.chunk_max && chunk_set_contains(base)) {
+        Chunk* c = (Chunk*)base;
+#if CSRT_HAS_NURSERY
+        if (g.minor && !c->young) return;
+#endif
+        size_t offset = word - base;
+        uint32_t obj_size = c->object_size;
+        if (obj_size == 0 || offset < CHUNK_HEADER) return;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        if (index >= c->slots) return;
+        uint64_t bit = (uint64_t)1 << (index & 63);
+        size_t wi = index >> 6;
+        if (!(c->allocated[wi] & bit)) return;
+        if (__atomic_load_n(&c->marked[wi], __ATOMIC_RELAXED) & bit) return;
+        if (__atomic_fetch_or(&c->marked[wi], bit, __ATOMIC_RELAXED) & bit) return;
+        local_push(b, (uint8_t*)base + CHUNK_HEADER + index * obj_size, obj_size);
+        return;
     }
+#endif
+#if CSRT_HAS_NURSERY
+    if (g.minor) return;
+#endif
+    if (word < g.large_min || word >= g.large_max || (word >= g.large_gap_lo && word < g.large_gap_hi)) return;
+    LargeObject* obj = find_large(word, NULL);
+    if (!obj) return;
+    if (__atomic_load_n(&obj->marked, __ATOMIC_RELAXED)) return;
+    if (__atomic_exchange_n(&obj->marked, true, __ATOMIC_RELAXED)) return;
+    uint8_t nr = __atomic_load_n(&obj->no_refs, __ATOMIC_RELAXED);
+    if (nr == 1) return;
+    if (nr == 0) {
+        const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)obj->start;
+        if (!mt) return;
+        if (mt->flags & CSRT_MT_NO_REFERENCES) {
+            __atomic_store_n(&obj->no_refs, 1, __ATOMIC_RELAXED);
+            return;
+        }
+        __atomic_store_n(&obj->no_refs, 2, __ATOMIC_RELAXED);
+    }
+    local_push(b, obj->start, obj->size);
 }
 
-CSRT_GC_NO_SANITIZE static void scan_range_owned(MarkBuf* b, const void* from, const void* to) {
+CSRT_GC_NO_SANITIZE static void scan_range_parallel(MarkBuf* b, const void* from, const void* to) {
     uintptr_t lo = ((uintptr_t)from + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
-    for (const uintptr_t* p = (const uintptr_t*)lo; (const void*)(p + 1) <= to; p++) consider(b, *p);
+    for (const uintptr_t* p = (const uintptr_t*)lo; (const void*)(p + 1) <= to; p++)
+        mark_candidate_parallel(b, *p);
 }
 
-CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, size_t size) {
+CSRT_GC_NO_SANITIZE static void scan_object_parallel(MarkBuf* b, uint8_t* start, size_t size) {
     if (size & RAW_SCAN) {
-        scan_range_owned(b, start, start + (size & ~RAW_SCAN));
+        scan_range_parallel(b, start, start + (size & ~RAW_SCAN));
         return;
     }
     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
@@ -2764,7 +2775,7 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
         while (bits) {
             int idx = __builtin_ctz(bits);
             bits &= bits - 1u;
-            consider(b, words[idx]);
+            mark_candidate_parallel(b, words[idx]);
         }
         return;
     }
@@ -2780,116 +2791,92 @@ CSRT_GC_NO_SANITIZE static void scan_object_owned(MarkBuf* b, uint8_t* start, si
         scan_from = (uintptr_t)(start + sizeof(csrt_Array));
         scan_to = scan_from + used;
     }
-    // One worker walking a multi-megabyte reference array is the serial bottleneck (every element
-    // is a pointer into some other chunk). Hand each worker an aligned slice of the word range.
     if (size >= 8192 && g_nworkers > 1) {
         uintptr_t from = (scan_from + sizeof(void*) - 1) & ~(uintptr_t)(sizeof(void*) - 1);
         size_t bytes = scan_to > from ? scan_to - from : 0;
-        size_t slice = (bytes / (size_t)g_nworkers) & ~(sizeof(void*) - 1);
-        if (slice >= 4096) {
-            for (int w = 0; w < g_nworkers; w++) {
-                uintptr_t s = from + (size_t)w * slice;
-                uintptr_t e = w == g_nworkers - 1 ? scan_to : s + slice;
-                size_t n = e - s;
-                if (!n) continue;
-                if (w == b->id) local_push(b, (uint8_t*)s, n | RAW_SCAN);
-                else queue_foreign(b, w, (uint8_t*)s, n | RAW_SCAN);
+        size_t slice = (bytes / (size_t)(g_nworkers * 2)) & ~(sizeof(void*) - 1);
+        if (slice < 4096) slice = 4096;
+        if (bytes >= slice * 2) {
+            for (uintptr_t s = from; s < scan_to; s += slice) {
+                uintptr_t e = s + slice < scan_to ? s + slice : scan_to;
+                local_push(b, (uint8_t*)s, (e - s) | RAW_SCAN);
             }
+            if (atomic_load_explicit(&nwait_hint, memory_order_relaxed) > 0)
+                shared_publish(b, SHARED_PUBLISH_BATCH);
             return;
         }
     }
-    scan_range_owned(b, (const void*)scan_from, (const void*)scan_to);
-}
-
-/// An inbox entry is an object the sender did not mark. The owner sets the bit, once. A raw slice
-/// is not an object; it is scanned as words. Already-marked roots were pushed onto the owner's
-/// stack before the helpers started and do not come through here.
-static void claim_item(MarkBuf* b, MarkItem it) {
-    if (it.size & RAW_SCAN) {
-        local_push(b, it.start, it.size);
-        return;
-    }
-    uintptr_t start = (uintptr_t)it.start;
-    uintptr_t base = start & ~(CHUNK_SIZE - 1);
-    if (chunk_exists_stw(base)) {
-        Chunk* c = (Chunk*)base;
-        if (c->object_size == 0 || start < base + CHUNK_HEADER) return;
-        size_t index = (start - base - CHUNK_HEADER) / c->object_size;
-        if (index >= c->slots || bit_get(c->marked, index)) return;
-        bit_set(c->marked, index);
-        local_push(b, it.start, c->object_size);
-        return;
-    }
-    size_t idx = 0;
-    LargeObject* obj = find_large(start, &idx);
-    if (!obj || obj->marked) return;
-    obj->marked = 1;
-    local_push(b, obj->start, obj->size);
-}
-
-static bool absorb(MarkBuf* b) {
-    pthread_mutex_lock(&work_mu);
-    Inbox* in = &inboxes[b->id];
-    size_t n = in->count;
-    if (n == 0) { pthread_mutex_unlock(&work_mu); return false; }
-    if (n > ABSORB_MAX) n = ABSORB_MAX;
-    MarkItem tmp[ABSORB_MAX];
-    memcpy(tmp, in->items + in->count - n, n * sizeof(MarkItem));
-    in->count -= n;
-    pthread_mutex_unlock(&work_mu);
-    for (size_t i = 0; i < n; i++) claim_item(b, tmp[i]);
-    return true;
+    scan_range_parallel(b, (const void*)scan_from, (const void*)scan_to);
 }
 
 static void worker_loop(MarkBuf* b) {
+    MarkItem fifo[MARK_PREFETCH];
+    size_t head = 0, filled = 0;
     for (;;) {
-        if (atomic_load_explicit(&mark_done, memory_order_acquire)) return;
-        if (b->count == 0) {
-            flush_all(b);
-            if (absorb(b)) continue;
-            pthread_mutex_lock(&work_mu);
-            if (inboxes[b->id].count) { pthread_mutex_unlock(&work_mu); continue; }
-            nwait++;
-            if (nwait == g_nworkers) {
-                bool any = false;
-                for (int i = 0; i < g_nworkers; i++)
-                    if (inboxes[i].count) { any = true; break; }
-                if (!any) {
-                    atomic_store_explicit(&mark_done, 1, memory_order_release);
-                    pthread_cond_broadcast(&work_cv);
-                    pthread_mutex_unlock(&work_mu);
-                    return;
-                }
-                // Another worker still has queued items: wake it and sleep on work_cv instead
-                // of re-looping on work_mu.
-                pthread_cond_broadcast(&work_cv);
-            }
-            while (!atomic_load_explicit(&mark_done, memory_order_acquire) && inboxes[b->id].count == 0)
-                pthread_cond_wait(&work_cv, &work_mu);
-            int done = atomic_load_explicit(&mark_done, memory_order_acquire);
-            if (!done) nwait--;
-            pthread_mutex_unlock(&work_mu);
-            if (done) return;
+        while (filled < MARK_PREFETCH && b->count) {
+            b->count--;
+            size_t slot = (head + filled) % MARK_PREFETCH;
+            fifo[slot] = b->items[b->count];
+            __builtin_prefetch(fifo[slot].start);
+            filled++;
+        }
+        if (filled) {
+            uint8_t* start = fifo[head].start;
+            size_t size = fifo[head].size;
+            head = (head + 1) % MARK_PREFETCH;
+            filled--;
+            scan_object_parallel(b, start, size);
+            if (__builtin_expect(b->count >= SHARED_PUBLISH_THRESH
+                    && atomic_load_explicit(&nwait_hint, memory_order_relaxed) > 0, 0))
+                shared_publish(b, SHARED_PUBLISH_BATCH);
             continue;
         }
-        MarkItem it = b->items[--b->count];
-        scan_object_owned(b, it.start, it.size);
+        pthread_mutex_lock(&work_mu);
+        if (shared_work.count > 0) {
+            size_t steal = shared_work.count < SHARED_STEAL_BATCH ? shared_work.count : SHARED_STEAL_BATCH;
+            if (steal > b->capacity) markbuf_grow(b, steal);
+            memcpy(b->items, shared_work.items + shared_work.count - steal, steal * sizeof(MarkItem));
+            shared_work.count -= steal;
+            b->count = steal;
+            pthread_mutex_unlock(&work_mu);
+            continue;
+        }
+        nwait++;
+        atomic_store_explicit(&nwait_hint, nwait, memory_order_relaxed);
+        if (nwait == g_nworkers) {
+            atomic_store_explicit(&mark_done, 1, memory_order_release);
+            pthread_cond_broadcast(&work_cv);
+            pthread_mutex_unlock(&work_mu);
+            return;
+        }
+        while (!atomic_load_explicit(&mark_done, memory_order_acquire) && shared_work.count == 0)
+            pthread_cond_wait(&work_cv, &work_mu);
+        if (atomic_load_explicit(&mark_done, memory_order_acquire)) {
+            pthread_mutex_unlock(&work_mu);
+            return;
+        }
+        nwait--;
+        atomic_store_explicit(&nwait_hint, nwait, memory_order_relaxed);
+        if (shared_work.count > 0) {
+            size_t steal = shared_work.count < SHARED_STEAL_BATCH ? shared_work.count : SHARED_STEAL_BATCH;
+            if (steal > b->capacity) markbuf_grow(b, steal);
+            memcpy(b->items, shared_work.items + shared_work.count - steal, steal * sizeof(MarkItem));
+            shared_work.count -= steal;
+            b->count = steal;
+        }
+        pthread_mutex_unlock(&work_mu);
     }
 }
 
-static void block_gc_signals(void) {
-#if !defined(_WIN32)
+CSRT_MINSIZE static void block_gc_signals(void) {
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIG_SUSPEND);
     sigaddset(&set, SIG_RESUME);
     pthread_sigmask(SIG_BLOCK, &set, NULL);
-#else
-    ;
-#endif
 }
 
-static void* helper_main(void* arg) {
+CSRT_MINSIZE static void* helper_main(void* arg) {
     MarkBuf* b = arg;
     block_gc_signals();
     int seen = 0;
@@ -2906,6 +2893,7 @@ static void* helper_main(void* arg) {
         pthread_mutex_lock(&pool.mu);
         pool.idle++;
         atomic_fetch_add_explicit(&pool.finished, 1, memory_order_release);
+        pthread_cond_broadcast(&work_cv);
         pthread_cond_broadcast(&pool.cv);
     }
     pthread_mutex_unlock(&pool.mu);
@@ -2913,23 +2901,14 @@ static void* helper_main(void* arg) {
     return NULL;
 }
 
-static MarkBuf mark_buf_new(void) {
-    MarkBuf b;
-    memset(&b, 0, sizeof b);
-    b.capacity = 4096;
+CSRT_MINSIZE static MarkBuf mark_buf_new(void) {
+    MarkBuf b = { NULL, 0, 4096 };
     b.items = mmap_grow(NULL, 0, b.capacity * sizeof(MarkItem));
     return b;
 }
 
-static void inbox_init(Inbox* in) {
-    memset(in, 0, sizeof *in);
-    in->capacity = 1024;
-    in->items = mmap_grow(NULL, 0, in->capacity * sizeof(MarkItem));
-}
-
-static int ensure_pool(void) {
+CSRT_MINSIZE static int ensure_pool(void) {
     if (pool.ready) return pool.n;
-    for (int i = 0; i < MAX_WORKERS; i++) inbox_init(&inboxes[i]);
     int n = csrt_processor_count() - 1;
     const char* e = getenv("CSRT_GC_MARK_THREADS");
     if (e && *e) {
@@ -2939,16 +2918,19 @@ static int ensure_pool(void) {
     }
     if (n < 1) { pool.ready = 1; pool.n = 0; return 0; }
     if (n > MAX_HELPERS) n = MAX_HELPERS;
+    shared_work = mark_buf_new();
     pool.self = mark_buf_new();
-    pool.self.id = 0;
     for (int i = 0; i < n; i++) {
         pool.bufs[i] = mark_buf_new();
-        pool.bufs[i].id = i + 1;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         pthread_attr_setstacksize(&attr, 128 * 1024);
-        if (pthread_create(&pool.threads[i], &attr, helper_main, &pool.bufs[i]) != 0) { n = i; pthread_attr_destroy(&attr); break; }
+        if (pthread_create(&pool.threads[i], &attr, helper_main, &pool.bufs[i]) != 0) {
+            n = i;
+            pthread_attr_destroy(&attr);
+            break;
+        }
         pthread_attr_destroy(&attr);
     }
     pool.n = n;
@@ -2959,45 +2941,28 @@ static int ensure_pool(void) {
     return pool.n;
 }
 
-static void assign_owners(void) {
-    int i = 0;
-    for (Chunk* c = g.chunks; c; c = c->next) c->owner = (uint8_t)(i++ % g_nworkers);
-}
-
-static int owner_of_start(uint8_t* start) {
-    uintptr_t base = (uintptr_t)start & ~(CHUNK_SIZE - 1);
-    if (chunk_exists_stw(base)) return ((Chunk*)base)->owner;
-    size_t idx = 0;
-    if (!find_large((uintptr_t)start, &idx)) return 0;
-    return (int)(idx % (size_t)g_nworkers);
-}
-
-/// Roots were marked by the serial scan. Put each one on its owner's stack so it is scanned once.
-/// Helpers are not running yet, so their stacks are private.
-static void seed_owners(void) {
-    for (size_t i = 0; i < g.mark_count; i++) {
-        MarkItem it = { g.mark_stack[i].start, g.mark_stack[i].size };
-        int owner = owner_of_start(it.start);
-        MarkBuf* dest = owner == 0 ? &pool.self : &pool.bufs[owner - 1];
-        local_push(dest, it.start, it.size);
-    }
-}
-
-static void parallel_drain(void) {
+CSRT_MINSIZE static void parallel_drain(void) {
     atomic_store_explicit(&mark_done, 0, memory_order_relaxed);
+    atomic_store_explicit(&nwait_hint, 0, memory_order_relaxed);
     nwait = 0;
     g_nworkers = pool.n + 1;
-    pool.self.id = 0;
     pool.self.count = 0;
-    memset(pool.self.out_n, 0, sizeof pool.self.out_n);
-    for (int i = 0; i < pool.n; i++) {
-        pool.bufs[i].id = i + 1;
-        pool.bufs[i].count = 0;
-        memset(pool.bufs[i].out_n, 0, sizeof pool.bufs[i].out_n);
+    for (int i = 0; i < pool.n; i++) pool.bufs[i].count = 0;
+    shared_work.count = 0;
+
+    size_t self_seed = g.mark_count < SHARED_STEAL_BATCH ? g.mark_count : SHARED_STEAL_BATCH;
+    if (self_seed > pool.self.capacity) markbuf_grow(&pool.self, self_seed);
+    for (size_t i = 0; i < self_seed; i++)
+        pool.self.items[i] = (MarkItem){ g.mark_stack[i].start, g.mark_stack[i].size };
+    pool.self.count = self_seed;
+
+    size_t rem = g.mark_count - self_seed;
+    if (rem > 0) {
+        if (rem > shared_work.capacity) markbuf_grow(&shared_work, rem);
+        for (size_t i = 0; i < rem; i++)
+            shared_work.items[i] = (MarkItem){ g.mark_stack[self_seed + i].start, g.mark_stack[self_seed + i].size };
+        shared_work.count = rem;
     }
-    for (int i = 0; i < g_nworkers; i++) inboxes[i].count = 0;
-    assign_owners();
-    seed_owners();
     g.mark_count = 0;
 
     atomic_thread_fence(memory_order_seq_cst);
@@ -3014,13 +2979,34 @@ static void parallel_drain(void) {
     atomic_thread_fence(memory_order_seq_cst);
 }
 
-static void pool_shutdown(void) {
+CSRT_MINSIZE static void pool_shutdown(void) {
     if (!pool.ready || pool.n == 0 || pool.exit_flag) return;
     pthread_mutex_lock(&pool.mu);
     pool.exit_flag = 1;
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
     while (atomic_load_explicit(&pool.exited, memory_order_acquire) < pool.n) cpu_relax();
+}
+
+CSRT_MINSIZE static bool parallel_prepare(void) {
+#if CSRT_HAS_NURSERY
+    if (g.minor && parallel_setting() <= 0) return false;
+#endif
+    return want_parallel() && ensure_pool() > 0;
+}
+
+CSRT_MINSIZE static void parallel_after(double mark_s, bool was_parallel) {
+    if (mark_s >= 0.005) g_mark_heavy = 1;
+    // The pool is created after the pause, and only once a mark was already expensive or large.
+    if ((g_mark_heavy || g.live_bytes >= (size_t)48 * 1024 * 1024) && !was_parallel && !g.stress && parallel_setting() != 0 && csrt_processor_count() > 1)
+        ensure_pool();
+}
+
+CSRT_MINSIZE static void register_parallel_mark(void) {
+    g_parallel_prepare_fn = parallel_prepare;
+    g_parallel_drain_fn = parallel_drain;
+    g_parallel_after_fn = parallel_after;
+    g_parallel_shutdown_fn = pool_shutdown;
 }
 #endif
 
@@ -3408,6 +3394,9 @@ CSRT_MINSIZE void csrt_gc_thread_attach(csrt_GcThread* t) {
     pthread_sigmask(SIG_UNBLOCK, &suspend, NULL);
 #endif
     t->state = THREAD_RUNNING;
+#if CSRT_HAS_PARALLEL_MARK
+    if (!g_parallel_drain_fn) register_parallel_mark();
+#endif
     pthread_mutex_unlock(&g.lock);
 }
 
@@ -3645,6 +3634,19 @@ CSRT_GC_NO_SANITIZE static void scan_chunk_dirty_cards(Chunk* c) {
                     uint8_t* start = data + idx * obj_size;
                     const csrt_MethodTable* mt = *(const csrt_MethodTable* const*)start;
                     if (!mt || (mt->flags & CSRT_MT_NO_REFERENCES)) continue;
+                    if (mt->flags & CSRT_MT_REF_BITMAP) {
+                        uint32_t rbits = mt->reserved;
+                        size_t max_words = obj_size > sizeof(void*) ? (obj_size - sizeof(void*)) / sizeof(void*) : 0;
+                        if (max_words < 32) rbits &= ((uint32_t)1u << max_words) - 1u;
+                        const uintptr_t* words = (const uintptr_t*)start + 1;
+                        while (rbits) {
+                            int bi = __builtin_ctz(rbits);
+                            rbits &= rbits - 1u;
+                            const uint8_t* faddr = (const uint8_t*)&words[bi];
+                            if (faddr >= clo && faddr < chi) mark_candidate(words[bi]);
+                        }
+                        continue;
+                    }
                     uint8_t* scan_lo = start + sizeof(void*);
                     uint8_t* scan_hi = start + obj_size;
                     if (clo > scan_lo) scan_lo = clo;
@@ -6686,14 +6688,11 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     g.minor = g.nursery && !major;
     bool was_minor = g.minor;
 #endif
-#if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
-    // Helpers are created outside the pause. They block until parallel_drain publishes a job.
-    // Parallel marking is only wired for full collections (ownership table covers every chunk).
-#if CSRT_HAS_NURSERY
-    int parallel = !g.minor && want_parallel() && ensure_pool() > 0;
-#else
-    int parallel = want_parallel() && ensure_pool() > 0;
-#endif
+#if CSRT_HAS_PARALLEL_MARK
+    // Registered only once a program attaches a second thread, keeping single-threaded tiny
+    // binaries free of the parallel marker and thread-pool setup.
+    bool parallel = g_parallel_prepare_fn && g_parallel_prepare_fn();
+    double mark_s = 0.0;
 #endif
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);  // GC.GetTotalPauseDuration
@@ -6760,11 +6759,19 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #if CSRT_HAS_NURSERY
     if (g.minor) scan_cards();
 #endif
-#if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
-    if (parallel && g.mark_count > 0) parallel_drain();
-    else
-#endif
+#if CSRT_HAS_PARALLEL_MARK
+    struct timespec tm0, tm1;
+    bool time_mark = g_parallel_after_fn != NULL;
+    if (time_mark) clock_gettime(CLOCK_MONOTONIC, &tm0);
+    if (parallel && g.mark_count >= 64) g_parallel_drain_fn();
+    else drain();
+    if (time_mark) {
+        clock_gettime(CLOCK_MONOTONIC, &tm1);
+        mark_s = (double)(tm1.tv_sec - tm0.tv_sec) + (double)(tm1.tv_nsec - tm0.tv_nsec) / 1e9;
+    }
+#else
     drain();
+#endif
     fin_mark_queued();
     objc_process();
     weak_mark_ephemerons();
@@ -6892,11 +6899,8 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #endif
 
     g.total_gc_seconds += pause_s;
-#if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
-    if ((double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9 >= 0.003) g_mark_heavy = 1;
-    // The pool is created after the pause, and only once a collection was already expensive.
-    if (g_mark_heavy && !parallel && !g.stress && parallel_setting() != 0 && csrt_processor_count() > 1)
-        ensure_pool();
+#if CSRT_HAS_PARALLEL_MARK
+    if (g_parallel_after_fn) g_parallel_after_fn(mark_s, parallel);
 #endif
     g.collecting = false;
 }
@@ -7067,8 +7071,8 @@ CSRT_MINSIZE int32_t csrt_gc_no_gc_region_state(void) {
 }
 
 CSRT_MINSIZE void csrt_gc_shutdown(void) {
-#if defined(CSRT_GC_PARALLEL_MARK) && !defined(__wasi__)
-    pool_shutdown();
+#if CSRT_HAS_PARALLEL_MARK
+    if (g_parallel_shutdown_fn) g_parallel_shutdown_fn();
 #endif
     if (!g.stats) return;
 #if CSRT_HAS_NURSERY
