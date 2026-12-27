@@ -56,8 +56,12 @@ for app in HelloProject; do
 
   # 4. NuGet package from a local feed + dotnet publish -p:PublishCsharpc=true
   mkdir -p "$WORK/feed"
-  if [[ -n "${CSHARPC_SDK_FEED:-}" && -d "$CSHARPC_SDK_FEED" ]] && cp "$CSHARPC_SDK_FEED"/Csharpc.Sdk.*.nupkg "$WORK/feed/" 2>/dev/null; then
-    :
+  if [[ -n "${CSHARPC_SDK_FEED:-}" ]]; then
+    sdk_feed="$CSHARPC_SDK_FEED"
+    [[ $HOST_OS == windows ]] && command -v cygpath >/dev/null 2>&1 && sdk_feed="$(cygpath -u "$sdk_feed")"
+    if ! cp "$sdk_feed"/Csharpc.Sdk.*.nupkg "$WORK/feed/" 2>/dev/null; then
+      echo "FAIL pack: CSHARPC_SDK_FEED '$CSHARPC_SDK_FEED' has no Csharpc.Sdk.*.nupkg"; fail=$((fail+1)); continue
+    fi
   else
     "$DOTNET" pack "$ROOT/src/Csharpc.Sdk" -o "$WORK/feed" -v quiet > "$WORK/log" 2>&1 || { echo "FAIL pack"; tail "$WORK/log"; fail=$((fail+1)); continue; }
   fi

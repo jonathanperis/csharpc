@@ -767,9 +767,14 @@ if should_run "nuget"; then
   mkdir -p "$WORK/nuget/feed" "$WORK/nuget/pkgs" "$WORK/nuget/app"
   VER="0.1.0-publishaot.$$"
   pack_ok=0
-  if [[ -n "${CSHARPC_SDK_FEED:-}" && -d "$CSHARPC_SDK_FEED" ]] && cp "$CSHARPC_SDK_FEED"/Csharpc.Sdk.*.nupkg "$WORK/nuget/feed/" 2>/dev/null; then
-    VER="$(ls "$WORK/nuget/feed" | sed -n 's/^Csharpc\.Sdk\.\(.*\)\.nupkg$/\1/p' | head -n 1)"
-    [[ -n "$VER" ]] && pack_ok=1
+  if [[ -n "${CSHARPC_SDK_FEED:-}" ]]; then
+    sdk_feed="$CSHARPC_SDK_FEED"
+    [[ $HOST_OS == windows ]] && command -v cygpath >/dev/null 2>&1 && sdk_feed="$(cygpath -u "$sdk_feed")"
+    if cp "$sdk_feed"/Csharpc.Sdk.*.nupkg "$WORK/nuget/feed/" 2>/dev/null; then
+      VER="$(ls "$WORK/nuget/feed" | sed -n 's/^Csharpc\.Sdk\.\(.*\)\.nupkg$/\1/p' | head -n 1)"
+      [[ -n "$VER" ]] && pack_ok=1
+    fi
+    (( pack_ok == 1 )) || echo "CSHARPC_SDK_FEED '$CSHARPC_SDK_FEED' has no Csharpc.Sdk.*.nupkg" > "$WORK/nuget-pack.log"
   elif "$DOTNET" pack "$ROOT/src/Csharpc.Sdk/Csharpc.Sdk.csproj" -c Release \
       -p:PackageVersion="$VER" -o "$(win_path "$WORK/nuget/feed")" -v quiet > "$WORK/nuget-pack.log" 2>&1; then
     pack_ok=1
