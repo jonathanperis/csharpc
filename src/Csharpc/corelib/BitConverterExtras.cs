@@ -102,6 +102,7 @@ namespace CsharpcCoreLib
         public static ulong ToUInt64(byte[] value, int startIndex) => Read(value, startIndex, 8);
         public static float ToSingle(byte[] value, int startIndex) => CoreIntrinsics.BitsToSingle((int)Read(value, startIndex, 4));
         public static double ToDouble(byte[] value, int startIndex) => CoreIntrinsics.BitsToDouble((long)Read(value, startIndex, 8));
+        public static Half ToHalf(byte[] value, int startIndex) => BitConverter.UInt16BitsToHalf((ushort)Read(value, startIndex, 2));
 
         public static bool ToBoolean(ReadOnlySpan<byte> value) => Read(value, 1) != 0;
         public static char ToChar(ReadOnlySpan<byte> value) => (char)Read(value, 2);
@@ -113,6 +114,7 @@ namespace CsharpcCoreLib
         public static ulong ToUInt64(ReadOnlySpan<byte> value) => Read(value, 8);
         public static float ToSingle(ReadOnlySpan<byte> value) => CoreIntrinsics.BitsToSingle((int)Read(value, 4));
         public static double ToDouble(ReadOnlySpan<byte> value) => CoreIntrinsics.BitsToDouble((long)Read(value, 8));
+        public static Half ToHalf(ReadOnlySpan<byte> value) => BitConverter.UInt16BitsToHalf((ushort)Read(value, 2));
 
         public static byte[] GetBytes(bool value) => Bytes(value ? 1UL : 0UL, 1);
         public static byte[] GetBytes(char value) => Bytes(value, 2);
@@ -124,6 +126,7 @@ namespace CsharpcCoreLib
         public static byte[] GetBytes(ulong value) => Bytes(value, 8);
         public static byte[] GetBytes(float value) => Bytes((uint)CoreIntrinsics.SingleToBits(value), 4);
         public static byte[] GetBytes(double value) => Bytes((ulong)CoreIntrinsics.DoubleToBits(value), 8);
+        public static byte[] GetBytes(Half value) => Bytes(BitConverter.HalfToUInt16Bits(value), 2);
 
         // TryWriteBytes: false (nothing written) when the destination is shorter than the value.
         private static bool TryWrite(Span<byte> destination, ulong value, int size)
@@ -147,6 +150,7 @@ namespace CsharpcCoreLib
         public static bool TryWriteBytes(Span<byte> destination, ulong value) => TryWrite(destination, value, 8);
         public static bool TryWriteBytes(Span<byte> destination, float value) => TryWrite(destination, (uint)CoreIntrinsics.SingleToBits(value), 4);
         public static bool TryWriteBytes(Span<byte> destination, double value) => TryWrite(destination, (ulong)CoreIntrinsics.DoubleToBits(value), 8);
+        public static bool TryWriteBytes(Span<byte> destination, Half value) => TryWrite(destination, BitConverter.HalfToUInt16Bits(value), 2);
 
         private static char ToCharUpper(int value)
         {

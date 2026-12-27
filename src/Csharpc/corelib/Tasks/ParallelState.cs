@@ -340,6 +340,112 @@ namespace CsharpcCoreLib
             }, body, enumerator);
         }
 
+        public static Task ForEachAsync<T>(IAsyncEnumerable<T> source, ParallelOptions options, Func<T, CancellationToken, ValueTask> body)
+        {
+            if (source == null) throw new ArgumentNullException("source");
+            if (options == null) throw new ArgumentNullException("parallelOptions");
+            if (body == null) throw new ArgumentNullException("body");
+            if (options.CancellationToken.IsCancellationRequested) return Task.FromCanceled(options.CancellationToken);
+            TaskScheduler scheduler = options.TaskScheduler;
+            bool customScheduler = scheduler != null && !ReferenceEquals(scheduler, TaskScheduler.Default);
+            int degree = ParallelForSupport.CapDegree(Degree(options), scheduler);
+            CancellationToken userToken = options.CancellationToken;
+            var linked = userToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(userToken) : new CancellationTokenSource();
+            var exceptions = new ConcurrentQueue<Exception>();
+            var completion = new TaskCompletionSource();
+            var gate = new AsyncGate();
+            IAsyncEnumerator<T> enumerator = null;
+            async Task Worker()
+            {
+                if (!customScheduler) await Task.Yield();
+                while (!linked.IsCancellationRequested)
+                {
+                    bool has;
+                    T item = default;
+                    await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        if (linked.IsCancellationRequested) return;
+                        has = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                        if (has) item = enumerator.Current;
+                    }
+                    catch (Exception e)
+                    {
+                        bool matched = e is OperationCanceledException oce && linked.IsCancellationRequested
+                            && (oce.CancellationToken == linked.Token || (userToken.CanBeCanceled && oce.CancellationToken == userToken));
+                        if (!matched) exceptions.Enqueue(e);
+                        linked.Cancel();
+                        return;
+                    }
+                    finally { gate.Release(); }
+                    if (!has) return;
+                    try { await body(item, linked.Token).ConfigureAwait(false); }
+                    catch (Exception e)
+                    {
+                        bool matched = e is OperationCanceledException oce && linked.IsCancellationRequested
+                            && (oce.CancellationToken == linked.Token || (userToken.CanBeCanceled && oce.CancellationToken == userToken));
+                        if (!matched) exceptions.Enqueue(e);
+                        linked.Cancel();
+                        return;
+                    }
+                }
+            }
+            async Task Run()
+            {
+                try
+                {
+                    enumerator = source.GetAsyncEnumerator(linked.Token);
+                    if (degree == 1 && !customScheduler)
+                    {
+                        await Worker().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var workers = new Task[degree];
+                        int started = 0;
+                        try
+                        {
+                            for (; started < workers.Length; started++)
+                                workers[started] = customScheduler
+                                    ? Task.Factory.StartNew(Worker, CancellationToken.None, TaskCreationOptions.DenyChildAttach, scheduler).Unwrap()
+                                    : Worker();
+                        }
+                        catch (Exception e)
+                        {
+                            exceptions.Enqueue(e);
+                            try { linked.Cancel(); }
+                            catch (Exception ce) { exceptions.Enqueue(ce); }
+                        }
+                        if (started > 0)
+                        {
+                            Task[] running = workers;
+                            if (started < workers.Length)
+                            {
+                                running = new Task[started];
+                                Array.Copy(workers, running, started);
+                            }
+                            await Task.WhenAll(running).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (Exception e) { exceptions.Enqueue(e); }
+                finally
+                {
+                    if (enumerator != null)
+                    {
+                        try { await enumerator.DisposeAsync().ConfigureAwait(false); }
+                        catch (Exception e) { exceptions.Enqueue(e); }
+                    }
+                    linked.Dispose();
+                }
+                if (!exceptions.IsEmpty) completion.SetException(exceptions);
+                else if (userToken.IsCancellationRequested) completion.SetCanceled(userToken);
+                else completion.SetResult();
+            }
+            _ = Run();
+            return completion.Task;
+        }
+
         public static Task ForAsync<T>(T fromInclusive, T toExclusive, ParallelOptions options, Func<T, CancellationToken, ValueTask> body)
             where T : notnull, IBinaryInteger<T>
         {
@@ -644,6 +750,15 @@ namespace CsharpcCoreLib
             ParallelStateLoops.ForEachAsync(source, new ParallelOptions { CancellationToken = cancellationToken }, body);
 
         public static Task ForEachAsync<TSource>(IEnumerable<TSource> source, ParallelOptions parallelOptions, Func<TSource, CancellationToken, ValueTask> body) =>
+            ParallelStateLoops.ForEachAsync(source, parallelOptions, body);
+
+        public static Task ForEachAsync<TSource>(IAsyncEnumerable<TSource> source, Func<TSource, CancellationToken, ValueTask> body) =>
+            ParallelStateLoops.ForEachAsync(source, s_defaultOptions, body);
+
+        public static Task ForEachAsync<TSource>(IAsyncEnumerable<TSource> source, CancellationToken cancellationToken, Func<TSource, CancellationToken, ValueTask> body) =>
+            ParallelStateLoops.ForEachAsync(source, new ParallelOptions { CancellationToken = cancellationToken }, body);
+
+        public static Task ForEachAsync<TSource>(IAsyncEnumerable<TSource> source, ParallelOptions parallelOptions, Func<TSource, CancellationToken, ValueTask> body) =>
             ParallelStateLoops.ForEachAsync(source, parallelOptions, body);
 
         public static Task ForAsync<T>(T fromInclusive, T toExclusive, Func<T, CancellationToken, ValueTask> body) where T : notnull, IBinaryInteger<T> =>

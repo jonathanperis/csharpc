@@ -170,5 +170,31 @@ namespace CsharpcCoreLib
         // A null buffer writes nothing (new string((char[])null) is "").
         public static void Write(char[] buffer) => Console.Write(new string(buffer));
         public static void WriteLine(char[] buffer) => Console.WriteLine(new string(buffer));
+
+        // CancelKeyPress registration surface (live SIGINT dispatch requires a dedicated signal-pipe thread;
+        // never invoke managed delegates inside a signal handler or touch GC signals).
+        private static readonly object s_cancelLock = new object();
+        private static ConsoleCancelEventHandler s_cancelKeyPress;
+
+        public static void add_CancelKeyPress(ConsoleCancelEventHandler value)
+        {
+            lock (s_cancelLock) s_cancelKeyPress = (ConsoleCancelEventHandler)Delegate.Combine(s_cancelKeyPress, value);
+        }
+
+        public static void remove_CancelKeyPress(ConsoleCancelEventHandler value)
+        {
+            lock (s_cancelLock) s_cancelKeyPress = (ConsoleCancelEventHandler)Delegate.Remove(s_cancelKeyPress, value);
+        }
+    }
+
+    [Shadows("System.ConsoleCancelEventArgs")]
+    public sealed class ConsoleCancelEventArgsImpl : EventArgs
+    {
+        private readonly ConsoleSpecialKey _type;
+        private bool _cancel;
+
+        internal ConsoleCancelEventArgsImpl(ConsoleSpecialKey type) { _type = type; }
+        public bool Cancel { get => _cancel; set => _cancel = value; }
+        public ConsoleSpecialKey SpecialKey => _type;
     }
 }

@@ -247,6 +247,25 @@ namespace CsharpcCoreLib
             return -1;
         }
 
+        public static int FindIndex<T>(T[] array, int startIndex, Predicate<T> match)
+        {
+            if (array == null) ThrowHelper.ArgumentNull("array");
+            return FindIndex(array, startIndex, array.Length - startIndex, match);
+        }
+
+        public static int FindIndex<T>(T[] array, int startIndex, int count, Predicate<T> match)
+        {
+            if (array == null) ThrowHelper.ArgumentNull("array");
+            if ((uint)startIndex > (uint)array.Length)
+                throw new ArgumentOutOfRangeException("startIndex", "Index was out of range. Must be non-negative and less than the size of the collection.");
+            if (count < 0 || startIndex > array.Length - count)
+                throw new ArgumentOutOfRangeException("count", "Count must be positive and count must refer to a location within the string/array/collection.");
+            if (match == null) ThrowHelper.ArgumentNull("match");
+            int endIndex = startIndex + count;
+            for (int i = startIndex; i < endIndex; i++) if (match(array[i])) return i;
+            return -1;
+        }
+
         public static int FindLastIndex<T>(T[] array, Predicate<T> match)
         {
             if (array == null) ThrowHelper.ArgumentNull("array");
