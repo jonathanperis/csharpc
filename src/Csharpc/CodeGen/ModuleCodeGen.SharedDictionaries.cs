@@ -648,11 +648,36 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    private void UpdateSharedDictionaryFunctions(Dictionary<nint, LLVMValueRef> replacements)
+    {
+        foreach (var instance in _sharedInstances.Values)
+            for (var i = 0; i < instance.Entries.Count; i++)
+                if (replacements.TryGetValue(instance.Entries[i].Handle, out var replacement))
+                    instance.Entries[i] = replacement;
+        foreach (var instance in _methodSharedInstances.Values)
+            for (var i = 0; i < instance.Entries.Count; i++)
+                if (replacements.TryGetValue(instance.Entries[i].Handle, out var replacement))
+                    instance.Entries[i] = replacement;
+    }
+
     private void CollapseIdenticalInstantiatingStubs()
     {
         if (_instantiatingStubs.Count == 0) return;
         var stubReps = new Dictionary<InstantiatingStubKey, LLVMValueRef>(InstantiatingStubKeyComparer.Instance);
         var unboxReps = new Dictionary<InstantiatingStubKey, LLVMValueRef>(InstantiatingStubKeyComparer.Instance);
+        var replacements = new Dictionary<nint, LLVMValueRef>();
+        var toDelete = new List<LLVMValueRef>();
+
+        void RecordReplacement(LLVMValueRef oldFn, LLVMValueRef newFn)
+        {
+            if (oldFn.IsNull || oldFn.Handle == newFn.Handle) return;
+            UpdateClassInitBody(oldFn, newFn);
+            if (_unboxingThunks.Remove(oldFn.Handle, out var thunk)) _unboxingThunks[newFn.Handle] = thunk;
+            if (_addressSignificantFunctions.Remove(oldFn.Handle)) _addressSignificantFunctions.Add(newFn.Handle);
+            replacements[oldFn.Handle] = newFn;
+            toDelete.Add(oldFn);
+        }
+
         foreach (var (stub, typeHandle, canonical, exact) in _instantiatingStubs)
         {
             if (!_resolvedMethodDictionaries.TryGetValue(exact, out var dict)) continue;
@@ -667,8 +692,7 @@ public sealed partial class ModuleCodeGen
                 if (unboxReps.TryGetValue(key, out var repUnbox))
                 {
                     Native.LLVMReplaceAllUsesWith(unbox, repUnbox);
-                    OnFunctionReplaced(unbox, repUnbox, updateInstantiatingStubs: false);
-                    Native.LLVMDeleteFunction(unbox);
+                    RecordReplacement(unbox, repUnbox);
                 }
                 else
                     unboxReps[key] = unbox;
@@ -682,13 +706,18 @@ public sealed partial class ModuleCodeGen
                     if (_functions.TryGetValue(exact, out var oldLowered))
                         _functions[exact] = new LoweredFunction(repStub, oldLowered.Type);
                     Native.LLVMReplaceAllUsesWith(stub, repStub);
-                    OnFunctionReplaced(stub, repStub, updateInstantiatingStubs: false);
-                    Native.LLVMDeleteFunction(stub);
+                    RecordReplacement(stub, repStub);
                     continue;
                 }
                 stubReps[key] = stub;
             }
             CollapseUnbox();
+        }
+        if (replacements.Count > 0)
+        {
+            UpdateSharedDictionaryFunctions(replacements);
+            UpdateDirectRecordFunctions(replacements);
+            foreach (var fn in toDelete) Native.LLVMDeleteFunction(fn);
         }
         _instantiatingStubs.Clear();
         _resolvedMethodDictionaries.Clear();
