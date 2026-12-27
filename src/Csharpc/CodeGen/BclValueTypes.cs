@@ -752,6 +752,12 @@ internal static partial class BclValueTypes
         t["System.Type.op_Inequality(System.Type, System.Type)"] = (g, _, _, a, _) => g.TypeEquals(a[0], a[1], false);
         t["System.Type.Equals(System.Type)"] = (g, _, self, a, _) => g.TypeEquals(self, a[0], true);
 
+        t["System.GC.GetAllocatedBytesForCurrentThread()"] = (g, _, _, _, _) =>
+        {
+            g.Module.EnableThreadAllocTracking();
+            return Rt(g, "csrt_gc_allocated_bytes_for_current_thread", g.Llvm.I64);
+        };
+
         // ===== CompareTo / Equals on primitives =====
         foreach (var (type, signed) in new[] { ("int", true), ("long", true), ("short", true), ("sbyte", true),
                      ("uint", false), ("ulong", false), ("ushort", false), ("byte", false), ("char", false) })

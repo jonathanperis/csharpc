@@ -1,0 +1,3 @@
+null: ArgumentNullException: Value cannot be null. (Parameter 'pUnk')
+match: hr=0x00000000, ppvOffset=16
+mismatch: hr=0x80004002, ppvZero=True

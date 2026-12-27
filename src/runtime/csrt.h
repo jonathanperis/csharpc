@@ -166,6 +166,8 @@ char* csrt_itoa_i64(int64_t value, char* end);
 void csrt_gc_collect(void);                    // System.GC.Collect()
 void csrt_gc_collect_gen(int32_t generation);  // System.GC.Collect(int)
 int64_t csrt_gc_total_memory(void);  // System.GC.GetTotalMemory(bool)
+void csrt_gc_enable_thread_alloc_tracking(void);
+int64_t csrt_gc_allocated_bytes_for_current_thread(void);  // System.GC.GetAllocatedBytesForCurrentThread()
 int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disallow_full_blocking);
 int32_t csrt_gc_end_no_gc_region(void);
 int32_t csrt_gc_no_gc_region_state(void);

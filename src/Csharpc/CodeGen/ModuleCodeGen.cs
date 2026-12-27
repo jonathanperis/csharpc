@@ -2062,7 +2062,17 @@ public sealed partial class ModuleCodeGen
         var registerMtNamesType = Llvm.FunctionType(Llvm.Void);
         _mtNameRegister = Module.AddFunction("csharpc.register.mtnames", registerMtNamesType);
         Native.LLVMSetLinkage(_mtNameRegister, LLVMLinkage.Internal);
-        using (var mb = new IrBuilder(Llvm)) { mb.PositionAtEnd(mb.AppendBlock(_mtNameRegister, "entry")); mb.RetVoid(); }
+        using (var mb = new IrBuilder(Llvm))
+        {
+            mb.PositionAtEnd(mb.AppendBlock(_mtNameRegister, "entry"));
+            if (_threadAllocTrackingEnabled && !_threadAllocTrackingEmitted)
+            {
+                _threadAllocTrackingEmitted = true;
+                var enable = Runtime("csrt_gc_enable_thread_alloc_tracking", Llvm.Void);
+                mb.Call(enable.Type, enable.Fn, []);
+            }
+            mb.RetVoid();
+        }
         b.Call(registerMtNamesType, _mtNameRegister, []);
         if (StackTraces is not null)
         {

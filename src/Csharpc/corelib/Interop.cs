@@ -283,11 +283,43 @@ namespace CsharpcCoreLib
         }
     }
 
+    [Shadows("System.Runtime.InteropServices.Marshalling.ComInterfaceMarshaller`1")]
+    internal static unsafe class ComInterfaceMarshallerImpl<T>
+    {
+        public static void* ConvertToUnmanaged(T managed)
+        {
+            if (managed == null) return null;
+            throw new PlatformNotSupportedException("COM interop is not supported by csharpc: no COM object exists in a csharpc program.");
+        }
+
+        public static T ConvertToManaged(void* unmanaged)
+        {
+            if (unmanaged == null) return default;
+            throw new PlatformNotSupportedException("COM interop is not supported by csharpc: no COM object exists in a csharpc program.");
+        }
+
+        public static void Free(void* unmanaged)
+        {
+            if (unmanaged != null) MarshalImpl.Release((IntPtr)unmanaged);
+        }
+    }
+
     [Shadows("System.Runtime.InteropServices.Marshal")]
     internal static unsafe class MarshalImpl
     {
         public static int Release(IntPtr pUnk) =>
             throw new PlatformNotSupportedException("COM interop is not supported by csharpc: no COM object exists in a csharpc program.");
+
+        public static int QueryInterface(IntPtr pUnk, in Guid iid, out IntPtr ppv)
+        {
+            if (pUnk == IntPtr.Zero)
+                throw new ArgumentNullException(nameof(pUnk));
+            Guid localIid = iid;
+            IntPtr localPpv = IntPtr.Zero;
+            int hr = ((delegate* unmanaged<IntPtr, Guid*, IntPtr*, int>)(*(void***)pUnk)[0])(pUnk, &localIid, &localPpv);
+            ppv = localPpv;
+            return hr;
+        }
 
         public static bool IsComObject(object o)
         {

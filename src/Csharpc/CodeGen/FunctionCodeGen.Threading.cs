@@ -208,6 +208,15 @@ public sealed partial class FunctionCodeGen
                 case "Join" when n == 0: Rt("csrt_thread_join", L.Void, [L.Ptr], Self()); return true;
                 case "Join" when n == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Int32:
                     result = Rt("csrt_thread_join_timeout", L.I1, [L.Ptr, L.I32], Self(), TArg(inv, 0)); return true;
+                case "Join" when n == 1 && BclValueTypes.IsTimeSpan(m.Parameters[0].Type):
+                {
+                    var self = Self();
+                    var timeout = TArg(inv, 0);
+                    NullCheck(self);
+                    var ms = CallCoreLib("WaitTimeouts", "TimeoutMilliseconds", timeout);
+                    result = Rt("csrt_thread_join_timeout", L.I1, [L.Ptr, L.I32], self, ms);
+                    return true;
+                }
                 case "Interrupt" when n == 0: Rt("csrt_thread_interrupt", L.Void, [L.Ptr], Self()); return true;
                 case "Sleep" when n == 1 && m.Parameters[0].Type.SpecialType == SpecialType.System_Int32:
                     Rt("csrt_thread_sleep", L.Void, [L.I32], TArg(inv, 0)); return true;

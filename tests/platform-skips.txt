@@ -421,3 +421,5 @@ wasi 2055_async_handoff_stress  needs threads and loopback sockets: Thread.Start
 wasi 2075_websockets_framework_il  known gap: System.Net.WebSockets needs libSystem.IO.Compression.Native.a, which the default wasm32-wasi target does not link
 windows 2083_console_window_and_cursor  live: redirected output without a console throws IOException for BufferWidth/WindowHeight/CursorVisible on Windows, and CursorVisible.get is Windows-only
 wasi 2079_semaphoreslim_waitasync_cancellation  needs threads: waits on ManualResetEventSlim.Wait() for a thread-pool continuation and asserts async dispatch onto another thread
+wasi 2083_gc_allocated_bytes_current_thread  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 2084_thread_join_timespan               needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly

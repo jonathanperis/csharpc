@@ -1,0 +1,12 @@
+timeout evaluated
+null: NullReferenceException
+oor(-2): ArgumentOutOfRangeException: timeout ('-2') must be greater than or equal to '-1'. (Parameter 'timeout')
+Actual value was -2.
+oor(2147483648): ArgumentOutOfRangeException: timeout ('2147483648') must be less than or equal to '2147483647'. (Parameter 'timeout')
+Actual value was 2147483648.
+unstarted: ThreadStateException: Thread has not been started.
+joinZeroWhileBlocked=False
+join15msWhileBlocked=False
+join10sAfterRelease=True
+joinZeroAfterDone=True
+joinInfAfterDone=True
