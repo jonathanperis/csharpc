@@ -766,8 +766,15 @@ fi
 if should_run "nuget"; then
   mkdir -p "$WORK/nuget/feed" "$WORK/nuget/pkgs" "$WORK/nuget/app"
   VER="0.1.0-publishaot.$$"
-  if "$DOTNET" pack "$ROOT/src/Csharpc.Sdk/Csharpc.Sdk.csproj" -c Release \
+  pack_ok=0
+  if [[ -n "${CSHARPC_SDK_FEED:-}" && -d "$CSHARPC_SDK_FEED" ]] && cp "$CSHARPC_SDK_FEED"/Csharpc.Sdk.*.nupkg "$WORK/nuget/feed/" 2>/dev/null; then
+    VER="$(ls "$WORK/nuget/feed" | sed -n 's/^Csharpc\.Sdk\.\(.*\)\.nupkg$/\1/p' | head -n 1)"
+    [[ -n "$VER" ]] && pack_ok=1
+  elif "$DOTNET" pack "$ROOT/src/Csharpc.Sdk/Csharpc.Sdk.csproj" -c Release \
       -p:PackageVersion="$VER" -o "$(win_path "$WORK/nuget/feed")" -v quiet > "$WORK/nuget-pack.log" 2>&1; then
+    pack_ok=1
+  fi
+  if (( pack_ok == 1 )); then
     cat > "$WORK/nuget/nuget.config" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
