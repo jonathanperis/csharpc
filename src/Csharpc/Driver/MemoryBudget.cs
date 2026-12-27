@@ -2,13 +2,16 @@ namespace Csharpc.Driver;
 
 /// <summary>
 /// How many partitions ParallelCodegen and ParallelOptimize may work on at once without running the
-/// machine out of memory (docs/adr/0014-compile-time.md, section 6). Each worker parses the program's
-/// whole bitcode image into a module of its own before keeping its part of it, and for a closed world
-/// the size of Roslyn that module is gigabytes. The partitioning never depends on the thread count, so
+/// machine out of memory (docs/adr/0014-compile-time.md, section 6). Each worker opens the program's
+/// bitcode image lazily (BitcodeImage.ParseLazy) into a context of its own, discards local value names,
+/// strips unowned function bodies before materializing kept functions, and retains only its partition. The partitioning never depends on the thread count, so
 /// fewer workers change the compile time, not the executable.
 ///
-/// Measured on csharpc compiling itself (9 M instructions), peak RSS with two workers and with one:
-/// -O0 8.0 and 5.3 GB (backend 122 and 219 s), -O2 7.6 and 5.5 GB.
+/// Measured on csharpc compiling itself at -O2 (7.27 M instructions, 318 MB bitcode image,
+/// freed baseline RSS 2,597-2,602 MB): opening a partition lazily peaked at +542 MB (1.70x image);
+/// pruned partitions retained +391-589 MB (1.23-1.85x); optimizing and emitting peaked at
+/// +953-1,140 MB (3.00-3.58x) on 12 partitions and +661-963 MB (2.08-3.03x) on 24 partitions
+/// (+1,326 MB on partition 0 with TypeDataDetach reattached).
 /// </summary>
 internal static class MemoryBudget
 {
@@ -36,18 +39,29 @@ internal static class MemoryBudget
     private static extern int MallocTrim(nuint pad);
 
     /// <summary>
-    /// The one whole parse of the bitcode image, as a multiple of its size (some 30 bytes of bitcode per instruction are
-    /// some 250 in memory): csharpc compiling itself at -O0 (475 MB image) went from 3.0 to 10.6 GB with two parses.
+    /// One lazy open and prune of the bitcode image (BitcodeImage.ParseLazy), as a multiple of its
+    /// size: measured max opened delta on csharpc compiling itself at -O2 (318 MB image) was
+    /// +542 MB (1.70x). 2.5 keeps ~47 % headroom without reintroducing the old eager-parse 8.0x
+    /// overcharge that throttled 16 GB / 4-vCPU hosts down to 1 worker.
     /// </summary>
-    internal const double BytesPerImageByte = 8.0;
+    internal const double BytesPerImageByte = 2.5;
 
     /// <summary>
-    /// What each worker holds besides the one whole parse, as a multiple of the bitcode image: its pruned partition and the
-    /// optimizer's or code generator's data. Roslyn hosted from IL at -O0 (231 MB image, three workers) held 3.7 per worker
-    /// over the parse. 3.5 keeps csharpc compiling itself at -O2 on two workers on a 16 GB machine, where two whole parses at
-    /// once (before the parse gate) peaked at 12.8 GB; fewer workers only cost compile time.
+    /// Upper bound on what each worker holds besides the active lazy parse, as a multiple of the
+    /// bitcode image: its pruned partition and the optimizer's or code generator's data. Used
+    /// directly for small partition counts; larger splits scale down via
+    /// <see cref="WorkerBytesPerImageFor(int)"/>.
     /// </summary>
     internal const double WorkerBytesPerImageByte = 3.5;
+
+    /// <summary>
+    /// Per-worker image multiple scaled by partition count (1.2 base metadata/imports + 16 / N
+    /// for the partition's owned functions and pass state), clamped to
+    /// <see cref="WorkerBytesPerImageByte"/> so small splits never become stricter:
+    /// 3.20x at 8 partitions, 2.53x at 12, 1.87x at 24.
+    /// </summary>
+    internal static double WorkerBytesPerImageFor(int partitions) =>
+        Math.Min(WorkerBytesPerImageByte, 1.2 + 16.0 / Math.Max(1, partitions));
 
     /// <summary>
     /// The same for WebAssembly's code generator, which holds far more per partition: 325_json_types at -O0 (139 MB image,
