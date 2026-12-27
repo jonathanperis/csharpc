@@ -8,10 +8,13 @@ namespace Csharpc.Driver;
 /// fewer workers change the compile time, not the executable.
 ///
 /// Measured on csharpc compiling itself at -O2 (7.27 M instructions, 318 MB bitcode image,
-/// freed baseline RSS 2,597-2,602 MB): opening a partition lazily peaked at +542 MB (1.70x image);
-/// pruned partitions retained +391-589 MB (1.23-1.85x); optimizing and emitting peaked at
-/// +953-1,140 MB (3.00-3.58x) on 12 partitions and +661-963 MB (2.08-3.03x) on 24 partitions
-/// (+1,326 MB on partition 0 with TypeDataDetach reattached).
+/// freed baseline RSS 2,585-2,602 MB):
+/// - 1 worker: lazy open peaked at +542 MB (1.70x image); pruned partitions retained +391-589 MB
+///   (1.23-1.85x); optimize+emit peaked at +953-1,140 MB (3.00-3.58x) on 12 partitions and
+///   +661-963 MB (2.08-3.03x) on 24 partitions (+1,326 MB on P0 with TypeDataDetach reattached;
+///   single-worker totals include glibc arena retention across sequential partitions).
+/// - 4 concurrent workers on 24 partitions: 2,585 -> 5,256 MB peak (+2,671 MB total including P0
+///   and active lazy open, ~2.10x/worker total or ~1.67x/worker net of the 542 MB lazy open).
 /// </summary>
 internal static class MemoryBudget
 {
@@ -55,13 +58,14 @@ internal static class MemoryBudget
     internal const double WorkerBytesPerImageByte = 3.5;
 
     /// <summary>
-    /// Per-worker image multiple scaled by partition count (1.2 base metadata/imports + 16 / N
+    /// Per-worker image multiple scaled by partition count (1.5 base metadata/imports + 16 / N
     /// for the partition's owned functions and pass state), clamped to
     /// <see cref="WorkerBytesPerImageByte"/> so small splits never become stricter:
-    /// 3.20x at 8 partitions, 2.53x at 12, 1.87x at 24.
+    /// 3.50x at &lt;= 8 partitions, 2.83x at 12, 2.17x at 24 (bounding the measured ~2.10x/worker
+    /// concurrent peak across 4 workers including P0 and the active lazy open).
     /// </summary>
     internal static double WorkerBytesPerImageFor(int partitions) =>
-        Math.Min(WorkerBytesPerImageByte, 1.2 + 16.0 / Math.Max(1, partitions));
+        Math.Min(WorkerBytesPerImageByte, 1.5 + 16.0 / Math.Max(1, partitions));
 
     /// <summary>
     /// The same for WebAssembly's code generator, which holds far more per partition: 325_json_types at -O0 (139 MB image,
