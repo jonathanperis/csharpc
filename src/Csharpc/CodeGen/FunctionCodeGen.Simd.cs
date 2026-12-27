@@ -960,6 +960,99 @@ public sealed partial class FunctionCodeGen
                 Native.LLVMSetAlignment(load, 1);
                 return load;
             }
+            case "StoreUnsafe" or "Store" or "StoreAligned" or "StoreAlignedNonTemporal":
+            {
+                var store = _b.Store(a[0], a.Length == 3 ? Offset(a[1], a[2], e) : a[1]);
+                Native.LLVMSetAlignment(store, 1);
+                return default;
+            }
+            case "Create" when a.Length == 1 && a[0].Type.Kind == LLVMTypeKind.Struct: // Create(ReadOnlySpan<T>)
+            {
+                var tooShort = NewBlock("simd64.span.short");
+                var ok = NewBlock("simd64.span.ok");
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.SLT, SpanLength(a[0]), L.ConstInt(L.I32, 64 / e.Bits)), tooShort, ok);
+                _b.PositionAtEnd(tooShort);
+                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentOutOfRangeException")!, "Specified argument was out of the range of valid values. (Parameter 'values')");
+                _b.PositionAtEnd(ok);
+                return LoadRaw(SpanPointer(a[0]), RawVector64);
+            }
+            case "Create" or "CopyTo" when target.Parameters.Any(p => p.Type is IArrayTypeSymbol):
+            {
+                var create = target.Name == "Create";
+                var arrayAt = -1;
+                for (var i = 0; i < target.Parameters.Length; i++)
+                    if (target.Parameters[i].Type is IArrayTypeSymbol) { arrayAt = i; break; }
+                var array = a[arrayAt];
+                var vector = create ? default : a[0];
+                NullCheck(array);
+                var length = LoadArrayLength(array);
+                var hasIndex = a.Length > arrayAt + 1;
+                var index = hasIndex ? _b.Cast(LLVMOpcode.SExt, a[arrayAt + 1], L.I64) : L.ConstInt(L.I64, 0);
+                var count = L.ConstInt(L.I64, 64 / e.Bits);
+                void Throw(LLVMValueRef bad, string type, string message)
+                {
+                    var fail = NewBlock("simd64.array.bad");
+                    var ok = NewBlock("simd64.array.ok");
+                    _b.CondBr(bad, fail, ok);
+                    _b.PositionAtEnd(fail);
+                    ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName(type)!, message);
+                    _b.PositionAtEnd(ok);
+                }
+                var room = _b.BinOp(LLVMOpcode.Sub, length, index);
+                if (create)
+                    Throw(hasIndex ? _b.BinOp(LLVMOpcode.Or, _b.ICmp(LLVMIntPredicate.SLT, index, L.ConstInt(L.I64, 0)), _b.ICmp(LLVMIntPredicate.SLT, room, count))
+                        : _b.ICmp(LLVMIntPredicate.SLT, length, count),
+                        "System.ArgumentOutOfRangeException", "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')");
+                else
+                {
+                    if (hasIndex)
+                        Throw(_b.ICmp(LLVMIntPredicate.UGE, index, length), "System.ArgumentOutOfRangeException",
+                            "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'startIndex')");
+                    Throw(_b.ICmp(LLVMIntPredicate.SLT, room, count), "System.ArgumentException", "Destination is too short. (Parameter 'destination')");
+                }
+                var start = Offset(_b.StructGep(T.ArrayHeader(L.I8), array, 2), index, e);
+                if (create) return LoadRaw(start, RawVector64);
+                Native.LLVMSetAlignment(_b.Store(vector, start), 1);
+                return default;
+            }
+            case "TryCopyTo" when a.Length == 2 && a[1].Type.Kind == LLVMTypeKind.Struct:
+            {
+                var ok = NewBlock("simd64.trycopy.ok");
+                var fail = NewBlock("simd64.trycopy.fail");
+                var done = NewBlock("simd64.trycopy.done");
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.SLT, SpanLength(a[1]), L.ConstInt(L.I32, 64 / e.Bits)), fail, ok);
+                _b.PositionAtEnd(ok);
+                Native.LLVMSetAlignment(_b.Store(a[0], SpanPointer(a[1])), 1);
+                _b.Br(done);
+                _b.PositionAtEnd(fail);
+                _b.Br(done);
+                _b.PositionAtEnd(done);
+                var phi = _b.Phi(L.I1, "copied64");
+                IrBuilder.AddIncoming(phi, L.True, ok);
+                IrBuilder.AddIncoming(phi, L.False, fail);
+                return phi;
+            }
+            case "CopyTo" when a.Length == 2 && a[1].Type.Kind == LLVMTypeKind.Struct:
+            {
+                var tooShort = NewBlock("simd64.copy.short");
+                var ok = NewBlock("simd64.copy.ok");
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.SLT, SpanLength(a[1]), L.ConstInt(L.I32, 64 / e.Bits)), tooShort, ok);
+                _b.PositionAtEnd(tooShort);
+                ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.ArgumentException")!, "Destination is too short. (Parameter 'destination')");
+                _b.PositionAtEnd(ok);
+                Native.LLVMSetAlignment(_b.Store(a[0], SpanPointer(a[1])), 1);
+                return default;
+            }
+            case "CreateScalar" or "CreateScalarUnsafe" when a.Length == 1 && a[0].Type == e.Llvm:
+            {
+                var vecType = Native.LLVMVectorType(e.Llvm, (uint)(64 / e.Bits));
+                return FromLanes(_b.InsertElement(target.Name == "CreateScalar" ? LlvmContext.Null(vecType) : Native.LLVMGetPoison(vecType), a[0], L.ConstInt(L.I32, 0)));
+            }
+            case "ToVector128" or "ToVector128Unsafe" when a.Length == 1 && a[0].Type == RawVector64:
+                return ArmToVector128(a[0]);
+            case var n when n.StartsWith("As", StringComparison.Ordinal) && a.Length == 1 && a[0].Type == RawVector64
+                && target.ReturnType is INamedTypeSymbol retVec && IsVector64Struct(retVec):
+                return a[0];
             case "Create" when a.Length == 1 && a[0].Type == e.Llvm: // every lane the value
             {
                 var lanes = Native.LLVMGetPoison(Native.LLVMVectorType(e.Llvm, (uint)(64 / e.Bits)));
