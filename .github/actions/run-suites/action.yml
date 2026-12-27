@@ -44,6 +44,22 @@ runs:
         bash tools/dotnet-fork/build-sdk.sh --no-build --out "$RUNNER_TEMP/fork-sdk"
         echo "CSHARPC_FORK_SDK_DIR=$RUNNER_TEMP/fork-sdk" >> "$GITHUB_ENV"
 
+    # Pack Csharpc.Sdk once before parallel lanes so projects.sh and publish-aot.sh never publish
+    # src/Csharpc or rewrite src/Csharpc.Sdk/obj concurrently with running suites.
+    - name: Pack Csharpc.Sdk once for parallel suites
+      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/sdk-feed"
+        feed_out="$RUNNER_TEMP/sdk-feed"
+        if [[ "${{ inputs.os }}" == "windows" ]] && command -v cygpath >/dev/null 2>&1; then
+          feed_out="$(cygpath -w "$feed_out")"
+        fi
+        dotnet pack src/Csharpc.Sdk/Csharpc.Sdk.csproj -c Release \
+          -p:PackageVersion="0.0.0-ci.${GITHUB_RUN_ID:-0}.${GITHUB_RUN_ATTEMPT:-0}" \
+          -o "$feed_out" -v quiet -nologo
+        echo "CSHARPC_SDK_FEED=$RUNNER_TEMP/sdk-feed" >> "$GITHUB_ENV"
+
     # Run the remaining independent suites in balanced parallel lanes (see tools/ci-suites-run.py).
     - name: Run non-differential suites (parallel lanes)
       if: success() || failure()

@@ -55,7 +55,12 @@ for app in HelloProject; do
   check "$app: dotnet run -p:UseCsharpc=true" "$WORK/expected" "$WORK/actual"
 
   # 4. NuGet package from a local feed + dotnet publish -p:PublishCsharpc=true
-  "$DOTNET" pack "$ROOT/src/Csharpc.Sdk" -o "$WORK/feed" -v quiet > "$WORK/log" 2>&1 || { echo "FAIL pack"; tail "$WORK/log"; fail=$((fail+1)); continue; }
+  mkdir -p "$WORK/feed"
+  if [[ -n "${CSHARPC_SDK_FEED:-}" && -d "$CSHARPC_SDK_FEED" ]] && cp "$CSHARPC_SDK_FEED"/Csharpc.Sdk.*.nupkg "$WORK/feed/" 2>/dev/null; then
+    :
+  else
+    "$DOTNET" pack "$ROOT/src/Csharpc.Sdk" -o "$WORK/feed" -v quiet > "$WORK/log" 2>&1 || { echo "FAIL pack"; tail "$WORK/log"; fail=$((fail+1)); continue; }
+  fi
   feed="$WORK/feed"; [[ $HOST_OS == windows ]] && feed="$(cygpath -w "$feed")"  # NuGet reads it, not bash
   cat > "$WORK/samples/nuget.config" <<EOF
 <?xml version="1.0" encoding="utf-8"?>

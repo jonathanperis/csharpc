@@ -109,6 +109,8 @@ def build_lanes(
 
     if target_os == "linux":
         # 4 lanes on 4 vCPU / 16 GiB RAM.
+        # Csharpc.Sdk is pre-packed into CSHARPC_SDK_FEED before lanes start so projects.sh and
+        # publish-aot.sh never publish src/Csharpc concurrently with running suites.
         # dotnet-fork.sh and sdk-publish-aot.sh stay sequential in lane 4 because both invoke
         # `$FORK_DOTNET build-server shutdown` in their EXIT traps.
         return [
