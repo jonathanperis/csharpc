@@ -15,6 +15,8 @@ namespace CsharpcCoreLib
         [DllImport("kernel32")] private static extern uint GetFileType(nint handle);
         [DllImport("kernel32")] private static extern int GetConsoleMode(nint handle, uint* mode);
         [DllImport("kernel32", SetLastError = true)] private static extern int GetConsoleScreenBufferInfo(nint handle, byte* info);
+        [DllImport("kernel32", SetLastError = true)] private static extern int GetConsoleCursorInfo(nint handle, byte* info);
+        [DllImport("kernel32", SetLastError = true)] private static extern int SetConsoleCursorInfo(nint handle, byte* info);
         [DllImport("kernel32")] private static extern int FillConsoleOutputCharacterW(nint handle, char c, uint length, uint coord, uint* written);
         [DllImport("kernel32")] private static extern int FillConsoleOutputAttribute(nint handle, ushort attribute, uint length, uint coord, uint* written);
         [DllImport("kernel32")] private static extern int SetConsoleCursorPosition(nint handle, uint coord);
@@ -36,6 +38,55 @@ namespace CsharpcCoreLib
         public static bool IsInputRedirected => IsRedirected(STD_INPUT);
         public static bool IsOutputRedirected => IsRedirected(STD_OUTPUT);
         public static bool IsErrorRedirected => IsRedirected(STD_ERROR);
+
+        private static void ReadBufferInfo(byte* info)
+        {
+            nint handle = GetStdHandle(STD_OUTPUT);
+            if (GetConsoleScreenBufferInfo(handle, info) == 0)
+                throw new IOException(Posix.ErrorMessage(0x10000 + Marshal.GetLastPInvokeError()));
+        }
+
+        public static int BufferWidth
+        {
+            get
+            {
+                byte* info = stackalloc byte[24];
+                ReadBufferInfo(info);
+                return *(short*)info;
+            }
+        }
+
+        public static int WindowHeight
+        {
+            get
+            {
+                byte* info = stackalloc byte[24];
+                ReadBufferInfo(info);
+                return *(short*)(info + 16) - *(short*)(info + 12) + 1;
+            }
+        }
+
+        public static bool CursorVisible
+        {
+            get
+            {
+                nint handle = GetStdHandle(STD_OUTPUT);
+                byte* info = stackalloc byte[8];
+                if (GetConsoleCursorInfo(handle, info) == 0)
+                    throw new IOException(Posix.ErrorMessage(0x10000 + Marshal.GetLastPInvokeError()));
+                return *(int*)(info + 4) != 0;
+            }
+            set
+            {
+                nint handle = GetStdHandle(STD_OUTPUT);
+                byte* info = stackalloc byte[8];
+                if (GetConsoleCursorInfo(handle, info) == 0)
+                    throw new IOException(Posix.ErrorMessage(0x10000 + Marshal.GetLastPInvokeError()));
+                *(int*)(info + 4) = value ? 1 : 0;
+                if (SetConsoleCursorInfo(handle, info) == 0)
+                    throw new IOException(Posix.ErrorMessage(0x10000 + Marshal.GetLastPInvokeError()));
+            }
+        }
 
         public static void Clear()
         {

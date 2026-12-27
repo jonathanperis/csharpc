@@ -235,12 +235,24 @@ namespace CsharpcCoreLib
         /// <summary>The high 64 bits of the 128-bit product; the low ones through <paramref name="low"/>.</summary>
         public static ulong BigMul(ulong a, ulong b, out ulong low) => CoreDebug.BigMul(a, b, out low);
 
+        public static UInt128 BigMul(ulong a, ulong b)
+        {
+            ulong high = CoreDebug.BigMul(a, b, out ulong low);
+            return new UInt128(high, low);
+        }
+
         public static long BigMul(long a, long b, out long low)
         {
             ulong high = CoreDebug.BigMul((ulong)a, (ulong)b, out ulong ulow);
             low = (long)ulow;
             // Signed correction of the unsigned product (as .NET's Math.BigMul(long, long, out long)).
             return (long)high - ((a >> 63) & b) - ((b >> 63) & a);
+        }
+
+        public static Int128 BigMul(long a, long b)
+        {
+            long high = BigMul(a, b, out long low);
+            return new Int128((ulong)high, (ulong)low);
         }
 
         public static (int Quotient, int Remainder) DivRem(int left, int right)
@@ -362,6 +374,10 @@ namespace CsharpcCoreLib
         /// <summary>span.Split(separatorSequence): the sequence is one separator.</summary>
         public static SpanSplitEnumeratorImpl<T> Split<T>(ReadOnlySpan<T> source, ReadOnlySpan<T> separator) where T : IEquatable<T> =>
             new SpanSplitEnumeratorImpl<T>(source, default, separator, true);
+
+        /// <summary>span.SplitAny(separators): any single element of separators splits the span.</summary>
+        public static SpanSplitEnumeratorImpl<T> SplitAny<T>(ReadOnlySpan<T> source, ReadOnlySpan<T> separators) where T : IEquatable<T> =>
+            new SpanSplitEnumeratorImpl<T>(source, separators);
 
         /// <summary>The string-separator form (PointConverter splits "10, 20" on the culture's list separator); an empty separator leaves the source whole.</summary>
         public static int Split(ReadOnlySpan<char> source, Span<Range> destination, ReadOnlySpan<char> separator, StringSplitOptions options = StringSplitOptions.None)
@@ -609,6 +625,24 @@ namespace CsharpcCoreLib
                 if (comparer.Equals(span[i], value)) n++;
             return n;
         }
+
+        public static int Count<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> value) where T : IEquatable<T>
+        {
+            if (value.IsEmpty) return 0;
+            if (value.Length == 1) return Count(span, value[0]);
+            int n = 0;
+            int i = 0;
+            while (i <= span.Length - value.Length)
+            {
+                int idx = span.Slice(i).IndexOf(value);
+                if (idx < 0) break;
+                n++;
+                i += idx + value.Length;
+            }
+            return n;
+        }
+
+        public static int Count<T>(Span<T> span, ReadOnlySpan<T> value) where T : IEquatable<T> => Count((ReadOnlySpan<T>)span, value);
 
         // Searching. Element equality is EqualityComparer<T>.Default's (IEquatable<T>), ranges compare with
         // Comparer<T>.Default (IComparable<T>), as in .NET.

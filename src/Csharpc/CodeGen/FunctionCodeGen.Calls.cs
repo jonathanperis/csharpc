@@ -80,7 +80,7 @@ public sealed partial class FunctionCodeGen
         if (target.ContainingType.SpecialType == SpecialType.System_Enum && target.IsStatic && TryEnumStatic(inv, target) is { } enumResult) return enumResult;
         if (TryNumericCreate(inv, target) is { } created) return created;
         if (target is { Name: "GetType", Parameters.IsEmpty: true } && (target.ContainingType.SpecialType == SpecialType.System_Object
-            || target.ContainingType is { Name: "Exception", ContainingNamespace.Name: "System" }))
+            || target.ContainingType is { Name: "Exception" or "Type", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }))
             return EmitGetType(inv);
         if (TryEmitTupleMethod(inv, target) is { } tupleMethodResult) return tupleMethodResult;
         if (TryEmitStringBuilderInterpolation(inv, target) is { } sbResult) return sbResult;

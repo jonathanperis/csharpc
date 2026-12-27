@@ -98,6 +98,46 @@ namespace CsharpcCoreLib
             csrt_console_flush();
         }
 
+#if CSHARPC_TARGET_WASI
+        public static int BufferWidth => 80;
+        public static int WindowHeight => 24;
+#else
+        [DllImport("__Internal", EntryPoint = "csrt_ioctl_ptr")] private static extern int ioctl_ptr(int fd, nuint request, void* argument);
+#if CSHARPC_TARGET_MACOS
+        private const nuint TIOCGWINSZ = 0x40087468;
+#else
+        private const nuint TIOCGWINSZ = 0x5413;
+#endif
+        private static (int Cols, int Rows) GetWindowSize()
+        {
+            // struct winsize { ushort ws_row, ws_col, ws_xpixel, ws_ypixel; }
+            ushort* ws = stackalloc ushort[4];
+            for (int fd = 1; fd <= 2; fd++)
+                if (ioctl_ptr(fd, TIOCGWINSZ, ws) == 0 && (ws[1] != 0 || ws[0] != 0))
+                    return (ws[1] > 0 ? ws[1] : 80, ws[0] > 0 ? ws[0] : 24);
+            if (ioctl_ptr(0, TIOCGWINSZ, ws) == 0 && (ws[1] != 0 || ws[0] != 0))
+                return (ws[1] > 0 ? ws[1] : 80, ws[0] > 0 ? ws[0] : 24);
+            string term = Environment.GetEnvironmentVariable("TERM");
+            if (string.IsNullOrEmpty(term)) return (0, 0);
+            if (string.Equals(term, "dumb", StringComparison.Ordinal)) return (80, -1);
+            return (80, 24);
+        }
+
+        public static int BufferWidth => GetWindowSize().Cols;
+        public static int WindowHeight => GetWindowSize().Rows;
+#endif
+
+        public static bool CursorVisible
+        {
+            get => throw new PlatformNotSupportedException("Operation is not supported on this platform.");
+            set
+            {
+                if (IsOutputRedirected) return;
+                Console.Out.Write(value ? "\u001b[?25h" : "\u001b[?25l");
+                csrt_console_flush();
+            }
+        }
+
         public static bool KeyAvailable
         {
             get

@@ -14,7 +14,7 @@ namespace CsharpcCoreLib
         private readonly ReadOnlySpan<T> _span;
         private readonly T _separator;
         private readonly ReadOnlySpan<T> _separatorSequence;
-        private readonly bool _sequence;
+        private readonly byte _kind; // 0 = single, 1 = sequence, 2 = any
         private int _startCurrent;
         private int _endCurrent;
         private int _startNext;
@@ -24,7 +24,18 @@ namespace CsharpcCoreLib
             _span = span;
             _separator = separator;
             _separatorSequence = separatorSequence;
-            _sequence = sequence;
+            _kind = sequence ? (byte)1 : (byte)0;
+            _startCurrent = 0;
+            _endCurrent = 0;
+            _startNext = 0;
+        }
+
+        internal SpanSplitEnumeratorImpl(ReadOnlySpan<T> span, ReadOnlySpan<T> separators)
+        {
+            _span = span;
+            _separator = default;
+            _separatorSequence = separators;
+            _kind = 2;
             _startCurrent = 0;
             _endCurrent = 0;
             _startNext = 0;
@@ -38,8 +49,13 @@ namespace CsharpcCoreLib
         {
             if (_startNext > _span.Length) return false;
             ReadOnlySpan<T> slice = _span.Slice(_startNext);
-            int separatorIndex = _sequence ? (_separatorSequence.IsEmpty ? -1 : slice.IndexOf(_separatorSequence)) : slice.IndexOf(_separator);
-            int separatorLength = _sequence ? _separatorSequence.Length : 1;
+            int separatorIndex = _kind switch
+            {
+                1 => _separatorSequence.IsEmpty ? -1 : slice.IndexOf(_separatorSequence),
+                2 => _separatorSequence.IsEmpty ? -1 : slice.IndexOfAny(_separatorSequence),
+                _ => slice.IndexOf(_separator),
+            };
+            int separatorLength = _kind == 1 ? _separatorSequence.Length : 1;
             _startCurrent = _startNext;
             if (separatorIndex >= 0)
             {
