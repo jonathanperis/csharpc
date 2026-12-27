@@ -233,6 +233,7 @@ struct Chunk {
     uint8_t remembered;    // may hold a coroutine frame: the remark rescans those objects (csrt_gc_remember)
 #endif
     uint8_t released;      // empty, and its slot pages were given back to the OS (release_chunk)
+    uint8_t empty_age;     // collections this chunk has stayed empty (hysteresis before release_chunk)
     Chunk* next;           // all chunks
     Chunk* next_free;      // per-class list of chunks with free slots / list of empty chunks
 #if CSRT_HAS_NURSERY
@@ -327,7 +328,8 @@ static struct {
     size_t deferred_count, deferred_capacity;
 
     Chunk* chunks;
-    Chunk* empty;         // chunks with no live objects, reusable by any size class
+    Chunk* empty;          // warm empty chunks (pages still mapped), reusable by any size class
+    Chunk* empty_released; // empty chunks whose slot pages were returned to the OS
     SizeClass classes[NUM_CLASSES];
 
     // Open-addressing hash set of chunk base addresses (chunks are never unmapped, so no deletes).
@@ -363,7 +365,7 @@ static struct {
     struct { uint8_t* start; size_t size; }* mark_stack;
     size_t mark_count, mark_capacity;
 
-    size_t allocated_since_gc, live_bytes, trigger, min_trigger;
+    size_t allocated_since_gc, live_bytes, trigger, prev_trigger, min_trigger;
     size_t growth_pct, budget_floor;  // the budget after a collection: growth_pct % of live, at least budget_floor (adapt_budget)
     double last_gc_end;               // CLOCK_MONOTONIC seconds when the previous collection resumed the world
     const void* own_stack_top;        // the collecting thread's scan starts here (csrt_gc_collect_now)
@@ -1014,14 +1016,16 @@ static Chunk* chunk_acquire(SizeClass* sc, uint32_t cls) {
 #endif
         return c;
     }
-    if (g.empty) {
-        // Prefer an empty chunk that last held this size class (among the first few): it needs no
-        // clearing below.
-        Chunk** link = &g.empty;
+    if (g.empty || g.empty_released) {
+        // Always reuse warm (mapped) empty chunks before re-faulting released ones, and prefer one
+        // that last held this size class (among the first few) so it needs no clearing below.
+        Chunk** list = g.empty ? &g.empty : &g.empty_released;
+        Chunk** link = list;
         for (int n = 0; n < 8 && *link && (*link)->size_class != cls; n++) link = &(*link)->next_free;
-        if (!*link || (*link)->size_class != cls) link = &g.empty;
+        if (!*link || (*link)->size_class != cls) link = list;
         c = *link;
         *link = c->next_free;
+        c->empty_age = 0;
         // Slots claimed but not handed out yet count as allocated, and so does the one a stopped
         // thread is halfway through allocating: a stale pointer into one (a conservative root, a
         // register) makes the collector read its first word as a method table. Within one size
@@ -1061,7 +1065,7 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
         if (!c) {
 #if CSRT_HAS_CONCURRENT
             // Chunks the last cycle hasn't swept yet may free slots: sweep some before mapping more.
-            if (!sc->partial && !g.empty && cm_sweeping && sweep_some(16)) continue;
+            if (!sc->partial && !g.empty && !g.empty_released && cm_sweeping && sweep_some(16)) continue;
 #endif
             c = chunk_acquire(sc, cls);
             if (!c) return false;
@@ -3262,10 +3266,14 @@ CSRT_MINSIZE static void trim_free_pages(void) {
     // madvise/VirtualFree never rounds up into a live slot on 16 KiB / 64 KiB page platforms.
     const size_t start_off = ((CHUNK_HEADER + page - 1) & ~(page - 1)) - CHUNK_HEADER;
     const size_t data_size = CHUNK_SIZE - CHUNK_HEADER;
+    g.empty = NULL;
+    g.empty_released = NULL;
     for (Chunk* c = g.chunks; c; c = c->next) {
         uint8_t* data = (uint8_t*)c + CHUNK_HEADER;
         if (c->object_size == 0) {
             release_chunk(c);
+            if (c->released) { c->next_free = g.empty_released; g.empty_released = c; }
+            else { c->next_free = g.empty; g.empty = c; }
             continue;
         }
         if (c->live == c->slots) continue;
@@ -3755,6 +3763,31 @@ CSRT_GC_NO_SANITIZE static void scan_cards(void) {
 }
 #endif
 
+static inline void empty_push(Chunk* c, bool newly_empty) {
+    if (newly_empty) c->empty_age = 1;
+    else if (c->empty_age < 255) c->empty_age++;
+    if (c->released) {
+        c->next_free = g.empty_released;
+        g.empty_released = c;
+    } else {
+        c->next_free = g.empty;
+        g.empty = c;
+    }
+}
+
+/// Caps burst growth_pct on large live heaps (200% up to 64 MiB, scaling linearly to 100% at
+/// 256+ MiB) so peak heap stays ~2x live instead of 3x live on large workloads without affecting
+/// small-heap latency or throughput.
+static inline size_t effective_growth_pct(size_t live_bytes, size_t growth_pct) {
+    const size_t small_cap = (size_t)64 * 1024 * 1024;
+    const size_t large_cap = (size_t)256 * 1024 * 1024;
+    size_t max_growth;
+    if (live_bytes <= small_cap) max_growth = 200;
+    else if (live_bytes >= large_cap) max_growth = 100;
+    else max_growth = 200 - (size_t)(((uint64_t)(live_bytes - small_cap) * 100u) / (uint64_t)(large_cap - small_cap));
+    return growth_pct < max_growth ? growth_pct : max_growth;
+}
+
 #if CSRT_HAS_NURSERY
 __attribute__((noinline)) static size_t sweep(bool major) {
     if (!major) {
@@ -3773,7 +3806,7 @@ __attribute__((noinline)) static size_t sweep(bool major) {
             c->next_young = NULL;
             if (c->object_size == 0) {
                 c->young = 0; c->old = 0; c->old_live = 0; c->dirty = 0; c->remembered = 0;
-                c->next_free = g.empty; g.empty = c;
+                empty_push(c, false);
                 continue;
             }
             uint32_t old_live = c->old_live;
@@ -3801,8 +3834,7 @@ __attribute__((noinline)) static size_t sweep(bool major) {
                 arena_clear_bit_locked(g.arena_dirty, c);
                 arena_clear_bit_locked(g.arena_remembered, c);
 #endif
-                c->next_free = g.empty;
-                g.empty = c;
+                empty_push(c, true);
                 continue;
             }
             // Survivors are sticky-marked as old: after a minor this turns old->young edges into
@@ -3832,6 +3864,7 @@ __attribute__((noinline)) static size_t sweep(bool major) {
     size_t chunk_live = 0, large_live = 0;
     memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
+    g.empty_released = NULL;
     g.young_chunks = NULL;
 #if CSRT_HAS_ARENA
     {
@@ -3847,7 +3880,7 @@ __attribute__((noinline)) static size_t sweep(bool major) {
 #if CSRT_HAS_ARENA
             arena_clear_bit_locked(g.arena_remembered, c);
 #endif
-            c->next_free = g.empty; g.empty = c;
+            empty_push(c, false);
             continue;
         }
         uint32_t still_live = 0;
@@ -3873,8 +3906,7 @@ __attribute__((noinline)) static size_t sweep(bool major) {
 #if CSRT_HAS_ARENA
             arena_clear_bit_locked(g.arena_remembered, c);
 #endif
-            c->next_free = g.empty;
-            g.empty = c;
+            empty_push(c, true);
             continue;
         }
         c->old_live = still_live;
@@ -3915,9 +3947,10 @@ __attribute__((noinline)) static size_t sweep(void) {
     size_t live = 0;
     memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
+    g.empty_released = NULL;
 
     for (Chunk* c = g.chunks; c; c = c->next) {
-        if (c->object_size == 0) { c->next_free = g.empty; g.empty = c; continue; }
+        if (c->object_size == 0) { empty_push(c, false); continue; }
         uint32_t still_live = 0;
         size_t words = (c->slots + 63) / 64;
         for (size_t w = 0; w < words; w++) {
@@ -3932,8 +3965,7 @@ __attribute__((noinline)) static size_t sweep(void) {
         c->live = still_live;
         if (still_live == 0) {
             c->object_size = 0;
-            c->next_free = g.empty;
-            g.empty = c;
+            empty_push(c, true);
             continue;
         }
         if (still_live < c->slots) {
@@ -5677,12 +5709,25 @@ static void adapt_nursery(struct timespec start, struct timespec end) {
 /// its pages come back zeroed).
 CSRT_MINSIZE static void release_surplus_chunks(void) {
 #if !defined(__wasi__)
-    size_t budget = g.trigger + 4 * CHUNK_SIZE, kept_bytes = 0;
-    for (Chunk* c = g.empty; c; c = c->next_free) {
-        if (c->released) continue;
+    size_t keep_trigger = g.trigger > g.prev_trigger ? g.trigger : g.prev_trigger;
+    size_t budget = keep_trigger + 4 * CHUNK_SIZE, kept_bytes = 0;
+    Chunk** link = &g.empty;
+    while (*link) {
+        Chunk* c = *link;
         size_t cap = c->slots ? (size_t)c->slots * k_size_classes[c->size_class] : CHUNK_SIZE - CHUNK_HEADER;
-        if (kept_bytes < budget) { kept_bytes += cap; continue; }
+        if (kept_bytes < budget) {
+            kept_bytes += cap;
+            link = &c->next_free;
+            continue;
+        }
+        if (c->empty_age < 2) {
+            link = &c->next_free;
+            continue;
+        }
         if (!release_chunk(c)) return;
+        *link = c->next_free;
+        c->next_free = g.empty_released;
+        g.empty_released = c;
     }
 #endif
 }
@@ -6126,6 +6171,7 @@ static size_t cm_sweep_live;
 static void sweep_begin(void) {
     memset(g.classes, 0, sizeof g.classes);
     g.empty = NULL;
+    g.empty_released = NULL;
     size_t live = 0, kept = 0, sorted_kept = 0;
     for (size_t i = 0; i < g.large_count; i++) {
         LargeObject obj = g.large[i];
@@ -6151,7 +6197,8 @@ static void sweep_end(void) {
     // The budget grows from the live heap less what the cycle allocated: that is black, survives this
     // cycle whether reachable or not, and would otherwise compound into every next budget.
     size_t base = cm_cycle_alloc < g.live_bytes / 2 ? g.live_bytes - cm_cycle_alloc : g.live_bytes / 2;
-    size_t grown = base / 100 * g.growth_pct;
+    size_t grown = base / 100 * effective_growth_pct(base, g.growth_pct);
+    g.prev_trigger = g.trigger;
     g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
     cm_pace();
     release_surplus_chunks();
@@ -6163,7 +6210,7 @@ static bool sweep_some(size_t chunks) {
     for (size_t n = 0; n < chunks && cm_sweep_cursor; n++) {
         Chunk* c = cm_sweep_cursor;
         cm_sweep_cursor = c->next;
-        if (c->object_size == 0) { c->next_free = g.empty; g.empty = c; continue; }
+        if (c->object_size == 0) { empty_push(c, false); continue; }
         uint32_t still_live = 0;
         size_t words = (c->slots + 63) / 64;
         for (size_t w = 0; w < words; w++) {
@@ -6174,8 +6221,7 @@ static bool sweep_some(size_t chunks) {
         c->live = still_live;
         if (still_live == 0) {
             c->object_size = 0;
-            c->next_free = g.empty;
-            g.empty = c;
+            empty_push(c, true);
             continue;
         }
         if (still_live < c->slots) {
@@ -6810,7 +6856,8 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
     adapt_budget(t0, t1);
 #endif
     g.allocated_since_gc = 0;
-    size_t grown = g.live_bytes / 100 * g.growth_pct;
+    size_t grown = g.live_bytes / 100 * effective_growth_pct(g.live_bytes, g.growth_pct);
+    g.prev_trigger = g.trigger;
     g.trigger = grown > g.budget_floor ? grown : g.budget_floor;
 #if CSRT_HAS_NURSERY
     flush_deferred_large(!was_minor);
