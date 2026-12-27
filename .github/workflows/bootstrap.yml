@@ -68,6 +68,12 @@ jobs:
           selfhost_opts='["-O0","-O2"]'
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             selfhost_opts='["-O2"]'
+          elif [[ "$EVENT_NAME" == "push" && "$REF" == refs/heads/ci/* ]]; then
+            open_prs="$(gh api "/repos/${REPO}/commits/${SHA}/pulls" --jq '[.[] | select(.state == "open")] | length' 2>/dev/null || true)"
+            if [[ "$open_prs" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Skipping duplicate push run on $REF; $open_prs open PR(s) cover $SHA."
+              should_run=false
+            fi
           elif [[ "$EVENT_NAME" == "push" && "$REF" == "refs/heads/main" && -n "$BEFORE" && "$BEFORE" != 0000000* ]]; then
             if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
               tree="$(git rev-parse "${SHA}^{tree}")"

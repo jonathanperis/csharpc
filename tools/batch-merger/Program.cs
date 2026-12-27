@@ -12,6 +12,9 @@ internal sealed class Manifest
     [JsonPropertyName("out")]
     public string Out { get; set; } = "";
 
+    [JsonPropertyName("out_dir")]
+    public string? OutDir { get; set; }
+
     [JsonPropertyName("directives")]
     public List<string> Directives { get; set; } = [];
 
@@ -35,6 +38,9 @@ internal sealed class MergeResult
 
     [JsonPropertyName("skipped")]
     public Dictionary<string, string> Skipped { get; set; } = [];
+
+    [JsonPropertyName("files")]
+    public List<string> Files { get; set; } = [];
 }
 
 internal static class Program
@@ -53,8 +59,6 @@ internal static class Program
         "GetCommandLineArgs",
         "UnmanagedCallersOnly",
         "ModuleInitializer",
-        "DefaultThreadCurrentCulture",
-        "CurrentCulture",
     };
 
     private sealed record PreparedSample(
@@ -87,6 +91,9 @@ internal static class Program
             ?? throw new InvalidOperationException("empty manifest");
 
         var result = new MergeResult();
+        if (!string.IsNullOrWhiteSpace(manifest.OutDir))
+            return RunMultiFile(manifest, result);
+
         var prepared = new List<PreparedSample>(manifest.Samples.Count);
 
         for (var i = 0; i < manifest.Samples.Count; i++)
@@ -125,6 +132,425 @@ internal static class Program
 
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
+    }
+
+    private static int RunMultiFile(Manifest manifest, MergeResult result)
+    {
+        var outDir = Path.GetFullPath(manifest.OutDir!);
+        var usedGlobalTypes = new HashSet<string>(StringComparer.Ordinal);
+        var prepared = new List<(PreparedSample Sample, string FileName)>(manifest.Samples.Count);
+
+        for (var i = 0; i < manifest.Samples.Count; i++)
+        {
+            var entry = manifest.Samples[i];
+            var entryClass = $"__Entry_{i}";
+            if (!TryPrepareMultiFile(entry, entryClass, usedGlobalTypes, out var sample, out var sampleTypes, out var skipReason))
+            {
+                result.Skipped[entry.Name] = skipReason;
+                continue;
+            }
+            usedGlobalTypes.UnionWith(sampleTypes);
+            prepared.Add((sample!, $"s_{i}.cs"));
+            result.Included.Add(entry.Name);
+        }
+
+        if (prepared.Count > 0)
+        {
+            var utf8 = new UTF8Encoding(false);
+            var driverSource = EmitDriver(manifest.Directives, prepared.Select(p => p.Sample).ToList());
+            if (!CheckSyntax("driver.cs", StripLeadingDirectives(driverSource)))
+                return 3;
+            foreach (var (sample, fileName) in prepared)
+            {
+                if (!CheckSyntax(fileName, sample.WrappedSource))
+                    return 3;
+            }
+
+            Directory.CreateDirectory(outDir);
+            var driverPath = Path.Combine(outDir, "driver.cs");
+            File.WriteAllText(driverPath, driverSource, utf8);
+            result.Files.Add(driverPath);
+            foreach (var (sample, fileName) in prepared)
+            {
+                var samplePath = Path.Combine(outDir, fileName);
+                File.WriteAllText(samplePath, sample.WrappedSource, utf8);
+                result.Files.Add(samplePath);
+            }
+        }
+
+        Console.WriteLine(JsonSerializer.Serialize(result));
+        return 0;
+    }
+
+    private static bool CheckSyntax(string fileName, string source)
+    {
+        var checkTree = CSharpSyntaxTree.ParseText(source, s_parseOptions, fileName);
+        var errors = checkTree.GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .ToList();
+        if (errors.Count == 0)
+            return true;
+        Console.Error.WriteLine($"batch-merger: generated source '{fileName}' had {errors.Count} syntax error(s):");
+        foreach (var err in errors.Take(10))
+            Console.Error.WriteLine($"  {err}");
+        return false;
+    }
+
+    private static bool TryPrepareMultiFile(
+        SampleEntry entry,
+        string entryClass,
+        HashSet<string> usedGlobalTypes,
+        out PreparedSample? prepared,
+        out HashSet<string> sampleTypes,
+        out string skipReason)
+    {
+        prepared = null;
+        sampleTypes = new HashSet<string>(StringComparer.Ordinal);
+        skipReason = "";
+
+        if (!File.Exists(entry.Path))
+        {
+            skipReason = "missing-file";
+            return false;
+        }
+
+        var raw = File.ReadAllText(entry.Path);
+        var stripped = StripLeadingDirectives(raw);
+        var tree = CSharpSyntaxTree.ParseText(stripped, s_parseOptions, entry.Path);
+
+        if (tree.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+        {
+            skipReason = "syntax-error";
+            return false;
+        }
+
+        var root = tree.GetCompilationUnitRoot();
+        if (root.Externs.Count > 0)
+        {
+            skipReason = "extern-alias";
+            return false;
+        }
+        if (root.AttributeLists.Count > 0)
+        {
+            skipReason = "assembly-or-module-attribute";
+            return false;
+        }
+        foreach (var u in root.Usings)
+        {
+            if (!u.GlobalKeyword.IsKind(SyntaxKind.None))
+            {
+                skipReason = "global-using";
+                return false;
+            }
+        }
+
+        // Each sample lives in its own .cs file, so file-scoped #nullable/#pragma warning and `file` types stay isolated.
+        foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
+        {
+            switch (trivia.Kind())
+            {
+                case SyntaxKind.DefineDirectiveTrivia:
+                case SyntaxKind.UndefDirectiveTrivia:
+                case SyntaxKind.PragmaChecksumDirectiveTrivia:
+                    skipReason = $"directive-{trivia.Kind()}";
+                    return false;
+            }
+        }
+
+        foreach (var node in root.DescendantNodes())
+        {
+            switch (node)
+            {
+                case NamespaceDeclarationSyntax:
+                case FileScopedNamespaceDeclarationSyntax:
+                    skipReason = "has-namespace";
+                    return false;
+                case BaseTypeDeclarationSyntax td:
+                    if (td.Identifier.ValueText == "__BatchDriver" ||
+                        td.Identifier.ValueText.StartsWith("__Entry_", StringComparison.Ordinal))
+                    {
+                        skipReason = "reserved-type-name";
+                        return false;
+                    }
+                    break;
+                case DelegateDeclarationSyntax dd:
+                    if (dd.Identifier.ValueText == "__BatchDriver" ||
+                        dd.Identifier.ValueText.StartsWith("__Entry_", StringComparison.Ordinal))
+                    {
+                        skipReason = "reserved-type-name";
+                        return false;
+                    }
+                    break;
+                case AliasQualifiedNameSyntax aq when aq.Alias.Identifier.ValueText == "global":
+                    skipReason = "global-alias";
+                    return false;
+                case IdentifierNameSyntax id:
+                    if (s_forbiddenIdentifiers.Contains(id.Identifier.ValueText))
+                    {
+                        skipReason = $"forbidden-id:{id.Identifier.ValueText}";
+                        return false;
+                    }
+                    break;
+                case MemberAccessExpressionSyntax ma:
+                    var memberName = ma.Name.Identifier.ValueText;
+                    var exprText = ma.Expression.ToString();
+                    if ((exprText is "Assembly" or "System.Reflection.Assembly") ||
+                        ((exprText is "Environment" or "System.Environment") && memberName == "Exit") ||
+                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError"))
+                    {
+                        skipReason = $"forbidden-call:{exprText}.{memberName}";
+                        return false;
+                    }
+                    break;
+            }
+        }
+
+        var globalStatements = root.Members.OfType<GlobalStatementSyntax>().ToList();
+        var otherMembers = root.Members.Where(m => m is not GlobalStatementSyntax).ToList();
+
+        var usingsText = new StringBuilder();
+        foreach (var u in root.Usings)
+            usingsText.AppendLine(u.ToFullString().TrimEnd());
+
+        if (globalStatements.Count > 0)
+        {
+            if (otherMembers.SelectMany(m => m.DescendantNodesAndSelf())
+                .OfType<MethodDeclarationSyntax>()
+                .Any(md => md.Identifier.ValueText == "Main" &&
+                           md.Modifiers.Any(mod => mod.IsKind(SyntaxKind.StaticKeyword))))
+            {
+                skipReason = "top-level-with-static-main";
+                return false;
+            }
+
+            var hasAwait = false;
+            foreach (var gs in globalStatements)
+            {
+                if (UsesTopLevelArgs(gs))
+                {
+                    skipReason = "uses-args";
+                    return false;
+                }
+                if (HasTopLevelReturn(gs.Statement))
+                {
+                    skipReason = "top-level-return";
+                    return false;
+                }
+                if (HasTopLevelAwait(gs.Statement))
+                    hasAwait = true;
+            }
+
+            var partialPrograms = otherMembers
+                .OfType<TypeDeclarationSyntax>()
+                .Where(td => td is (ClassDeclarationSyntax or StructDeclarationSyntax) &&
+                             td.Identifier.ValueText == "Program" &&
+                             td.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)))
+                .ToList();
+
+            if (partialPrograms.Count > 0)
+            {
+                if (partialPrograms.Any(p => p.TypeParameterList is not null || p.Modifiers.Any(m => m.IsKind(SyntaxKind.FileKeyword))))
+                {
+                    skipReason = "unsupported-partial-program";
+                    return false;
+                }
+                if (root.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "Program"))
+                {
+                    skipReason = "references-program";
+                    return false;
+                }
+
+                var partialSet = new HashSet<MemberDeclarationSyntax>(partialPrograms, ReferenceEqualityComparer.Instance);
+                CollectGlobalTypes(otherMembers, skipSet: partialSet, sampleTypes);
+                if (sampleTypes.Overlaps(usedGlobalTypes))
+                {
+                    skipReason = "type-collision";
+                    return false;
+                }
+
+                var isStruct = partialPrograms[0] is StructDeclarationSyntax;
+                var kindKw = isStruct ? "struct" : "class";
+                var rewriters = new Dictionary<MemberDeclarationSyntax, EntryTypeRewriter>(ReferenceEqualityComparer.Instance);
+                foreach (var p in partialPrograms)
+                    rewriters[p] = new EntryTypeRewriter(p, entryClass, null);
+
+                var sb = new StringBuilder();
+                if (usingsText.Length > 0)
+                    sb.AppendLine(usingsText.ToString());
+                sb.AppendLine(hasAwait
+                    ? $"internal partial {kindKw} {entryClass} {{ internal static async global::System.Threading.Tasks.Task __Run() {{"
+                    : $"internal partial {kindKw} {entryClass} {{ internal static void __Run() {{");
+                foreach (var gs in globalStatements)
+                    sb.AppendLine(gs.ToFullString());
+                sb.AppendLine("} }");
+                foreach (var m in otherMembers)
+                {
+                    var text = rewriters.TryGetValue(m, out var rw)
+                        ? rw.Visit(m).ToFullString()
+                        : m.ToFullString();
+                    sb.AppendLine(text);
+                }
+
+                var call = hasAwait
+                    ? $"{entryClass}.__Run().GetAwaiter().GetResult(); return 0;"
+                    : $"{entryClass}.__Run(); return 0;";
+
+                prepared = new PreparedSample(entry.Name, "", sb.ToString(), call);
+                return true;
+            }
+            else
+            {
+                if (root.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "Program"))
+                {
+                    skipReason = "references-program";
+                    return false;
+                }
+                CollectGlobalTypes(otherMembers, skipSet: null, sampleTypes);
+                if (sampleTypes.Overlaps(usedGlobalTypes))
+                {
+                    skipReason = "type-collision";
+                    return false;
+                }
+
+                var sb = new StringBuilder();
+                if (usingsText.Length > 0)
+                    sb.AppendLine(usingsText.ToString());
+                sb.AppendLine(hasAwait
+                    ? $"internal static class {entryClass} {{ internal static async global::System.Threading.Tasks.Task __Run() {{"
+                    : $"internal static class {entryClass} {{ internal static void __Run() {{");
+                foreach (var gs in globalStatements)
+                    sb.AppendLine(gs.ToFullString());
+                sb.AppendLine("} }");
+                foreach (var m in otherMembers)
+                    sb.AppendLine(m.ToFullString());
+
+                var call = hasAwait
+                    ? $"{entryClass}.__Run().GetAwaiter().GetResult(); return 0;"
+                    : $"{entryClass}.__Run(); return 0;";
+
+                prepared = new PreparedSample(entry.Name, "", sb.ToString(), call);
+                return true;
+            }
+        }
+
+        // Explicit static Main() case.
+        var allMains = root.DescendantNodes()
+            .OfType<MethodDeclarationSyntax>()
+            .Where(md => md.Identifier.ValueText == "Main" &&
+                         md.Modifiers.Any(mod => mod.IsKind(SyntaxKind.StaticKeyword)))
+            .ToList();
+
+        if (allMains.Count != 1)
+        {
+            skipReason = $"main-count:{allMains.Count}";
+            return false;
+        }
+
+        var entryMethod = allMains[0];
+        var entryType = entryMethod.Parent as TypeDeclarationSyntax;
+        if (entryType is null ||
+            entryType is not (ClassDeclarationSyntax or StructDeclarationSyntax) ||
+            !otherMembers.Contains(entryType) ||
+            entryType.TypeParameterList is not null ||
+            entryType.Modifiers.Any(m => m.IsKind(SyntaxKind.FileKeyword)))
+        {
+            skipReason = "nested-or-generic-main";
+            return false;
+        }
+        if (root.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "Main"))
+        {
+            skipReason = "references-main";
+            return false;
+        }
+        if (entryMethod.ParameterList.Parameters.Count != 0)
+        {
+            skipReason = "main-has-params";
+            return false;
+        }
+        if (entryMethod.TypeParameterList is not null)
+        {
+            skipReason = "main-generic";
+            return false;
+        }
+
+        string? renameTo = null;
+        string targetTypeName = entryType.Identifier.ValueText;
+        var skipForTypes = new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+        if (entryType.Identifier.ValueText == "Program" &&
+            !root.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "Program"))
+        {
+            renameTo = entryClass;
+            targetTypeName = entryClass;
+            skipForTypes.Add(entryType);
+        }
+
+        CollectGlobalTypes(otherMembers, skipSet: skipForTypes, sampleTypes);
+        if (sampleTypes.Overlaps(usedGlobalTypes))
+        {
+            skipReason = "type-collision";
+            return false;
+        }
+
+        var retText = entryMethod.ReturnType.ToString().Trim();
+        string dispatchCall;
+        switch (retText)
+        {
+            case "void":
+                dispatchCall = $"{targetTypeName}.__BatchMain(); return 0;";
+                break;
+            case "int":
+            case "Int32":
+            case "System.Int32":
+                dispatchCall = $"return {targetTypeName}.__BatchMain();";
+                break;
+            case "Task":
+            case "System.Threading.Tasks.Task":
+                dispatchCall = $"{targetTypeName}.__BatchMain().GetAwaiter().GetResult(); return 0;";
+                break;
+            case "Task<int>":
+            case "System.Threading.Tasks.Task<int>":
+                dispatchCall = $"return {targetTypeName}.__BatchMain().GetAwaiter().GetResult();";
+                break;
+            default:
+                skipReason = $"unsupported-main-return:{retText}";
+                return false;
+        }
+
+        var rewriter = new EntryTypeRewriter(entryType, renameTo, entryMethod);
+        var wrapped = new StringBuilder();
+        if (usingsText.Length > 0)
+            wrapped.AppendLine(usingsText.ToString());
+        foreach (var m in otherMembers)
+        {
+            var rewritten = ReferenceEquals(m, entryType) ? rewriter.Visit(m) : m;
+            wrapped.AppendLine(rewritten.ToFullString());
+        }
+
+        prepared = new PreparedSample(entry.Name, "", wrapped.ToString(), dispatchCall);
+        return true;
+    }
+
+    private static void CollectGlobalTypes(
+        List<MemberDeclarationSyntax> otherMembers,
+        HashSet<MemberDeclarationSyntax>? skipSet,
+        HashSet<string> outNames)
+    {
+        foreach (var m in otherMembers)
+        {
+            if (skipSet is not null && skipSet.Contains(m))
+                continue;
+            switch (m)
+            {
+                case BaseTypeDeclarationSyntax td:
+                    if (!td.Modifiers.Any(mod => mod.IsKind(SyntaxKind.FileKeyword)))
+                        outNames.Add(td.Identifier.ValueText);
+                    break;
+                case DelegateDeclarationSyntax dd:
+                    if (!dd.Modifiers.Any(mod => mod.IsKind(SyntaxKind.FileKeyword)))
+                        outNames.Add(dd.Identifier.ValueText);
+                    break;
+            }
+        }
     }
 
     private static bool TryPrepare(
@@ -270,6 +696,11 @@ internal static class Program
                 if (HasTopLevelAwait(gs.Statement))
                     hasAwait = true;
             }
+            if (root.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "Program"))
+            {
+                skipReason = "references-program";
+                return false;
+            }
 
             var sb = new StringBuilder();
             sb.AppendLine($"namespace {ns}");
@@ -379,28 +810,32 @@ internal static class Program
         return true;
     }
 
-    private sealed class InternalEntryRewriter(TypeDeclarationSyntax entryType, MethodDeclarationSyntax entryMethod)
+    private class EntryTypeRewriter(TypeDeclarationSyntax entryType, string? newTypeName, MethodDeclarationSyntax? entryMethod)
         : CSharpSyntaxRewriter
     {
         public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
         {
             var visited = (ClassDeclarationSyntax)base.VisitClassDeclaration(node)!;
-            return ReferenceEquals(node, entryType)
-                ? visited.WithModifiers(MakeInternal(visited.Modifiers))
-                : visited;
+            if (!ReferenceEquals(node, entryType))
+                return visited;
+            if (newTypeName is not null)
+                visited = visited.WithIdentifier(SyntaxFactory.Identifier(visited.Identifier.LeadingTrivia, newTypeName, visited.Identifier.TrailingTrivia));
+            return visited.WithModifiers(MakeInternal(visited.Modifiers));
         }
 
         public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
         {
             var visited = (StructDeclarationSyntax)base.VisitStructDeclaration(node)!;
-            return ReferenceEquals(node, entryType)
-                ? visited.WithModifiers(MakeInternal(visited.Modifiers))
-                : visited;
+            if (!ReferenceEquals(node, entryType))
+                return visited;
+            if (newTypeName is not null)
+                visited = visited.WithIdentifier(SyntaxFactory.Identifier(visited.Identifier.LeadingTrivia, newTypeName, visited.Identifier.TrailingTrivia));
+            return visited.WithModifiers(MakeInternal(visited.Modifiers));
         }
 
         public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
         {
-            if (!ReferenceEquals(node, entryMethod))
+            if (entryMethod is null || !ReferenceEquals(node, entryMethod))
                 return node;
             var renamed = node.WithIdentifier(
                 SyntaxFactory.Identifier(node.Identifier.LeadingTrivia, "__BatchMain", node.Identifier.TrailingTrivia));
@@ -422,6 +857,11 @@ internal static class Program
             kept.Insert(0, internalTok);
             return SyntaxFactory.TokenList(kept);
         }
+    }
+
+    private sealed class InternalEntryRewriter(TypeDeclarationSyntax entryType, MethodDeclarationSyntax entryMethod)
+        : EntryTypeRewriter(entryType, null, entryMethod)
+    {
     }
 
     private static string StripLeadingDirectives(string text)
@@ -481,6 +921,30 @@ internal static class Program
                 return true;
         }
         return false;
+    }
+
+    private static string EmitDriver(List<string> directives, List<PreparedSample> samples)
+    {
+        var sb = new StringBuilder();
+        foreach (var d in directives)
+            sb.AppendLine(d);
+        sb.AppendLine("internal static class __BatchDriver");
+        sb.AppendLine("{");
+        sb.AppendLine("    internal static int Main(string[] args)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (args.Length != 1) return 2;");
+        sb.AppendLine("        switch (args[0])");
+        sb.AppendLine("        {");
+        foreach (var s in samples)
+        {
+            var escaped = s.Name.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            sb.AppendLine($"            case \"{escaped}\": {s.DispatchCall}");
+        }
+        sb.AppendLine("            default: return 3;");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine("}");
+        return sb.ToString();
     }
 
     private static string EmitCombined(List<string> directives, List<PreparedSample> samples)

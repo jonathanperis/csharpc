@@ -28,8 +28,47 @@ from pathlib import Path
 from typing import Any
 
 DIRECTIVE_RE = re.compile(r"^#:.*$", re.M)
+TOP_LEVEL_TYPE_RE = re.compile(
+    r"^((?:(?:public|internal|private|protected|sealed|abstract|static|partial|readonly|ref|unsafe|new|file)\s+)*)"
+    r"(?:class|struct|record(?:\s+class|\s+struct)?|enum|interface|delegate\s+\S+)\s+([A-Za-z_]\w*)",
+    re.M,
+)
 PLAIN_DIRS: tuple[str, ...] = ()
 UNSAFE_DIRS: tuple[str, ...] = ("#:property AllowUnsafeBlocks=true",)
+
+
+def extract_top_level_types(src_path: Path) -> set[str]:
+    types: set[str] = set()
+    text = src_path.read_text(encoding="utf-8", errors="replace")
+    for match in TOP_LEVEL_TYPE_RE.finditer(text):
+        mods = match.group(1).split()
+        name = match.group(2)
+        if "file" in mods or name == "Program":
+            continue
+        types.add(name)
+    return types
+
+
+def pack_disjoint_batches(
+    names: list[str],
+    types_map: dict[str, set[str]],
+    max_count: int,
+) -> list[list[str]]:
+    batches: list[list[str]] = []
+    batch_types: list[set[str]] = []
+    for n in names:
+        tset = types_map.get(n, set())
+        placed = False
+        for idx, b in enumerate(batches):
+            if len(b) < max_count and batch_types[idx].isdisjoint(tset):
+                b.append(n)
+                batch_types[idx].update(tset)
+                placed = True
+                break
+        if not placed:
+            batches.append([n])
+            batch_types.append(set(tset))
+    return batches
 
 
 def load_list(path: Path) -> set[str]:
@@ -240,8 +279,12 @@ def run_standalone_sample(
     merged_env = dict(extra_env or {})
     if is_heavy and not os.environ.get("CSHARPC_MEMORY_MB"):
         merged_env["CSHARPC_MEMORY_MB"] = str(cfg["heavy_memory_mb"])
+    if target_os != "wasm" and not os.environ.get("CSHARPC_CACHE_DIR"):
+        merged_env.setdefault("CSHARPC_CACHE_DIR", str(work_root / "obj_cache"))
     if not is_heavy and int(cfg["jobs"]) > 1 and not os.environ.get("CSHARPC_THREADS"):
         merged_env["CSHARPC_THREADS"] = "2"
+    elif is_heavy and cfg.get("host_os") == "macos" and not os.environ.get("CSHARPC_THREADS"):
+        merged_env["CSHARPC_THREADS"] = str(max(1, int(cfg["jobs"])))
 
     def _finish(rc: int, text: str) -> tuple[int, str]:
         if log_progress:
@@ -249,35 +292,35 @@ def run_standalone_sample(
         return rc, text
 
     def _run_via_bash() -> tuple[int, str]:
-        env = os.environ.copy()
-        env.update(merged_env)
-        env["CSHARPC_JOBS"] = "1"
-        env["CSHARPC_BATCH"] = "0"
+        run_env = dict(merged_env)
+        run_env["CSHARPC_JOBS"] = "1"
+        run_env["CSHARPC_BATCH"] = "0"
         bash_bin = cfg.get("bash_bin") or "bash"
         run_sh = (root / "tests" / "run.sh").as_posix() if cfg.get("host_os") == "windows" else str(root / "tests" / "run.sh")
-        proc = subprocess.run(
+        rc, out_b, err_b = run_process(
             [bash_bin, run_sh, "--exact", "--opt", opt, name],
-            capture_output=True,
-            text=True,
-            env=env,
+            timeout_s=None,
+            extra_env=run_env,
         )
+        stdout_text = out_b.decode("utf-8", errors="replace")
+        stderr_text = err_b.decode("utf-8", errors="replace")
         # Filter out trailing summary line so caller prints exact per-sample output.
         out_lines = [
             ln
-            for ln in proc.stdout.splitlines()
+            for ln in stdout_text.splitlines()
             if ln.startswith(("PASS ", "FAIL ", "SKIP ", "     "))
         ]
         pass_prefix = f"PASS {label}"
         skip_prefix = f"SKIP {label}"
-        if proc.returncode == 0 and any(ln == pass_prefix or ln.startswith(pass_prefix + " ") for ln in out_lines):
+        if rc == 0 and any(ln == pass_prefix or ln.startswith(pass_prefix + " ") for ln in out_lines):
             return _finish(0, "\n".join(out_lines) + "\n")
-        if proc.returncode == 0 and any(ln == skip_prefix or ln.startswith(skip_prefix + " ") for ln in out_lines):
+        if rc == 0 and any(ln == skip_prefix or ln.startswith(skip_prefix + " ") for ln in out_lines):
             return _finish(2, "\n".join(out_lines) + "\n")
         if out_lines:
             return _finish(1, "\n".join(out_lines) + "\n")
-        err_lines = [ln for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()][:6]
+        err_lines = [ln for ln in (stderr_text or stdout_text or "").splitlines() if ln.strip()][:6]
         detail = "".join(f"     {ln}\n" for ln in err_lines)
-        return _finish(1, f"FAIL {label} (standalone failed rc={proc.returncode})\n{detail}")
+        return _finish(1, f"FAIL {label} (standalone failed rc={rc})\n{detail}")
 
     # Match tests/run.sh check order: .diagnostics -> .expected -> live/.env/windows .exitcode -> non-live skip.
     if (samples_dir / f"{name}.diagnostics").is_file():
@@ -340,6 +383,7 @@ def run_batch(
     names: list[str],
     cfg: dict[str, Any],
     work_root: Path,
+    is_heavy: bool = False,
 ) -> dict[str, tuple[int, str]]:
     """Merge, compile once, execute each sample isolated, fallback standalone on any issue."""
     root = Path(cfg["root"])
@@ -355,7 +399,11 @@ def run_batch(
     merger_dll = cfg["merger_dll"]
     dotnet = cfg["dotnet"]
     extra_env: dict[str, str] = {}
-    if int(cfg["jobs"]) > 1 and not os.environ.get("CSHARPC_THREADS"):
+    if is_heavy and not os.environ.get("CSHARPC_MEMORY_MB"):
+        extra_env["CSHARPC_MEMORY_MB"] = str(cfg["heavy_memory_mb"])
+    if is_heavy and cfg.get("host_os") == "macos" and not os.environ.get("CSHARPC_THREADS"):
+        extra_env["CSHARPC_THREADS"] = str(max(1, int(cfg["jobs"])))
+    elif int(cfg["jobs"]) > 1 and not os.environ.get("CSHARPC_THREADS"):
         extra_env["CSHARPC_THREADS"] = "2"
 
     results: dict[str, tuple[int, str]] = {}
@@ -363,39 +411,51 @@ def run_batch(
     try:
         manifest_path = w / "manifest.json"
         merged_cs = w / f"{batch_id}.cs"
-        manifest = {
-            "out": str(merged_cs),
-            "directives": list(directives),
-            "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
-        }
+        if is_heavy:
+            manifest = {
+                "out_dir": str(w / "src"),
+                "directives": list(directives),
+                "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
+            }
+        else:
+            manifest = {
+                "out": str(merged_cs),
+                "directives": list(directives),
+                "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
+            }
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
         mrc, mout, _merr = run_process(
             [dotnet, merger_dll, "--manifest", str(manifest_path)],
             timeout_s=120,
         )
-        if mrc != 0 or not merged_cs.is_file():
+        if mrc != 0:
             for n in names:
-                results[n] = run_standalone_sample(n, cfg, work_root, extra_env)
+                results[n] = run_standalone_sample(n, cfg, work_root, extra_env, is_heavy=is_heavy)
             return results
 
         mres = json.loads(mout.decode("utf-8"))
         included: list[str] = mres.get("included", [])
         skipped_by_merger: list[str] = list((mres.get("skipped") or {}).keys())
+        source_files: list[str] = mres.get("files") or ([str(merged_cs)] if merged_cs.is_file() else [])
+        if included and not all(Path(sf).is_file() for sf in source_files):
+            for n in names:
+                results[n] = run_standalone_sample(n, cfg, work_root, extra_env, is_heavy=is_heavy)
+            return results
 
         # Compile merged batch once without populating CSHARPC_CACHE_DIR.
         batch_ok = False
         compile_s = 0.0
         err_note = ""
         exe = w / f"{batch_id}{opt}{exe_suffix}"
-        if included:
+        if included and source_files:
             extra_flags = os.environ.get("CSHARPC_FLAGS", "").split()
             cmd = [
                 *csharpc_cmd,
                 *target_flags,
                 opt,
                 *extra_flags,
-                str(merged_cs),
+                *source_files,
                 *culture_pin,
                 "-o",
                 str(exe),
@@ -403,7 +463,7 @@ def run_batch(
             tc0 = time.monotonic()
             crc, cout, cerr = run_process(
                 cmd,
-                timeout_s=max(timeout_s, 120),
+                timeout_s=None if is_heavy else max(timeout_s, 180),
                 extra_env=extra_env,
                 unset_env=("CSHARPC_CACHE_DIR",),
             )
@@ -442,7 +502,7 @@ def run_batch(
         )
 
         for n in to_fallback:
-            results[n] = run_standalone_sample(n, cfg, work_root, extra_env)
+            results[n] = run_standalone_sample(n, cfg, work_root, extra_env, is_heavy=is_heavy, log_progress=is_heavy)
         return results
     finally:
         shutil.rmtree(w, ignore_errors=True)
@@ -450,6 +510,23 @@ def run_batch(
 
 def chunked(items: list[str], size: int) -> list[list[str]]:
     return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def chunked_weighted(items: list[str], weights: dict[str, int], max_count: int, max_weight: int) -> list[list[str]]:
+    batches: list[list[str]] = []
+    cur: list[str] = []
+    cur_w = 0
+    for n in items:
+        w = weights.get(n, 10)
+        if cur and (len(cur) >= max_count or cur_w + w > max_weight):
+            batches.append(cur)
+            cur = []
+            cur_w = 0
+        cur.append(n)
+        cur_w += w
+    if cur:
+        batches.append(cur)
+    return batches
 
 
 def main() -> int:
@@ -487,8 +564,9 @@ def main() -> int:
     cfg["skips"] = skips
 
     results: dict[str, tuple[int, str]] = {}
-    plain_eligible: list[str] = []
-    unsafe_eligible: list[str] = []
+    light_by_dirs: dict[tuple[str, ...], list[str]] = {}
+    medium_by_dirs: dict[tuple[str, ...], list[str]] = {}
+    heavy_by_dirs: dict[tuple[str, ...], list[str]] = {}
     heavy_standalone: list[str] = []
     standalone: list[str] = []
     serial_list: list[str] = []
@@ -525,30 +603,66 @@ def main() -> int:
         if name in serial:
             serial_list.append(name)
             continue
+        has_sidecar = any((samples_dir / f"{name}.{ext}").is_file() for ext in ("diagnostics", "stdin", "env", "exitcode", "aot"))
         if name in heavy:
-            heavy_standalone.append(name)
+            if name in no_batch or has_sidecar:
+                heavy_standalone.append(name)
+            else:
+                dirs = extract_leading_directives(samples_dir / f"{name}.cs")
+                heavy_by_dirs.setdefault(dirs, []).append(name)
             continue
-        if (
-            name in no_batch
-            or any((samples_dir / f"{name}.{ext}").is_file() for ext in ("diagnostics", "stdin", "env", "exitcode", "aot"))
-            or weights.get(name, 10) >= 30
-        ):
+        if name in no_batch or has_sidecar:
             standalone.append(name)
             continue
 
         dirs = extract_leading_directives(samples_dir / f"{name}.cs")
-        if dirs == PLAIN_DIRS:
-            plain_eligible.append(name)
-        elif dirs == UNSAFE_DIRS:
-            unsafe_eligible.append(name)
+        if weights.get(name, 10) >= 30:
+            medium_by_dirs.setdefault(dirs, []).append(name)
         else:
-            standalone.append(name)
+            light_by_dirs.setdefault(dirs, []).append(name)
 
+    heavy_batch_max = 2 if (cfg.get("host_os") == "macos" or target_os == "wasm") else 3
+    heavy_tasks: list[tuple[str, Any]] = []
+    hb_idx = 0
+    for dirs, names in sorted(heavy_by_dirs.items()):
+        names.sort(key=lambda n: (-weights.get(n, 180), n))
+        types_map = {n: extract_top_level_types(samples_dir / f"{n}.cs") for n in names}
+        for ch in pack_disjoint_batches(names, types_map, heavy_batch_max):
+            if len(ch) == 1:
+                heavy_standalone.append(ch[0])
+            else:
+                heavy_tasks.append(("batch", (f"heavy_{hb_idx}", dirs, ch)))
+                hb_idx += 1
     heavy_standalone.sort(key=lambda n: (-weights.get(n, 180), n))
+    for hname in heavy_standalone:
+        heavy_tasks.append(("single", hname))
+
+    normal_batches: list[tuple[str, tuple[str, ...], list[str]]] = []
+    b_idx = 0
+    for dirs, names in sorted(medium_by_dirs.items()):
+        names.sort(key=lambda n: (-weights.get(n, 30), n))
+        for ch in chunked_weighted(names, weights, 6, 300):
+            if len(ch) == 1:
+                standalone.append(ch[0])
+            else:
+                normal_batches.append((f"med_{b_idx}", dirs, ch))
+                b_idx += 1
+    for dirs, names in sorted(light_by_dirs.items()):
+        size = min(10, batch_size) if dirs == UNSAFE_DIRS else batch_size
+        for ch in chunked(names, size):
+            if len(ch) == 1:
+                standalone.append(ch[0])
+            else:
+                normal_batches.append((f"grp_{b_idx}", dirs, ch))
+                b_idx += 1
+
     standalone.sort(key=lambda n: (-weights.get(n, 10), n))
+    light_cnt = sum(len(v) for v in light_by_dirs.values())
+    med_cnt = sum(len(v) for v in medium_by_dirs.values())
+    hvy_batch_cnt = sum(len(p[2]) for k, p in heavy_tasks if k == "batch")
     print(
-        f"[batch-plan] selected={len(selected)} plain={len(plain_eligible)} "
-        f"unsafe={len(unsafe_eligible)} heavy={len(heavy_standalone)} "
+        f"[batch-plan] selected={len(selected)} light={light_cnt} medium={med_cnt} "
+        f"heavy_batched={hvy_batch_cnt} heavy_single={len(heavy_standalone)} "
         f"standalone={len(standalone)} serial={len(serial_list)}",
         file=sys.stderr,
         flush=True,
@@ -562,36 +676,25 @@ def main() -> int:
             if standalone and weights.get(standalone[-1], 10) < 30:
                 first = standalone.pop()
                 results[first] = run_standalone_sample(first, cfg, work_root)
-            elif plain_eligible:
-                first_chunk = plain_eligible[:batch_size]
-                plain_eligible = plain_eligible[batch_size:]
-                results.update(run_batch("warm", PLAIN_DIRS, first_chunk, cfg, work_root))
-            elif unsafe_eligible:
-                first_chunk = unsafe_eligible[: min(10, batch_size)]
-                unsafe_eligible = unsafe_eligible[min(10, batch_size) :]
-                results.update(run_batch("warmu", UNSAFE_DIRS, first_chunk, cfg, work_root))
+            elif normal_batches:
+                bid, bdirs, bnames = normal_batches.pop(0)
+                results.update(run_batch(f"warm_{bid}", bdirs, bnames, cfg, work_root))
             elif standalone:
                 first = standalone.pop()
                 results[first] = run_standalone_sample(first, cfg, work_root, log_progress=(weights.get(first, 10) >= 30))
 
-            # Heavy samples run standalone (max 1 active alongside ordinary work; serial on macOS 7 GB RAM).
-            serial_heavy: list[str] = []
+            # Heavy tasks run standalone or as heavy batches (max 1 active alongside ordinary work; serial on macOS 7 GB RAM).
+            serial_heavy_tasks: list[tuple[str, Any]] = []
             if cfg.get("host_os") == "macos":
-                serial_heavy = heavy_standalone
-                heavy_tasks: list[str] = []
-            else:
-                heavy_tasks = heavy_standalone
+                serial_heavy_tasks = heavy_tasks
+                heavy_tasks = []
 
-            normal_tasks: list[tuple[str, Any]] = []
-            for idx, ch in enumerate(chunked(plain_eligible, batch_size)):
-                normal_tasks.append(("batch", (f"plain_{idx}", PLAIN_DIRS, ch)))
-            for idx, ch in enumerate(chunked(unsafe_eligible, min(10, batch_size))):
-                normal_tasks.append(("batch", (f"unsafe_{idx}", UNSAFE_DIRS, ch)))
+            normal_tasks: list[tuple[str, Any]] = [("batch", b) for b in normal_batches]
             for n in standalone:
                 normal_tasks.append(("single", n))
 
-            # Keep at most 1 heavy sample running concurrently alongside ordinary tasks.
-            active_heavy: cf.Future[tuple[str, tuple[int, str]]] | None = None
+            # Keep at most 1 heavy task running concurrently alongside ordinary tasks.
+            active_heavy: cf.Future[tuple[str, Any]] | None = None
             active_normals: list[cf.Future[tuple[str, Any]]] = []
             h_idx = 0
             n_idx = 0
@@ -602,11 +705,17 @@ def main() -> int:
                     in_flight = (1 if active_heavy is not None else 0) + len(active_normals)
                     while in_flight < jobs and (h_idx < len(heavy_tasks) or n_idx < len(normal_tasks)):
                         if active_heavy is None and h_idx < len(heavy_tasks):
-                            hname = heavy_tasks[h_idx]
+                            hkind, hpayload = heavy_tasks[h_idx]
                             h_idx += 1
-                            active_heavy = pool.submit(
-                                lambda s=hname: (s, run_standalone_sample(s, cfg, work_root, is_heavy=True, log_progress=True))
-                            )
+                            if hkind == "batch":
+                                bid, bdirs, bnames = hpayload
+                                active_heavy = pool.submit(
+                                    lambda a=bid, b=bdirs, c=bnames: ("batch", run_batch(a, b, c, cfg, work_root, is_heavy=True))
+                                )
+                            else:
+                                active_heavy = pool.submit(
+                                    lambda s=hpayload: ("single", (s, run_standalone_sample(s, cfg, work_root, is_heavy=True, log_progress=True)))
+                                )
                             in_flight += 1
                         elif n_idx < len(normal_tasks):
                             kind, payload = normal_tasks[n_idx]
@@ -634,8 +743,12 @@ def main() -> int:
                     done, _ = cf.wait(wait_set, return_when=cf.FIRST_COMPLETED)
                     for fut in done:
                         if fut is active_heavy:
-                            hname, res = fut.result()
-                            results[hname] = res
+                            hkind, hpayload = fut.result()
+                            if hkind == "batch":
+                                results.update(hpayload)
+                            else:
+                                hname, res = hpayload
+                                results[hname] = res
                             active_heavy = None
                         else:
                             active_normals.remove(fut)
@@ -653,9 +766,13 @@ def main() -> int:
             else:
                 pool.shutdown(wait=True)
 
-            # Heavy samples on macOS and serial samples run alone at the end.
-            for name in serial_heavy:
-                results[name] = run_standalone_sample(name, cfg, work_root, is_heavy=True, log_progress=True)
+            # Heavy tasks on macOS and serial samples run alone at the end.
+            for hkind, hpayload in serial_heavy_tasks:
+                if hkind == "batch":
+                    bid, bdirs, bnames = hpayload
+                    results.update(run_batch(bid, bdirs, bnames, cfg, work_root, is_heavy=True))
+                else:
+                    results[hpayload] = run_standalone_sample(hpayload, cfg, work_root, is_heavy=True, log_progress=True)
             for name in serial_list:
                 results[name] = run_standalone_sample(name, cfg, work_root, log_progress=(weights.get(name, 10) >= 30))
     except BaseException:
