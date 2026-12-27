@@ -137,6 +137,16 @@ public sealed partial class ModuleCodeGen
         }
     }
 
+    private void UpdateDirectRecordFunctions(Dictionary<nint, LLVMValueRef> replacements)
+    {
+        foreach (var record in _directFunctionRecords)
+        {
+            if (!replacements.TryGetValue(record.Function.Handle, out var newFn)) continue;
+            record.Function = newFn;
+            record.DirectFunctionName = Native.LLVMGetValueName(newFn);
+        }
+    }
+
     private IMethodSymbol FunctionKeyOf(IMethodSymbol method)
     {
         method = CoreLib.Map(method);
