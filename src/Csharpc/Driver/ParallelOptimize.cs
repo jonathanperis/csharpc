@@ -33,7 +33,7 @@ public static class ParallelOptimize
 {
     /// <summary>Instructions per partition before optimization: smaller programs stay one module.</summary>
     private const long UnitInstructions = 200_000;
-    private const int MaxPartitions = 12;
+    private const int MaxPartitions = 24;
     /// <summary>Callees up to this size are copied into the partitions that call them.</summary>
     private const int ImportInstructions = 40;
     private const int ImportDepth = 2;
@@ -79,8 +79,9 @@ public static class ParallelOptimize
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         log?.Invoke($"program module and context freed, rss {Rss()} MB");
         if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
-        threads = MemoryBudget.Workers(threads, image.Size, log);
-        var parseSlots = MemoryBudget.ParseSlots(threads, image.Size);
+        var workerFactor = MemoryBudget.WorkerBytesPerImageFor(count);
+        threads = MemoryBudget.Workers(threads, image.Size, log, workerFactor);
+        var parseSlots = MemoryBudget.ParseSlots(threads, image.Size, workerFactor);
         using var parseGate = new SemaphoreSlim(parseSlots, parseSlots);
         var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
         // Schedule heaviest partitions first so slow ones never become a tail straggler; link order stays 0..count-1.
