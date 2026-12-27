@@ -3003,10 +3003,12 @@ CSRT_MINSIZE static void parallel_after(double mark_s, bool was_parallel) {
 }
 
 CSRT_MINSIZE static void register_parallel_mark(void) {
-    g_parallel_prepare_fn = parallel_prepare;
     g_parallel_drain_fn = parallel_drain;
     g_parallel_after_fn = parallel_after;
     g_parallel_shutdown_fn = pool_shutdown;
+    // Publish prepare_fn last with release semantics so readers acquiring it always see
+    // initialized drain, after, and shutdown pointers.
+    __atomic_store_n(&g_parallel_prepare_fn, parallel_prepare, __ATOMIC_RELEASE);
 }
 #endif
 
@@ -3395,7 +3397,7 @@ CSRT_MINSIZE void csrt_gc_thread_attach(csrt_GcThread* t) {
 #endif
     t->state = THREAD_RUNNING;
 #if CSRT_HAS_PARALLEL_MARK
-    if (!g_parallel_drain_fn) register_parallel_mark();
+    if (!g_parallel_prepare_fn) register_parallel_mark();
 #endif
     pthread_mutex_unlock(&g.lock);
 }
@@ -6691,7 +6693,8 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #if CSRT_HAS_PARALLEL_MARK
     // Registered only once a program attaches a second thread, keeping single-threaded tiny
     // binaries free of the parallel marker and thread-pool setup.
-    bool parallel = g_parallel_prepare_fn && g_parallel_prepare_fn();
+    bool (*prepare_fn)(void) = __atomic_load_n(&g_parallel_prepare_fn, __ATOMIC_ACQUIRE);
+    bool parallel = prepare_fn && prepare_fn();
     double mark_s = 0.0;
 #endif
     struct timespec t0, t1;
@@ -6761,7 +6764,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #endif
 #if CSRT_HAS_PARALLEL_MARK
     struct timespec tm0, tm1;
-    bool time_mark = g_parallel_after_fn != NULL;
+    bool time_mark = prepare_fn != NULL;
     if (time_mark) clock_gettime(CLOCK_MONOTONIC, &tm0);
     if (parallel && g.mark_count >= 64) g_parallel_drain_fn();
     else drain();
@@ -6900,7 +6903,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 
     g.total_gc_seconds += pause_s;
 #if CSRT_HAS_PARALLEL_MARK
-    if (g_parallel_after_fn) g_parallel_after_fn(mark_s, parallel);
+    if (prepare_fn) g_parallel_after_fn(mark_s, parallel);
 #endif
     g.collecting = false;
 }
@@ -7072,7 +7075,7 @@ CSRT_MINSIZE int32_t csrt_gc_no_gc_region_state(void) {
 
 CSRT_MINSIZE void csrt_gc_shutdown(void) {
 #if CSRT_HAS_PARALLEL_MARK
-    if (g_parallel_shutdown_fn) g_parallel_shutdown_fn();
+    if (__atomic_load_n(&g_parallel_prepare_fn, __ATOMIC_ACQUIRE)) g_parallel_shutdown_fn();
 #endif
     if (!g.stats) return;
 #if CSRT_HAS_NURSERY
