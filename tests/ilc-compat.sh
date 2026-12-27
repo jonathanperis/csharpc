@@ -958,10 +958,12 @@ if [[ -n "${CLANG_BIN:-}" && -n "$AR_BIN" && -f "$WORK/eds/obj/Release/net11.0/E
                  && grep -qFx '   hidden_promoted_sym' "$WORK/eds/custom.exports" && eds_ok=1 ;;
       macos)   grep -qFx '_CustomSym' "$WORK/eds/custom.exports" \
                  && grep -qFx '_hidden_promoted_sym' "$WORK/eds/custom.exports" && eds_ok=1 ;;
-      *)       grep -qE '^[[:space:]]+CustomSym;$' "$WORK/eds/custom.exports" \
+      *)       # Capture nm -D before grep -q so set -o pipefail does not turn an early grep match into SIGPIPE (141).
+               eds_nm="$(nm -D "$WORK/eds/EdsApp$EXE_SUFFIX")"
+               grep -qE '^[[:space:]]+CustomSym;$' "$WORK/eds/custom.exports" \
                  && grep -qE '^[[:space:]]+hidden_promoted_sym;$' "$WORK/eds/custom.exports" \
-                 && nm -D "$WORK/eds/EdsApp$EXE_SUFFIX" | grep -qE ' D CustomSym(@@V1\.0)?$' \
-                 && nm -D "$WORK/eds/EdsApp$EXE_SUFFIX" | grep -qE ' T hidden_promoted_sym(@@V1\.0)?$' && eds_ok=1 ;;
+                 && grep -qE ' D CustomSym(@@V1\.0)?$' <<< "$eds_nm" \
+                 && grep -qE ' T hidden_promoted_sym(@@V1\.0)?$' <<< "$eds_nm" && eds_ok=1 ;;
     esac
     if [[ $eds_ok == 1 ]]; then
       echo "PASS ilc --export-dynamic-symbol:CustomSym,DATA and HIDDEN promotion export symbols"
