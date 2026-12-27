@@ -232,6 +232,9 @@ platform_bin_artifact() {
 # repeat's log stays in one place) or the full gate's sharded rows.
 write_matrix_lines() {
   local mode="$1" p os runner shards shard job artifact bin_art
+  if [[ "$mode" == skip ]]; then
+    return 0
+  fi
   if [[ "$mode" == partial ]]; then
     for p in $(selected_platforms); do
       os="$(platform_os "$p")"
@@ -631,6 +634,18 @@ cmd_emit() {
       REASON="workflow_dispatch full gate"
     fi
   elif [[ "$event" == push ]] && [[ "$ref" == refs/heads/ci/* ]]; then
+    # Skip redundant ci/** push runs when an open PR already runs the pull_request workflow for this SHA.
+    if [[ -n "${CI_REPO:-}" && -n "${CI_SHA:-}" && -n "${GH_TOKEN:-}" ]]; then
+      local open_prs=""
+      open_prs="$(gh api "/repos/${CI_REPO}/commits/${CI_SHA}/pulls" --jq '[.[] | select(.state == "open")] | length' 2>/dev/null || true)"
+      if [[ "$open_prs" =~ ^[1-9][0-9]*$ ]]; then
+        MODE=skip
+        RUN_SUITES=false
+        REASON="push on ci/** already covered by ${open_prs} open pull_request(s) for ${CI_SHA}"
+        emit_outputs
+        return 0
+      fi
+    fi
     # ci/** only. `[[ == refs/heads/ci/* ]]` matches nested names too (`*` matches `/`).
     # main ignores the trailer and ci/targets so a bad merge cannot drop the gate.
     parse_targets_file "$ROOT/ci/targets"
@@ -1038,6 +1053,20 @@ assert [r["platform"] for r in p_diff] == ["x86-64"], (sys.argv[1], p_diff)
 assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
 assert bcross == [], (sys.argv[1], bcross)
 '
+  check_matrix_split "skip mode" false skip all false '
+import json, sys
+lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
+assert all(group == [] for group in lines), (sys.argv[1], lines)
+'
+  local skip_out
+  skip_out="$(MODE=skip REASON="test skip" FILTER="" PLATFORMS=all OPT=all REPEAT=1 SKIP_OTHER=false RUN_SUITES=false BATCH=false IL_LEVELS="" TWO_STAGE=false DOCS_PARENT="" WINDOWS_ORACLE=full GITHUB_OUTPUT="" GITHUB_STEP_SUMMARY="" emit_outputs)"
+  grep -qx 'mode=skip' <<<"$skip_out" || { echo "emit_outputs skip missing mode=skip"; fail=1; }
+  grep -qx 'run_suites=false' <<<"$skip_out" || { echo "emit_outputs skip missing run_suites=false"; fail=1; }
+  grep -qx 'has_primary_diff=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_primary_diff=false"; fail=1; }
+  grep -qx 'has_primary_suites=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_primary_suites=false"; fail=1; }
+  grep -qx 'has_cross_diff=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_cross_diff=false"; fail=1; }
+  grep -qx 'has_cross_suites=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_cross_suites=false"; fail=1; }
+  grep -qx 'has_build_cross=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_build_cross=false"; fail=1; }
 
   # Every platform has a parallelism, every name in serial/heavy/weight lists is a real sample, and
   # heavy samples are not also in serial-samples.txt (which would defeat heavy-sample concurrency).

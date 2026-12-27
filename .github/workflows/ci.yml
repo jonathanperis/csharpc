@@ -78,7 +78,7 @@ jobs:
   build-primary:
     name: build (linux-x64 + batch-merger)
     needs: plan
-    if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree'
+    if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.mode != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -122,7 +122,7 @@ jobs:
   build-cross-parallel:
     name: build (${{ matrix.platform }})
     needs: plan
-    if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.two_stage != 'true' && needs.plan.outputs.has_build_cross == 'true'
+    if: needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.mode != 'tree' && needs.plan.outputs.mode != 'skip' && needs.plan.outputs.two_stage != 'true' && needs.plan.outputs.has_build_cross == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     strategy:
@@ -173,6 +173,7 @@ jobs:
       (needs.plan.outputs.two_stage == 'true' || needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success') &&
       needs.plan.outputs.mode != 'docs' &&
       needs.plan.outputs.mode != 'tree' &&
+      needs.plan.outputs.mode != 'skip' &&
       needs.plan.outputs.has_primary_diff == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
@@ -332,6 +333,7 @@ jobs:
       needs.plan.result == 'success' &&
       needs.plan.outputs.mode != 'docs' &&
       needs.plan.outputs.mode != 'tree' &&
+      needs.plan.outputs.mode != 'skip' &&
       needs.plan.outputs.two_stage == 'true' &&
       needs.plan.outputs.has_build_cross == 'true' &&
       needs.diff.result == 'success'
@@ -385,6 +387,7 @@ jobs:
       needs.build-cross.result == 'success' &&
       needs.plan.outputs.mode != 'docs' &&
       needs.plan.outputs.mode != 'tree' &&
+      needs.plan.outputs.mode != 'skip' &&
       needs.plan.outputs.two_stage == 'true' &&
       needs.plan.outputs.has_cross_diff == 'true'
     runs-on: ${{ matrix.runner }}
@@ -553,7 +556,8 @@ jobs:
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
-      needs.plan.outputs.mode != 'partial'
+      needs.plan.outputs.mode != 'partial' &&
+      needs.plan.outputs.mode != 'skip'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:

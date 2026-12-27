@@ -36,132 +36,6 @@ runs:
         CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
       run: tests/size.sh
 
-    - name: Conformance corpus
-      if: success() || failure()
-      shell: bash
-      env:
-        CSHARPC_BATCH: ${{ inputs.batch == 'true' && '1' || '0' }}
-      run: tests/conformance.sh -j 4
-
-    # The adversarial corpus: gated on tests/conformance2/known-failures.txt (new failures and
-    # fixed known failures both fail the step). Linux and wasm only, until its outputs are checked
-    # on the other hosts.
-    - name: Adversarial conformance corpus
-      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'wasm') }}
-      shell: bash
-      env:
-        CSHARPC_BATCH: ${{ inputs.batch == 'true' && '1' || '0' }}
-      run: tests/conformance2.sh -j 4
-
-    - name: Real-world programs
-      if: success() || failure()
-      shell: bash
-      env:
-        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
-      run: tests/programs.sh
-
-    - name: Projects and dotnet build/run/publish integration
-      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
-      shell: bash
-      env:
-        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
-      run: tests/projects.sh
-
-    # A C host entering csharpc output through its [UnmanagedCallersOnly(EntryPoint)] exports and __managed__Main (#294):
-    # NativeLib and CustomNativeMain across Linux, macOS, and Windows.
-    - name: Native hosting (NativeLib exports, CustomNativeMain)
-      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos' || inputs.os == 'windows') }}
-      shell: bash
-      run: tests/hosting.sh
-
-    # The Windows expectations are derived from the Linux recordings ("\r\n" line ends); check that
-    # derivation against real .NET on this machine for every test not listed in platform-skips.txt.
-    # check-oracle.sh never runs csharpc, so pull requests only check tests touched by the PR (full run on main/nightly).
-    - name: Real .NET vs derived expectations (Windows)
-      if: ${{ (success() || failure()) && inputs.os == 'windows' }}
-      shell: bash
-      env:
-        ORACLE_SCOPE: ${{ inputs.windows-oracle }}
-      run: |
-        if [[ "$ORACLE_SCOPE" == "none" ]]; then
-          echo "No oracle-relevant files changed in this PR; full Windows oracle runs on main and nightly."
-        elif [[ "$ORACLE_SCOPE" == "full" || -z "$ORACLE_SCOPE" ]]; then
-          tests/check-oracle.sh -j 4
-        else
-          # shellcheck disable=SC2086
-          tests/check-oracle.sh -j 4 $ORACLE_SCOPE
-        fi
-
-    # .NET's native shims linked from a directory (--framework-native-path) instead of the NativeAOT runtime pack: how
-    # WebAssembly, which has no pack, gets System.IO.Compression.
-    - name: Framework native path
-      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos' || inputs.os == 'wasm') }}
-      shell: bash
-      run: tests/framework-native.sh
-
-    # DWARF debug info and gdb/lldb pretty-printers (Linux runs gdb + unit tests; macOS runs lldb + unit tests).
-    - name: Debug info and pretty-printers
-      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos') }}
-      shell: bash
-      run: tests/debuginfo.sh
-
-    # The runtime's C compiler must match libLLVM (Homebrew llvm@20 / apt llvm-20); skips without one.
-    - name: Toolchain discovery
-      if: ${{ (success() || failure()) && (inputs.os == 'linux' || inputs.os == 'macos') }}
-      shell: bash
-      run: tests/toolchain.sh
-
-    # Bit-for-bit reproducible builds under pinned env (isolated caches, CSHARPC_OPT_UNITS=1, SOURCE_DATE_EPOCH, --cpu).
-    - name: Reproducible builds
-      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
-      shell: bash
-      run: tests/reproducible.sh
-
-    # Deterministic content-addressed object cache (--cache-dir).
-    - name: Object cache
-      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
-      shell: bash
-      run: tests/cache.sh
-
-    # Instrumentation/sample PGO, profile-ordered devirtualization, and hot/cold layout.
-    - name: Profile-guided optimization (PGO)
-      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
-      shell: bash
-      run: tests/pgo.sh
-
-    # Android (linux-bionic) cross-compilation, feature-switch folding, and NDK ELF/NativeLib checks (#968).
-    - name: Android cross-compilation
-      if: ${{ (success() || failure()) && inputs.os == 'linux' }}
-      shell: bash
-      run: tests/android.sh
-
-    # macOS's /bin/bash is 3.2: the scripts re-run themselves under Homebrew's bash (tests/require-bash.sh, #198).
-    - name: Test scripts under /bin/bash (macOS)
-      if: ${{ (success() || failure()) && inputs.os == 'macos' }}
-      shell: bash
-      run: /bin/bash --version | head -1 && /bin/bash tests/run.sh 01_hello
-
-    # string.GetHashCode is Marvin with a per-process random seed (hash flooding, #285); no recorded output can show it.
-    - name: String hash seed
-      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
-      shell: bash
-      run: tests/hashseed.sh
-
-    - name: IL front-end (libraries consumed as DLLs and NuGet packages)
-      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
-      shell: bash
-      env:
-        CSHARPC_JOBS: ${{ inputs.os == 'macos' && 3 || 4 }}
-        CSHARPC_IL_LEVELS: ${{ inputs.il-levels }}
-        CSHARPC_SKIP_PUBLISH_AOT: "1"
-      run: tests/il.sh
-
-    # Genuine `dotnet publish -p:PublishAot=true` wired to `csharpc --ilc` (#924).
-    - name: PublishAot integration
-      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
-      shell: bash
-      run: tests/publish-aot.sh
-
     # Build the patched .NET 11 fork SDK once and reuse it across dotnet-fork.sh and sdk-publish-aot.sh.
     - name: Build patched .NET 11 fork SDK
       if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
@@ -170,39 +44,15 @@ runs:
         bash tools/dotnet-fork/build-sdk.sh --no-build --out "$RUNNER_TEMP/fork-sdk"
         echo "CSHARPC_FORK_SDK_DIR=$RUNNER_TEMP/fork-sdk" >> "$GITHUB_ENV"
 
-    # Patched .NET 11 fork SDK with ILCompiler removed and csharpc wired behind `PublishAot=true` (#963).
-    - name: Fork PublishAot integration
-      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
+    # Run the remaining independent suites in balanced parallel lanes (see tools/ci-suites-run.py).
+    - name: Run non-differential suites (parallel lanes)
+      if: success() || failure()
       shell: bash
-      run: tests/dotnet-fork.sh
-
-    # Upstream dotnet/sdk GivenThatWeWantToPublishAnAotApp parity suite on the fork SDK (#965).
-    - name: SDK PublishAot suite
-      if: ${{ (success() || failure()) && inputs.os != 'wasm' }}
-      shell: bash
-      run: tests/sdk-publish-aot.sh
-
-    # Root discovery under pressure: a collection at every allocation (CSRT_GC_STRESS=1). Without the
-    # compiler's stack spill slots this sample prints wrong totals.
-    - name: GC stress
-      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
-      shell: bash
-      run: CSRT_GC_STRESS=1 tests/run.sh --all-opts 310_gc_roots
-
-    # WASI reactor (-mexec-model=reactor) exports and Preview 2 Component Model packaging (#1063).
-    - name: WASI reactor and component exports
-      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
-      shell: bash
-      run: tests/wasm-reactor.sh
-
-    # Native wasm32-wasip2 components and finalized exnref WebAssembly EH (try_table + throw) (#1064).
-    - name: WASI Preview 2 and exnref EH
-      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
-      shell: bash
-      run: tests/wasm-wasip2.sh
-
-    # Browser Wasm (--target browser-wasm), generated ES module host, and [JSImport]/[JSExport] (#1170).
-    - name: Browser Wasm and JSInterop
-      if: ${{ (success() || failure()) && inputs.os == 'wasm' }}
-      shell: bash
-      run: tests/browser-wasm.sh
+      env:
+        WINDOWS_ORACLE: ${{ inputs.windows-oracle }}
+      run: |
+        python3 tools/ci-suites-run.py \
+          --os "${{ inputs.os }}" \
+          --batch "${{ inputs.batch }}" \
+          --il-levels="${{ inputs.il-levels }}" \
+          --windows-oracle="$WINDOWS_ORACLE"
