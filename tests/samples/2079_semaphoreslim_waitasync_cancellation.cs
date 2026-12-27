@@ -26,7 +26,7 @@ static class Program
             var waited = tcs.Task.WaitAsync(cts.Token);
             int setterThread = Environment.CurrentManagedThreadId;
             int contThread = -1;
-            var done = new ManualResetEventSlim();
+            using var done = new ManualResetEventSlim();
             waited.ContinueWith(_ =>
             {
                 contThread = Environment.CurrentManagedThreadId;
@@ -44,7 +44,7 @@ static class Program
             var any = Task.WhenAny(tcs.Task, delay);
             int setterThread = Environment.CurrentManagedThreadId;
             int contThread = -1;
-            var done = new ManualResetEventSlim();
+            using var done = new ManualResetEventSlim();
             any.ContinueWith(_ =>
             {
                 contThread = Environment.CurrentManagedThreadId;
@@ -73,7 +73,7 @@ static class Program
         // Contended SemaphoreSlim.WaitAsync(CancellationToken) must not lose a permit and deadlock.
         {
             using var cts = new CancellationTokenSource();
-            var sem = new SemaphoreSlim(1, 1);
+            using var sem = new SemaphoreSlim(1, 1);
             for (int iter = 0; iter < 50; iter++)
             {
                 var tasks = new Task[8];

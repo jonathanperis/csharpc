@@ -1395,7 +1395,7 @@ static bool append_exceptions(csrt_Task* t, void*** items, int64_t* count, int64
 }
 
 /// One input of a WhenAll completed (`completed`; NULL for the registration guard).
-static void when_all_step(WhenAllState* s, csrt_Task* completed) {
+static void when_all_step(WhenAllState* s, csrt_Task* completed, bool async_conts) {
     if (completed && s->element_size == 0 && task_state(completed) != T_DONE) {
         csrt_Task** failed = __atomic_load_n(&s->failed, __ATOMIC_ACQUIRE);
         if (!failed) {
@@ -1409,6 +1409,8 @@ static void when_all_step(WhenAllState* s, csrt_Task* completed) {
         failed[__atomic_fetch_add(&s->nfailed, 1, __ATOMIC_ACQ_REL)] = completed;
     }
     if (__atomic_sub_fetch(&s->remaining, 1, __ATOMIC_ACQ_REL) > 0) return;
+    if (async_conts && s->result)
+        __atomic_or_fetch(&s->result->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
     // Faulted inputs: the result faults with all their exceptions (await rethrows the first); otherwise
     // the first canceled input cancels it, with that input's token and exception. WhenAll(Task[]) takes
     // them in completion order, WhenAll(Task<T>[]) in array order, as .NET does.
@@ -1470,11 +1472,13 @@ static void chain(csrt_Task* from, csrt_Task* to) {
     csrt_task_complete(to);
 }
 
-static void when_any_hit(csrt_Task* any, csrt_Task* winner) {
+static void when_any_hit(csrt_Task* any, csrt_Task* winner, bool async_conts) {
     // Only the first completion wins; the payload is written under the result task's lock.
     task_lock(any);
     bool first = task_state(any) == T_PENDING && *(void**)any->payload == NULL;
     if (first) {
+        if (async_conts)
+            __atomic_or_fetch(&any->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
         CSRT_DIRTY_BEFORE(any->payload, sizeof(void*));
         memcpy(any->payload, &winner, sizeof(void*));
         CSRT_DIRTY_AFTER(any->payload, sizeof(void*));
@@ -1520,13 +1524,7 @@ static inline void run_one_continuation(csrt_Task* t, intptr_t kind, void* p, bo
                 tl_inline_depth--;
             } else enqueue(K_INVOKE, p, NULL);
             break;
-        case K_WHEN_ALL: {
-            WhenAllState* s = p;
-            if (async_conts && s->result)
-                __atomic_or_fetch(&s->result->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
-            when_all_step(s, t);
-            break;
-        }
+        case K_WHEN_ALL: when_all_step(p, t, async_conts); break;
         case K_CHAIN: {
             csrt_Task* to = p;
             if (async_conts && to)
@@ -1534,13 +1532,7 @@ static inline void run_one_continuation(csrt_Task* t, intptr_t kind, void* p, bo
             chain(t, to);
             break;
         }
-        case K_WHEN_ANY: {
-            csrt_Task* any = p;
-            if (async_conts && any)
-                __atomic_or_fetch(&any->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
-            when_any_hit(any, t);
-            break;
-        }
+        case K_WHEN_ANY: when_any_hit(p, t, async_conts); break;
     }
 }
 
@@ -2556,9 +2548,9 @@ csrt_Task* csrt_task_when_all(csrt_Array* tasks, int32_t element_size) {
     for (int64_t i = 0; i < tasks->length; i++) {
         csrt_Task* t = words(tasks)[i];
         __atomic_add_fetch(&s->remaining, 1, __ATOMIC_ACQ_REL);
-        if (!add_continuation(t, K_WHEN_ALL, s)) when_all_step(s, t);
+        if (!add_continuation(t, K_WHEN_ALL, s)) when_all_step(s, t, false);
     }
-    when_all_step(s, NULL);
+    when_all_step(s, NULL, false);
     return result;
 }
 
@@ -2567,10 +2559,10 @@ csrt_Task* csrt_task_when_any(csrt_Array* tasks) {
     csrt_Task* result = csrt_task_new(sizeof(void*));
     for (int64_t i = 0; i < tasks->length; i++) {
         csrt_Task* t = words(tasks)[i];
-        if (task_state(t) != T_PENDING) { when_any_hit(result, t); return result; }
+        if (task_state(t) != T_PENDING) { when_any_hit(result, t, false); return result; }
     }
     for (int64_t i = 0; i < tasks->length; i++)
-        if (!add_continuation(words(tasks)[i], K_WHEN_ANY, result)) when_any_hit(result, words(tasks)[i]);
+        if (!add_continuation(words(tasks)[i], K_WHEN_ANY, result)) when_any_hit(result, words(tasks)[i], false);
     return result;
 }
 
