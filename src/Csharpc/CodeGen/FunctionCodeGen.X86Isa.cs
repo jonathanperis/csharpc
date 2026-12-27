@@ -444,18 +444,33 @@ public sealed partial class FunctionCodeGen
                     return Intrinsic($"llvm.x86.sse2.{kind}.{Bits(el)}", typed.Type, typed, _b.Cast(LLVMOpcode.BitCast, a[1], typed.Type));
                 return Intrinsic($"llvm.x86.sse2.{kind}i.{Bits(el)}", typed.Type, typed, _b.Cast(LLVMOpcode.ZExt, a[1], L.I32));
             }
-            case "ShiftLeftLogical128BitLane" or "ShiftRightLogical128BitLane" when Immediate(1) is { } bytes: // pslldq / psrldq: whole bytes, past 15 zero
+            case "ShiftLeftLogical128BitLane" or "ShiftRightLogical128BitLane": // pslldq / psrldq: whole bytes, past 15 zero
             {
                 var left = name.StartsWith("ShiftLeft", StringComparison.Ordinal);
-                var zero = LlvmContext.Null(v16i8);
-                var source = AsVec(0, v16i8);
-                Span<int> mask = stackalloc int[16];
-                for (var i = 0; i < 16; i++)
+                if (Immediate(1) is { } bytes)
                 {
-                    var from = left ? i - bytes : i + bytes;
-                    mask[i] = from is >= 0 and < 16 ? from : 16;
+                    var zero = LlvmContext.Null(v16i8);
+                    var source = AsVec(0, v16i8);
+                    Span<int> mask = stackalloc int[16];
+                    for (var i = 0; i < 16; i++)
+                    {
+                        var from = left ? i - bytes : i + bytes;
+                        mask[i] = from is >= 0 and < 16 ? from : 16;
+                    }
+                    return Raw(ShuffleConst(source, zero, mask));
                 }
-                return Raw(ShuffleConst(source, zero, mask));
+                // Runtime byte count: mask to 0..15 before shifting i128 so LLVM never sees a poison shift >= 128,
+                // then zero the result whenever the original unsigned byte count is >= 16.
+                var count = a[1].Type == L.I32
+                    ? _b.BinOp(LLVMOpcode.And, a[1], L.ConstInt(L.I32, 0xFF))
+                    : _b.Cast(LLVMOpcode.ZExt, a[1], L.I32);
+                var inRange = _b.ICmp(LLVMIntPredicate.ULT, count, L.ConstInt(L.I32, 16));
+                var safeBytes = _b.Select(inRange, count, L.ConstInt(L.I32, 0));
+                var i128 = L.IntType(128);
+                var bitShift = _b.Cast(LLVMOpcode.ZExt, _b.BinOp(LLVMOpcode.Shl, safeBytes, L.ConstInt(L.I32, 3)), i128);
+                var shifted = _b.BinOp(left ? LLVMOpcode.Shl : LLVMOpcode.LShr, _b.Cast(LLVMOpcode.BitCast, a[0], i128), bitShift);
+                var masked = _b.Select(inRange, shifted, LlvmContext.Null(i128));
+                return _b.Cast(LLVMOpcode.BitCast, masked, RawVector);
             }
 
             // --- shuffles, unpacks, packs, blends ---
