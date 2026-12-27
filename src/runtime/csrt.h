@@ -435,12 +435,12 @@ typedef struct {
     uint32_t count;                               // types with a record: types[i] is described by records[i]
     uint32_t type_count;                          // all of `types`; those after `count` are only referred to
     uint32_t lazy_count;
-    uint32_t comp_size;                           // 0: uncompressed records & refs; >0: records is [refs_count_le32][DEFLATE(SoA records, refs)]
+    uint32_t comp_size;                           // 0: uncompressed; >0: records is [refs_count, names_count, string_count, string_bytes] (LE u32) + DEFLATE(SoA records, refs, SoA names, lazy_names, NUL strings)
     const csrt_MethodTable* const* types;
     const csrt_TypeRecord* records;               // `count`, then `lazy_count` of them (or compressed blob when comp_size > 0)
     const uint32_t* refs;                         // NULL when comp_size > 0
-    const csrt_TypeNames* names;
-    const char* const* lazy_names;
+    const csrt_TypeNames* names;                  // NULL when comp_size > 0
+    const char* const* lazy_names;                // NULL when comp_size > 0
 } csrt_TypeInfoTable;
 
 void csrt_typeinfo_enable_compression(void);

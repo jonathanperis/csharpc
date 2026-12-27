@@ -377,7 +377,9 @@ public sealed class Compiler(CompilerOptions options)
                     WasmExports: wasm ? dynamicExports : null);
             switch (options.Emit)
             {
-                case EmitKind.LlvmIr: File.WriteAllText(output, module.PrintToString()); break;
+                case EmitKind.LlvmIr:
+                    if (!module.PrintToFile(output)) throw new IOException($"failed to write LLVM IR to '{output}'");
+                    break;
                 case EmitKind.LlvmBc: module.WriteBitcode(output); break;
                 case EmitKind.Asm: target.Emit(module, output, LLVMCodeGenFileType.Assembly); break;
                 case EmitKind.Obj:

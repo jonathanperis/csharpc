@@ -80,11 +80,10 @@ public sealed partial class ModuleCodeGen
     private TypeInfoRecord DisplayClassRecord(LLVMValueRef mt, DisplayClassType displayClass)
     {
         var none = LlvmContext.Null(Llvm.Ptr);
-        LLVMValueRef Str(string? s) => s is null ? none : CString(s);
         return new TypeInfoRecord
         {
             Fields = [mt, MetadataMethodTable(Compilation.GetSpecialType(SpecialType.System_Object)), none, none, MetadataMethodTable(displayClass.Owner.OriginalDefinition)],
-            Namespace = Str(NamespaceOf(displayClass.Owner)), Assembly = Str(AssemblyOf(displayClass.Owner)),
+            Namespace = NamespaceOf(displayClass.Owner), Assembly = AssemblyOf(displayClass.Owner),
             Flags = TI.Class | TI.Sealed | TI.Nested | TI.NestedPrivate | TI.TypeDefinition | TI.ReferenceType,
             Rank = 0, Variance = 0,
         };

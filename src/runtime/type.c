@@ -383,11 +383,13 @@ typedef struct SynthesizedByRef {
 
 static const csrt_MethodTable** s_lazy_mts;  // per lazy interface of the program's table
 
-// Inflated copy of compressed TypeInfo records and refs (ModuleCodeGen.TypeInfo.cs). Small binaries
+// Inflated copy of compressed TypeInfo records, refs, names, and lazy_names (ModuleCodeGen.TypeInfo.cs). Small binaries
 // emit uncompressed tables and never call csrt_typeinfo_enable_compression(), so LTO strips the inflater.
 typedef struct {
     const csrt_TypeRecord* records;
     const uint32_t* refs;
+    const csrt_TypeNames* names;
+    const char* const* lazy_names;
 } InflatedTypeInfo;
 
 static const InflatedTypeInfo* s_inflated_ti;
@@ -400,40 +402,81 @@ static inline uint32_t ti_read_le32(const uint8_t* p) {
 CSRT_COLD static const InflatedTypeInfo* inflate_typeinfo_data(const csrt_TypeInfoTable* table) {
     const InflatedTypeInfo* cached = __atomic_load_n(&s_inflated_ti, __ATOMIC_ACQUIRE);
     if (cached) return cached;
-    if (table->comp_size < 4 || !table->records) {
+    if (table->comp_size < 16 || !table->records) {
         fflush(stdout);
         fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
     const uint8_t* blob = (const uint8_t*)table->records;
     uint32_t refs_count = ti_read_le32(blob);
+    uint32_t names_count = ti_read_le32(blob + 4);
+    uint32_t string_count = ti_read_le32(blob + 8);
+    uint32_t str_bytes = ti_read_le32(blob + 12);
+    if ((string_count == 0) != (str_bytes == 0) || (size_t)str_bytes < (size_t)string_count) {
+        fflush(stdout);
+        fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
     size_t total_records = (size_t)table->count + (size_t)table->lazy_count;
-    if (total_records > SIZE_MAX / 9u) abort();
+    if (total_records > SIZE_MAX / 9u || (size_t)names_count > SIZE_MAX / 2u) abort();
     size_t record_words = total_records * 9u;
-    if (record_words > SIZE_MAX - (size_t)refs_count) abort();
-    size_t total_words = record_words + (size_t)refs_count;
+    size_t names_words = (size_t)names_count * 2u;
+    size_t lazy_words = (size_t)table->lazy_count;
+    if (record_words > SIZE_MAX - (size_t)refs_count
+        || record_words + (size_t)refs_count > SIZE_MAX - names_words
+        || record_words + (size_t)refs_count + names_words > SIZE_MAX - lazy_words) abort();
+    size_t total_words = record_words + (size_t)refs_count + names_words + lazy_words;
     if (total_words > SIZE_MAX / 4u) abort();
-    size_t raw_bytes = total_words * 4u;
+    size_t words_bytes = total_words * 4u;
+    if (words_bytes > SIZE_MAX - (size_t)str_bytes) abort();
+    size_t raw_bytes = words_bytes + (size_t)str_bytes;
     size_t raw_alloc = raw_bytes ? raw_bytes : 1u;
     uint8_t* raw = type_os_alloc(raw_alloc);
     if (!raw) abort();
-    if (!csrt_inflate(blob + 4, (size_t)table->comp_size - 4u, raw, raw_bytes)) {
+    if (raw_bytes && !csrt_inflate(blob + 16, (size_t)table->comp_size - 16u, raw, raw_bytes)) {
         type_os_free(raw, raw_alloc);
         fflush(stdout);
         fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
         abort();
     }
-    if (total_records > SIZE_MAX / sizeof(csrt_TypeRecord)) abort();
-    size_t records_bytes = total_records * sizeof(csrt_TypeRecord);
-    if ((size_t)refs_count > SIZE_MAX / sizeof(uint32_t)) abort();
-    size_t refs_bytes = (size_t)refs_count * sizeof(uint32_t);
+    if (str_bytes > 0 && raw[raw_bytes - 1u] != '\0') {
+        type_os_free(raw, raw_alloc);
+        fflush(stdout);
+        fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+        abort();
+    }
+    if (total_records > SIZE_MAX / sizeof(csrt_TypeRecord)
+        || (size_t)refs_count > SIZE_MAX / sizeof(uint32_t)
+        || (size_t)names_count > SIZE_MAX / sizeof(csrt_TypeNames)
+        || lazy_words > SIZE_MAX / sizeof(const char*)) {
+        type_os_free(raw, raw_alloc);
+        abort();
+    }
     size_t hdr_size = (sizeof(InflatedTypeInfo) + 7u) & ~(size_t)7u;
-    if (records_bytes > SIZE_MAX - hdr_size || refs_bytes > SIZE_MAX - hdr_size - records_bytes) abort();
-    uint8_t* mem = malloc(hdr_size + records_bytes + refs_bytes);
+    size_t records_bytes = (total_records * sizeof(csrt_TypeRecord) + 7u) & ~(size_t)7u;
+    size_t refs_bytes = ((size_t)refs_count * sizeof(uint32_t) + 7u) & ~(size_t)7u;
+    size_t names_bytes = ((size_t)names_count * sizeof(csrt_TypeNames) + 7u) & ~(size_t)7u;
+    size_t lazy_bytes = (lazy_words * sizeof(const char*) + 7u) & ~(size_t)7u;
+    if (total_records * sizeof(csrt_TypeRecord) > SIZE_MAX - 7u
+        || (size_t)refs_count * sizeof(uint32_t) > SIZE_MAX - 7u
+        || (size_t)names_count * sizeof(csrt_TypeNames) > SIZE_MAX - 7u
+        || lazy_words * sizeof(const char*) > SIZE_MAX - 7u
+        || hdr_size > SIZE_MAX - records_bytes
+        || hdr_size + records_bytes > SIZE_MAX - refs_bytes
+        || hdr_size + records_bytes + refs_bytes > SIZE_MAX - names_bytes
+        || hdr_size + records_bytes + refs_bytes + names_bytes > SIZE_MAX - lazy_bytes
+        || hdr_size + records_bytes + refs_bytes + names_bytes + lazy_bytes > SIZE_MAX - (size_t)str_bytes) {
+        type_os_free(raw, raw_alloc);
+        abort();
+    }
+    uint8_t* mem = malloc(hdr_size + records_bytes + refs_bytes + names_bytes + lazy_bytes + (size_t)str_bytes);
     if (!mem) { type_os_free(raw, raw_alloc); abort(); }
     InflatedTypeInfo* out = (InflatedTypeInfo*)mem;
     csrt_TypeRecord* dst_records = (csrt_TypeRecord*)(mem + hdr_size);
     uint32_t* dst_refs = (uint32_t*)(mem + hdr_size + records_bytes);
+    csrt_TypeNames* dst_names = (csrt_TypeNames*)(mem + hdr_size + records_bytes + refs_bytes);
+    const char** dst_lazy = (const char**)(mem + hdr_size + records_bytes + refs_bytes + names_bytes);
+    char* dst_strbuf = (char*)(mem + hdr_size + records_bytes + refs_bytes + names_bytes + lazy_bytes);
     size_t stride = total_records * 4u;
     for (size_t i = 0; i < total_records; i++) {
         size_t off = i * 4u;
@@ -450,9 +493,68 @@ CSRT_COLD static const InflatedTypeInfo* inflate_typeinfo_data(const csrt_TypeIn
     const uint8_t* raw_refs = raw + record_words * 4u;
     for (size_t i = 0; i < (size_t)refs_count; i++)
         dst_refs[i] = ti_read_le32(raw_refs + i * 4u);
+    if (str_bytes) memcpy(dst_strbuf, raw + words_bytes, str_bytes);
+    const char** str_ptrs = NULL;
+    if (string_count) {
+        if ((size_t)string_count > SIZE_MAX / sizeof(const char*)) { type_os_free(raw, raw_alloc); free(mem); abort(); }
+        str_ptrs = malloc((size_t)string_count * sizeof(const char*));
+        if (!str_ptrs) { type_os_free(raw, raw_alloc); free(mem); abort(); }
+        size_t pos = 0;
+        for (uint32_t i = 0; i < string_count; i++) {
+            if (pos >= (size_t)str_bytes) {
+                free(str_ptrs); type_os_free(raw, raw_alloc); free(mem);
+                fflush(stdout);
+                fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+                abort();
+            }
+            str_ptrs[i] = dst_strbuf + pos;
+            const char* nul = memchr(dst_strbuf + pos, '\0', (size_t)str_bytes - pos);
+            if (!nul) {
+                free(str_ptrs); type_os_free(raw, raw_alloc); free(mem);
+                fflush(stdout);
+                fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+                abort();
+            }
+            pos = (size_t)(nul - dst_strbuf) + 1u;
+        }
+        if (pos != (size_t)str_bytes) {
+            free(str_ptrs); type_os_free(raw, raw_alloc); free(mem);
+            fflush(stdout);
+            fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+            abort();
+        }
+    }
+    const uint8_t* raw_ns = raw + (record_words + (size_t)refs_count) * 4u;
+    const uint8_t* raw_asm = raw_ns + (size_t)names_count * 4u;
+    for (uint32_t i = 0; i < names_count; i++) {
+        uint32_t ns_idx = ti_read_le32(raw_ns + (size_t)i * 4u);
+        uint32_t asm_idx = ti_read_le32(raw_asm + (size_t)i * 4u);
+        if (ns_idx > string_count || asm_idx > string_count) {
+            free(str_ptrs); type_os_free(raw, raw_alloc); free(mem);
+            fflush(stdout);
+            fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+            abort();
+        }
+        dst_names[i].namespace_name = ns_idx ? str_ptrs[ns_idx - 1u] : NULL;
+        dst_names[i].assembly = asm_idx ? str_ptrs[asm_idx - 1u] : NULL;
+    }
+    const uint8_t* raw_lazy = raw_asm + (size_t)names_count * 4u;
+    for (size_t i = 0; i < lazy_words; i++) {
+        uint32_t idx = ti_read_le32(raw_lazy + i * 4u);
+        if (idx > string_count) {
+            free(str_ptrs); type_os_free(raw, raw_alloc); free(mem);
+            fflush(stdout);
+            fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+            abort();
+        }
+        dst_lazy[i] = idx ? str_ptrs[idx - 1u] : NULL;
+    }
+    free(str_ptrs);
     type_os_free(raw, raw_alloc);
     out->records = total_records ? dst_records : NULL;
     out->refs = refs_count ? dst_refs : NULL;
+    out->names = names_count ? dst_names : NULL;
+    out->lazy_names = lazy_words ? dst_lazy : NULL;
     const InflatedTypeInfo* expected = NULL;
     if (!__atomic_compare_exchange_n(&s_inflated_ti, &expected, out, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         free(mem);
@@ -611,24 +713,29 @@ void csrt_typeinfo_enable_compression(void) {
     s_typename_inflater = inflate_typename_table;
 }
 
-static inline const csrt_TypeRecord* typeinfo_records(const csrt_TypeInfoTable* table) {
-    if (!table->comp_size) return table->records;
+static inline const InflatedTypeInfo* typeinfo_inflated(const csrt_TypeInfoTable* table) {
     const InflatedTypeInfo* inf = __atomic_load_n(&s_inflated_ti, __ATOMIC_ACQUIRE);
     if (__builtin_expect(!inf, 0)) {
         if (!s_ti_inflater) abort();
         inf = s_ti_inflater(table);
     }
-    return inf->records;
+    return inf;
+}
+
+static inline const csrt_TypeRecord* typeinfo_records(const csrt_TypeInfoTable* table) {
+    return table->comp_size ? typeinfo_inflated(table)->records : table->records;
 }
 
 static inline const uint32_t* typeinfo_refs(const csrt_TypeInfoTable* table) {
-    if (!table->comp_size) return table->refs;
-    const InflatedTypeInfo* inf = __atomic_load_n(&s_inflated_ti, __ATOMIC_ACQUIRE);
-    if (__builtin_expect(!inf, 0)) {
-        if (!s_ti_inflater) abort();
-        inf = s_ti_inflater(table);
-    }
-    return inf->refs;
+    return table->comp_size ? typeinfo_inflated(table)->refs : table->refs;
+}
+
+static inline const csrt_TypeNames* typeinfo_names(const csrt_TypeInfoTable* table) {
+    return table->comp_size ? typeinfo_inflated(table)->names : table->names;
+}
+
+static inline const char* const* typeinfo_lazy_names(const csrt_TypeInfoTable* table) {
+    return table->comp_size ? typeinfo_inflated(table)->lazy_names : table->lazy_names;
 }
 
 static const csrt_MethodTable* type_ref(const csrt_TypeInfoTable* table, uint32_t ref) { return ref ? table->types[ref - 1] : NULL; }
@@ -646,8 +753,9 @@ CSRT_ONCE_PER_TYPE static void unpack(const csrt_TypeInfoTable* table, const csr
     info->element = type_ref(table, r->element);
     info->definition = type_ref(table, r->definition);
     info->declaring = type_ref(table, r->declaring);
-    info->namespace_name = table->names[r->names].namespace_name;
-    info->assembly = table->names[r->names].assembly;
+    const csrt_TypeNames* names = typeinfo_names(table);
+    info->namespace_name = names[r->names].namespace_name;
+    info->assembly = names[r->names].assembly;
     info->flags = CSRT_TYPE_RECORD_FLAGS(r) & CSRT_TYPE_FLAGS_MASK;
     const uint32_t* refs = typeinfo_refs(table);
     const uint32_t* args = refs + r->generic_args;
@@ -679,7 +787,7 @@ CSRT_ONCE_PER_TYPE static const csrt_MethodTable* lazy_interface_mt(uint32_t ind
     const csrt_MethodTable* known = __atomic_load_n(&cache[index], __ATOMIC_ACQUIRE);
     if (known) return known;
     const csrt_TypeRecord* record = &typeinfo_records(table)[table->count + index];
-    const char* definition = table->lazy_names[index];
+    const char* definition = typeinfo_lazy_names(table)[index];
     SynthesizedInterface* s = calloc(1, sizeof *s + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
     if (!s) return NULL;
     unpack(table, record, &s->mt, &s->info, (const csrt_MethodTable**)(s + 1));
@@ -987,7 +1095,7 @@ static uint32_t hash_utf8_folded_step(uint32_t h, const char* n, size_t n_len, b
 }
 
 static uint32_t hash_lazy_name_folded(const csrt_TypeInfoTable* table, const csrt_TypeRecord* record, const uint32_t* refs, uint32_t lazy_idx, bool* ok) {
-    const char* def = table->lazy_names[lazy_idx];
+    const char* def = typeinfo_lazy_names(table)[lazy_idx];
     if (!def) { *ok = false; return 0; }
     uint32_t h = hash_utf8_folded_step(2166136261u, def, strlen(def), ok);
     if (!*ok) return h;

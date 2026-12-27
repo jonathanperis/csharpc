@@ -27,17 +27,33 @@ public sealed partial class ModuleCodeGen
     /// Returns the <c>(nameField, flagBit)</c> pair for a <c>csrt_MethodTable</c>: a plain C-string for short names,
     /// already-emitted C-strings, or small binaries below <see cref="MtNameWarmupBytes"/> (so tiny binaries never pull
     /// in the pool or inflater), or a relocation-free integer index paired with <c>CSRT_MT_COMPRESSED_NAME</c>.
+    /// When <paramref name="preferRelroFree"/> is true and the pool is already active, even short or already-emitted
+    /// names are pooled so pointer-free metadata MethodTables stay in <c>.rodata</c> with zero relocations.
     /// </summary>
-    internal (LLVMValueRef Name, uint Flag) MtNameField(string name)
+    internal (LLVMValueRef Name, uint Flag) MtNameField(string name, bool preferRelroFree = false)
     {
-        if (name.Length < MtNameMinLength || _mtNames.Count >= 1_000_000)
+        if (_mtNames.Count >= 1_000_000)
             return (CString(name), 0u);
-        if (_globals.TryGetValue("c:" + name, out var existing))
-            return (existing, 0u);
-        if (_mtNameWarmupBytes < MtNameWarmupBytes)
+        if (preferRelroFree)
         {
-            _mtNameWarmupBytes += name.Length + 1;
-            return (CString(name), 0u);
+            if (_mtNameWarmupBytes < MtNameWarmupBytes)
+            {
+                if (name.Length >= MtNameMinLength && !_globals.ContainsKey("c:" + name))
+                    _mtNameWarmupBytes += name.Length + 1;
+                return (CString(name), 0u);
+            }
+        }
+        else
+        {
+            if (name.Length < MtNameMinLength)
+                return (CString(name), 0u);
+            if (_globals.TryGetValue("c:" + name, out var existing))
+                return (existing, 0u);
+            if (_mtNameWarmupBytes < MtNameWarmupBytes)
+            {
+                _mtNameWarmupBytes += name.Length + 1;
+                return (CString(name), 0u);
+            }
         }
         if (!_mtNameIds.TryGetValue(name, out var id))
         {

@@ -92,7 +92,7 @@ public sealed partial class ModuleCodeGen
     {
         public required LLVMValueRef[] Fields;                  // mt, base, element, definition, declaring (csrt_TypeInfo order)
         public IReadOnlyList<LLVMValueRef> Arguments = [];
-        public required LLVMValueRef Namespace, Assembly;
+        public required string? Namespace, Assembly;
         public required ulong Flags;
         public required int Rank, Variance;
         public IReadOnlyList<object> Interfaces = [];            // candidates: every interface the type implements (symbols, HiddenInterfaces)
@@ -789,11 +789,11 @@ public sealed partial class ModuleCodeGen
         var flags = TI.Interface | TI.Abstract | TI.NotPublic | TI.ReferenceType
             | (hidden.Arguments.Count > 0 ? TI.GenericType | TI.ConstructedGeneric : TI.TypeDefinition);
         var assembly = AssemblyOf(Compilation.GetSpecialType(SpecialType.System_Object)) is { } coreLib && hidden.Assembly == "System.Private.CoreLib"
-            ? CString(coreLib) : none;
+            ? coreLib : null;
         return new TypeInfoRecord
         {
             Fields = [none, none, none, none, none], Arguments = [.. hidden.Arguments.Select(MetadataMethodTable)],
-            Namespace = CString(hidden.Namespace), Assembly = assembly, Flags = flags, Rank = 0, Variance = variance, Interfaces = ClrInterfaceOrder(hidden),
+            Namespace = hidden.Namespace, Assembly = assembly, Flags = flags, Rank = 0, Variance = variance, Interfaces = ClrInterfaceOrder(hidden),
         };
     }
 
@@ -806,7 +806,7 @@ public sealed partial class ModuleCodeGen
         {
             Fields = [none, none, none, itf.IsGenericType ? MetadataMethodTable(itf.OriginalDefinition) : none, none],
             Arguments = [.. itf.TypeArguments.Select(MetadataMethodTable)],
-            Namespace = NamespaceOf(itf) is { } ns ? CString(ns) : none, Assembly = AssemblyOf(itf) is { } assembly ? CString(assembly) : none,
+            Namespace = NamespaceOf(itf), Assembly = AssemblyOf(itf),
             Flags = TypeFlags(RealType(itf)), Rank = 0, Variance = variance, Interfaces = ClrInterfaceOrder(itf),
         };
     }
@@ -867,13 +867,13 @@ public sealed partial class ModuleCodeGen
             }
             return lazyIndex.TryGetValue(key, out var index) ? LazyTag | (uint)index : null;
         }
-        var names = new List<LLVMValueRef>();
-        var nameIndex = new Dictionary<(nint, nint), int>();
-        int Names(LLVMValueRef ns, LLVMValueRef assembly)
+        var namePairs = new List<(string? Ns, string? Asm)>();
+        var nameIndex = new Dictionary<(string?, string?), int>();
+        int Names(string? ns, string? assembly)
         {
-            if (nameIndex.TryGetValue((ns.Handle, assembly.Handle), out var known)) return known;
-            names.Add(Llvm.ConstStruct(ns, assembly));
-            return nameIndex[(ns.Handle, assembly.Handle)] = names.Count - 1;
+            if (nameIndex.TryGetValue((ns, assembly), out var known)) return known;
+            namePairs.Add((ns, assembly));
+            return nameIndex[(ns, assembly)] = namePairs.Count - 1;
         }
         List([], 0); // no arguments (and, when interfaces refer to it, no interfaces)
         // Enclosing types of reflection-visible nested types (e.g. NeverUsedContainerType.UsedNestedType) are
@@ -916,16 +916,41 @@ public sealed partial class ModuleCodeGen
                 List(arguments, (uint)record.Variance), interfaces.Count == 0 ? 0 : List(interfaces, null), (uint)Names(record.Namespace, record.Assembly)));
         }
         foreach (var position in lazyPositions) lists[position] = (uint)types.Count + 1 + (lists[position] & ~LazyTag);
-        var lazyNames = lazyOrder.Select(lazy => CString(lazy is HiddenInterface hidden ? hidden.FullName
-            : Mangler.MetadataName(((INamedTypeSymbol)lazy).IsGenericType ? ((INamedTypeSymbol)lazy).OriginalDefinition : (INamedTypeSymbol)lazy))).ToList();
+        var lazyNameTexts = lazyOrder.Select(lazy => lazy is HiddenInterface hidden ? hidden.FullName
+            : Mangler.MetadataName(((INamedTypeSymbol)lazy).IsGenericType ? ((INamedTypeSymbol)lazy).OriginalDefinition : (INamedTypeSymbol)lazy)).ToList();
         const int typeInfoCompressThresholdBytes = 8192;
         var rawBytes = (long)packedRows.Count * 36 + (long)lists.Count * 4;
-        LLVMValueRef recordsGlobal, refsGlobal;
+        LLVMValueRef recordsGlobal, refsGlobal, namesGlobal, lazyNamesGlobal;
         uint compSize = 0;
         if (rawBytes > typeInfoCompressThresholdBytes && !_mtNameRegister.IsNull)
         {
-            // Column-major (SoA) layout groups identical flag words and sparse columns before DEFLATE.
-            var raw = new byte[checked((int)rawBytes)];
+            var tiStrings = new List<string>();
+            var tiStringIndex = new Dictionary<string, uint>(StringComparer.Ordinal);
+            var rawStrings = new MemoryStream();
+            uint StrIdx(string? s)
+            {
+                if (s is null) return 0u;
+                if (tiStringIndex.TryGetValue(s, out var idx)) return idx;
+                tiStrings.Add(s);
+                var utf8 = System.Text.Encoding.UTF8.GetBytes(s);
+                rawStrings.Write(utf8, 0, utf8.Length);
+                rawStrings.WriteByte(0);
+                return tiStringIndex[s] = (uint)tiStrings.Count; // 1-based; 0 is NULL
+            }
+            var nsIndices = new uint[namePairs.Count];
+            var asmIndices = new uint[namePairs.Count];
+            for (var i = 0; i < namePairs.Count; i++)
+            {
+                nsIndices[i] = StrIdx(namePairs[i].Ns);
+                asmIndices[i] = StrIdx(namePairs[i].Asm);
+            }
+            var lazyIndices = new uint[lazyNameTexts.Count];
+            for (var i = 0; i < lazyNameTexts.Count; i++)
+                lazyIndices[i] = StrIdx(lazyNameTexts[i]);
+
+            // Column-major (SoA) layout groups identical flag words, sparse columns, and string indices before DEFLATE.
+            var rawTotalBytes = checked(rawBytes + (long)namePairs.Count * 8 + (long)lazyNameTexts.Count * 4 + rawStrings.Length);
+            var raw = new byte[checked((int)rawTotalBytes)];
             var n = packedRows.Count;
             var stride = n * 4;
             for (var i = 0; i < n; i++)
@@ -945,18 +970,38 @@ public sealed partial class ModuleCodeGen
             var refsOff = 9 * stride;
             for (var i = 0; i < lists.Count; i++)
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(refsOff + i * 4, 4), lists[i]);
+            var nsOff = refsOff + lists.Count * 4;
+            for (var i = 0; i < nsIndices.Length; i++)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(nsOff + i * 4, 4), nsIndices[i]);
+            var asmOff = nsOff + nsIndices.Length * 4;
+            for (var i = 0; i < asmIndices.Length; i++)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(asmOff + i * 4, 4), asmIndices[i]);
+            var lazyOff = asmOff + asmIndices.Length * 4;
+            for (var i = 0; i < lazyIndices.Length; i++)
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(lazyOff + i * 4, 4), lazyIndices[i]);
+            var strOff = lazyOff + lazyIndices.Length * 4;
+            if (rawStrings.Length > 0)
+                Buffer.BlockCopy(rawStrings.GetBuffer(), 0, raw, strOff, (int)rawStrings.Length);
+
             var blob = new MemoryStream();
-            Span<byte> hdr = stackalloc byte[4];
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr, (uint)lists.Count);
+            Span<byte> hdr = stackalloc byte[16];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr[0..4], (uint)lists.Count);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr[4..8], (uint)namePairs.Count);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr[8..12], (uint)tiStrings.Count);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr[12..16], checked((uint)rawStrings.Length));
             blob.Write(hdr);
             using (var deflate = new System.IO.Compression.DeflateStream(blob, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
                 deflate.Write(raw, 0, raw.Length);
-            if (blob.Length < rawBytes)
+            var uncompressedEstimate = rawBytes + (long)namePairs.Count * 2 * (long)Types.PointerSize
+                + (long)lazyNameTexts.Count * (long)Types.PointerSize + rawStrings.Length;
+            if (blob.Length < uncompressedEstimate)
             {
                 var blobInit = Llvm.ConstBytes(blob.ToArray());
                 recordsGlobal = Module.AddGlobal("csharpc.typeinfo.records", Native.LLVMTypeOf(blobInit), blobInit, constant: true, linkage: LLVMLinkage.Private);
                 Native.LLVMSetUnnamedAddress(recordsGlobal, 2);
                 refsGlobal = LlvmContext.Null(Llvm.Ptr);
+                namesGlobal = LlvmContext.Null(Llvm.Ptr);
+                lazyNamesGlobal = LlvmContext.Null(Llvm.Ptr);
                 compSize = checked((uint)blob.Length);
                 EnableTypeInfoCompression();
             }
@@ -964,12 +1009,16 @@ public sealed partial class ModuleCodeGen
             {
                 recordsGlobal = EmitUncompressedRecords();
                 refsGlobal = EmitUncompressedRefs();
+                namesGlobal = EmitUncompressedNames();
+                lazyNamesGlobal = EmitUncompressedLazyNames();
             }
         }
         else
         {
             recordsGlobal = EmitUncompressedRecords();
             refsGlobal = EmitUncompressedRefs();
+            namesGlobal = EmitUncompressedNames();
+            lazyNamesGlobal = EmitUncompressedLazyNames();
         }
         LLVMValueRef EmitUncompressedRecords()
         {
@@ -980,11 +1029,19 @@ public sealed partial class ModuleCodeGen
             return TablePart("csharpc.typeinfo.records", recordType, packed);
         }
         LLVMValueRef EmitUncompressedRefs() => TablePart("csharpc.typeinfo.refs", Llvm.I32, [.. lists.Select(r => Llvm.ConstUInt(Llvm.I32, r))]);
+        LLVMValueRef EmitUncompressedNames()
+        {
+            var nullPtr = LlvmContext.Null(Llvm.Ptr);
+            var names = namePairs.Select(p => Llvm.ConstStruct(p.Ns is null ? nullPtr : CString(p.Ns), p.Asm is null ? nullPtr : CString(p.Asm))).ToList();
+            return TablePart("csharpc.typeinfo.names", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), names);
+        }
+        LLVMValueRef EmitUncompressedLazyNames() =>
+            TablePart("csharpc.typeinfo.lazynames", Llvm.Ptr, [.. lazyNameTexts.Select(CString)]);
         tiTypeIndex = typeIndex;
         tiTypeCount = checked((uint)types.Count);
         return Llvm.ConstStruct(Llvm.ConstInt(Llvm.I32, _typeInfoRecords.Count), Llvm.ConstInt(Llvm.I32, types.Count), Llvm.ConstInt(Llvm.I32, lazyOrder.Count),
             Llvm.ConstUInt(Llvm.I32, compSize), TablePart("csharpc.typeinfo.types", Llvm.Ptr, types), recordsGlobal, refsGlobal,
-            TablePart("csharpc.typeinfo.names", Llvm.Struct(Llvm.Ptr, Llvm.Ptr), names), TablePart("csharpc.typeinfo.lazynames", Llvm.Ptr, lazyNames));
+            namesGlobal, lazyNamesGlobal);
     }
 
     private INamedTypeSymbol InterfaceKey(INamedTypeSymbol itf) => (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
@@ -1038,7 +1095,7 @@ public sealed partial class ModuleCodeGen
         return new TypeInfoRecord
         {
             Fields = [mt, MetadataMethodTable(typeInfo), none, none, none],
-            Namespace = CString("System"), Assembly = assembly is null ? none : CString(assembly),
+            Namespace = "System", Assembly = assembly,
             Flags = TI.Class | TI.Sealed | TI.NotPublic | TI.TypeDefinition | TI.ReferenceType,
             Rank = 0, Variance = 0, Interfaces = ClrInterfaceOrder(typeInfo, out _),
         };
@@ -1087,7 +1144,8 @@ public sealed partial class ModuleCodeGen
 
     private LLVMValueRef CreateGenericParameterMethodTable(INamedTypeSymbol owner, IMethodSymbol? ownerMethod, ITypeParameterSymbol parameter, int position)
     {
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), CString(parameter.Name), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
+        var (paramMtName, paramMtNameFlag) = MtNameField(parameter.Name, preferRelroFree: true);
+        var init = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), paramMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, paramMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         var global = Module.AddGlobal("csrt.typeparam." + parameter.Name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         RegisterTypeMethodTable(global, new GenericParameter(owner, parameter, position, ownerMethod));
@@ -1102,11 +1160,10 @@ public sealed partial class ModuleCodeGen
         var none = LlvmContext.Null(Llvm.Ptr);
         LLVMValueRef baseMt = none, element = none, definition = none, declaring = none;
         IReadOnlyList<LLVMValueRef> arguments = [];
-        LLVMValueRef namespaceName = none, assembly = none;
+        string? namespaceName = null, assembly = null;
         int rank = 0, variance = 0;
         ulong flags;
         IReadOnlyList<object> interfaces = [];
-        LLVMValueRef Str(string? s) => s is null ? none : CString(s);
 
         if (described is GenericParameter gp)
         {
@@ -1124,14 +1181,14 @@ public sealed partial class ModuleCodeGen
             variance = gp.OwnerMethod is not null
                 ? GenericParameterAttributes(p)
                 : GenericParameterAttributes((ITypeParameterSymbol)ChainArguments((INamedTypeSymbol)CoreLib.Unmap(gp.Owner))[gp.Position]);
-            namespaceName = Str(NamespaceOf(gp.Owner));
-            assembly = Str(AssemblyOf(gp.Owner));
+            namespaceName = NamespaceOf(gp.Owner);
+            assembly = AssemblyOf(gp.Owner);
         }
         else
         {
             var type = RealType((ITypeSymbol)described);
             flags = TypeFlags(type);
-            assembly = Str(AssemblyOf(type));
+            assembly = AssemblyOf(type);
             switch (type)
             {
                 case IArrayTypeSymbol array:
