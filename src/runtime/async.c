@@ -80,6 +80,7 @@ _Static_assert(offsetof(csrt_Task, payload) == (sizeof(void*) == 8 ? 56 : 40), "
 // TF_CONTINUATION: ContinueWith's task.
 // TF_SUSPENDED: set before an async coroutine hands its frame out to suspend, so ValueTask<T> stays task/box-backed.
 // TF_OPTIONS_SHIFT..+7: TaskCreationOptions stored inline (7 bits, up to 0x40 RunContinuationsAsynchronously).
+// TF_ASYNC_CONTS: internal flag propagating async continuation dispatch without altering CreationOptions.
 // TF_TRACE_SHIFT up: exception stack-trace frame depth (csrt_trace_await).
 enum {
     TF_DELEGATE = 1,
@@ -92,6 +93,7 @@ enum {
     TF_SUSPENDED = 128,
     TF_OPTIONS_SHIFT = 8,
     TF_OPTIONS_MASK = 0x7F,
+    TF_ASYNC_CONTS = (1 << 15),
     TF_TRACE_SHIFT = 16
 };
 
@@ -1518,9 +1520,27 @@ static inline void run_one_continuation(csrt_Task* t, intptr_t kind, void* p, bo
                 tl_inline_depth--;
             } else enqueue(K_INVOKE, p, NULL);
             break;
-        case K_WHEN_ALL: when_all_step(p, t); break;
-        case K_CHAIN: chain(t, p); break;
-        case K_WHEN_ANY: when_any_hit(p, t); break;
+        case K_WHEN_ALL: {
+            WhenAllState* s = p;
+            if (async_conts && s->result)
+                __atomic_or_fetch(&s->result->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
+            when_all_step(s, t);
+            break;
+        }
+        case K_CHAIN: {
+            csrt_Task* to = p;
+            if (async_conts && to)
+                __atomic_or_fetch(&to->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
+            chain(t, to);
+            break;
+        }
+        case K_WHEN_ANY: {
+            csrt_Task* any = p;
+            if (async_conts && any)
+                __atomic_or_fetch(&any->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
+            when_any_hit(any, t);
+            break;
+        }
     }
 }
 
@@ -1533,7 +1553,7 @@ static __attribute__((noinline)) void run_continuations_many(csrt_Task* t, csrt_
 }
 
 static void run_continuations(csrt_Task* t, csrt_Array* conts, int32_t n, uint32_t flags) {
-    bool async_conts = ((flags >> TF_OPTIONS_SHIFT) & 0x40) != 0;
+    bool async_conts = ((flags >> TF_OPTIONS_SHIFT) & 0x40) != 0 || (flags & TF_ASYNC_CONTS) != 0;
     if (__builtin_expect(n < 0, 1)) {
         run_one_continuation(t, -(intptr_t)n, (void*)conts, async_conts);
         return;
