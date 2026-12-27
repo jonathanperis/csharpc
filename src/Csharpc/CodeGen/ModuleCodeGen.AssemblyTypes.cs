@@ -328,8 +328,8 @@ public sealed partial class ModuleCodeGen
         return new TypeInfoRecord
         {
             Fields = [mt, BaseTable(), none, none, declaring],
-            Namespace = NamespaceOfListed(type) is { } ns ? CString(ns) : none,
-            Assembly = ProgramAssemblyName(null) is { } assembly ? CString(assembly) : none,
+            Namespace = NamespaceOfListed(type),
+            Assembly = ProgramAssemblyName(null),
             Flags = flags, Rank = 0, Variance = 0,
         };
     }

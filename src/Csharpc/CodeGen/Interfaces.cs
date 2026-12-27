@@ -49,7 +49,7 @@ public sealed partial class ModuleCodeGen
         itf = (INamedTypeSymbol)CoreLib.Unmap(TypeSubstitution.EraseTupleNames(itf, Compilation));
         if (_interfaceTables.TryGetValue(itf, out var g)) return MarkRuntimeHandle(g);
         if (TypeSubstitution.IsOpen(itf)) throw CompileError.Unsupported($"open generic interface '{itf}'", itf);
-        var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf));
+        var (itfMtName, itfMtNameFlag) = MtNameField(Mangler.MetadataName(itf), preferRelroFree: true);
         var isDynamicImpl = IsDynamicInterfaceCastableImplementation(itf);
         var dynFlag = isDynamicImpl ? CsrtMtDynamicCastable : 0u;
         var init = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), itfMtName,

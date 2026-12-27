@@ -547,8 +547,8 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef NameOnlyMethodTable(string key, string name, int flags, ITypeSymbol type)
     {
         if (_arrayMethodTables.TryGetValue(key, out var existing)) return MarkRuntimeHandle(existing);
-        var (typeMtName, typeMtNameFlag) = MtNameField(name);
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), typeMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, (uint)flags | typeMtNameFlag),
+        var (typeMtName, typeMtNameFlag) = MtNameField(name, preferRelroFree: true);
+        var init = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), typeMtName, Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstUInt(Llvm.I32, (uint)flags | typeMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0));
         var global = Module.AddGlobal("csrt.typemt." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         RegisterTypeMethodTable(global, type);
