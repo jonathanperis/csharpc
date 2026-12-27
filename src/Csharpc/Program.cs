@@ -1,19 +1,19 @@
 using Csharpc.Driver;
 
-CompilerOptions? options;
 try
 {
-    options = CompilerOptions.Parse(args, out var exitEarly);
+    CompilerOptions? options;
+    bool exitEarly;
+    try
+    {
+        options = CompilerOptions.Parse(args, out exitEarly);
+    }
+    catch (ArgumentException e)
+    {
+        Console.Error.WriteLine($"csharpc: {e.Message}\n\n{CompilerOptions.Usage}");
+        return 2;
+    }
     if (exitEarly || options is null) return 0;
-}
-catch (ArgumentException e)
-{
-    Console.Error.WriteLine($"csharpc: {e.Message}\n\n{CompilerOptions.Usage}");
-    return 2;
-}
-
-try
-{
     return new Compiler(options).Run();
 }
 catch (Exception e) when (e is InvalidOperationException or FileNotFoundException or DllNotFoundException or IOException)
