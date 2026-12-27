@@ -68,7 +68,7 @@ public static class Hardening
     private static string ControlFlowProtectionFlag(TargetMachine target) =>
         target.IsX86_64 ? "-fcf-protection=full"
         : target.IsAArch64 ? "-mbranch-protection=standard"
-        : throw new ArgumentException($"--hardening max is not supported on target '{target.Triple}' yet");
+        : throw new InvalidOperationException($"--hardening max is not supported on target '{target.Triple}' yet");
 
     /// <summary>
     /// Linker flags (passed through clang to the system linker). -z separate-code keeps code on pages
