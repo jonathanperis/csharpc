@@ -135,18 +135,31 @@ platform_skip() {
     '($1 == os || $1 == arch || $1 == os "-" arch) && $2 == t { $1 = $2 = ""; sub(/^ +/, ""); print; exit }' "$ROOT/tests/platform-skips.txt"
 }
 
-# run_expect_rc <want_rc> <out_file> <cmd...>: runs cmd, strips CR into out_file, and fails if exit status != want_rc.
-run_expect_rc() {
+# run_expect_rc_raw <want_rc> <out_file> <cmd...>: runs cmd preserving exact bytes (including CR) into out_file, and fails if exit status != want_rc.
+run_expect_rc_raw() {
   local want_rc="$1" out_file="$2"; shift 2
-  local raw="${out_file}.raw" rc=0
-  "$@" > "$raw" 2>&1 || rc=$?
-  tr -d '\r' < "$raw" > "$out_file"
-  rm -f "$raw"
+  local rc=0
+  "$@" > "$out_file" 2>&1 || rc=$?
   if [[ "$rc" != "$want_rc" ]]; then
     printf '[exit %d, expected %d]\n' "$rc" "$want_rc" >> "$out_file"
     return 1
   fi
   return 0
+}
+
+run_expect_zero_raw() {
+  local out_file="$1"; shift
+  run_expect_rc_raw 0 "$out_file" "$@"
+}
+
+# run_expect_rc <want_rc> <out_file> <cmd...>: runs cmd, strips CR into out_file, and fails if exit status != want_rc.
+run_expect_rc() {
+  local want_rc="$1" out_file="$2"; shift 2
+  local raw="${out_file}.raw" rc=0
+  run_expect_rc_raw "$want_rc" "$raw" "$@" || rc=$?
+  tr -d '\r' < "$raw" > "$out_file"
+  rm -f "$raw"
+  return "$rc"
 }
 
 run_expect_zero() {
