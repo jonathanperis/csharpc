@@ -43,7 +43,7 @@ public sealed partial class ModuleCodeGen
         layout.MethodTable = ExternalGlobal("csrt_WaitHandle_MT");
         _pendingKnownLayoutMts.Enqueue((layout.MethodTable, layout.Type));
         MarkRuntimeHandle(layout.MethodTable);
-        _layouts[type] = layout;
+        RecordLayout(type, layout);
         return layout;
     }
 

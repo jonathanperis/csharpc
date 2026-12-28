@@ -371,13 +371,14 @@ namespace CsharpcCoreLib
         }
 
         // Runtime Marshal.SizeOf / StructureToPtr / PtrToStructure / DestroyStructure / AsAny support.
-        // Node layout: [0:next, 1:mt, 2:nativeSize, 3:flags, 4:stringSlotCount, 5:toNative, 6:fromNative, 7:destroy, 8:alloc].
+        // Flat sentinel-terminated table entry: [0:mt, 1:nativeSize, 2:flags, 3:stringSlotCount, 4:toNative, 5:fromNative, 6:destroy, 7:alloc].
         internal const int MarshalFlagValueType = 1, MarshalFlagFixedBuffer = 4, MarshalFlagGeneric = 8, MarshalFlagAnsiChar = 16;
+        private const int MarshalEntryWords = 8;
 
         internal static nint* FindMarshalNode(nint mt, void* head)
         {
-            for (nint* cur = (nint*)head; cur != null; cur = (nint*)cur[0])
-                if (cur[1] == mt) return cur;
+            for (nint* cur = (nint*)head; cur != null && cur[0] != 0; cur += MarshalEntryWords)
+                if (cur[0] == mt) return cur;
             return null;
         }
 
@@ -401,13 +402,13 @@ namespace CsharpcCoreLib
                     ThrowHelper.MarshalNotMarshalable("Type '" + t + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
                 throw new NotSupportedException("'" + t + "' is missing structure marshalling data. This can happen for code that is not compatible with AOT. Inspect and fix AOT related warnings that were generated when the app was published. For more information see https://aka.ms/nativeaot-compatibility");
             }
-            if (node[2] < 0)
+            if (node[1] < 0)
                 ThrowHelper.MarshalNotMarshalable("Type '" + t + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
             if (forCopy)
             {
-                if ((node[3] & MarshalFlagGeneric) != 0)
+                if ((node[2] & MarshalFlagGeneric) != 0)
                     ThrowHelper.MarshalArgument("The specified Type must not be a generic type.", paramName);
-                if ((node[3] & (MarshalFlagFixedBuffer | MarshalFlagAnsiChar)) != 0)
+                if ((node[2] & (MarshalFlagFixedBuffer | MarshalFlagAnsiChar)) != 0)
                     throw new NotSupportedException("Marshalling structure '" + t + "' is not supported by csharpc yet.");
             }
             return node;
@@ -418,13 +419,13 @@ namespace CsharpcCoreLib
             if (structure == null) ThrowHelper.MarshalArgumentNull(paramName);
             nint mt = *(nint*)CoreIntrinsics.ObjectToPointer(structure);
             nint* node = FindMarshalNode(mt, head);
-            if (node == null || node[2] < 0)
+            if (node == null || node[1] < 0)
                 ThrowHelper.MarshalNotMarshalable("Type '" + structure.GetType() + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
             if (forCopy)
             {
-                if ((node[3] & MarshalFlagGeneric) != 0)
+                if ((node[2] & MarshalFlagGeneric) != 0)
                     ThrowHelper.MarshalArgument("The specified object must not be an instance of a generic type.", paramName);
-                if ((node[3] & (MarshalFlagFixedBuffer | MarshalFlagAnsiChar)) != 0)
+                if ((node[2] & (MarshalFlagFixedBuffer | MarshalFlagAnsiChar)) != 0)
                     throw new NotSupportedException("Marshalling structure '" + structure.GetType() + "' is not supported by csharpc yet.");
             }
             return node;
@@ -435,51 +436,51 @@ namespace CsharpcCoreLib
                 ? (void*)((byte*)CoreIntrinsics.ObjectAddress(obj) + 8)
                 : (void*)CoreIntrinsics.ObjectAddress(obj);
 
-        internal static int SizeOfTypeRuntime(Type t, void* head) => (int)LookupTypeMarshalNode(t, "t", head, forCopy: false)[2];
+        internal static int SizeOfTypeRuntime(Type t, void* head) => (int)LookupTypeMarshalNode(t, "t", head, forCopy: false)[1];
 
-        internal static int SizeOfObjectRuntime(object structure, void* head) => (int)LookupObjectMarshalNode(structure, "structure", head, forCopy: false)[2];
+        internal static int SizeOfObjectRuntime(object structure, void* head) => (int)LookupObjectMarshalNode(structure, "structure", head, forCopy: false)[1];
 
         internal static void StructureToPtrRuntime(object structure, IntPtr ptr, bool fDeleteOld, void* head)
         {
             nint* node = LookupObjectMarshalNode(structure, "structure", head, forCopy: true);
             if (ptr == IntPtr.Zero) ThrowHelper.MarshalArgumentNull("ptr");
-            if (fDeleteOld && node[7] != 0)
+            if (fDeleteOld && node[6] != 0)
             {
-                var destroy = (delegate*<void*, void**, void>)node[7];
+                var destroy = (delegate*<void*, void**, void>)node[6];
                 destroy((void*)ptr, null);
             }
-            var toNative = (delegate*<void*, void*, void**, byte, void>)node[5];
-            toNative(ManagedAddressOf(structure, node[3]), (void*)ptr, null, 1);
+            var toNative = (delegate*<void*, void*, void**, byte, void>)node[4];
+            toNative(ManagedAddressOf(structure, node[2]), (void*)ptr, null, 1);
         }
 
         internal static object PtrToStructureTypeRuntime(IntPtr ptr, Type structureType, void* head)
         {
             nint* node = LookupTypeMarshalNode(structureType, "structureType", head, forCopy: true);
             if (ptr == IntPtr.Zero) return null;
-            var alloc = (delegate*<void*>)node[8];
+            var alloc = (delegate*<void*>)node[7];
             object instance = CoreIntrinsics.PointerToObject((IntPtr)alloc());
-            var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
-            fromNative((void*)ptr, ManagedAddressOf(instance, node[3]), null, 0);
+            var fromNative = (delegate*<void*, void*, void**, byte, void>)node[5];
+            fromNative((void*)ptr, ManagedAddressOf(instance, node[2]), null, 0);
             return instance;
         }
 
         internal static void PtrToStructureObjectRuntime(IntPtr ptr, object structure, void* head)
         {
             nint* node = LookupObjectMarshalNode(structure, "structure", head, forCopy: true);
-            if ((node[3] & MarshalFlagValueType) != 0)
+            if ((node[2] & MarshalFlagValueType) != 0)
                 ThrowHelper.MarshalArgument("The structure must not be a value class.", "structure");
             if (ptr == IntPtr.Zero) return;
-            var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
-            fromNative((void*)ptr, ManagedAddressOf(structure, node[3]), null, 0);
+            var fromNative = (delegate*<void*, void*, void**, byte, void>)node[5];
+            fromNative((void*)ptr, ManagedAddressOf(structure, node[2]), null, 0);
         }
 
         internal static void DestroyStructureRuntime(IntPtr ptr, Type structureType, void* head)
         {
             if (ptr == IntPtr.Zero) ThrowHelper.MarshalArgumentNull("ptr");
             nint* node = LookupTypeMarshalNode(structureType, "structuretype", head, forCopy: true);
-            if (node[7] != 0)
+            if (node[6] != 0)
             {
-                var destroy = (delegate*<void*, void**, void>)node[7];
+                var destroy = (delegate*<void*, void**, void>)node[6];
                 destroy((void*)ptr, null);
             }
         }
@@ -1413,23 +1414,23 @@ namespace CsharpcCoreLib
             }
             nint mt = *(nint*)CoreIntrinsics.ObjectToPointer(o);
             nint* node = MarshalImpl.FindMarshalNode(mt, head);
-            if (node == null || node[2] < 0 || (node[3] & (MarshalImpl.MarshalFlagFixedBuffer | MarshalImpl.MarshalFlagAnsiChar | MarshalImpl.MarshalFlagGeneric)) != 0 || node[5] == 0)
+            if (node == null || node[1] < 0 || (node[2] & (MarshalImpl.MarshalFlagFixedBuffer | MarshalImpl.MarshalFlagAnsiChar | MarshalImpl.MarshalFlagGeneric)) != 0 || node[4] == 0)
                 throw new ArgumentException("Type '" + o.GetType() + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
-            void* nativeBuf = Libc.Alloc((nuint)node[2]);
-            nint strCount = node[4];
+            void* nativeBuf = Libc.Alloc((nuint)node[1]);
+            nint strCount = node[3];
             void** origStrings = null;
             try
             {
                 if (strCount > 0) origStrings = (void**)Libc.Alloc(checked((nuint)strCount * (nuint)sizeof(nint)));
-                void* managedAddr = MarshalImpl.ManagedAddressOf(o, node[3]);
+                void* managedAddr = MarshalImpl.ManagedAddressOf(o, node[2]);
                 if (isIn != 0)
                 {
-                    var toNative = (delegate*<void*, void*, void**, byte, void>)node[5];
+                    var toNative = (delegate*<void*, void*, void**, byte, void>)node[4];
                     toNative(managedAddr, nativeBuf, origStrings, 1);
                 }
                 else
                 {
-                    Libc.memset(nativeBuf, 0, (nuint)node[2]);
+                    Libc.memset(nativeBuf, 0, (nuint)node[1]);
                     if (origStrings != null) Libc.memset(origStrings, 0, (nuint)strCount * (nuint)sizeof(nint));
                 }
                 stateBuf[0] = 1;
@@ -1470,12 +1471,12 @@ namespace CsharpcCoreLib
             {
                 if (isOut != 0)
                 {
-                    var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
+                    var fromNative = (delegate*<void*, void*, void**, byte, void>)node[5];
                     fromNative(nativeBuf, managedAddr, origStrings, 1);
                 }
-                else if (node[7] != 0)
+                else if (node[6] != 0)
                 {
-                    var destroy = (delegate*<void*, void**, void>)node[7];
+                    var destroy = (delegate*<void*, void**, void>)node[6];
                     destroy(nativeBuf, origStrings);
                 }
             }

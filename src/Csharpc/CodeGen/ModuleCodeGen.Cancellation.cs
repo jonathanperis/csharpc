@@ -40,7 +40,7 @@ public sealed partial class ModuleCodeGen
         layout.MethodTable = ExternalGlobal("csrt_CancellationTokenSource_MT");
         _pendingKnownLayoutMts.Enqueue((layout.MethodTable, layout.Type));
         MarkRuntimeHandle(layout.MethodTable);
-        _layouts[type] = layout;
+        RecordLayout(type, layout);
         return layout;
     }
 }

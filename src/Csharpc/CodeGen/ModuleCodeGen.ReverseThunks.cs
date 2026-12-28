@@ -28,7 +28,7 @@ public sealed partial class ModuleCodeGen
     private LoweredFunction? _reverseThunkLookupFn;
     private bool _usesDelegateThunkMap;
     private int _delegateThunkMapScanned;
-    private int _reverseThunkMapNodeCount;
+    private readonly List<(LLVMValueRef Mt, LLVMValueRef Table)> _reverseThunkEntries = [];
 
     /// <summary>A delegate type of the program the reverse thunks can be made for (a concrete, non-generic type).</summary>
     internal static bool CanMarshalDelegate(ITypeSymbol type) =>
@@ -81,14 +81,23 @@ public sealed partial class ModuleCodeGen
             if (HasStructByValue(invoke) && !CanBuildNativeShape(invoke)) continue;
             var table = ReverseThunkTable(type, null!);
             var mt = DelegateMethodTable(type);
-            var cur = Native.LLVMGetInitializer(_reverseThunkMapHead);
-            var nodeInit = Llvm.ConstStruct(cur, mt, table);
-            var node = Module.AddGlobal($"csharpc.reversethunk_map.node.{_reverseThunkMapNodeCount++}",
-                Native.LLVMTypeOf(nodeInit), nodeInit, constant: true, linkage: LLVMLinkage.Internal);
-            Native.LLVMSetInitializer(_reverseThunkMapHead, node);
+            _reverseThunkEntries.Add((mt, table));
             added = true;
         }
         return added;
+    }
+
+    internal void FinishDelegateThunkMap()
+    {
+        if (!_usesDelegateThunkMap || _reverseThunkMapHead.IsNull) return;
+        var entryType = Llvm.Struct(Llvm.Ptr, Llvm.Ptr);
+        var entries = new LLVMValueRef[_reverseThunkEntries.Count + 1];
+        for (var i = 0; i < _reverseThunkEntries.Count; i++)
+            entries[i] = Llvm.ConstStruct(_reverseThunkEntries[i].Mt, _reverseThunkEntries[i].Table);
+        entries[^1] = Llvm.ConstStruct(LlvmContext.Null(Llvm.Ptr), LlvmContext.Null(Llvm.Ptr));
+        var tableInit = LlvmContext.ConstArray(entryType, entries);
+        var tableGlobal = Module.AddGlobal("csharpc.reversethunk_map.table", Native.LLVMTypeOf(tableInit), tableInit, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetInitializer(_reverseThunkMapHead, tableGlobal);
     }
 
     private bool CanBuildNativeShape(IMethodSymbol invoke)
@@ -542,16 +551,16 @@ public sealed partial class FunctionCodeGen
 
         _b.PositionAtEnd(loopCond);
         var cur = _b.Load(L.Ptr, curSlot);
-        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, cur, LlvmContext.Null(L.Ptr)), miss, loopBody);
+        var nodeMt = _b.Load(L.Ptr, cur);
+        _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, nodeMt, LlvmContext.Null(L.Ptr)), miss, loopBody);
 
         _b.PositionAtEnd(loopBody);
-        var nodeMt = _b.Load(L.Ptr, _b.InBoundsGep(L.Ptr, cur, [L.ConstInt(L.I64, 1)]));
-        var next = _b.Load(L.Ptr, cur);
+        var next = _b.InBoundsGep(L.Ptr, cur, [L.ConstInt(L.I64, 2)]);
         _b.Store(next, curSlot);
         _b.CondBr(_b.ICmp(LLVMIntPredicate.EQ, nodeMt, mt), found, loopCond);
 
         _b.PositionAtEnd(found);
-        var table = _b.Load(L.Ptr, _b.InBoundsGep(L.Ptr, cur, [L.ConstInt(L.I64, 2)]));
+        var table = _b.Load(L.Ptr, _b.InBoundsGep(L.Ptr, cur, [L.ConstInt(L.I64, 1)]));
         _b.Ret(_b.Cast(LLVMOpcode.PtrToInt, table, T.NativeInt));
 
         _b.PositionAtEnd(miss);

@@ -64,7 +64,7 @@ public static class ParallelOptimize
         var detachedNames = detached.Names();
         var planClock = System.Diagnostics.Stopwatch.StartNew();
         var stablePartition = cacheDir is not null;
-        if (BuildPlans(m, detachedNames.Globals, TieredEnabled(pipeline), stablePartition) is not var (plans, count, total, importedCount, detachedShared)) return null;
+        if (BuildPlans(m, detachedNames.Globals, TieredEnabled(pipeline), stablePartition, pgoProfile) is not var (plans, count, total, importedCount, detachedShared)) return null;
         var threads = Math.Min(count, Parallelism.Threads);
         log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions, planned in {planClock.ElapsedMilliseconds} ms), {threads} thread(s)");
 
@@ -120,7 +120,7 @@ public static class ParallelOptimize
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static (PartitionPlan[] Plans, int Count, long Total, int ImportedCount, HashSet<string> DetachedShared)? BuildPlans(
-        LLVMModuleRef m, List<(string Name, LLVMLinkage Linkage)> detachedGlobals, bool tiered, bool stablePartition)
+        LLVMModuleRef m, List<(string Name, LLVMLinkage Linkage)> detachedGlobals, bool tiered, bool stablePartition, PgoProfile? pgoProfile)
     {
         // 0. Partitions refer to symbols by name: unnamed definitions get one (they stay internal).
         var unnamed = 0;
@@ -227,7 +227,7 @@ public static class ParallelOptimize
             for (var i = 0; i < functions.Count; i++)
             {
                 var w = (long)size[i] + PerFunctionWeight;
-                if (IsColdFunction(functions[i], names[i], pinned.Contains(functions[i])))
+                if (IsColdFunction(functions[i], names[i], pinned.Contains(functions[i]), pgoProfile))
                 {
                     coldFns.Add(i);
                     coldWeight += w;
@@ -473,9 +473,11 @@ public static class ParallelOptimize
         public long Weight { get; set; }
     }
 
-    private static bool IsColdFunction(LLVMValueRef fn, string name, bool isPinned)
+    private static bool IsColdFunction(LLVMValueRef fn, string name, bool isPinned, PgoProfile? pgoProfile)
     {
         if (isPinned || Ir.HasEnumAttribute(fn, "alwaysinline")) return false;
+        // Keep profile-executed methods in Hot partitions so PGO never forces hot code into ColdPipeline/optsize.
+        if (pgoProfile is not null && pgoProfile.TryGetFunctionCount(name, out var pgoCount) && pgoCount > 0) return false;
         if (Ir.HasEnumAttribute(fn, "cold") || Ir.HasEnumAttribute(fn, "minsize") || Ir.HasEnumAttribute(fn, "optsize"))
             return true;
         var def = MangledDefSpan(name);
