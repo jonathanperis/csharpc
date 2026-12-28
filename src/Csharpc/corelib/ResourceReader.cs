@@ -63,16 +63,20 @@ namespace CsharpcCoreLib
             if (resources < 0) throw new BadImageFormatException("Corrupt .resources file. Resource count is negative.");
             int typeCount = _reader.ReadInt32();
             if (typeCount < 0) throw new BadImageFormatException("Corrupt .resources file. Type count is negative.");
+            if (typeCount > _stream.Length - _stream.Position) throw new BadImageFormatException("Corrupt .resources file.");
             _types = new string[typeCount];
             for (int i = 0; i < typeCount; i++) _types[i] = _reader.ReadString();
             // Padding to an 8-byte boundary ("PAD" bytes), then the name hashes and positions.
             long position = _stream.Position;
             int align = (int)(position & 7);
             if (align != 0) _stream.Seek(8 - align, SeekOrigin.Current);
+            long remaining = _stream.Length - _stream.Position;
+            if (remaining < 4 || resources > (remaining - 4) / 8) throw new BadImageFormatException("Corrupt .resources file.");
             _stream.Seek(4L * resources, SeekOrigin.Current); // name hashes
             _namePositions = new int[resources];
             for (int i = 0; i < resources; i++) _namePositions[i] = _reader.ReadInt32();
             _dataSectionOffset = _reader.ReadInt32();
+            if (_dataSectionOffset < 0 || _dataSectionOffset > _stream.Length) throw new BadImageFormatException("Corrupt .resources file.");
             _nameSectionOffset = _stream.Position;
         }
 
@@ -208,6 +212,8 @@ namespace CsharpcCoreLib
                 {
                     EnsureCurrent();
                     var (name, dataOffset) = _owner.Entry(_index);
+                    if (dataOffset < 0 || dataOffset > _owner._stream.Length - _owner._dataSectionOffset)
+                        throw new FormatException("Corrupt .resources file. Invalid offset '" + dataOffset + "' into data section.");
                     _owner._stream.Seek(_owner._dataSectionOffset + dataOffset, SeekOrigin.Begin);
                     return _owner.ReadValue(_owner._reader.Read7BitEncodedInt(), name);
                 }

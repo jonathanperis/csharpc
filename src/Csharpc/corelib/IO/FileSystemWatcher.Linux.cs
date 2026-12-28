@@ -57,6 +57,7 @@ namespace CsharpcCoreLib
             IN_ONLYDIR = 0x01000000, IN_DONT_FOLLOW = 0x02000000, IN_EXCL_UNLINK = 0x04000000, IN_MASK_ADD = 0x20000000,
             IN_ISDIR = 0x40000000;
         private const int IN_CLOEXEC = 0x80000;
+        private const int O_CLOEXEC = 0x80000, O_NONBLOCK = 0x800;
         private const int EMFILE = 24, ENFILE = 23, ENOSPC = 28, ENOENT = 2, ENOTDIR = 20, EINTR = 4;
 
         private sealed unsafe class INotify
@@ -64,6 +65,7 @@ namespace CsharpcCoreLib
             [DllImport("libc", SetLastError = true)] private static extern int inotify_init1(int flags);
             [DllImport("libc", SetLastError = true)] private static extern int inotify_add_watch(int fd, byte* path, uint mask);
             [DllImport("libc", SetLastError = true)] private static extern int inotify_rm_watch(int fd, int wd);
+            [DllImport("libc", SetLastError = true)] private static extern int pipe2(int* fds, int flags);
 
             private const int INotifyEventSize = 16;
             private const int BufferSize = 16384;
@@ -72,8 +74,11 @@ namespace CsharpcCoreLib
             private static INotify s_currentINotify;
             private readonly List<Watcher> _watchers = new List<Watcher>();
             private readonly byte[] _buffer = new byte[BufferSize];
-            private int _inotifyHandle;
-            private int _handleClosed;
+            private int _inotifyHandle = -1;
+            private int _shutdownRead = -1;
+            private int _shutdownWrite = -1;
+            private int _shutdownSignaled;
+            private int _threadStarted;
             private readonly Dictionary<int, Watch> _wdToWatch = new Dictionary<int, Watch>();
             // .NET's _addLock (a ReaderWriterLockSlim): adding and removing watches, and stopping.
             private readonly object _addLock = new object();
@@ -102,7 +107,16 @@ namespace CsharpcCoreLib
                             throw Posix.IOError(errno, string.Empty, false);
                     }
                 }
+                int* pipeFds = stackalloc int[2];
+                if (pipe2(pipeFds, O_CLOEXEC | O_NONBLOCK) != 0)
+                {
+                    int errno = Marshal.GetLastPInvokeError();
+                    Posix.close(handle);
+                    throw Posix.IOError(errno, string.Empty, false);
+                }
                 _inotifyHandle = handle;
+                _shutdownRead = pipeFds[0];
+                _shutdownWrite = pipeFds[1];
             }
 
             private bool IsStopped => _isThreadStopping || _allWatchersStopped;
@@ -116,22 +130,54 @@ namespace CsharpcCoreLib
                     Thread thread = new Thread(obj => ((INotify)obj).ProcessEvents());
                     thread.IsBackground = true;
                     thread.Name = ".NET File Watcher";
+                    Volatile.Write(ref _threadStarted, 1);
                     thread.Start(this);
                 }
                 catch
                 {
+                    Volatile.Write(ref _threadStarted, 0);
                     StopINotify();
                     throw;
                 }
             }
 
+            private void CloseHandles()
+            {
+                int inotifyFd, readFd, writeFd;
+                lock (_addLock)
+                {
+                    _isThreadStopping = true;
+                    inotifyFd = _inotifyHandle;
+                    readFd = _shutdownRead;
+                    writeFd = _shutdownWrite;
+                    _inotifyHandle = -1;
+                    _shutdownRead = -1;
+                    _shutdownWrite = -1;
+                }
+                if (inotifyFd >= 0) Posix.close(inotifyFd);
+                if (readFd >= 0) Posix.close(readFd);
+                if (writeFd >= 0) Posix.close(writeFd);
+            }
+
             private void StopINotify()
             {
-                lock (_addLock) _isThreadStopping = true;
-                if (Interlocked.Exchange(ref _handleClosed, 1) == 0)
+                bool closeNow = false;
+                lock (_addLock)
                 {
-                    Posix.close(_inotifyHandle);
+                    _isThreadStopping = true;
+                    if (Volatile.Read(ref _threadStarted) == 0)
+                    {
+                        closeNow = true;
+                    }
+                    else if (_shutdownWrite >= 0 && Interlocked.Exchange(ref _shutdownSignaled, 1) == 0)
+                    {
+                        // Wake ProcessEvents() via the self-pipe instead of closing _inotifyHandle
+                        // while the reader thread may still be inside read()/poll() (fd-reuse race).
+                        byte b = 1;
+                        while (Posix.write(_shutdownWrite, &b, 1) < 0 && Marshal.GetLastPInvokeError() == EINTR) { }
+                    }
                 }
+                if (closeNow) CloseHandles();
             }
 
             private Watch GetOrAddWatch(int wd)
@@ -296,11 +342,7 @@ namespace CsharpcCoreLib
                 {
                     lock (s_watchersLock)
                     {
-                        if (_watchers.Count == 0)
-                        {
-                            StopINotify();
-                            return;
-                        }
+                        if (_watchers.Count == 0) return;
                     }
                     var moved = new MovedFrom();
                     while (TryReadEvent(out NotifyEvent nextEvent))
@@ -308,11 +350,17 @@ namespace CsharpcCoreLib
                 }
                 catch (Exception ex)
                 {
-                    lock (s_watchersLock)
+                    if (!_isThreadStopping)
                     {
-                        StopINotify();
-                        foreach (var watcher in _watchers) watcher.QueueError(ex);
+                        lock (s_watchersLock)
+                        {
+                            foreach (var watcher in _watchers) watcher.QueueError(ex);
+                        }
                     }
+                }
+                finally
+                {
+                    CloseHandles();
                 }
             }
 
@@ -375,11 +423,14 @@ namespace CsharpcCoreLib
                     bool eventAvailable = _bufferPos != _bufferAvailable;
                     if (!eventAvailable)
                     {
-                        // struct pollfd { int fd; short events; short revents; }: a short wait for the MOVED_TO.
-                        long pollfd = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
+                        // struct pollfd { int fd; short events; short revents; }: short wait for MOVED_TO or shutdown.
+                        long* pollfds = stackalloc long[2];
+                        pollfds[0] = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
+                        pollfds[1] = (uint)_shutdownRead | (1L << 32) /* POLLIN */;
                         int ready;
-                        while ((ready = ConsoleKeys.poll(&pollfd, 1, 2)) < 0 && Marshal.GetLastPInvokeError() == EINTR) { }
-                        eventAvailable = ready > 0 && (pollfd >> 48) != 0;
+                        while ((ready = ConsoleKeys.poll(pollfds, 2, 2)) < 0 && Marshal.GetLastPInvokeError() == EINTR) { }
+                        if (_isThreadStopping || (ready > 0 && (pollfds[1] >> 48) != 0)) return false;
+                        eventAvailable = ready > 0 && (pollfds[0] >> 48) != 0;
                     }
                     if (eventAvailable)
                     {
@@ -531,13 +582,28 @@ namespace CsharpcCoreLib
             {
                 if (_bufferAvailable == 0 || _bufferPos == _bufferAvailable)
                 {
-                    // Blocks until data is available or all watches are gone (0 bytes).
+                    // Wait on both the inotify descriptor and the shutdown pipe so StopINotify()
+                    // wakes the reader without racing close() against read()/poll().
+                    long* pollfds = stackalloc long[2];
+                    pollfds[0] = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
+                    pollfds[1] = (uint)_shutdownRead | (1L << 32) /* POLLIN */;
+                    int ready;
+                    while ((ready = ConsoleKeys.poll(pollfds, 2, -1)) < 0 && Marshal.GetLastPInvokeError() == EINTR)
+                    {
+                        if (_isThreadStopping) { notifyEvent = default; return false; }
+                    }
+                    if (_isThreadStopping || ready <= 0 || (pollfds[1] >> 48) != 0)
+                    {
+                        notifyEvent = default;
+                        return false;
+                    }
                     nint n;
                     fixed (byte* buf = &_buffer[0])
                     {
                         do n = Posix.read(_inotifyHandle, buf, (nuint)_buffer.Length);
-                        while (n < 0 && Marshal.GetLastPInvokeError() == EINTR);
+                        while (n < 0 && Marshal.GetLastPInvokeError() == EINTR && !_isThreadStopping);
                     }
+                    if (_isThreadStopping) { notifyEvent = default; return false; }
                     if (n < 0) throw Posix.IOError(Marshal.GetLastPInvokeError(), string.Empty, false);
                     _bufferAvailable = (int)n;
                     if (_bufferAvailable == 0)

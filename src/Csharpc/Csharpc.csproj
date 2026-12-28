@@ -229,7 +229,7 @@
          64-bit CoreLib the contract layer is written against (Mono's browser-wasm CoreLib differs there). Always the same version as the
          64-bit slice, never a floating one, and verified by signature with the signer pinned (nuget-signers.txt, _CsharpcVerifyCoreLib32Pack). -->
     <PackageDownload Include="Microsoft.NETCore.App.Runtime.linux-arm" Version="[$(BundledNETCoreAppPackageVersion)]" />
-    <_CsharpcSlicerSource Include="../../tools/il-first/slicer/*.cs;../../tools/il-first/slicer/Slicer.csproj" />
+    <_CsharpcSlicerSource Include="../../tools/il-first/slicer/*.cs;../../tools/il-first/slicer/Slicer.csproj;Frontend/Il/CoreLibInternalTypes.cs" />
     <_CsharpcUpstreamTypes Include="upstream-types/*.txt" />
     <_CsharpcCorelibSource Include="corelib/**/*.cs" />
   </ItemGroup>

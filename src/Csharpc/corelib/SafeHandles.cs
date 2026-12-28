@@ -50,6 +50,7 @@ namespace CsharpcCoreLib
                 oldState = _state;
                 if ((oldState & Closed) != 0) return false;
                 if (hasBridgeRef && (oldState & (RefCount | Disposed)) == (RefCountOne | Disposed)) return false;
+                if ((oldState & RefCount) == RefCount) return false;
                 newState = oldState + RefCountOne;
             } while (Interlocked.CompareExchange(ref _state, newState, oldState) != oldState);
             return true;
@@ -84,6 +85,7 @@ namespace CsharpcCoreLib
             {
                 oldState = _state;
                 if ((oldState & Closed) != 0) throw new ObjectDisposedException(GetType().FullName);
+                if ((oldState & RefCount) == RefCount) throw new OverflowException("SafeHandle reference count overflow.");
                 newState = oldState + RefCountOne;
             } while (Interlocked.CompareExchange(ref _state, newState, oldState) != oldState);
             success = true;

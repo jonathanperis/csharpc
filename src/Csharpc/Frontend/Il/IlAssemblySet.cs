@@ -614,12 +614,8 @@ public sealed class IlAssembly : IDisposable, ISignatureTypeProvider<IlType, IlG
         }
     }
 
-    private static readonly Dictionary<string, string> CoreLibInternalTypes = new(StringComparer.Ordinal)
-    {
-        ["System.Collections.Generic.NonRandomizedStringEqualityComparer"] = "CsharpcCoreLib.UpstreamNonRandomizedStringEqualityComparer",
-        ["System.Collections.Generic.RandomizedStringEqualityComparer"] = "CsharpcCoreLib.UpstreamNonRandomizedStringEqualityComparer",
-        ["System.Collections.Generic.IInternalStringEqualityComparer"] = "CsharpcCoreLib.UpstreamInternalStringEqualityComparer",
-    };
+    private static readonly Dictionary<string, string> CoreLibInternalTypes =
+        CsharpcCoreLibRedirects.CoreLibInternalTypes.StringComparers.ToDictionary(pair => pair.Upstream, pair => pair.CoreLib, StringComparer.Ordinal);
 
     private INamedTypeSymbol ResolveTypeReference(TypeReferenceHandle handle)
     {

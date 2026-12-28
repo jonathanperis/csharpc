@@ -189,6 +189,7 @@ namespace CsharpcCoreLib
         }
 #else
         [DllImport("libc")] private static extern int posix_spawn_file_actions_addclose(void* fileActions, int fd);
+        [DllImport("libc")] private static extern int dirfd(void* dir);
 
         private static nint s_addCloseFrom;
         private static volatile bool s_addCloseFromResolved;
@@ -234,6 +235,12 @@ namespace CsharpcCoreLib
                     if (inheritedFds[i] >= 3) sorted[k++] = inheritedFds[i];
                 Array.Sort(sorted);
             }
+            if (highest > 1024)
+            {
+                int procResult = TryCloseUninheritedFromProc(actions, sorted, highest);
+                if (procResult >= 0)
+                    return procResult != 0 ? procResult : ((delegate* unmanaged<void*, int, int>)addCloseFrom)(actions, highest + 1);
+            }
             int cursor = 0;
             for (int fd = 3; fd <= highest; fd++)
             {
@@ -248,6 +255,52 @@ namespace CsharpcCoreLib
                 if (result != 0) return result;
             }
             return ((delegate* unmanaged<void*, int, int>)addCloseFrom)(actions, highest + 1);
+        }
+
+        private static int TryCloseUninheritedFromProc(void* actions, int[] sorted, int highest)
+        {
+            byte* path = stackalloc byte[14]; // "/proc/self/fd\0"
+            path[0] = (byte)'/'; path[1] = (byte)'p'; path[2] = (byte)'r'; path[3] = (byte)'o'; path[4] = (byte)'c';
+            path[5] = (byte)'/'; path[6] = (byte)'s'; path[7] = (byte)'e'; path[8] = (byte)'l'; path[9] = (byte)'f';
+            path[10] = (byte)'/'; path[11] = (byte)'f'; path[12] = (byte)'d'; path[13] = 0;
+            void* dir = SystemNative.opendir(path);
+            if (dir == null) return -1;
+            try
+            {
+                int selfDirFd = dirfd(dir);
+                byte* d;
+                while ((d = SystemNative.readdir(dir)) != null)
+                {
+                    byte* name = d + 19; // struct dirent (glibc): d_name @ 19
+                    if (name[0] < (byte)'0' || name[0] > (byte)'9') continue;
+                    long parsed = 0;
+                    bool valid = true;
+                    for (int i = 0; name[i] != 0; i++)
+                    {
+                        byte ch = name[i];
+                        if (ch < (byte)'0' || ch > (byte)'9') { valid = false; break; }
+                        parsed = parsed * 10 + (ch - (byte)'0');
+                        if (parsed > int.MaxValue) { valid = false; break; }
+                    }
+                    if (!valid) continue;
+                    int fd = (int)parsed;
+                    if (fd < 3 || fd > highest || fd == selfDirFd) continue;
+                    if (Array.BinarySearch(sorted, fd) >= 0) continue;
+                    int res = posix_spawn_file_actions_addclose(actions, fd);
+                    if (res != 0) return res;
+                }
+                for (int i = 0; i < sorted.Length; i++)
+                {
+                    if (i > 0 && sorted[i] == sorted[i - 1]) continue;
+                    int res = posix_spawn_file_actions_adddup2(actions, sorted[i], sorted[i]);
+                    if (res != 0) return res;
+                }
+                return 0;
+            }
+            finally
+            {
+                SystemNative.closedir(dir);
+            }
         }
 #endif
 

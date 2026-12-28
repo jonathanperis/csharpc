@@ -452,8 +452,11 @@ namespace CsharpcCoreLib
             }
         }
 
-        public static EqualityComparer<T> Create(Func<T, T, bool> equals, Func<T, int> getHashCode) =>
-            (EqualityComparer<T>)(object)new DelegateEqualityComparer<T>(equals, getHashCode);
+        public static EqualityComparer<T> Create(Func<T, T, bool> equals, Func<T, int> getHashCode)
+        {
+            ArgumentNullException.ThrowIfNull(equals);
+            return (EqualityComparer<T>)(object)new DelegateEqualityComparer<T>(equals, getHashCode);
+        }
 
         public abstract bool Equals(T x, T y);
         public abstract int GetHashCode(T obj);
@@ -486,7 +489,7 @@ namespace CsharpcCoreLib
         private readonly Func<T, int> _hash;
         public DelegateEqualityComparer(Func<T, T, bool> equals, Func<T, int> hash) { _equals = equals; _hash = hash; }
         public override bool Equals(T x, T y) => _equals(x, y);
-        public override int GetHashCode(T obj) => _hash == null ? 0 : _hash(obj);
+        public override int GetHashCode(T obj) => _hash == null ? throw new NotSupportedException() : _hash(obj);
     }
 
     [Shadows("System.Collections.Generic.Comparer`1")]

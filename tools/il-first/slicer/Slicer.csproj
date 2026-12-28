@@ -15,6 +15,7 @@
     <NuGetRoot Condition="'$(NuGetRoot)' == ''">$(HOME)/.nuget/packages</NuGetRoot>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../../src/Csharpc/Frontend/Il/CoreLibInternalTypes.cs" Link="CoreLibInternalTypes.cs" />
     <Reference Include="Mono.Cecil" HintPath="$(NuGetRoot)/microsoft.net.illink.tasks/$(IlLinkVersion)/tools/net/Mono.Cecil.dll" />
   </ItemGroup>
 </Project>
