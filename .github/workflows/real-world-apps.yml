@@ -1,0 +1,134 @@
+name: Real-World Apps
+
+# Nightly parity and footprint tracker for representative ecosystem apps against .NET 11 NativeAOT.
+# Runs off the PR path so PR CI stays lean; results land in the job summary and as an artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Optional filter (all, cushtyui, douze, mimekit)"
+        required: false
+        default: "all"
+  schedule:
+    - cron: "0 5 * * *" # Daily 05:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-world-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install LLVM 20, clang, lld, and NativeAOT link deps
+        uses: ./.github/actions/apt-install
+        with:
+          packages: llvm-20 clang-20 libllvm20 lld-20 zlib1g-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          link-clang: "true"
+
+      - name: Install .NET 11 SDK
+        run: |
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
+
+      - name: Build csharpc
+        run: |
+          dotnet build src/Csharpc -c Release -nologo
+
+      - name: Build and smoke-test real-world apps vs NativeAOT
+        env:
+          FILTER: ${{ github.event.inputs.app || 'all' }}
+          WORK: ${{ runner.temp }}/rwa
+          CSHARPC: ${{ github.workspace }}/src/Csharpc/bin/Release/net11.0/csharpc.dll
+          TARGETS: ${{ github.workspace }}/src/Csharpc.Sdk/build/Csharpc.PublishAot.targets
+        run: |
+          set -uo pipefail
+          mkdir -p "$WORK" "$WORK/logs"
+          SUMMARY="$WORK/summary.md"
+          echo "| App | Status | csharpc bytes | NativeAOT bytes | Notes |" > "$SUMMARY"
+          echo "|---|---|---:|---:|---|" >> "$SUMMARY"
+
+          record_row() {
+            echo "| $1 | $2 | $3 | $4 | $5 |" >> "$SUMMARY"
+          }
+
+          measure_app() {
+            local id="$1" repo="$2" ref="$3" proj="$4" extra_props="$5" smoke_args="$6"
+            if [[ "$FILTER" != "all" && "$FILTER" != "$id" ]]; then return 0; fi
+            local src="$WORK/$id-src"
+            local out_cs="$WORK/$id-cs"
+            local out_aot="$WORK/$id-aot"
+            echo "=== $id ($repo @ $ref) ==="
+            if ! git clone --depth 1 "$repo" "$src" > "$WORK/logs/$id-clone.log" 2>&1; then
+              record_row "$id" "CLONE_FAIL" "-" "-" "git clone failed"
+              return 0
+            fi
+            if [[ -n "$ref" ]]; then
+              git -C "$src" fetch --depth 1 origin "$ref" >> "$WORK/logs/$id-clone.log" 2>&1 || true
+              git -C "$src" checkout --detach "$ref" >> "$WORK/logs/$id-clone.log" 2>&1 || true
+            fi
+
+            local cs_bytes="-" aot_bytes="-" status="PASS" note=""
+            if dotnet publish "$src/$proj" -c Release -r linux-x64 -o "$out_cs" \
+              -p:PublishAot=true \
+              -p:CustomAfterMicrosoftCommonTargets="$TARGETS" \
+              -p:CsharpcCompilerPath="$CSHARPC" \
+              $extra_props > "$WORK/logs/$id-csharpc.log" 2>&1; then
+              local cs_bin
+              cs_bin="$(find "$out_cs" -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.dbg' | head -n 1)"
+              [[ -n "$cs_bin" ]] && cs_bytes="$(wc -c < "$cs_bin" | tr -d ' ')"
+              if [[ -n "$smoke_args" && -n "$cs_bin" ]]; then
+                timeout 60 "$cs_bin" $smoke_args > "$WORK/logs/$id-cs.out" 2>&1 || { status="SMOKE_FAIL"; note="csharpc smoke exited $?"; }
+              fi
+            else
+              status="BUILD_FAIL"
+              note="csharpc publish failed"
+            fi
+
+            if dotnet publish "$src/$proj" -c Release -r linux-x64 -o "$out_aot" \
+              -p:PublishAot=true $extra_props > "$WORK/logs/$id-aot.log" 2>&1; then
+              local aot_bin
+              aot_bin="$(find "$out_aot" -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.dbg' | head -n 1)"
+              [[ -n "$aot_bin" ]] && aot_bytes="$(wc -c < "$aot_bin" | tr -d ' ')"
+              if [[ "$status" == "PASS" && -n "$smoke_args" && -n "$aot_bin" ]]; then
+                if timeout 60 "$aot_bin" $smoke_args > "$WORK/logs/$id-aot.out" 2>&1; then
+                  if ! cmp -s "$WORK/logs/$id-cs.out" "$WORK/logs/$id-aot.out"; then
+                    status="DIFF"
+                    note="stdout mismatch vs NativeAOT"
+                  fi
+                else
+                  note="NativeAOT smoke exited $?"
+                fi
+              fi
+            else
+              note="${note:+$note; }NativeAOT publish failed"
+            fi
+
+            record_row "$id" "$status" "$cs_bytes" "$aot_bytes" "${note:-ok}"
+          }
+
+          measure_app "cushtyui" "https://github.com/Geevo/CushtyUI.git" "fe2047b" "samples/Gallery/Gallery.csproj" "-p:CushtyGlibcFloor=none" "--check"
+          measure_app "douze" "https://github.com/sebastienros/douze.git" "" "src/Douze/Douze.csproj" "" "--version"
+          measure_app "mimekit" "https://github.com/jstedfast/MimeKit.git" "5.1.1" "MimeKit/MimeKit.csproj" "-p:IsTrimmable=true" ""
+
+          cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
+          cat "$SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: real-world-apps-results
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/rwa/summary.md
+            ${{ runner.temp }}/rwa/logs/
