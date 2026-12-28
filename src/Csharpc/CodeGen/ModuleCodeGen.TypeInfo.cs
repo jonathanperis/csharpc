@@ -926,7 +926,7 @@ public sealed partial class ModuleCodeGen
         {
             var tiStrings = new List<string>();
             var tiStringIndex = new Dictionary<string, uint>(StringComparer.Ordinal);
-            var rawStrings = new MemoryStream();
+            using var rawStrings = new MemoryStream();
             uint StrIdx(string? s)
             {
                 if (s is null) return 0u;
@@ -983,7 +983,7 @@ public sealed partial class ModuleCodeGen
             if (rawStrings.Length > 0)
                 Buffer.BlockCopy(rawStrings.GetBuffer(), 0, raw, strOff, (int)rawStrings.Length);
 
-            var blob = new MemoryStream();
+            using var blob = new MemoryStream();
             Span<byte> hdr = stackalloc byte[16];
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr[0..4], (uint)lists.Count);
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr[4..8], (uint)namePairs.Count);
