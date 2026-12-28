@@ -303,29 +303,38 @@ public sealed partial class FunctionCodeGen
         // IL has that cache spelled out (a static field); its `newobj` is always a new delegate.
         if (creation is not IlOperation && creation.Target is IMethodReferenceOperation { Method: var staticMethod, Instance: null } staticGroup
             && (staticMethod.MethodKind == MethodKind.LocalFunction ? capturesNothing : staticMethod.IsStatic)
-            && creation.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax && _method is not null)
+            && creation.Syntax is not Microsoft.CodeAnalysis.CSharp.Syntax.BaseObjectCreationExpressionSyntax && _method is not null
+            && !_m.IsCanonDependent(_method.ContainingType) && _instantiatingArgument.IsNull
+            && !_m.IsCanonDependent(delegateType))
         {
             var cachedTarget = described ?? S(staticMethod);
-            var constraintTag = staticGroup.ConstrainedToType is { } ct
-                ? "." + Mangler.Type(S(ct))
-                : "";
-            var key = $"{Mangler.TypeSymbol((INamedTypeSymbol)S(_method.ContainingType), "dcache")}.{Mangler.Type(delegateType)}.{Mangler.Method(cachedTarget)}{constraintTag}";
-            var cache = _m.DelegateCache(key);
-            var existing = _b.Load(L.Ptr, cache);
-            var origin = _b.InsertBlock;
-            var done = NewBlock("dcache.done");
-            var create = NewBlock("dcache.create");
-            _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, existing, LlvmContext.Null(L.Ptr)), done, create);
-            _b.PositionAtEnd(create);
-            var fresh = NewDelegate(mt, target, fn);
-            _b.Store(fresh, cache);
-            var createEnd = _b.InsertBlock;
-            _b.Br(done);
-            _b.PositionAtEnd(done);
-            var phi = _b.Phi(L.Ptr, "dcache.value");
-            IrBuilder.AddIncoming(phi, existing, origin);
-            IrBuilder.AddIncoming(phi, fresh, createEnd);
-            return phi;
+            if (!_m.IsCanonDependentMethod(cachedTarget))
+            {
+                var constraintTag = staticGroup.ConstrainedToType is { } ct
+                    ? "." + Mangler.Type(S(ct))
+                    : "";
+                var key = $"{Mangler.TypeSymbol((INamedTypeSymbol)S(_method.ContainingType), "dcache")}.{Mangler.Type(delegateType)}.{Mangler.Method(cachedTarget)}{constraintTag}";
+                var cache = _m.DelegateCache(key);
+                var existing = _b.Load(L.Ptr, cache);
+                Native.LLVMSetOrdering(existing, LLVMAtomicOrdering.Acquire);
+                Native.LLVMSetAlignment(existing, (uint)T.PointerSize);
+                var origin = _b.InsertBlock;
+                var done = NewBlock("dcache.done");
+                var create = NewBlock("dcache.create");
+                _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, existing, LlvmContext.Null(L.Ptr)), done, create);
+                _b.PositionAtEnd(create);
+                var fresh = NewDelegate(mt, target, fn);
+                var st = _b.Store(fresh, cache);
+                Native.LLVMSetOrdering(st, LLVMAtomicOrdering.Release);
+                Native.LLVMSetAlignment(st, (uint)T.PointerSize);
+                var createEnd = _b.InsertBlock;
+                _b.Br(done);
+                _b.PositionAtEnd(done);
+                var phi = _b.Phi(L.Ptr, "dcache.value");
+                IrBuilder.AddIncoming(phi, existing, origin);
+                IrBuilder.AddIncoming(phi, fresh, createEnd);
+                return phi;
+            }
         }
         return NewDelegate(mt, target, fn);
     }

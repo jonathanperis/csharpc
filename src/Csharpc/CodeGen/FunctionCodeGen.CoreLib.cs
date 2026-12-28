@@ -226,7 +226,11 @@ public sealed partial class FunctionCodeGen
             else
             {
                 try { mt = TypeTestMethodTable(type) ?? MethodTableFor(type, inv); }
-                catch (CompileError e) when (e.Id != "CSLLVM0004") { }
+                catch (CompileError e) when (e.Id != "CSLLVM0004")
+                {
+                    ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName("System.NotSupportedException")!, e.Message);
+                    return L.False;
+                }
             }
         }
         return CallRuntime("csrt_array_accepts_value_type", L.I1, [L.Ptr, L.Ptr, L.I1], array, mt, isNullable ? L.True : L.False);

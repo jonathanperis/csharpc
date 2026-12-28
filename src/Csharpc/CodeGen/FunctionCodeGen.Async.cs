@@ -589,13 +589,11 @@ public sealed partial class FunctionCodeGen
         Finish();
     }
 
-    /// <summary>Calls a delegate object with no arguments: fn(target).</summary>
+    /// <summary>Calls a delegate object with no arguments: fn(target), running every entry of a multicast list.</summary>
     internal LLVMValueRef InvokeDelegate0(LLVMValueRef d, LLVMTypeRef returnType)
     {
         NullCheck(d);
-        var target = _b.Load(L.Ptr, _b.StructGep(DelegateType, d, 1), "target");
-        var fn = _b.Load(L.Ptr, _b.StructGep(DelegateType, d, 2), "fn");
-        return _b.Call(L.FunctionType(returnType, L.Ptr), fn, [target]);
+        return InvokeDelegate(d, returnType, (target, fn) => _b.Call(L.FunctionType(returnType, L.Ptr), fn, [target]));
     }
 
     /// <summary>A Task[] / Task&lt;T&gt;[] from an array argument or a params-span collection expression.</summary>

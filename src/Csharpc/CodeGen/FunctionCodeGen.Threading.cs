@@ -339,7 +339,7 @@ public sealed partial class FunctionCodeGen
             return false;
         }
 
-        if (IsThreading(owner, "Lock") || owner is { Name: "Scope", ContainingType.Name: "Lock" })
+        if (IsThreading(owner, "Lock") || (owner is { Name: "Scope", ContainingType: var ct } && IsThreading(ct, "Lock")))
         {
             var self = Self();
             switch (m.Name)
@@ -364,7 +364,17 @@ public sealed partial class FunctionCodeGen
                     return true;
                 }
                 case "EnterScope": result = Rt("csrt_lock_enter_scope", L.Ptr, [L.Ptr], self); return true;
-                case "Dispose": Rt("csrt_lock_exit", L.Void, [L.Ptr], self); return true; // Lock.Scope
+                case "Dispose":
+                {
+                    var exitBlock = NewBlock("lock.scope.exit");
+                    var doneBlock = NewBlock("lock.scope.done");
+                    _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, self, LlvmContext.Null(L.Ptr)), exitBlock, doneBlock);
+                    _b.PositionAtEnd(exitBlock);
+                    Rt("csrt_lock_exit", L.Void, [L.Ptr], self);
+                    _b.Br(doneBlock);
+                    _b.PositionAtEnd(doneBlock);
+                    return true; // Lock.Scope
+                }
             }
             return false;
         }

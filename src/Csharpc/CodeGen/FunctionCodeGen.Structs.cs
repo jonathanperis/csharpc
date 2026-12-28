@@ -416,13 +416,13 @@ public sealed partial class FunctionCodeGen
             case INegatedPatternOperation negated:
                 return _b.Not(NullablePatternTest(value, inputType, negated.Pattern));
             case IBinaryPatternOperation binary:
-            {
-                var left = NullablePatternTest(value, inputType, binary.LeftPattern);
-                var right = NullablePatternTest(value, inputType, binary.RightPattern);
-                return _b.BinOp(binary.OperatorKind == BinaryOperatorKind.Or ? LLVMOpcode.Or : LLVMOpcode.And, left, right);
-            }
+                return ShortCircuit(isAnd: binary.OperatorKind != BinaryOperatorKind.Or,
+                [
+                    () => NullablePatternTest(value, inputType, binary.LeftPattern),
+                    () => NullablePatternTest(value, inputType, binary.RightPattern),
+                ]);
             default:
-                return _b.BinOp(LLVMOpcode.And, has, PatternTest(NullablePayload(value, underlying), underlying, pattern));
+                return ShortCircuit(isAnd: true, [() => has, () => PatternTest(NullablePayload(value, underlying), underlying, pattern)]);
         }
     }
 
@@ -627,7 +627,7 @@ public sealed partial class FunctionCodeGen
         if (target.Address.Handle == 0) return;
         var targetType = TypeOf(target.Target)!;
         value = Coerce(value, valueType, targetType);
-        if (target.Covariant is { } c) ArrayStoreCheck(c.Array, c.Type, value);
+        if (target.Covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, value, c.MayBeNull);
         StoreValue(ToStorage(value, targetType), target.Address);
     }
 

@@ -1379,7 +1379,7 @@ bool csrt_array_accepts_value_type(void* array, const csrt_MethodTable* value_mt
     if (!de) return false;
     if (de == &csrt_Object_MT.header || de == &csrt_ValueType_MT.header) return true;
     if (is_nullable) return false;
-    if (!value_mt) return (de->flags & CSRT_MT_INTERFACE) != 0;
+    if (!value_mt) return false;
     csrt_Object dummy = { .mt = value_mt };
     return csrt_isinst_class(&dummy, de) != NULL;
 }

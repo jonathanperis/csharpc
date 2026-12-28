@@ -262,6 +262,7 @@ public sealed partial class FunctionCodeGen
     {
         _eraseIfUnused.Remove(lookup);
         _pendingTypeObjects?.Remove(lookup.Handle);
+        _typeObjectSymbols?.Remove(lookup.Handle);
         Native.LLVMInstructionEraseFromParent(lookup);
     }
 
@@ -307,8 +308,8 @@ public sealed partial class FunctionCodeGen
         if (TypeObjectSource(a) is { IsNull: false } ma && TypeObjectSource(b) is { IsNull: false } mb)
         {
             var result = _b.ICmp(predicate, ma, mb);
-            foreach (var lookup in new[] { a, b })
-                if (Native.LLVMGetFirstUse(lookup) == 0) EraseTypeObjectLookup(lookup);
+            if (Native.LLVMGetFirstUse(a) == 0) EraseTypeObjectLookup(a);
+            if (b.Handle != a.Handle && Native.LLVMGetFirstUse(b) == 0) EraseTypeObjectLookup(b);
             return result;
         }
         // One side made from a method table (`formatType == typeof(NumberFormatInfo)`, CultureInfo.GetFormat and

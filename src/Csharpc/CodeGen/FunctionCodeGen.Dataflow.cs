@@ -327,7 +327,7 @@ public sealed partial class FunctionCodeGen
             }
             else
             {
-                map[index] = typeArray.Clone();
+                map[index] = typeArray;
             }
         }
         else if (IlLocal(index).Type is IArrayTypeSymbol

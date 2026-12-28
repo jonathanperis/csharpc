@@ -120,18 +120,30 @@ public sealed partial class FunctionCodeGen
 
     private static bool IsFieldLikeEvent(IEventSymbol e) => e.AddMethod is null or { IsImplicitlyDeclared: true };
 
+    internal LLVMValueRef EventStaticBackingAddress(IEventSymbol e, bool ensureCctor) =>
+        EventBackingField(e) is { } staticField
+            ? (ensureCctor || _m.IsCanonDependent(staticField.ContainingType) ? StaticFieldAddress(staticField) : _m.StaticField(staticField))
+            : StaticEventSlot(e);
+
+    internal LLVMValueRef EventInstanceBackingAddress(IEventSymbol e, LLVMValueRef instance, IOperation? at)
+    {
+        if (EventBackingField(e) is { } field) return FieldAddressOn(instance, field);
+        var layout = _m.GetLayout((INamedTypeSymbol)S(e.ContainingType));
+        if (!TryEventFieldIndex(layout, e, out var index))
+            throw at is not null
+                ? CompileError.Unsupported($"event '{e.Name}' without a backing field", at)
+                : CompileError.Unsupported($"event '{e.Name}' without a backing field", e);
+        return _b.StructGep(layout.InstanceType, instance, index, e.Name);
+    }
+
     private LLVMValueRef EventFieldAddress(IEventReferenceOperation reference)
     {
         var e = reference.Event;
         if (!_m.IsUserType(S(e.ContainingType))) throw CompileError.Unsupported($"event '{e}' of a library type", reference);
-        if (e.IsStatic) return EventBackingField(e) is { } staticField ? StaticFieldAddress(staticField) : StaticEventSlot(e);
+        if (e.IsStatic) return EventStaticBackingAddress(e, ensureCctor: true);
         var instance = EmitValue(reference.Instance!);
         if (reference.Instance is not IInstanceReferenceOperation) NullCheck(instance);
-        if (EventBackingField(e) is { } field) return FieldAddressOn(instance, field);
-        var layout = _m.GetLayout((INamedTypeSymbol)S(e.ContainingType));
-        if (!TryEventFieldIndex(layout, e, out var index))
-            throw CompileError.Unsupported($"event '{e.Name}' without a backing field", reference);
-        return _b.StructGep(layout.InstanceType, instance, index, e.Name);
+        return EventInstanceBackingAddress(e, instance, reference);
     }
 
     /// <summary>
@@ -142,15 +154,9 @@ public sealed partial class FunctionCodeGen
     public void EmitFieldLikeEventAccessor()
     {
         var e = (IEventSymbol)_method!.AssociatedSymbol!;
-        LLVMValueRef address;
-        if (e.IsStatic) address = EventBackingField(e) is { } staticField ? (_m.IsCanonDependent(staticField.ContainingType) ? StaticFieldAddress(staticField) : _m.StaticField(staticField)) : StaticEventSlot(e);
-        else if (EventBackingField(e) is { } field) address = FieldAddressOn(_this, field);
-        else
-        {
-            var layout = _m.GetLayout((INamedTypeSymbol)S(e.ContainingType));
-            if (!TryEventFieldIndex(layout, e, out var index)) throw CompileError.Unsupported($"event '{e.Name}' without a backing field", e);
-            address = _b.StructGep(layout.InstanceType, _this, index, e.Name);
-        }
+        var address = e.IsStatic
+            ? EventStaticBackingAddress(e, ensureCctor: false)
+            : EventInstanceBackingAddress(e, _this, null);
         var handler = _fn.Fn.Param(e.IsStatic ? 0u : 1u);
         var old = _b.Load(L.Ptr, address);
         _b.Store(_method.MethodKind == MethodKind.EventAdd ? CombineDelegates(old, handler) : RemoveDelegate(old, handler), address);

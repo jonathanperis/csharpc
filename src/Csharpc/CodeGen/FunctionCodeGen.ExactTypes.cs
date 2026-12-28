@@ -98,10 +98,12 @@ public sealed partial class FunctionCodeGen
         return result;
     }
 
-    private static bool IsNullValue(IOperation value)
+    private bool IsNullValue(IOperation value)
     {
-        while (value is IConversionOperation { OperatorMethod: null } conversion) value = conversion.Operand;
-        return value is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } } or IDefaultValueOperation;
+        while (value is IConversionOperation { OperatorMethod: null, Conversion: { IsIdentity: true } or { IsReference: true } } conversion)
+            value = conversion.Operand;
+        if (value is ILiteralOperation { ConstantValue: { HasValue: true, Value: null } }) return true;
+        return value is IDefaultValueOperation && TypeOf(value) is { } dt && (!dt.IsValueType || TypeMapper.IsNullable(dt));
     }
 
     private INamedTypeSymbol? ExactClassOfLocal(ILocalSymbol local, HashSet<ILocalSymbol> visiting)
