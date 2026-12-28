@@ -35,10 +35,29 @@ static void init_signal_pipe(void) {
     fcntl(fds[0], F_SETFD, FD_CLOEXEC);
     fcntl(fds[1], F_SETFD, FD_CLOEXEC);
     int wflags = fcntl(fds[1], F_GETFL);
-    if (wflags >= 0) fcntl(fds[1], F_SETFL, wflags | O_NONBLOCK);
+    if (wflags < 0 || fcntl(fds[1], F_SETFL, wflags | O_NONBLOCK) != 0) {
+        s_pipe_err = errno;
+        close(fds[0]);
+        close(fds[1]);
+        return;
+    }
 #endif
     __atomic_store_n(&s_pipe[1], fds[1], __ATOMIC_RELEASE);
     __atomic_store_n(&s_pipe[0], fds[0], __ATOMIC_RELEASE);
+}
+
+// Keep in sync with SIG_SUSPEND / SIG_RESUME in gc.c so PosixSignalRegistration cannot overwrite
+// the GC's stop-the-world handlers.
+#if defined(__APPLE__)
+#define CSRT_GC_SIG_SUSPEND SIGUSR1
+#define CSRT_GC_SIG_RESUME  SIGXCPU
+#else
+#define CSRT_GC_SIG_SUSPEND SIGPWR
+#define CSRT_GC_SIG_RESUME  SIGXCPU
+#endif
+
+static bool is_gc_reserved_signal(int32_t signo) {
+    return signo == CSRT_GC_SIG_SUSPEND || signo == CSRT_GC_SIG_RESUME;
 }
 
 static void on_signal(int signo) {
@@ -73,7 +92,7 @@ static int install_handler(int signo, void (*handler)(int), int flags) {
 
 /// Routes `signo` to the pipe; 0 or an errno.
 int32_t csrt_signal_enable(int32_t signo) {
-    if (signo <= 0 || signo >= NSIG) return EINVAL;
+    if (signo <= 0 || signo >= NSIG || is_gc_reserved_signal(signo)) return EINVAL;
     pthread_mutex_lock(&s_sig_lock);
     int err = install_handler(signo, on_signal, SA_RESTART);
     if (err == 0) s_sig_enabled[signo] = true;
@@ -83,7 +102,7 @@ int32_t csrt_signal_enable(int32_t signo) {
 
 /// The last registration for `signo` went away: its default disposition again.
 void csrt_signal_disable(int32_t signo) {
-    if (signo <= 0 || signo >= NSIG) return;
+    if (signo <= 0 || signo >= NSIG || is_gc_reserved_signal(signo)) return;
     pthread_mutex_lock(&s_sig_lock);
     s_sig_enabled[signo] = false;
     install_handler(signo, SIG_DFL, 0);
@@ -93,10 +112,12 @@ void csrt_signal_disable(int32_t signo) {
 /// No handler canceled the signal: the default action (termination for SIGINT, SIGTERM, SIGQUIT, SIGHUP),
 /// then back to the handler if still registered and the process goes on (SIGCONT, SIGCHLD, SIGWINCH, the stop signals).
 void csrt_signal_default(int32_t signo) {
-    if (signo <= 0 || signo >= NSIG) return;
+    if (signo <= 0 || signo >= NSIG || is_gc_reserved_signal(signo)) return;
     pthread_mutex_lock(&s_sig_lock);
     install_handler(signo, SIG_DFL, 0);
+    pthread_mutex_unlock(&s_sig_lock);
     raise(signo);
+    pthread_mutex_lock(&s_sig_lock);
     if (s_sig_enabled[signo]) install_handler(signo, on_signal, SA_RESTART);
     pthread_mutex_unlock(&s_sig_lock);
 }

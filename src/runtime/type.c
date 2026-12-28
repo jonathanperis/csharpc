@@ -390,6 +390,8 @@ typedef struct {
     const uint32_t* refs;
     const csrt_TypeNames* names;
     const char* const* lazy_names;
+    uint32_t refs_count;
+    uint32_t names_count;
 } InflatedTypeInfo;
 
 static const InflatedTypeInfo* s_inflated_ti;
@@ -551,10 +553,47 @@ CSRT_COLD static const InflatedTypeInfo* inflate_typeinfo_data(const csrt_TypeIn
     }
     free(str_ptrs);
     type_os_free(raw, raw_alloc);
+    for (size_t i = 0; i < total_records; i++) {
+        const csrt_TypeRecord* r = &dst_records[i];
+        bool ok = r->base <= table->type_count
+            && r->element <= table->type_count
+            && r->definition <= table->type_count
+            && r->declaring <= table->type_count
+            && (names_count == 0 ? r->names == 0 : r->names < names_count)
+            && r->generic_args < refs_count
+            && r->interfaces < refs_count;
+        if (ok) {
+            uint32_t gcount = dst_refs[r->generic_args];
+            if ((uint64_t)r->generic_args + 1u + (uint64_t)gcount + 1u > (uint64_t)refs_count) ok = false;
+            else {
+                for (uint32_t k = 0; k < gcount; k++) {
+                    if (dst_refs[r->generic_args + 1u + k] > table->type_count) { ok = false; break; }
+                }
+            }
+        }
+        if (ok) {
+            uint32_t icount = dst_refs[r->interfaces];
+            uint64_t max_itf = (uint64_t)table->type_count + (uint64_t)table->lazy_count;
+            if ((uint64_t)r->interfaces + 1u + (uint64_t)icount > (uint64_t)refs_count) ok = false;
+            else {
+                for (uint32_t k = 0; k < icount; k++) {
+                    if ((uint64_t)dst_refs[r->interfaces + 1u + k] > max_itf) { ok = false; break; }
+                }
+            }
+        }
+        if (!ok) {
+            free(mem);
+            fflush(stdout);
+            fputs("csharpc: the type-info table is corrupt" CSRT_NEWLINE, stderr);
+            abort();
+        }
+    }
     out->records = total_records ? dst_records : NULL;
     out->refs = refs_count ? dst_refs : NULL;
     out->names = names_count ? dst_names : NULL;
     out->lazy_names = lazy_words ? dst_lazy : NULL;
+    out->refs_count = refs_count;
+    out->names_count = names_count;
     const InflatedTypeInfo* expected = NULL;
     if (!__atomic_compare_exchange_n(&s_inflated_ti, &expected, out, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         free(mem);
@@ -568,6 +607,9 @@ typedef struct {
     const void* codes;
     const char* const* strings;
     const uint8_t* compositions;
+    uint32_t string_count;
+    uint32_t comp_bytes;
+    uint32_t total_types;
 } InflatedTypeNames;
 
 static const InflatedTypeNames* s_inflated_names;
@@ -700,6 +742,9 @@ CSRT_COLD static const InflatedTypeNames* inflate_typename_table(const csrt_Type
     out->codes = names->count ? (const void*)dst_codes : NULL;
     out->strings = comp->string_count ? (const char* const*)dst_strings : NULL;
     out->compositions = comp->comp_bytes ? (const uint8_t*)dst_comp : NULL;
+    out->string_count = comp->string_count;
+    out->comp_bytes = comp->comp_bytes;
+    out->total_types = shared_types ? comp->total_types : 0;
     const InflatedTypeNames* expected = NULL;
     if (!__atomic_compare_exchange_n(&s_inflated_names, &expected, out, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         free(mem);
@@ -738,7 +783,11 @@ static inline const char* const* typeinfo_lazy_names(const csrt_TypeInfoTable* t
     return table->comp_size ? typeinfo_inflated(table)->lazy_names : table->lazy_names;
 }
 
-static const csrt_MethodTable* type_ref(const csrt_TypeInfoTable* table, uint32_t ref) { return ref ? table->types[ref - 1] : NULL; }
+static const csrt_MethodTable* type_ref(const csrt_TypeInfoTable* table, uint32_t ref) {
+    if (!ref) return NULL;
+    if (ref > table->type_count) abort();
+    return table->types[ref - 1];
+}
 
 /// How many method table pointers unpack() writes for a record's lists.
 static size_t unpacked_lists(const csrt_TypeInfoTable* table, const csrt_TypeRecord* r) {
@@ -776,6 +825,7 @@ CSRT_ONCE_PER_TYPE static void unpack(const csrt_TypeInfoTable* table, const csr
 /// The method table of a lazily described interface, made once (NULL when out of memory).
 CSRT_ONCE_PER_TYPE static const csrt_MethodTable* lazy_interface_mt(uint32_t index) {
     const csrt_TypeInfoTable* table = __atomic_load_n(&s_table, __ATOMIC_ACQUIRE);
+    if (!table || index >= table->lazy_count) return NULL;
     const csrt_MethodTable** cache = __atomic_load_n(&s_lazy_mts, __ATOMIC_ACQUIRE);
     if (!cache) {
         const csrt_MethodTable** fresh = calloc(table->lazy_count, sizeof *fresh);
@@ -788,15 +838,25 @@ CSRT_ONCE_PER_TYPE static const csrt_MethodTable* lazy_interface_mt(uint32_t ind
     if (known) return known;
     const csrt_TypeRecord* record = &typeinfo_records(table)[table->count + index];
     const char* definition = typeinfo_lazy_names(table)[index];
+    if (!definition) return NULL;
     SynthesizedInterface* s = calloc(1, sizeof *s + unpacked_lists(table, record) * sizeof(csrt_MethodTable*));
     if (!s) return NULL;
     unpack(table, record, &s->mt, &s->info, (const csrt_MethodTable**)(s + 1));
     // The method table's name, as the compiler spells it (Mangler.MetadataName): "Def`1[Arg1,Arg2]".
-    size_t length = strlen(definition) + 3;
-    for (uint32_t i = 0; i < s->info.generic_count; i++) length += strlen(csrt_mt_name(s->info.generic_args[i])) + 1;
+    size_t def_len = strlen(definition);
+    if (def_len > SIZE_MAX - 3u) { free(s); return NULL; }
+    size_t length = def_len + 3u;
+    for (uint32_t i = 0; i < s->info.generic_count; i++) {
+        const csrt_MethodTable* arg_mt = s->info.generic_args[i];
+        const char* arg_name = arg_mt ? csrt_mt_name(arg_mt) : NULL;
+        if (!arg_name) { free(s); return NULL; }
+        size_t n = strlen(arg_name);
+        if (n >= SIZE_MAX - length) { free(s); return NULL; }
+        length += n + 1u;
+    }
     char* name = malloc(length);
     if (!name) { free(s); return NULL; }
-    size_t used = strlen(definition);
+    size_t used = def_len;
     memcpy(name, definition, used);
     if (s->info.generic_count) {
         name[used++] = '[';
@@ -1468,13 +1528,15 @@ csrt_String* csrt_type_assembly_name(TypeObject* t, const csrt_TypeInfoTable* ta
 /// NULL for a null FullName (and after throwing).
 CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTable* names, uint32_t index, int depth);
 
-CSRT_COLD static uint32_t read_uleb(const uint8_t** p) {
+CSRT_COLD static bool read_uleb(const uint8_t** p, const uint8_t* end, uint32_t* out) {
     uint32_t v = 0, s = 0;
     for (;;) {
+        if (end && *p >= end) return false;
         uint8_t b = *(*p)++;
+        if (s >= 32u || (s == 28u && (b & 0x70u) != 0u)) return false;
         v |= (uint32_t)(b & 0x7fu) << s;
-        if (!(b & 0x80u)) return v;
-        s += 7;
+        if (!(b & 0x80u)) { *out = v; return true; }
+        s += 7u;
     }
 }
 
@@ -1548,18 +1610,47 @@ CSRT_ONCE_PER_TYPE static const char* composed_full_name(const csrt_TypeNameTabl
     if (known) return known;
     const csrt_MethodTable* const* types; const void* codes; const char* const* strings; const uint8_t* compositions;
     resolved_type_names(names, &types, &codes, &strings, &compositions);
-    const uint8_t* cursor = compositions + (name_code_from(codes, names->flags, index) >> 2);
-    const char* definition = strings[read_uleb(&cursor)];
-    uint32_t argument_count = read_uleb(&cursor);
-    size_t length = strlen(definition) + 3;
+    const uint8_t* comp_end = NULL;
+    bool has_bounds = false;
+    uint32_t string_count = 0, total_types = 0;
+    uint32_t comp_offset = name_code_from(codes, names->flags, index) >> 2;
+    if (names->flags & CSRT_TYPE_NAME_COMPRESSED) {
+        const InflatedTypeNames* inf = __atomic_load_n(&s_inflated_names, __ATOMIC_ACQUIRE);
+        if (!inf || comp_offset >= inf->comp_bytes) return NULL;
+        comp_end = compositions + inf->comp_bytes;
+        string_count = inf->string_count;
+        total_types = inf->total_types;
+        has_bounds = true;
+    }
+    const uint8_t* cursor = compositions + comp_offset;
+    uint32_t def_idx, argument_count;
+    if (!read_uleb(&cursor, comp_end, &def_idx)) return NULL;
+    if (has_bounds && def_idx >= string_count) return NULL;
+    const char* definition = strings[def_idx];
+    if (!definition) return NULL;
+    if (!read_uleb(&cursor, comp_end, &argument_count)) return NULL;
+    size_t def_len = strlen(definition);
+    if (def_len > SIZE_MAX - 3u) return NULL;
+    size_t length = def_len + 3u;
     const char* parts[2 * 64];
     if (argument_count > 64) return NULL;
     for (uint32_t i = 0; i < argument_count; i++) {
-        const char* name = argument_full_name(names, types[read_uleb(&cursor)], depth);
+        uint32_t type_idx, asm_idx;
+        if (!read_uleb(&cursor, comp_end, &type_idx)) return NULL;
+        if (has_bounds && total_types && type_idx >= total_types) return NULL;
+        const csrt_MethodTable* arg_mt = types[type_idx];
+        if (!arg_mt) return NULL;
+        const char* name = argument_full_name(names, arg_mt, depth);
         if (!name) return NULL;
+        if (!read_uleb(&cursor, comp_end, &asm_idx)) return NULL;
+        if (has_bounds && asm_idx >= string_count) return NULL;
+        const char* asm_name = strings[asm_idx];
+        if (!asm_name) return NULL;
         parts[2 * i] = name;
-        parts[2 * i + 1] = strings[read_uleb(&cursor)];
-        length += strlen(name) + strlen(parts[2 * i + 1]) + 5;
+        parts[2 * i + 1] = asm_name;
+        size_t name_len = strlen(name), asm_len = strlen(asm_name);
+        if (name_len > SIZE_MAX - length || asm_len > SIZE_MAX - (length + name_len) || 5u > SIZE_MAX - (length + name_len + asm_len)) return NULL;
+        length += name_len + asm_len + 5u;
     }
     char* built = malloc(length);
     if (!built) return NULL;
@@ -2468,6 +2559,12 @@ static inline const char* refl_str(const char* names, uint32_t names_bytes, uint
 }
 
 #define REFL_SLICE(T, base, count, idx) ((idx) == 0u ? (const T*)NULL : ((idx) <= (count) ? &(base)[(idx) - 1u] : (abort(), (const T*)NULL)))
+#define REFL_SLICE_N(T, base, total, idx, slice_len) \
+    ((idx) == 0u ? ((slice_len) == 0u ? (const T*)NULL : (abort(), (const T*)NULL)) \
+                 : (((uint64_t)(idx) - 1u + (uint64_t)(slice_len) <= (uint64_t)(total)) ? &(base)[(idx) - 1u] : (abort(), (const T*)NULL)))
+// AttributeCountValue (ModuleCodeGen.SourceAttributes.cs) packs pseudo count (bits 24..29),
+// AttributesUnknown (bit 30), and NullableExplicit (bit 31) into attribute_count/return_attribute_count.
+#define REFL_ATTR_COUNT_MASK 0x00FFFFFFu
 
 static bool refl_add_size(size_t* acc, size_t n, size_t elem) {
     if (elem && n > SIZE_MAX / elem) return false;
@@ -2496,8 +2593,8 @@ CSRT_COLD static void refl_decode_attrs_params_methods(
         params[i].name            = refl_str(names, names_bytes, ti_read_le32(raw_params + 0u * s_param + o));
         params[i].type            = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_params + 1u * s_param + o));
         params[i].default_value   = (void* (*)(void))refl_ptr(ptrs, pc, ti_read_le32(raw_params + 2u * s_param + o));
-        params[i].attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_params + 3u * s_param + o));
         params[i].attribute_count = ti_read_le32(raw_params + 4u * s_param + o);
+        params[i].attributes      = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_params + 3u * s_param + o), params[i].attribute_count & REFL_ATTR_COUNT_MASK);
         params[i].flags           = ti_read_le32(raw_params + 5u * s_param + o);
     }
 
@@ -2508,24 +2605,24 @@ CSRT_COLD static void refl_decode_attrs_params_methods(
         methods[i].declaring              = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 1u * s_method + o));
         methods[i].return_type            = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 2u * s_method + o));
         methods[i].invoke                 = (void* (*)(void*, void*))refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 3u * s_method + o));
-        methods[i].parameters             = REFL_SLICE(csrt_ParameterRecord, params, param_count, ti_read_le32(raw_methods + 4u * s_method + o));
-        methods[i].attributes             = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 5u * s_method + o));
         methods[i].parameter_count        = ti_read_le32(raw_methods + 6u * s_method + o);
         methods[i].attribute_count        = ti_read_le32(raw_methods + 7u * s_method + o);
+        methods[i].parameters             = REFL_SLICE_N(csrt_ParameterRecord, params, param_count, ti_read_le32(raw_methods + 4u * s_method + o), methods[i].parameter_count);
+        methods[i].attributes             = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 5u * s_method + o), methods[i].attribute_count & REFL_ATTR_COUNT_MASK);
         methods[i].method_attributes      = ti_read_le32(raw_methods + 8u * s_method + o);
         methods[i].flags                  = ti_read_le32(raw_methods + 9u * s_method + o);
         methods[i].function               = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 10u * s_method + o));
         uint32_t mid                      = ti_read_le32(raw_methods + 11u * s_method + o);
         methods[i].identity               = mid ? (const void*)(((uintptr_t)mid << 1) | 1u) : NULL;
         methods[i].open_function          = refl_ptr(ptrs, pc, ti_read_le32(raw_methods + 12u * s_method + o));
-        methods[i].return_attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 13u * s_method + o));
         methods[i].return_attribute_count = ti_read_le32(raw_methods + 14u * s_method + o);
+        methods[i].return_attributes      = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_methods + 13u * s_method + o), methods[i].return_attribute_count & REFL_ATTR_COUNT_MASK);
         methods[i].impl_attributes        = ti_read_le32(raw_methods + 15u * s_method + o);
     }
 }
 
 CSRT_COLD static uint8_t* inflate_compressed_refl_blob(
-    const void* entries, int32_t count, uint32_t min_header, const char* table_name,
+    const void* entries, int64_t count, uint32_t min_header, const char* table_name,
     const csrt_CompressedReflection** comp_out, uint64_t* expected_out) {
     const csrt_CompressedReflection* comp = (const csrt_CompressedReflection*)entries;
     if (!comp || !comp->blob || comp->raw_size < min_header || count >= 0) {
@@ -2629,8 +2726,8 @@ CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_
         props[i].type            = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_props + 1u * s_prop + o));
         props[i].getter          = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_props + 2u * s_prop + o));
         props[i].setter          = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_props + 3u * s_prop + o));
-        props[i].attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_props + 4u * s_prop + o));
         props[i].attribute_count = ti_read_le32(raw_props + 5u * s_prop + o);
+        props[i].attributes      = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_props + 4u * s_prop + o), props[i].attribute_count & REFL_ATTR_COUNT_MASK);
         props[i].flags           = ti_read_le32(raw_props + 6u * s_prop + o);
     }
 
@@ -2642,8 +2739,8 @@ CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_
         fields[i].type             = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 2u * s_field + o));
         fields[i].get              = (void* (*)(void*))refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 3u * s_field + o));
         fields[i].set              = (void (*)(void*, void*))refl_ptr(ptrs, pc, ti_read_le32(raw_fields + 4u * s_field + o));
-        fields[i].attributes       = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_fields + 5u * s_field + o));
         fields[i].attribute_count  = ti_read_le32(raw_fields + 6u * s_field + o);
+        fields[i].attributes       = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_fields + 5u * s_field + o), fields[i].attribute_count & REFL_ATTR_COUNT_MASK);
         fields[i].field_attributes = ti_read_le32(raw_fields + 7u * s_field + o);
     }
 
@@ -2656,8 +2753,8 @@ CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_
         events[i].add              = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_events + 3u * s_event + o));
         events[i].remove           = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_events + 4u * s_event + o));
         events[i].raise            = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_events + 5u * s_event + o));
-        events[i].attributes       = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_events + 6u * s_event + o));
         events[i].attribute_count  = ti_read_le32(raw_events + 7u * s_event + o);
+        events[i].attributes       = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_events + 6u * s_event + o), events[i].attribute_count & REFL_ATTR_COUNT_MASK);
         events[i].flags            = ti_read_le32(raw_events + 8u * s_event + o);
         events[i].event_attributes = ti_read_le32(raw_events + 9u * s_event + o);
     }
@@ -2666,22 +2763,22 @@ CSRT_COLD static const csrt_ReflectionInfo* inflate_reflection_table(const csrt_
     for (uint32_t i = 0; i < entry_count; i++) {
         size_t o = (size_t)i * 4u;
         entries[i].mt                        = (const csrt_MethodTable*)refl_ptr(ptrs, pc, ti_read_le32(raw_entries + 0u * s_entry + o));
-        entries[i].constructors              = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 1u * s_entry + o));
-        entries[i].methods                   = REFL_SLICE(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 2u * s_entry + o));
-        entries[i].attributes                = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_entries + 3u * s_entry + o));
-        entries[i].properties                = REFL_SLICE(csrt_PropertyRecord, props, prop_count, ti_read_le32(raw_entries + 4u * s_entry + o));
         entries[i].constructor_count         = ti_read_le32(raw_entries + 5u * s_entry + o);
         entries[i].method_count              = ti_read_le32(raw_entries + 6u * s_entry + o);
         entries[i].attribute_count           = ti_read_le32(raw_entries + 7u * s_entry + o);
         entries[i].described                 = ti_read_le32(raw_entries + 8u * s_entry + o);
         entries[i].property_count            = ti_read_le32(raw_entries + 9u * s_entry + o);
         entries[i].field_count               = ti_read_le32(raw_entries + 10u * s_entry + o);
-        entries[i].fields                    = REFL_SLICE(csrt_FieldRecord, fields, field_count, ti_read_le32(raw_entries + 11u * s_entry + o));
-        entries[i].events                    = REFL_SLICE(csrt_EventRecord, events, event_count, ti_read_le32(raw_entries + 12u * s_entry + o));
         entries[i].event_count               = ti_read_le32(raw_entries + 13u * s_entry + o);
-        entries[i].inherited_attributes      = REFL_SLICE(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_entries + 14u * s_entry + o));
         entries[i].inherited_attribute_count = ti_read_le32(raw_entries + 15u * s_entry + o);
         entries[i].inherited_known           = ti_read_le32(raw_entries + 16u * s_entry + o);
+        entries[i].constructors              = REFL_SLICE_N(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 1u * s_entry + o), entries[i].constructor_count);
+        entries[i].methods                   = REFL_SLICE_N(csrt_MethodRecord, methods, method_count, ti_read_le32(raw_entries + 2u * s_entry + o), entries[i].method_count);
+        entries[i].attributes                = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_entries + 3u * s_entry + o), entries[i].attribute_count & REFL_ATTR_COUNT_MASK);
+        entries[i].properties                = REFL_SLICE_N(csrt_PropertyRecord, props, prop_count, ti_read_le32(raw_entries + 4u * s_entry + o), entries[i].property_count);
+        entries[i].fields                    = REFL_SLICE_N(csrt_FieldRecord, fields, field_count, ti_read_le32(raw_entries + 11u * s_entry + o), entries[i].field_count);
+        entries[i].events                    = REFL_SLICE_N(csrt_EventRecord, events, event_count, ti_read_le32(raw_entries + 12u * s_entry + o), entries[i].event_count);
+        entries[i].inherited_attributes      = REFL_SLICE_N(csrt_AttributeRecord, attrs, attr_count, ti_read_le32(raw_entries + 14u * s_entry + o), entries[i].inherited_attribute_count);
     }
 
     type_os_free(raw, comp->raw_size);

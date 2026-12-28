@@ -425,3 +425,4 @@ wasi 2083_gc_allocated_bytes_current_thread  needs threads: Thread.Start throws 
 wasi 2084_thread_join_timespan               needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2094_corelib_concurrency_and_parity  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 windows 2094_corelib_concurrency_and_parity  live: named mutexes are not implemented on Windows yet (see 1241); section 7 is omitted on Windows so sections 1-6 and 8-9 still verify live against real .NET there
+wasi 2093_runtime_concurrency_and_signals  needs threads and ICU: Thread.Start throws PlatformNotSupportedException and named cultures throw CultureNotFoundException on WebAssembly

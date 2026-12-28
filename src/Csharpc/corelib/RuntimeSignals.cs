@@ -97,10 +97,11 @@ namespace CsharpcCoreLib
         // libSystem.Native's SIGCHLD contract (corelib/IO/SystemNative.Process.cs), as pal_signal.c keeps it: the framework's Process
         // callback, whether SIGCHLD was ignored before csharpc installed its handler (children then never became zombies, so every one
         // is reaped), and whether a callback asked for the delayed console configuration.
-        private static delegate* unmanaged<int, int, int> s_sigChldCallback;
-        private static delegate* unmanaged<void> s_sigChldConsoleConfiguration;
-        private static bool s_sigChldWasIgnored;
-        private static volatile bool s_sigChldConsoleConfigurationDelayed;
+        private static nint s_sigChldCallback;
+        private static nint s_sigChldConsoleConfiguration;
+        private static bool s_sigChldOrigCaptured;
+        private static volatile bool s_sigChldWasIgnored;
+        private static int s_sigChldConsoleConfigurationDelayed;
 
         /// <summary>The signal pipe and the thread that reads it, created once (under s_lock or not); 0 or an errno.</summary>
         internal static int EnsureSignalReader()
@@ -121,10 +122,14 @@ namespace CsharpcCoreLib
         /// <summary>Routes <paramref name="signo"/> to the pipe, first noting whether SIGCHLD was ignored (pal_signal.c's OrigActionFor).</summary>
         private static int Enable(int signo)
         {
-            if (signo == SigChld)
+            if (signo == SigChld && !s_sigChldOrigCaptured)
             {
                 byte* old = stackalloc byte[256]; // struct sigaction: the handler comes first
-                if (SystemNative.sigaction(signo, null, old) == 0) s_sigChldWasIgnored = *(nint*)old == 1; // SIG_IGN
+                if (SystemNative.sigaction(signo, null, old) == 0)
+                {
+                    s_sigChldWasIgnored = *(nint*)old == 1; // SIG_IGN
+                    s_sigChldOrigCaptured = true;
+                }
             }
             return SignalEnable(signo);
         }
@@ -136,12 +141,13 @@ namespace CsharpcCoreLib
             {
                 if (EnsureSignalReader() != 0) return;
                 bool installed = s_registrations.ContainsKey(SigChld);
-                s_sigChldCallback = callback;
+                Volatile.Write(ref s_sigChldCallback, (nint)callback);
                 if (!installed) Enable(SigChld);
             }
         }
 
-        internal static void SetDelayedSigChildConsoleConfigurationHandler(delegate* unmanaged<void> callback) => s_sigChldConsoleConfiguration = callback;
+        internal static void SetDelayedSigChildConsoleConfigurationHandler(delegate* unmanaged<void> callback) =>
+            Volatile.Write(ref s_sigChldConsoleConfiguration, (nint)callback);
 
         /// <summary>
         /// pal_signal.c's SignalHandlerLoop for SIGCHLD: with no Process callback yet, reap every child where that is csharpc's job (SIGCHLD
@@ -153,22 +159,22 @@ namespace CsharpcCoreLib
             bool reapAll = s_sigChldWasIgnored || Posix.getpid() == 1;
             bool registered;
             lock (s_lock) registered = s_registrations.TryGetValue(SigChld, out var list) && list.Count > 0;
-            var callback = s_sigChldCallback;
+            var callback = (delegate* unmanaged<int, int, int>)Volatile.Read(ref s_sigChldCallback);
             if (callback == null && reapAll)
             {
                 lock (s_lock)
                 {
-                    if (s_sigChldCallback == null)
+                    callback = (delegate* unmanaged<int, int, int>)Volatile.Read(ref s_sigChldCallback);
+                    if (callback == null)
                     {
                         int status, pid;
                         do { while ((pid = waitpid(-1, &status, 1 /* WNOHANG */)) < 0 && Marshal.GetLastPInvokeError() == 4 /* EINTR */) { } }
                         while (pid > 0);
                     }
-                    callback = s_sigChldCallback;
                 }
             }
             if (callback != null && callback(reapAll ? 1 : 0, registered ? 0 : 1 /* configureConsole */) != 0)
-                s_sigChldConsoleConfigurationDelayed = true;
+                Volatile.Write(ref s_sigChldConsoleConfigurationDelayed, 1);
             return registered;
         }
 
@@ -176,10 +182,9 @@ namespace CsharpcCoreLib
         private static void DefaultAction(int signo)
         {
             if (signo != SigChld) { SignalDefault(signo); return; }
-            if (s_sigChldConsoleConfigurationDelayed)
+            if (Interlocked.Exchange(ref s_sigChldConsoleConfigurationDelayed, 0) != 0)
             {
-                s_sigChldConsoleConfigurationDelayed = false;
-                var configure = s_sigChldConsoleConfiguration;
+                var configure = (delegate* unmanaged<void>)Volatile.Read(ref s_sigChldConsoleConfiguration);
                 if (configure != null) configure();
             }
         }

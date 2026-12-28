@@ -56,6 +56,11 @@ static char* NormalizeNumericPattern(const UChar* srcPattern, int isNegative)
         }
     }
 
+    if (iEnd < iStart)
+    {
+        return NULL;
+    }
+
     int index = 0;
     int minusAdded = false;
     int digitAdded = false;
@@ -183,7 +188,7 @@ static int GetNumericPattern(const UNumberFormat* pNumberFormat,
     UChar* icuPattern = (UChar*)calloc((size_t)icuPatternLength, sizeof(UChar));
     if (icuPattern == NULL)
     {
-        return U_MEMORY_ALLOCATION_ERROR;
+        return INVALID_FORMAT;
     }
 
     UErrorCode err = U_ZERO_ERROR;
@@ -198,7 +203,7 @@ static int GetNumericPattern(const UNumberFormat* pNumberFormat,
 
     if (!normalizedPattern)
     {
-        return U_MEMORY_ALLOCATION_ERROR;
+        return INVALID_FORMAT;
     }
 
     size_t normalizedPatternLength = strlen(normalizedPattern);

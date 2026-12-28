@@ -41,14 +41,14 @@
 //
 // Limitations: conservative scanning can retain garbage that happens to look like a pointer (so a
 // finalizer may run later than precise .NET's, or never, for an object a stale word still names); empty chunks are kept mapped for reuse by any size class (with the thread pool, its
-// timer thread gives their pages and other free slot pages back to the OS once allocation goes quiet). An
-// ownership parallel marker can be compiled in with -DCSRT_GC_PARALLEL_MARK. It was slower than this serial marker
-// on a 4-core machine, so the default binary does not include it (docs/adr/0004-memory-management.md).
+// timer thread gives their pages and other free slot pages back to the OS once allocation goes quiet).
+// On native pthread targets, the atomic-bitmap work-stealing parallel marker is enabled by default
+// and auto-engages on larger marks (docs/adr/0004-memory-management.md).
 //
 // Environment: CSRT_GC=0 disables collection; CSRT_GC_STATS=1 prints statistics at exit;
 // CSRT_GC_STRESS=N collects on every N-th allocation (every allocation takes the slow path), a test
-// mode for root discovery. With -DCSRT_GC_PARALLEL_MARK, CSRT_GC_PARALLEL=1 marks with one worker
-// per CPU (0 is serial, -1 after a pause of at least 3 ms) and CSRT_GC_MARK_THREADS caps the count.
+// mode for root discovery. CSRT_GC_PARALLEL=0 forces serial marking, =1 forces parallel marking,
+// and CSRT_GC_MARK_THREADS caps the worker count.
 //
 // Platforms: root discovery is per object format. Linux (ELF) finds the data segments and the
 // static TLS block with dl_iterate_phdr; macOS (Mach-O) walks the main image's load commands and
@@ -271,6 +271,20 @@ enum { THREAD_STARTING, THREAD_RUNNING };
 static CSRT_TLS csrt_GcThread* tl_self;
 static bool thread_alloc_active;
 static CSRT_TLS size_t tl_allocated_claimed;
+static CSRT_TLS bool tl_alloc_tracking_seen;
+
+/// Seeds tl_allocated_claimed with pre-existing unused cache slots on the first observation after
+/// GC.GetAllocatedBytesForCurrentThread() turns tracking on mid-process.
+static inline void thread_alloc_seed_if_needed(void) {
+    if (__builtin_expect(tl_alloc_tracking_seen, 1)) return;
+    size_t unused = 0;
+    for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
+        uint64_t free_bits = tl_cache[cls].free_bits;
+        if (free_bits) unused += (size_t)__builtin_popcountll(free_bits) * k_size_classes[cls];
+    }
+    tl_allocated_claimed = unused;
+    tl_alloc_tracking_seen = true;
+}
 
 #if defined(__APPLE__)
 #define SIG_SUSPEND SIGUSR1  // Darwin has no SIGPWR; .NET programs can't handle SIGUSR1 themselves
@@ -1105,6 +1119,8 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
 #else
             c->allocated[w] |= free_bits;  // claim the bits for this thread's cache
 #endif
+            if (__builtin_expect(__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED), 0))
+                thread_alloc_seed_if_needed();
             cache->free_bits = free_bits;
             if (tl_self) tl_self->claimed[cls] = free_bits;
             cache->word_base = (uint8_t*)c + CHUNK_HEADER + w * 64 * (size_t)c->object_size;
@@ -1115,8 +1131,9 @@ static bool claim_word(SizeClass* sc, AllocCache* cache, uint32_t cls) {
 #if CSRT_HAS_NURSERY
             c->live += (uint32_t)count;
 #endif
-            g.total_allocated += bytes;
-            if (__builtin_expect(thread_alloc_active, 0)) tl_allocated_claimed += bytes;
+            __atomic_store_n(&g.total_allocated, g.total_allocated + bytes, __ATOMIC_RELAXED);
+            if (__builtin_expect(__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED), 0))
+                tl_allocated_claimed += bytes;
             return true;
         }
         sc->chunk = NULL;
@@ -1138,7 +1155,8 @@ static void release_cache(csrt_GcThread* t) {
         if (ac->word_base && ac->free_bits) {
             size_t w;
             Chunk* c = cache_word(ac, &w);
-            if (__builtin_expect(thread_alloc_active, 0) && t == tl_self) {
+            if (__builtin_expect(__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED), 0) && t == tl_self) {
+                thread_alloc_seed_if_needed();
                 size_t returned = (size_t)__builtin_popcountll(ac->free_bits) * c->object_size;
                 tl_allocated_claimed = tl_allocated_claimed > returned ? tl_allocated_claimed - returned : 0;
             }
@@ -1253,7 +1271,13 @@ static void tls_bounds(csrt_GcThread* t) {
     if (!g.tls_size) return;
     // Materialize implicit TLS in a dynamically loaded DLL before indexing TEB.ThreadLocalStoragePointer.
     (void)*(void* volatile*)&tl_self;
+#if defined(__x86_64__) || defined(_M_X64)
     void** blocks = (void**)__readgsqword(0x58);
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    void** blocks = *(void***)((char*)NtCurrentTeb() + 0x58);
+#else
+    return;
+#endif
     if (!blocks || !blocks[_tls_index]) return;
     t->tls_lo = (uintptr_t)blocks[_tls_index];
     t->tls_hi = t->tls_lo + g.tls_size;
@@ -1712,9 +1736,9 @@ CSRT_MINSIZE static void exclude_root_range(uintptr_t ex_lo, uintptr_t ex_hi) {
     }
 }
 
-CSRT_MINSIZE void csrt_gc_init(void) {
-    if (g.initialized) return;
-    g.initialized = true;
+static pthread_once_t s_gc_init_once = PTHREAD_ONCE_INIT;
+
+static void gc_init_once_body(void) {
 #if !defined(_WIN32) && !defined(__wasi__)
     long ps = sysconf(_SC_PAGESIZE);
     if (ps >= 4096 && ((size_t)ps & ((size_t)ps - 1)) == 0) s_page_size = (size_t)ps;
@@ -1802,6 +1826,12 @@ CSRT_MINSIZE void csrt_gc_init(void) {
 #if !defined(__wasi__)
     if (csrt_runtime_hosted) note_init_thread();
 #endif
+    __atomic_store_n(&g.initialized, true, __ATOMIC_RELEASE);
+}
+
+CSRT_MINSIZE void csrt_gc_init(void) {
+    if (__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) return;
+    pthread_once(&s_gc_init_once, gc_init_once_body);
 }
 
 #if CSRT_HAS_LARGE_CACHE
@@ -1917,8 +1947,11 @@ CSRT_MINSIZE static bool large_register_locked(void* p, size_t size) {
 #endif
     note_range((uintptr_t)p, (uintptr_t)p + size);
     g.allocated_since_gc += size;
-    g.total_allocated += size;
-    if (__builtin_expect(thread_alloc_active, 0)) tl_allocated_claimed += size;
+    __atomic_store_n(&g.total_allocated, g.total_allocated + size, __ATOMIC_RELAXED);
+    if (__builtin_expect(__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED), 0)) {
+        thread_alloc_seed_if_needed();
+        tl_allocated_claimed += size;
+    }
     size_t heap = g.live_bytes + g.allocated_since_gc;
     if (heap > g.peak_heap) g.peak_heap = heap;
     return true;
@@ -1933,7 +1966,7 @@ static inline void* large_finish_locked(void* p, size_t size) {
 
 #if CSRT_HAS_NURSERY
 __attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint32_t cls) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock();
     SizeClass* sc = &g.classes[cls];
     AllocCache* cache = &tl_cache[cls];
@@ -1981,7 +2014,7 @@ out:
 // trigger check grew alloc_small_slow by ~60 bytes on aarch64 and tipped typeinfo's RX LOAD over a
 // 64 KiB file boundary (+4 KiB file size).
 __attribute__((noinline, cold)) CSRT_MINSIZE static void* alloc_small_slow(uint32_t cls) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock();
     SizeClass* sc = &g.classes[cls];
     AllocCache* cache = &tl_cache[cls];
@@ -2024,7 +2057,7 @@ out:
 #endif
 
 __attribute__((noinline)) CSRT_MINSIZE static void* alloc_large_slow(size_t size, bool clear) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     size_t alloc_size = large_alloc_size(size);
     if (!alloc_size) return NULL;
 
@@ -2132,11 +2165,16 @@ int64_t csrt_gc_total_allocated(void) { return (int64_t)__atomic_load_n(&g.total
 
 /// Enables per-thread claimed-byte tracking when the program calls GC.GetAllocatedBytesForCurrentThread().
 /// Programs that never reference this helper keep thread_alloc_active constant false so LTO folds the updates away.
-void csrt_gc_enable_thread_alloc_tracking(void) { thread_alloc_active = true; }
+void csrt_gc_enable_thread_alloc_tracking(void) {
+    __atomic_store_n(&thread_alloc_active, true, __ATOMIC_RELEASE);
+}
 
 /// GC.GetAllocatedBytesForCurrentThread: bytes allocated on the managed heap by the calling thread.
 /// Computed from thread-local claimed bytes minus unused slots still in tl_cache (zero hot-path cost).
 int64_t csrt_gc_allocated_bytes_for_current_thread(void) {
+    if (!__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED))
+        csrt_gc_enable_thread_alloc_tracking();
+    thread_alloc_seed_if_needed();
     size_t unused = 0;
     for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
         uint64_t free_bits = tl_cache[cls].free_bits;
@@ -3418,7 +3456,7 @@ CSRT_MINSIZE void csrt_gc_idle_trim(void) {
 #endif
 
 CSRT_MINSIZE csrt_GcThread* csrt_gc_thread_prepare(void* managed) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     csrt_GcThread* t = calloc(1, sizeof *t);
     if (!t) return NULL;
     t->managed = managed;
@@ -4262,7 +4300,7 @@ CSRT_MINSIZE void csrt_byte_pool_put(int32_t bucket, void* array) {
 }
 
 intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemeron) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock();
     if (weak.free_head < 0) {
         if (weak.count >= (size_t)WEAK_INDEX_MASK) {
@@ -4386,7 +4424,7 @@ static void objc_free_dead(void) {
 
 /// ObjectiveCMarshal.Initialize: false when it was initialized already.
 bool csrt_objc_initialize(void (*begin_end)(void), int (*is_referenced)(void*), void (*entered_finalization)(void*)) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock();
     bool first = !objc.initialized;
     if (first) {
@@ -4674,7 +4712,7 @@ static void java_pending_insert(uintptr_t obj) {
 }
 
 bool csrt_java_initialize(void (*mark_cross_references)(csrt_JavaMarkCrossRefArgs*)) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock_non_gc();
     if (!s_multithreaded) { install_signal_handlers(); s_multithreaded = true; }
     bool first = !java.initialized;
@@ -4688,7 +4726,7 @@ bool csrt_java_initialize(void (*mark_cross_references)(csrt_JavaMarkCrossRefArg
 }
 
 intptr_t csrt_java_alloc_handle(void* obj, void* context) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock_non_gc();
     size_t idx;
     if (java.free_head >= 0) {
@@ -5354,7 +5392,7 @@ bool csrt_start_background_thread(void (*loop)(void));  // threads.c
 
 /// Registers an object for finalization; `fn` runs its finalizers (it takes the object).
 static void fin_register(void* obj, void (*fn)(void*)) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock();
     fin_active = true;
     if (!fin_type_fn(((csrt_Object*)obj)->mt)) {
@@ -5716,7 +5754,7 @@ static void finalizer_loop(void) {
 
 /// GC.WaitForPendingFinalizers: returns once every object queued so far has been finalized.
 void csrt_gc_wait_for_pending_finalizers(void) {
-    if (!g.initialized || !fin_active) return;
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE) || !fin_active) return;
     gc_lock();
 #ifndef __wasi__
     while (fin.thread == -1) pthread_cond_wait(&fin.idle, &g.lock);
@@ -6067,8 +6105,18 @@ __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value)
     __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
 }
 
+static bool range_may_be_managed(uintptr_t p) {
+#if CSRT_HAS_ARENA
+    uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
+    if (p - g.arena_base < used) return true;
+#endif
+    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+    return p >= hmin && p < hmax;
+}
+
 __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* start, size_t bytes) {
-    if (!start || !bytes) return;
+    if (!start || !bytes || !range_may_be_managed((uintptr_t)start)) return;
     ThreadLog* t = thread_log();
     if (t->current->count + 2 > LOG_ENTRIES) log_flush(t);
     LogBuffer* b = t->current;
@@ -6127,13 +6175,73 @@ CSRT_GC_NO_SANITIZE static void scan_object_at(uintptr_t p) {
     }
 }
 
+/// Scans a logged range only if `p` lies inside an allocated managed object, clamping `bytes` to
+/// the object's end so stack/native memory is never dereferenced by the asynchronous marker.
+CSRT_GC_NO_SANITIZE static void scan_logged_range(uintptr_t p, size_t bytes) {
+    if (!bytes) return;
+#if CSRT_HAS_ARENA
+    uintptr_t used = __atomic_load_n(&g.arena_used, __ATOMIC_ACQUIRE);
+    if (p - g.arena_base < used) {
+        uintptr_t base = p & ~(CHUNK_SIZE - 1);
+        Chunk* c = (Chunk*)base;
+        size_t offset = p - base;
+        uint32_t obj_size = __atomic_load_n(&c->object_size, __ATOMIC_ACQUIRE);
+        if (obj_size == 0 || offset < CHUNK_HEADER) return;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        if (index >= c->slots) return;
+        if (!((__atomic_load_n(&c->allocated[index >> 6], __ATOMIC_ACQUIRE) >> (index & 63)) & 1)) return;
+        uintptr_t obj_end = base + CHUNK_HEADER + (index + 1) * (size_t)obj_size;
+        if (p >= obj_end) return;
+        size_t len = bytes < obj_end - p ? bytes : obj_end - p;
+        scan_range((const uint8_t*)p, (const uint8_t*)p + len);
+        return;
+    }
+#endif
+    uintptr_t hmin = __atomic_load_n(&g.heap_min, __ATOMIC_ACQUIRE);
+    uintptr_t hmax = __atomic_load_n(&g.heap_max, __ATOMIC_ACQUIRE);
+    if (p < hmin || p >= hmax) return;
+    uintptr_t base = p & ~(CHUNK_SIZE - 1);
+#if CSRT_HAS_ARENA
+    if (__builtin_expect(__atomic_load_n(&g.arena_overflow, __ATOMIC_ACQUIRE), 0) && chunk_set_contains_unlocked(base)) {
+#else
+    if (chunk_set_contains_unlocked(base)) {
+#endif
+        Chunk* c = (Chunk*)base;
+        size_t offset = p - base;
+        uint32_t obj_size = __atomic_load_n(&c->object_size, __ATOMIC_ACQUIRE);
+        if (obj_size == 0 || offset < CHUNK_HEADER) return;
+        size_t index = slot_of(c, offset - CHUNK_HEADER);
+        if (index >= c->slots) return;
+        if (!((__atomic_load_n(&c->allocated[index >> 6], __ATOMIC_ACQUIRE) >> (index & 63)) & 1)) return;
+        uintptr_t obj_end = base + CHUNK_HEADER + (index + 1) * (size_t)obj_size;
+        if (p >= obj_end) return;
+        size_t len = bytes < obj_end - p ? bytes : obj_end - p;
+        scan_range((const uint8_t*)p, (const uint8_t*)p + len);
+        return;
+    }
+    size_t lo = 0, hi = cm_large_count;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        LargeObject* obj = &cm_large[mid];
+        uintptr_t obj_start = (uintptr_t)obj->start;
+        uintptr_t obj_end = obj_start + obj->size;
+        if (p < obj_start) hi = mid;
+        else if (p >= obj_end) lo = mid + 1;
+        else {
+            size_t len = bytes < obj_end - p ? bytes : obj_end - p;
+            scan_range((const uint8_t*)p, (const uint8_t*)p + len);
+            return;
+        }
+    }
+}
+
 CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t from, size_t count) {
     for (size_t i = from; i < count; i++) {
         uintptr_t e = b->entries[i];
         if (e & LOG_RANGE_TAG) {
-            const uint8_t* start = (const uint8_t*)(e & ~LOG_RANGE_TAG);
+            uintptr_t start = e & ~LOG_RANGE_TAG;
             size_t bytes = i + 1 < count ? (size_t)b->entries[++i] : 0;
-            scan_range(start, start + bytes);
+            scan_logged_range(start, bytes);
         } else if (e & LOG_FRAME_TAG) {
             uintptr_t frame = e & ~LOG_FRAME_TAG;
             mark_candidate(frame);
@@ -6629,7 +6737,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     cm_spare_trim();
     cm_cycle_alloc = g.allocated_since_gc - cm_alloc_at_start;
     g.allocated_since_gc = 0;
-    g.collections++;
+    __atomic_store_n(&g.collections, g.collections + 1, __ATOMIC_RELAXED);
     cm_cycles++;
     g.collecting = false;
     gc_unlock();
@@ -7024,10 +7132,10 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
         g.minor_gc_seconds += pause_s;
         if (pause_s * 1000.0 > g.minor_max_ms) g.minor_max_ms = pause_s * 1000.0;
     }
-    g.collections++;
+    __atomic_store_n(&g.collections, g.collections + 1, __ATOMIC_RELAXED);
     g.minor = false;
 #else
-    g.collections++;
+    __atomic_store_n(&g.collections, g.collections + 1, __ATOMIC_RELAXED);
 #endif
 
     g.total_gc_seconds += pause_s;
@@ -7048,7 +7156,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) CSRT_MINSIZE static void gc_scrub_
 }
 
 CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only_if_first) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     if (!g.enabled) return;
 #if !defined(__wasi__)
     bool locked = s_multithreaded;
@@ -7121,7 +7229,7 @@ CSRT_MINSIZE static size_t no_gc_max_budget(void) {
 }
 
 CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disallow_full_blocking) {
-    if (!g.initialized) csrt_gc_init();
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) csrt_gc_init();
     gc_lock();
     if (g.no_gc_region == 1) {
         g.no_gc_region = 0;
@@ -7173,7 +7281,7 @@ CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disa
 }
 
 CSRT_MINSIZE int32_t csrt_gc_end_no_gc_region(void) {
-    if (!g.initialized) return 0;
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) return 0;
     gc_lock();
     int32_t state = g.no_gc_region;
     if (state == 1) {
@@ -7195,7 +7303,7 @@ CSRT_MINSIZE int32_t csrt_gc_end_no_gc_region(void) {
 }
 
 CSRT_MINSIZE int32_t csrt_gc_no_gc_region_state(void) {
-    if (!g.initialized) return 0;
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) return 0;
     gc_lock();
     int32_t state = g.no_gc_region;
     gc_unlock();

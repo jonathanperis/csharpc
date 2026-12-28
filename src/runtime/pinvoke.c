@@ -85,12 +85,38 @@ static csrt_String* message(const char* format, const char* a, const char* b) {
 }
 
 #ifdef _WIN32
+#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR    0x00000100
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_APPLICATION_DIR
+#define LOAD_LIBRARY_SEARCH_APPLICATION_DIR 0x00000200
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_USER_DIRS
+#define LOAD_LIBRARY_SEARCH_USER_DIRS       0x00000400
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32        0x00000800
+#endif
+#ifndef LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
+#define LOAD_LIBRARY_SEARCH_DEFAULT_DIRS    0x00001000
+#endif
+
 static DWORD s_load_error;  // under s_library_lock
 
-static void* try_open(const char* name) {
+static DWORD win32_load_flags(const char* name, bool app_first) {
+    if ((name[0] && name[1] == ':') || (name[0] == '\\' && name[1] == '\\'))
+        return LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    if (strchr(name, '/') || strchr(name, '\\'))
+        return 0;  // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR rejects relative paths with ERROR_INVALID_PARAMETER
+    return app_first
+        ? (LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32)
+        : (LOAD_LIBRARY_SEARCH_USER_DIRS | LOAD_LIBRARY_SEARCH_SYSTEM32);
+}
+
+static void* try_open(const char* name, bool app_first) {
     wchar_t wide[1024];
     if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 1024)) return NULL;
-    HMODULE module = LoadLibraryExW(wide, NULL, 0);
+    HMODULE module = LoadLibraryExW(wide, NULL, win32_load_flags(name, app_first));
     if (!module && !s_load_error) s_load_error = GetLastError();
     return module;
 }
@@ -100,16 +126,19 @@ static bool ends_with(const char* s, const char* suffix) {
     return n >= m && _stricmp(s + n - m, suffix) == 0;
 }
 
-void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) {
+static void* load_library_win32(const char* name, uint8_t throw_on_error, bool app_first) {
     pthread_mutex_lock(&s_library_lock);
     for (int i = 0; i < s_library_count; i++)
-        if (strcmp(s_libraries[i].name, name) == 0) { void* h = s_libraries[i].handle; pthread_mutex_unlock(&s_library_lock); return h; }
+        if (strcmp(s_libraries[i].name, name) == 0 && s_libraries[i].app_first == app_first) { void* h = s_libraries[i].handle; pthread_mutex_unlock(&s_library_lock); return h; }
     s_load_error = 0;
     void* handle = NULL;
     char candidate[1024];
-    if (ends_with(name, ".dll") || ends_with(name, ".exe")) handle = try_open(name);
-    if (!handle) { snprintf(candidate, sizeof candidate, "%s.dll", name); handle = try_open(candidate); }
-    if (!handle) handle = try_open(name);
+    if (ends_with(name, ".dll") || ends_with(name, ".exe")) handle = try_open(name, app_first);
+    if (!handle) {
+        int n = snprintf(candidate, sizeof candidate, "%s.dll", name);
+        if (n > 0 && (size_t)n < sizeof candidate) handle = try_open(candidate, app_first);
+    }
+    if (!handle) handle = try_open(name, app_first);
     if (handle) {
         char* copy = _strdup(name);
         if (!copy) {
@@ -138,7 +167,7 @@ void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) {
             s_libraries = grown;
             s_library_cap = (int)next_cap;
         }
-        s_libraries[s_library_count++] = (Library){ copy, handle };
+        s_libraries[s_library_count++] = (Library){ copy, handle, app_first };
     }
     DWORD error = s_load_error;
     pthread_mutex_unlock(&s_library_lock);
@@ -154,6 +183,10 @@ void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) {
         csrt_throw(&csrt_MT_System_DllNotFoundException.header, csrt_string_from_utf8(buffer));
     }
     return handle;
+}
+
+void* csrt_pinvoke_load_library(const char* name, uint8_t throw_on_error) {
+    return load_library_win32(name, throw_on_error, true);
 }
 
 static void* find_symbol(void* handle, const char* entry) { return (void*)GetProcAddress((HMODULE)handle, entry); }
@@ -184,7 +217,7 @@ static const char* app_directory(void) {
         if (_NSGetExecutablePath(path, &size) == 0 && realpath(path, directory)) state = 1;
 #else
         ssize_t n = readlink("/proc/self/exe", directory, sizeof directory - 1);
-        if (n > 0) { directory[n] = 0; state = 1; }
+        if (n > 0 && (size_t)n < sizeof directory - 1) { directory[n] = 0; state = 1; }
 #endif
         if (state == 1) {
             char* slash = strrchr(directory, '/');
@@ -201,11 +234,27 @@ static void* open_variants(const char* directory, const char* name) {
     char candidate[2048];
     bool has_suffix = strstr(name, LIBRARY_SUFFIX) != NULL;
     bool lib = strncmp(name, "lib", 3) == 0;
-    if (strchr(name, '/') || has_suffix) { snprintf(candidate, sizeof candidate, "%s%s", directory, name); handle = try_open(candidate); }
-    if (!handle) { snprintf(candidate, sizeof candidate, "%s%s" LIBRARY_SUFFIX, directory, name); handle = try_open(candidate); }
-    if (!handle && !lib) { snprintf(candidate, sizeof candidate, "%slib%s" LIBRARY_SUFFIX, directory, name); handle = try_open(candidate); }
-    if (!handle) { snprintf(candidate, sizeof candidate, "%s%s", directory, name); handle = try_open(candidate); }
-    if (!handle && !lib) { snprintf(candidate, sizeof candidate, "%slib%s", directory, name); handle = try_open(candidate); }
+    int n;
+    if (strchr(name, '/') || has_suffix) {
+        n = snprintf(candidate, sizeof candidate, "%s%s", directory, name);
+        if (n >= 0 && (size_t)n < sizeof candidate) handle = try_open(candidate);
+    }
+    if (!handle) {
+        n = snprintf(candidate, sizeof candidate, "%s%s" LIBRARY_SUFFIX, directory, name);
+        if (n >= 0 && (size_t)n < sizeof candidate) handle = try_open(candidate);
+    }
+    if (!handle && !lib) {
+        n = snprintf(candidate, sizeof candidate, "%slib%s" LIBRARY_SUFFIX, directory, name);
+        if (n >= 0 && (size_t)n < sizeof candidate) handle = try_open(candidate);
+    }
+    if (!handle) {
+        n = snprintf(candidate, sizeof candidate, "%s%s", directory, name);
+        if (n >= 0 && (size_t)n < sizeof candidate) handle = try_open(candidate);
+    }
+    if (!handle && !lib) {
+        n = snprintf(candidate, sizeof candidate, "%slib%s", directory, name);
+        if (n >= 0 && (size_t)n < sizeof candidate) handle = try_open(candidate);
+    }
     return handle;
 }
 
@@ -274,8 +323,7 @@ static void* load_library_for_pinvoke(const char* name) { return load_library(na
 // LoadLibrary searches the application's directory itself.
 static void* load_library_for_pinvoke(const char* name) { return csrt_pinvoke_load_library(name, 1); }
 void* csrt_pinvoke_load_library_from(const char* name, uint8_t throw_on_error, uint8_t app_first) {
-    (void)app_first; // LoadLibrary's own search starts in the application's directory
-    return csrt_pinvoke_load_library(name, throw_on_error);
+    return load_library_win32(name, throw_on_error, app_first != 0);
 }
 #endif
 
