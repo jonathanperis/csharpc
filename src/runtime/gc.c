@@ -1435,12 +1435,15 @@ typedef struct {
     void* value;
 } csrt_EmutlsControl;
 
-typedef struct {
+typedef struct csrt_EmutlsThread csrt_EmutlsThread;
+struct csrt_EmutlsThread {
+    csrt_EmutlsThread* prev;
+    csrt_EmutlsThread* next;
     csrt_GcThread* gc_thread;
     bool deferred_free;
     size_t cap;
     void** slots;
-} csrt_EmutlsThread;
+};
 
 static pthread_mutex_t s_emutls_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t s_emutls_once = PTHREAD_ONCE_INIT;
@@ -1448,9 +1451,18 @@ static pthread_key_t s_emutls_key;
 static int s_emutls_ready;
 static size_t s_emutls_count, s_emutls_ctrl_cap;
 static csrt_EmutlsControl** s_emutls_ctrls;
+static csrt_EmutlsThread* s_emutls_threads;
+static size_t s_emutls_cache_idx;
 
 static void emutls_gc_lock(void) { pthread_mutex_lock(&s_emutls_lock); }
 static void emutls_gc_unlock(void) { pthread_mutex_unlock(&s_emutls_lock); }
+
+static void emutls_unlink_locked(csrt_EmutlsThread* et) {
+    if (et->prev) et->prev->next = et->next;
+    else if (s_emutls_threads == et) s_emutls_threads = et->next;
+    if (et->next) et->next->prev = et->prev;
+    et->prev = et->next = NULL;
+}
 
 static void emutls_free_thread(csrt_EmutlsThread* et) {
     if (!et) return;
@@ -1466,11 +1478,12 @@ static void emutls_thread_destroy(void* arg) {
     pthread_mutex_lock(&s_emutls_lock);
     if (et->gc_thread != NULL) {
         // Thread is still attached to the GC registry (foreign_thread_exit hasn't released
-        // tl_cache yet): keep slots alive until detach completes.
+        // tl_cache yet): keep slots linked and alive until detach completes.
         et->deferred_free = true;
         pthread_mutex_unlock(&s_emutls_lock);
         return;
     }
+    emutls_unlink_locked(et);
     pthread_mutex_unlock(&s_emutls_lock);
     emutls_free_thread(et);
 }
@@ -1506,6 +1519,11 @@ __attribute__((noinline)) static void* emutls_get_slow(csrt_EmutlsControl* c) {
     if (!et) {
         et = calloc(1, sizeof *et);
         if (!et) { fputs("csrt: out of memory (emutls thread table)\n", stderr); abort(); }
+        pthread_mutex_lock(&s_emutls_lock);
+        et->next = s_emutls_threads;
+        if (s_emutls_threads) s_emutls_threads->prev = et;
+        s_emutls_threads = et;
+        pthread_mutex_unlock(&s_emutls_lock);
         pthread_setspecific(s_emutls_key, et);
     }
 
@@ -1565,6 +1583,11 @@ static void tls_bounds(csrt_GcThread* t) {
     pthread_mutex_lock(&s_emutls_lock);
     et->gc_thread = t;
     t->emutls = et;
+    if (s_emutls_cache_idx == 0 && t->cache != NULL && et->slots) {
+        for (size_t idx = 1; idx <= et->cap; idx++) {
+            if (et->slots[idx] == t->cache) { s_emutls_cache_idx = idx; break; }
+        }
+    }
     pthread_mutex_unlock(&s_emutls_lock);
 }
 
@@ -1575,6 +1598,7 @@ static void* emutls_detach_thread_locked(csrt_GcThread* t, bool* out_deferred) {
     pthread_mutex_lock(&s_emutls_lock);
     et->gc_thread = NULL;
     *out_deferred = et->deferred_free;
+    if (et->deferred_free) emutls_unlink_locked(et);
     t->emutls = NULL;
     pthread_mutex_unlock(&s_emutls_lock);
     return et;
@@ -3091,19 +3115,6 @@ CSRT_MINSIZE static void scan_roots(void) {
                 scan_range((const void*)cache_end, (const void*)t->tls_hi);
             } else scan_range((const void*)t->tls_lo, (const void*)t->tls_hi);
         }
-#ifdef __ANDROID__
-        if (t->emutls) {
-            const csrt_EmutlsThread* et = (const csrt_EmutlsThread*)t->emutls;
-            size_t cap = et->cap;
-            void* const* slots = et->slots;
-            for (size_t idx = 1; idx <= cap && idx <= s_emutls_count && slots; idx++) {
-                void* p = slots[idx];
-                if (!p || p == t->cache) continue;
-                size_t sz = s_emutls_ctrls[idx]->size;
-                if (sz) scan_range(p, (const uint8_t*)p + sz);
-            }
-        }
-#endif
         if (t == tl_self) scan_own_stack(t->stack_bottom);
         else {
 #ifdef _WIN32
@@ -3112,6 +3123,22 @@ CSRT_MINSIZE static void scan_roots(void) {
             scan_range((const void*)t->stack_top, t->stack_bottom);
         }
     }
+#ifdef __ANDROID__
+    // Scan every live emutls table (including tables created after csrt_gc_thread_attach);
+    // callers hold s_emutls_lock via emutls_gc_lock().
+    for (const csrt_EmutlsThread* et = s_emutls_threads; et; et = et->next) {
+        if (et->gc_thread && et->gc_thread->state != THREAD_RUNNING) continue;
+        size_t cap = et->cap;
+        void* const* slots = et->slots;
+        void* skip_cache = et->gc_thread ? et->gc_thread->cache : NULL;
+        for (size_t idx = 1; idx <= cap && idx <= s_emutls_count && slots; idx++) {
+            void* p = slots[idx];
+            if (!p || idx == s_emutls_cache_idx || p == skip_cache) continue;
+            size_t sz = s_emutls_ctrls[idx]->size;
+            if (sz) scan_range(p, (const uint8_t*)p + sz);
+        }
+    }
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4051,12 +4078,30 @@ static bool objc_active;
 static bool java_active;
 #endif
 
+#if UINTPTR_MAX == 0xFFFFFFFFu
+#define WEAK_INDEX_BITS 20
+#define WEAK_INDEX_MASK 0xFFFFFu
+#define WEAK_GEN_BITS   9
+#define WEAK_GEN_MASK   0x1FFu
+#else
+#define WEAK_INDEX_BITS 32
+#define WEAK_INDEX_MASK 0xFFFFFFFFULL
+#define WEAK_GEN_BITS   29
+#define WEAK_GEN_MASK   0x1FFFFFFFu
+#endif
+#define WEAK_GEN_SHIFT  WEAK_INDEX_BITS
+#define WEAK_HANDLE_BITS (WEAK_INDEX_BITS + WEAK_GEN_BITS)
+
 typedef struct {
     uintptr_t target, value, owner;
     int32_t kind;       // 0 free, 1 weak, 2 ephemeron, 3 weak that tracks resurrection (cleared after finalization)
+    uint32_t gen;       // per-slot generation counter so stale copies cannot alias/double-free reused slots
     int32_t next_free;  // free list (index), -1 at the end
     int32_t ephem_prev, ephem_next;  // intrusive doubly-linked list of active ephemerons (kind == 2)
+    uint8_t objc_tracked;  // 1 when allocated via ObjectiveCMarshal.CreateReferenceTrackingHandle (value holds original obj)
 } WeakSlot;
+
+static void objc_release_handle_locked(void* obj);
 
 static struct {
     WeakSlot* slots;
@@ -4118,7 +4163,7 @@ static bool weak_is_marked(uintptr_t word) {
         if (word >= (uintptr_t)obj->start && word < (uintptr_t)obj->start + obj->size)
             return obj->marked;
     }
-    return false;
+    return true;  // non-GC pointer inside [heap_min, heap_max), e.g. malloc()-pooled immortal string literal
 }
 
 /// The marked test for threads.c's monitor table (csrt_monitors_prune), with the world stopped after marking. A direct call, not a
@@ -4127,6 +4172,7 @@ bool csrt_gc_object_alive(uintptr_t obj) { return weak_is_marked(obj); }
 void csrt_monitors_prune(void);  // threads.c
 
 static void weak_release(size_t i) {
+    if (weak.slots[i].kind == 0) return;
     if (weak.slots[i].kind == 2) {
         int32_t prev = weak.slots[i].ephem_prev;
         int32_t next = weak.slots[i].ephem_next;
@@ -4134,7 +4180,10 @@ static void weak_release(size_t i) {
         else weak.ephem_head = next;
         if (next >= 0) weak.slots[next].ephem_prev = prev;
     }
-    weak.slots[i] = (WeakSlot){ .kind = 0, .next_free = weak.free_head, .ephem_prev = -1, .ephem_next = -1 };
+    if (weak.slots[i].objc_tracked && weak.slots[i].value)
+        objc_release_handle_locked((void*)weak.slots[i].value);
+    uint32_t gen = weak.slots[i].gen;
+    weak.slots[i] = (WeakSlot){ .kind = 0, .gen = gen, .next_free = weak.free_head, .ephem_prev = -1, .ephem_next = -1 };
     weak.free_head = (int32_t)i;
 }
 
@@ -4216,8 +4265,14 @@ intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemer
     if (!g.initialized) csrt_gc_init();
     gc_lock();
     if (weak.free_head < 0) {
+        if (weak.count >= (size_t)WEAK_INDEX_MASK) {
+            static const char m[] = "csrt: weak handle table exhausted\n";
+            (void)!write(2, m, sizeof m - 1);
+            abort();
+        }
         if (weak.count == weak.capacity) {
             size_t capacity = weak.capacity ? weak.capacity * 2 : 256;
+            if (capacity > (size_t)WEAK_INDEX_MASK) capacity = (size_t)WEAK_INDEX_MASK;
             weak.slots = mmap_grow(weak.slots, weak.capacity * sizeof(WeakSlot), capacity * sizeof(WeakSlot));
             weak.capacity = capacity;
         }
@@ -4226,8 +4281,11 @@ intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemer
     }
     size_t i = (size_t)weak.free_head;
     weak.free_head = weak.slots[i].next_free;
-    int32_t kind = ephemeron == 2 ? 3 : ephemeron ? 2 : 1;
-    weak.slots[i] = (WeakSlot){ (uintptr_t)target, (uintptr_t)value, (uintptr_t)owner, kind, -1, -1, -1 };
+    int32_t kind = (ephemeron == 2 || ephemeron == 3) ? 3 : ephemeron ? 2 : 1;
+    uint8_t objc_tracked = ephemeron == 3 ? 1 : 0;
+    uint32_t gen = (weak.slots[i].gen + 1u) & WEAK_GEN_MASK;
+    uintptr_t slot_value = objc_tracked ? (uintptr_t)target : (uintptr_t)value;
+    weak.slots[i] = (WeakSlot){ (uintptr_t)target, slot_value, (uintptr_t)owner, kind, gen, -1, -1, -1, objc_tracked };
     if (kind == 2) {
         int32_t head = weak.ephem_head;
         weak.slots[i].ephem_next = head;
@@ -4235,17 +4293,30 @@ intptr_t csrt_weak_alloc(void* target, void* value, void* owner, int32_t ephemer
         weak.ephem_head = (int32_t)i;
     }
     weak.any = true;
+    uint64_t encoded = ((uint64_t)gen << WEAK_GEN_SHIFT) | ((uint64_t)i + 1ULL);
     gc_unlock();
-    return (intptr_t)i + 1;
+    return (intptr_t)(uintptr_t)encoded;
 }
 
-static inline bool weak_handle_valid(intptr_t handle) {
-    return handle > 0 && (size_t)(handle - 1) < weak.capacity;
+static inline WeakSlot* weak_decode_slot(intptr_t handle, size_t* out_idx) {
+    uint64_t raw = (uint64_t)(uintptr_t)handle;
+    if ((raw >> WEAK_HANDLE_BITS) != 0) return NULL;
+    uint64_t one_based = raw & WEAK_INDEX_MASK;
+    if (one_based == 0) return NULL;
+    size_t i = (size_t)(one_based - 1);
+    if (i >= weak.count) return NULL;
+    WeakSlot* s = &weak.slots[i];
+    if (s->kind == 0) return NULL;
+    uint32_t gen = (uint32_t)((raw >> WEAK_GEN_SHIFT) & WEAK_GEN_MASK);
+    if (s->gen != gen) return NULL;
+    if (out_idx) *out_idx = i;
+    return s;
 }
 
 void* csrt_weak_target(intptr_t handle) {
     gc_lock();
-    void* target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
+    WeakSlot* s = weak_decode_slot(handle, NULL);
+    void* target = s ? (void*)s->target : NULL;
     gc_unlock();
     return target;
 }
@@ -4253,23 +4324,26 @@ void* csrt_weak_target(intptr_t handle) {
 /// An ephemeron's value (NULL once its key is gone).
 void* csrt_weak_value(intptr_t handle) {
     gc_lock();
-    void* value = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].value : NULL;
+    WeakSlot* s = weak_decode_slot(handle, NULL);
+    void* value = s && s->kind == 2 ? (void*)s->value : NULL;
     gc_unlock();
     return value;
 }
 
 void csrt_weak_set(intptr_t handle, void* target, void* value) {
     gc_lock();
-    if (weak_handle_valid(handle)) {
-        weak.slots[handle - 1].target = (uintptr_t)target;
-        weak.slots[handle - 1].value = (uintptr_t)value;
+    WeakSlot* s = weak_decode_slot(handle, NULL);
+    if (s) {
+        s->target = (uintptr_t)target;
+        if (s->kind == 2) s->value = (uintptr_t)value;
     }
     gc_unlock();
 }
 
 void csrt_weak_free(intptr_t handle) {
     gc_lock();
-    if (weak_handle_valid(handle)) weak_release((size_t)handle - 1);
+    size_t i = 0;
+    if (weak_decode_slot(handle, &i)) weak_release(i);
     gc_unlock();
 }
 
@@ -4358,11 +4432,15 @@ void* csrt_objc_tagged_memory(void* obj, int32_t handle) {
     return tagged;
 }
 
+static void objc_release_handle_locked(void* obj) {
+    ObjcEntry* e = objc_find((uintptr_t)obj);
+    if (e && e->handles) e->handles--;
+}
+
 /// Frees a reference-tracking handle (GCHandle.Free on the handle CreateReferenceTrackingHandle returned).
 void csrt_objc_release_handle(void* obj) {
     gc_lock();
-    ObjcEntry* e = objc_find((uintptr_t)obj);
-    if (e && e->handles) e->handles--;
+    objc_release_handle_locked(obj);
     gc_unlock();
 }
 
@@ -4436,6 +4514,7 @@ static void objc_sweep_entries(void) {
 bool csrt_objc_initialize(void (*begin_end)(void), int (*is_referenced)(void*), void (*entered_finalization)(void*)) { (void)begin_end; (void)is_referenced; (void)entered_finalization; return false; }
 bool csrt_objc_is_tracked_type(void* obj) { (void)obj; return false; }
 void* csrt_objc_tagged_memory(void* obj, int32_t handle) { (void)obj; (void)handle; return NULL; }
+static void objc_release_handle_locked(void* obj) { (void)obj; }
 void csrt_objc_release_handle(void* obj) { (void)obj; }
 bool csrt_objc_set_msgsend(int32_t kind, void* fn) { (void)kind; (void)fn; return false; }
 void* csrt_objc_msgsend_select(int32_t kind, void* resolved) { (void)kind; return resolved; }
@@ -4677,11 +4756,13 @@ bool csrt_java_get_context(intptr_t handle, void** out_context) {
 void* csrt_weak_target_bridge_wait(intptr_t handle) {
     bool locked = s_multithreaded;
     if (locked) gc_lock_non_gc();
-    void* target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
+    WeakSlot* s = weak_decode_slot(handle, NULL);
+    void* target = s ? (void*)s->target : NULL;
     if (__builtin_expect(java_active, 0) && target && java.bridge_active && java_pending_contains((uintptr_t)target)) {
         if (!locked) { gc_lock_non_gc(); locked = true; }
         while (java.bridge_active) pthread_cond_wait(&java_bridge_cv, &g.lock);
-        target = weak_handle_valid(handle) ? (void*)weak.slots[handle - 1].target : NULL;
+        s = weak_decode_slot(handle, NULL);
+        target = s ? (void*)s->target : NULL;
     }
     if (locked) pthread_mutex_unlock(&g.lock);
     return target;
@@ -5982,7 +6063,7 @@ __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log(void* value)
     if (t->current->count >= LOG_ENTRIES) log_flush(t);
     LogBuffer* b = t->current;
     size_t c = b->count;
-    b->entries[c] = (uintptr_t)value & ~LOG_RANGE_TAG;
+    b->entries[c] = (uintptr_t)value & ~(LOG_RANGE_TAG | LOG_FRAME_TAG);
     __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
 }
 
@@ -6098,19 +6179,34 @@ CSRT_PRESERVE_MOST void csrt_gc_frame_exit(void* frame) {
     if (!t) return;
     // A frame created by csrt_coro_alloc* is entered with its object and exited with what its first
     // run returns: the task (the same object) or the frame (16 bytes into it).
-    uint32_t depth = t->depth;
-    for (uint32_t i = depth; i > 0; i--)
+    uint32_t old_depth = t->depth;
+    uint32_t new_depth = old_depth;
+    for (uint32_t i = old_depth; i > 0; i--)
         if ((uintptr_t)frame - (uintptr_t)t->running[i - 1] < 64) {
-            depth = i - 1;
+            new_depth = i - 1;
             break;
         }
-    __atomic_store_n(&t->depth, depth, __ATOMIC_RELEASE);
-    if (!csrt_gc_marking || !frame) return;
-    if (t->current->count >= LOG_ENTRIES) log_flush(t);
-    LogBuffer* b = t->current;
-    size_t c = b->count;
-    b->entries[c] = ((uintptr_t)frame & ~(LOG_RANGE_TAG | LOG_FRAME_TAG)) | LOG_FRAME_TAG;
-    __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
+    // Log the exited frame and any exception-unwound frames popped above it, publishing b->count
+    // with RELEASE before popping t->depth so a STW remark sees every popped frame in one place.
+    if (__atomic_load_n(&csrt_gc_marking, __ATOMIC_ACQUIRE)) {
+        if (frame) {
+            if (t->current->count >= LOG_ENTRIES) log_flush(t);
+            LogBuffer* b = t->current;
+            size_t c = b->count;
+            b->entries[c] = ((uintptr_t)frame & ~(LOG_RANGE_TAG | LOG_FRAME_TAG)) | LOG_FRAME_TAG;
+            __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
+        }
+        for (uint32_t k = new_depth + 1; k < old_depth; k++) {
+            void* unwound = t->running[k];
+            if (!unwound) continue;
+            if (t->current->count >= LOG_ENTRIES) log_flush(t);
+            LogBuffer* b = t->current;
+            size_t c = b->count;
+            b->entries[c] = ((uintptr_t)unwound & ~(LOG_RANGE_TAG | LOG_FRAME_TAG)) | LOG_FRAME_TAG;
+            __atomic_store_n(&b->count, c + 1, __ATOMIC_RELEASE);
+        }
+    }
+    __atomic_store_n(&t->depth, new_depth, __ATOMIC_RELEASE);
 }
 
 /// The marker's side of the full buffers: drains one snapshot of all currently queued full buffers
@@ -6476,7 +6572,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     bool overflow = cm_overflow;
     cm_overflow = false;
     for (ThreadLog* t = cm_logs; t; t = t->next) {
-        uint32_t depth = t->depth;
+        uint32_t depth = __atomic_load_n(&t->depth, __ATOMIC_ACQUIRE);
         for (uint32_t i = 0; i < depth; i++) { mark_candidate((uintptr_t)t->running[i]); scan_object_at((uintptr_t)t->running[i]); }
         overflow |= t->overflow;
     }
