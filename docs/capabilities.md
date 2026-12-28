@@ -1,10 +1,10 @@
 # Capabilities & Platform Support
 
-`csharpc` compiles C# 14 and .NET 11 source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`) using Roslyn and LLVM 20. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
+`csharpc` compiles .NET 11 / C# 14 (with C# 15 preview tracking via Roslyn `Preview`) source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`) using Roslyn and LLVM 20. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
 
 ## Quality Bar
 
-Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,146** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
+Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,166** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
 
 Whenever a language or library construct is outside what `csharpc` supports, the compiler emits an explicit diagnostic (`CSLLVM0001`) instead of guessing or silently miscompiling.
 
@@ -32,7 +32,7 @@ All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, dual-li
 
 | Mode | Where to get it | What is included |
 |---|---|---|
-| **Release archives** | GitHub Releases (`latest-main`, `0.1.0-alpha.<run>`, `v*` tags) | Bundles `csharpc`, corelib, `runtime/`, `CsharpcUpstream.dll`, `libLLVM` 20, and GDB/LLDB pretty-printers. Requires host `clang` and `lld`. |
+| **Release archives** | GitHub Releases (`latest-main`, `0.2.0-alpha.<run>`, `v*` tags) | Bundles `csharpc`, corelib, `runtime/`, `CsharpcUpstream.dll`, `libLLVM` 20, and GDB/LLDB pretty-printers. Requires host `clang` and `lld`. |
 | **`dotnet tool`** | `nuget.org` (`v*` tags) and GitHub Packages | Global CLI (`dotnet tool install -g csharpc --prerelease`) with bundled `libLLVM` 20 and pretty-printers. Requires host `clang` and `lld`. |
 | **Container image** | `ghcr.io/jonathanperis/csharpc:latest-main` | Preinstalled compiler, LLVM, and linker toolchain for CI and headless builds. |
 | **`Csharpc.Sdk` (MSBuild)** | NuGet (`UseCsharpc`, `PublishCsharpc`, `UseCsharpcPublishAot`) | Pure-IL package (requires host `libLLVM` 18–20 and `clang`). Integrates with `dotnet build`, `dotnet publish`, and `PublishAot=true` ([drop-in.md](drop-in.md)). |
@@ -52,15 +52,15 @@ Features marked **Supported** are differential-tested against `.NET 11`. Feature
 | Delegates, unsafe & `calli` | Supported | Lambdas, closures, events, raw pointers, `fixed`, `stackalloc`, `Span<T>`, `Memory<T>`, and managed or unmanaged `delegate*` function pointers (`calli`). |
 | Control flow & exceptions | Partial | Loops, pattern matching (including slice patterns on arrays, strings, and spans), Itanium unwinding, and exception filters. User and IL stack traces are exact; frames inside corelib internals emit `CSLLVM0006`. |
 | Async, iterators & LINQ | Supported | `yield`, `async`/`await`, and `await foreach` lower as LLVM coroutines. `TaskCompletionSource`, framework `System.Linq`, and interpreted `System.Linq.Expressions` are supported. |
-| GC & finalizers | Supported | Conservative non-moving stop-the-world mark-sweep GC with finalizers, `GC.TryStartNoGCRegion`/`EndNoGCRegion` (`RegisterNoGCRegionCallback` stays `CSLLVM0002`), `ObjectiveCMarshal` (macOS), and `JavaMarshal` (Android) ([ADR 0021](adr/0021-finalizers.md)). Generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`) are opt-in. |
-| Threading & sync | Supported | `Thread`, `Monitor` (including `Wait(TimeSpan)`), `Interlocked`, `Parallel`, the thread pool, and `WaitHandle` (`EventMultiWaiter`). Cross-process named `Mutex` remains a diagnostic. |
-| Reflection | Partial | `Type` predicates, generic inspection, `Assembly` metadata, member lookup, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, and `[Nullable]` metadata on annotated or constant `typeof(C)` flows. Unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, and `Reflection.Emit` throw `NotSupportedException`. |
+| GC & finalizers | Supported | Conservative non-moving stop-the-world mark-sweep GC with default-on atomic-bitmap parallel marking on native pthread targets, warm/released chunk splitting, large-heap taper, `GC.GetAllocatedBytesForCurrentThread()`, finalizers, `GC.TryStartNoGCRegion`/`EndNoGCRegion` (`RegisterNoGCRegionCallback` stays `CSLLVM0002`), `ObjectiveCMarshal` (macOS), and `JavaMarshal` (Android) ([ADR 0021](adr/0021-finalizers.md)). Generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`) are opt-in. |
+| Threading & sync | Supported | `Thread` (including `Join(TimeSpan)`), `Monitor` (including `Wait(TimeSpan)`), `Interlocked`, `Parallel` (including `ForEachAsync` over `IAsyncEnumerable<T>`), `TimeProvider` overloads, the thread pool, and `WaitHandle` (`EventMultiWaiter`). Cross-process named `Mutex` remains a diagnostic. |
+| Reflection | Partial | `Type` predicates, `Type.GetType()`, generic inspection, `Assembly` metadata, member lookup, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, `Marshal.QueryInterface`/`ComInterfaceMarshaller<T>`, and `[Nullable]` metadata on annotated or constant `typeof(C)` flows. Unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, and `Reflection.Emit` throw `NotSupportedException`. |
 | Debug info | Supported | `-g` emits DWARF 4 for source files and portable PDBs, covering enums, `Span<T>`, `Nullable<T>`, named `ValueTuple`, `decimal`, `List<T>`, closures, and static fields. Ships with GDB/LLDB pretty-printers and DAP configs ([debugging.md](debugging.md)). |
-| Collections, Regex & JSON | Supported | Compiles from framework IL: `System.Collections*`, `Regex` (including `[GeneratedRegex]`), `System.Text.Json`, and SIMD `Vector<T>` / `Vector128<T>` / `Vector256<T>` / `Vector512<T>` (plus runtime-dispatched AVX-512BW/AVX2/SSSE3/NEON/Wasm `PackedSimd` `+simd128` kernels for `span.c`, ASCII/UTF-8, `OrdinalCasing`, `HexConverter`, and ARM64 `Sha3`/`Sm4`). Source-gen JSON is the AOT default, and reflection JSON is opt-in like NativeAOT. |
+| Collections, Regex & JSON | Supported | Compiles from framework IL: `System.Collections*`, `MemoryExtensions.SplitAny`/`Count`, `Array.FindIndex`, `BitConverter` `Half`, `Math.BigMul` `Int128`/`UInt128`, `INumberBase<decimal>` predicates, `Console` window/cursor/`CancelKeyPress`, `Regex` (including `[GeneratedRegex]`), `System.Text.Json`, and SIMD `Vector<T>` / `Vector128<T>` / `Vector256<T>` / `Vector512<T>` (including `NarrowWithSaturation` and AVX2/AVX-512 `PermuteVar*`, plus runtime-dispatched AVX-512BW/AVX2/SSSE3/NEON/Wasm `PackedSimd` `+simd128` kernels for `span.c`, ASCII/UTF-8, `OrdinalCasing`, `HexConverter`, and ARM64 `Sha3`/`Sm4`). Source-gen JSON is the AOT default, and reflection JSON is opt-in like NativeAOT. |
 | File I/O, sockets & HTTP | Supported | Framework `System.IO`, epoll/kqueue/IOCP sockets, HTTP/1.1, system proxies, and gzip/deflate/brotli compression ([interop-io.md](interop-io.md)). |
 | TLS & X.509 (`https://`) | Partial | Framework IL over OpenSSL 3 on Linux, Apple's TLS shim on macOS, and SChannel/CNG on Windows ([ADR 0022](adr/0022-tls.md)). WASI throws `PlatformNotSupportedException`. |
 
-The bundled corelib stays compact at **204 files (~58.2k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **41** upstream CoreLib slice lists compile directly from upstream .NET IL ([corelib.md](corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
+The bundled corelib stays compact at **204 files (~60.4k lines)** in [`src/Csharpc/corelib`](../src/Csharpc/corelib), while **41** upstream CoreLib slice lists compile directly from upstream .NET IL ([corelib.md](corelib.md), [ADR 0023](adr/0023-framework-il-first.md)).
 
 ## Closed-World Boundaries & Diagnostics
 

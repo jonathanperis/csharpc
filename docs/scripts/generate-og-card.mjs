@@ -244,7 +244,7 @@ const ogHtml = `<!doctype html>
         ${inlineLogo}
         <span>csharpc</span>
       </div>
-      <div class="eyebrow">C# 14 &middot; .NET 11 &middot; LLVM 20</div>
+      <div class="eyebrow">C# 14 (15 preview) &middot; .NET 11 &middot; LLVM 20</div>
     </div>
 
     <div class="main">

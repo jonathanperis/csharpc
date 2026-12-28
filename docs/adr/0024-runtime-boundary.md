@@ -6,7 +6,7 @@
 
 ## Rationale
 
-With [ADR 0023](0023-framework-il-first.md) delegating higher libraries to framework IL, the native runtime stays small: `~24.9k` lines of C/headers in `src/runtime/` plus `~6.3k` lines of ICU shim in `src/runtime/globalization/`. Owning `csrt` enables whole-program LLVM bitcode LTO, headerless objects, uniform compiler hardening, and full reach across all nine targets — including Android, `wasm32-wasip1`, `wasm32-wasip2`, and `browser-wasm`.
+With [ADR 0023](0023-framework-il-first.md) delegating higher libraries to framework IL, the native runtime stays small: `~28.9k` lines of C/headers in `src/runtime/` plus `~6.3k` lines of ICU shim in `src/runtime/globalization/`. Owning `csrt` enables whole-program LLVM bitcode LTO, headerless objects, uniform compiler hardening, and full reach across all nine targets — including Android, `wasm32-wasip1`, `wasm32-wasip2`, and `browser-wasm`.
 
 ## Current Design
 

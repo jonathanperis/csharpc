@@ -30,6 +30,6 @@ LLVM tracks SSA values in registers without GC stack maps by default. A conserva
 | **Conservative mark-sweep** | Default | Compatible with every LLVM pass, zero write-barrier overhead, smallest default binary |
 | **512 B card-marking nursery** | Opt-in (`--gc-nursery`) | Short minor pauses and post-opt barrier elision/inlining; trades barrier code size and store checks for latency |
 | **Concurrent marking** | Opt-in (`--gc-concurrent`) | Low pause times on native targets; mutually exclusive with `--gc-nursery` ([ADR 0020](0020-concurrent-marking.md)) |
-| **Parallel marker (`-DCSRT_GC_PARALLEL_MARK`)** | Gated off | Cache-line contention hurts 4-vCPU pauses relative to serial marking and grows binary size |
+| **Parallel marker (default on native pthread targets)** | Default (auto-engaging) | Atomic-bitmap work-stealing marker enabled by default on native pthread targets (`472c92d0`, `c279336d`), replacing the earlier gated-off ownership marker (`0 B` single-thread growth; engages at `mark_s >= 5 ms` or `live_bytes >= 48 MiB`). |
 | **LLVM `gc.statepoint` / moving GC** | Rejected | Requires C++ pass shims and extra lowering overhead without proven net benefit |
 | **Boehm `libgc`, ARC, `mprotect` barriers** | Rejected | `libgc` lacks `csrt` layout metadata; ARC fails on cycles; page faults cost more than card marks |

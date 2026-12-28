@@ -23,6 +23,7 @@ export const GET: APIRoute = async ({ site }) => {
   const bench = ev.benchmarks;
   const tfb = ev.techempower;
   const pub = tfb.publishAot;
+  const pubPgo = tfb.publishAotPgo;
   const compat = ev.compatibility;
   const helloScale = bench.sizeScale[0];
   const helloSizeKiB = helloScale?.csharpcKiB ?? hw.sizeKiB;
@@ -44,7 +45,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     'License: `MIT OR Apache-2.0`.',
     '',
-    'Targets (9 target triples): Linux (`x86_64`, `aarch64`), macOS (`arm64`), Windows (`x86_64`), WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), and Android (`x86_64-linux-android` KVM emulator in CI + `aarch64-linux-android` cross-compilation).',
+    'Targets (9 target triples): Linux (`x86_64`, `aarch64`), macOS (`arm64`), Windows (`x86_64`), WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), and Android (`x86_64-linux-android` KVM emulator in CI running `tests/android-emulator.sh` and `tests/android-workload-apk.sh` with `JavaMarshal` GC bridge + `aarch64-linux-android` cross-compilation).',
     '',
     '## Key Verified Metrics',
     '',
@@ -52,8 +53,9 @@ export const GET: APIRoute = async ({ site }) => {
     `- Cold start (Hello World): ${hw.startupMs} (${startupRatioAot.toFixed(1)}x faster than NativeAOT at ${hw.aotStartupMs}, ${Math.round(startupRatioJit)}x faster than .NET 11 JIT at ${hw.jitStartupMs})`,
     `- Peak RSS memory (Hello World): ${hw.peakRssMiB} (${rssRatioAot.toFixed(1)}x less than NativeAOT at ${hw.aotPeakRssMiB}, ${rssRatioJit.toFixed(1)}x less than JIT at ${hw.jitPeakRssMiB})`,
     `- ${bench.total} CI microbenchmarks (x86-64 CPU): beats .NET 11 JIT ${bench.beatsJit}/${bench.total}; beats or ties NativeAOT ${bench.beatsAot + bench.tiesAot}/${bench.total} (${bench.minSizeKiB}-${bench.maxSizeKiB} KiB vs ${fmt(bench.minAotSizeKiB)}-${fmt(bench.maxAotSizeKiB)} KiB)`,
-    `- TechEmpower ASP.NET Core — standalone CLI (${tfb.date}): ${tfb.pct} vs NativeAOT (${tfb.better} better, ${tfb.ties} ties, ${tfb.worse} worse of ${tfb.total} metrics; 0 errors across 37/37 levels), start-up ${tfb.startup}, binary size ${tfb.exeSize}, build time ${tfb.buildTime}, 1.1x-5.9x lower run peak RSS`,
-    `- TechEmpower ASP.NET Core — drop-in PublishAot, zero-ILCompiler .NET 11 fork SDK (${pub.date}): ${pub.pct} vs NativeAOT (${pub.better} better, ${pub.ties} ties, ${pub.worse} worse of ${pub.total} metrics; 0 errors across 37/37 levels), start-up ${pub.startup}, executable ${pub.exeSize}, container image ${pub.containerSize}, build time ${pub.buildTime}, 1.23x-8.97x lower load-level peak RSS`,
+    `- TechEmpower ASP.NET Core — standalone CLI (${tfb.date}): ${tfb.pct} vs NativeAOT (${tfb.better} better, ${tfb.ties} ties, ${tfb.worse} worse of ${tfb.total} metrics; 0 errors across 37/37 levels), start-up ${tfb.startup}, idle RSS ${tfb.idleRss}, binary size ${tfb.exeSize}, build time ${tfb.buildTime}, ${tfb.peakRss} run peak RSS`,
+    `- TechEmpower ASP.NET Core — drop-in PublishAot, zero-ILCompiler .NET 11 fork SDK (${pub.date}): ${pub.pct} vs NativeAOT (${pub.better} better, ${pub.ties} ties, ${pub.worse} worse of ${pub.total} metrics; 0 errors across 37/37 levels), start-up ${pub.startup}, idle RSS ${pub.idleRss}, executable ${pub.exeSize}, container image ${pub.containerSize}, build time ${pub.buildTime}, ${pub.peakRss} load-level peak RSS`,
+    `- TechEmpower ASP.NET Core — drop-in PublishAot with 2-pass LLVM PGO (${pubPgo.date}): ${pubPgo.pct} vs NativeAOT (${pubPgo.better} better, ${pubPgo.ties} ties, ${pubPgo.worse} worse of ${pubPgo.total} metrics; 0 errors across 37/37 levels), start-up ${pubPgo.startup}, idle RSS ${pubPgo.idleRss}, executable ${pubPgo.exeSize}, container image ${pubPgo.containerSize}, build time ${pubPgo.buildTime}, ${pubPgo.peakRss} load-level peak RSS`,
     '- Upstream .NET 11 suites (zero-ILCompiler fork SDK): `dotnet/sdk` `PublishAot` 34/34, `dotnet/runtime` `src/tests/nativeaot/` 32/32, `TrimmingTests` 59/59',
     `- Microsoft compatibility corpus (${compat.date}): ${compat.passed}/${compat.denominator} (${compat.pct}) with ${compat.compileErrors} compile errors and ${compat.compileCrashes + compat.runtimeCrashes} crashes; smaller binaries on ${compat.smallerCount}/${compat.passed}`,
     `- Differential & conformance suites: ${fmt(meta.samples)} differential samples at -O0/-O2 and ${meta.conformance1 + meta.conformance2} conformance tests (100% pass, byte-identical to \`dotnet run\`)`,
@@ -67,7 +69,7 @@ export const GET: APIRoute = async ({ site }) => {
     'csharpc hello.cs -O2 -o hello && ./hello',
     'csharpc App.csproj -c Release -o app',
     'dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true',
-    'csharpc --target wasm32-wasip1 hello.cs -o hello.wasm && wasmtime run --dir=. hello.wasm',
+    'csharpc --target wasm32-wasip2 hello.cs -o hello.wasm && wasmtime run hello.wasm',
     'csharpc --target aarch64-linux-android hello.cs -o hello-android',
     '```',
     '',
