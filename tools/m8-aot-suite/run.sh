@@ -42,10 +42,7 @@ if [[ $BUILD == 1 || ! -f "$CSHARPC_DLL" ]]; then
   "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 fi
 
-[[ -n "$WORK" && "$WORK" != "/" && "$WORK" != "$HOME" ]] || {
-  echo "m8-aot-suite: refusing unsafe --work directory '$WORK'" >&2
-  exit 2
-}
+m8_require_safe_dir "m8-aot-suite" "$WORK" "$ROOT"
 rm -rf "$WORK/results" "$WORK/logs"
 mkdir -p "$WORK/results" "$WORK/logs"
 python3 -I "$HERE/discover.py" "$SRC_DIR" "$WORK" "$HERE/excluded.tsv" "$TFM" "$AOT_RID" || exit 1
@@ -57,6 +54,7 @@ one() {
   local repro_dir; repro_dir="$(dirname "$csproj")"
   local proj_file; proj_file="$(basename "$csproj")"
   local L="$WORK/logs/$tid" R="$WORK/results/$tid.tsv"
+  m8_require_safe_id "m8-aot-suite" "$tid" || return 1
   rm -rf "$L"; mkdir -p "$L"
 
   local CAT="" DETAIL="" AOT_CAT="" AOT_DETAIL="" CC_MS="-" AOT_MS="-" CC_BYTES="-" AOT_BYTES="-"

@@ -29,11 +29,16 @@ case "$uname_s/$uname_m" in
   *) echo "install.sh: unsupported platform $uname_s/$uname_m (supported: linux-x64, linux-arm64, osx-arm64; use install.ps1 on Windows)" >&2; exit 1 ;;
 esac
 
+if [[ ! "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+  echo "install.sh: invalid repository '$REPO'" >&2
+  exit 1
+fi
+
 api="https://api.github.com/repos/${REPO}/releases"
 if [[ -z $VERSION ]]; then
   # The newest v* release (prereleases included: csharpc's first tags are -alpha). Not the rolling
   # latest-main build, whose assets aren't named by a version.
-  tag="$(curl -fsSL "$api" | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' | head -1 || true)"
+  tag="$(curl --proto '=https' --tlsv1.2 -fsSL "$api" | sed -n 's/.*"tag_name": *"\(v[^"]*\)".*/\1/p' | head -1 || true)"
   if [[ -z $tag ]]; then
     echo "install.sh: no releases found at $REPO" >&2
     exit 1
@@ -43,6 +48,11 @@ else
   [[ $tag == v* ]] || tag="v$tag"
 fi
 
+if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]]; then
+  echo "install.sh: invalid release tag '$tag'" >&2
+  exit 1
+fi
+
 ver="${tag#v}"
 asset="csharpc-${ver}-${RID}.tar.gz"
 base="https://github.com/${REPO}/releases/download/${tag}"
@@ -50,22 +60,49 @@ tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 echo "install.sh: downloading $asset ($tag)"
-curl -fsSL "$base/$asset" -o "$tmpdir/$asset"
-curl -fsSL "$base/SHA256SUMS" -o "$tmpdir/SHA256SUMS"
-(cd "$tmpdir" && grep " $asset\$" SHA256SUMS | "${sha256[@]}" -c -)
+curl --proto '=https' --tlsv1.2 -fsSL "$base/$asset" -o "$tmpdir/$asset"
+curl --proto '=https' --tlsv1.2 -fsSL "$base/SHA256SUMS" -o "$tmpdir/SHA256SUMS"
+(
+  cd "$tmpdir"
+  awk -v f="$asset" '($2 == f || $2 == "*" f) && $1 ~ /^[0-9a-fA-F]{64}$/ { print $1 "  " f; found=1; exit } END { exit !found }' SHA256SUMS \
+    | "${sha256[@]}" -c -
+)
+
+if [[ "${CSHARPC_SKIP_ATTESTATION:-0}" != "1" ]] && command -v gh >/dev/null 2>&1; then
+  if gh auth status >/dev/null 2>&1; then
+    echo "install.sh: verifying GitHub build provenance attestation"
+    gh attestation verify "$tmpdir/$asset" --repo "$REPO"
+  else
+    echo "install.sh: note: gh is not authenticated; skipping Sigstore attestation check" >&2
+  fi
+fi
+
+# Extract completely before touching an existing install, then swap atomically.
+stage="$tmpdir/extract"
+mkdir -p "$stage" "$BIN_DIR" "$(dirname "$PREFIX")"
+tar -xzf "$tmpdir/$asset" -C "$stage" --strip-components=1
+if [[ ! -x "$stage/csharpc" || ! -d "$stage/corelib" ]]; then
+  echo "install.sh: archive did not contain expected csharpc layout" >&2
+  exit 1
+fi
 
 # Replace only a previous csharpc install (or an empty directory): CSHARPC_INSTALL_DIR=$HOME must
 # not wipe a home directory.
+backup=""
 if [[ -e $PREFIX ]]; then
   if [[ -x $PREFIX/csharpc && -d $PREFIX/corelib ]] || [[ -z "$(ls -A "$PREFIX")" ]]; then
-    rm -rf "$PREFIX"
+    backup="${PREFIX}.bak.$$"
+    mv "$PREFIX" "$backup"
   else
     echo "install.sh: $PREFIX exists and is not a csharpc install; choose another CSHARPC_INSTALL_DIR" >&2
     exit 1
   fi
 fi
-mkdir -p "$PREFIX" "$BIN_DIR"
-tar -xzf "$tmpdir/$asset" -C "$PREFIX" --strip-components=1
+if ! mv "$stage" "$PREFIX"; then
+  [[ -z "$backup" ]] || mv "$backup" "$PREFIX" || true
+  exit 1
+fi
+[[ -z "$backup" ]] || rm -rf "$backup"
 ln -sfn "$PREFIX/csharpc" "$BIN_DIR/csharpc"
 
 echo "install.sh: installed $tag ($RID) to $PREFIX"
@@ -77,5 +114,5 @@ case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) echo "install.sh: add $BIN_DIR to PATH" >&2 ;;
 esac
-"$BIN_DIR/csharpc" --help >/dev/null 2>&1 || true
+"$BIN_DIR/csharpc" --help >/dev/null
 echo "install.sh: done. Try: csharpc hello.cs -o hello && ./hello"

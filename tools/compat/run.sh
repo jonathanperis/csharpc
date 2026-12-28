@@ -22,6 +22,8 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$ROOT/tools/compat"
+# shellcheck source=../m8-common.sh
+source "$ROOT/tools/m8-common.sh"
 CACHE_ROOT="${XDG_CACHE_HOME:-}"
 [[ -n "$CACHE_ROOT" ]] || CACHE_ROOT="$HOME/.cache"
 JOBS=2; CORPUS="$CACHE_ROOT/csharpc/compat-corpus"; WORK="$CACHE_ROOT/csharpc/compat-work"; FETCH=1; AOT=1; FILTERS=()
@@ -67,7 +69,8 @@ one() {
   local name="${repo#*/}"
   local csproj="$WORK/tree/$name/$proj" dir; dir="$(dirname "$csproj")"
   local L="$WORK/logs/$id" R="$WORK/results/$id.tsv"
-  [[ -n "$WORK" && "$WORK" != "/" && "$WORK" != "$HOME" && -n "$id" ]] || { echo "compat: unsafe log dir '$L'" >&2; exit 2; }
+  m8_require_safe_dir "compat" "$WORK" "$ROOT"
+  m8_require_safe_id "compat" "$id" || return 1
   rm -rf "$L"; mkdir -p "$L"
   # The csharpc result is kept until the NativeAOT step has run too; write_result writes the line.
   local CAT="" DETAIL="" AOT_CAT="-" AOT_DETAIL="" CC_MS="-" AOT_MS="-" CC_BYTES="-" AOT_BYTES="-"

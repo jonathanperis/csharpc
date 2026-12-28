@@ -362,7 +362,7 @@
     </ItemGroup>
 
     <MakeDir Directories="$(NativeIntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_CsharpcIlcRspFile)" Lines="@(_CsharpcIlcArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcIlcRspFile)" Lines="@(_CsharpcIlcArg)" />
   </Target>
 
   <Target Name="IlcCompile"
@@ -399,7 +399,7 @@
       <_CsharpcLinkArg Include="@(LinkerArg->'--linker-arg:%(Identity)')" />
     </ItemGroup>
     <MakeDir Directories="$(NativeIntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_CsharpcLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcLinkRspFile)" Lines="@(_CsharpcLinkArg)" />
     <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
   </Target>
 
@@ -558,31 +558,36 @@ int main(int argc, char** argv)
           DependsOnTargets="LinkNative;WriteAggregateExecutableShimRspFiles"
           Inputs="$(NativeBinary);$(NativeImportLibrary);@(_AggregateExecutableReferencePath->'%(ShimSource)');@(_AggregateExecutableReferencePath->'%(ShimCompileLinkRspFile)')"
           Outputs="@(_CsharpcShimOutput)">
-    <Exec Command="&quot;$(_CsharpcShimCompiler)&quot; @&quot;%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)&quot;"
-          Condition="'$(_targetOS)' != 'win'" />
-    <Exec Command="&quot;$(_CsharpcShimCompiler)&quot; @&quot;%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)&quot;"
-          Condition="'$(_targetOS)' == 'win' and '%(_AggregateExecutableReferencePath.ShimLinkerSubsystem)' != 'WINDOWS'" />
-    <Exec Command="&quot;$(_CsharpcShimCompiler)&quot; @&quot;%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)&quot; -Wl,--subsystem,windows"
-          Condition="'$(_targetOS)' == 'win' and '%(_AggregateExecutableReferencePath.ShimLinkerSubsystem)' == 'WINDOWS'" />
+    <CsharpcExecTool Tool="$(_CsharpcShimCompiler)"
+                    Arguments="@%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile)"
+                    Condition="'$(_targetOS)' != 'win' or '%(_AggregateExecutableReferencePath.ShimLinkerSubsystem)' != 'WINDOWS'" />
+    <CsharpcExecTool Tool="$(_CsharpcShimCompiler)"
+                    Arguments="@%(_AggregateExecutableReferencePath.ShimCompileLinkRspFile);-Wl,--subsystem,windows"
+                    Condition="'$(_targetOS)' == 'win' and '%(_AggregateExecutableReferencePath.ShimLinkerSubsystem)' == 'WINDOWS'" />
 
     <Delete Files="%(_AggregateExecutableReferencePath.ShimSymbol)"
             Condition="'$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and '$(_targetOS)' != 'win' and '$(_IsApplePlatform)' != 'true' and Exists('%(_AggregateExecutableReferencePath.ShimSymbol)')" />
     <RemoveDir Directories="%(_AggregateExecutableReferencePath.ShimSymbol)"
                Condition="'$(_IsApplePlatform)' == 'true' and '$(NativeDebugSymbols)' != 'true' and '$(StripSymbols)' != 'true' and Exists('%(_AggregateExecutableReferencePath.ShimSymbol)')" />
 
-    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
-          Command="&quot;$(ObjCopyName)&quot; --only-keep-debug &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot; &quot;%(_AggregateExecutableReferencePath.ShimSymbol)&quot;" />
-    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
-          Command="&quot;$(ObjCopyName)&quot; --strip-debug --strip-unneeded &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
-    <Exec Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
-          Command="&quot;$(ObjCopyName)&quot; --add-gnu-debuglink=&quot;%(_AggregateExecutableReferencePath.ShimSymbol)&quot; &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
+    <CsharpcExecTool Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+                    Tool="$(ObjCopyName)"
+                    Arguments="--only-keep-debug;%(_AggregateExecutableReferencePath.ShimBinary);%(_AggregateExecutableReferencePath.ShimSymbol)" />
+    <CsharpcExecTool Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+                    Tool="$(ObjCopyName)"
+                    Arguments="--strip-debug;--strip-unneeded;%(_AggregateExecutableReferencePath.ShimBinary)" />
+    <CsharpcExecTool Condition="'$(_CsharpcSplitLinuxDebugSymbols)' == 'true'"
+                    Tool="$(ObjCopyName)"
+                    Arguments="--add-gnu-debuglink=%(_AggregateExecutableReferencePath.ShimSymbol);%(_AggregateExecutableReferencePath.ShimBinary)" />
 
-    <Exec Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' == 'true' or '$(StripSymbols)' == 'true')"
-          IgnoreStandardErrorWarningFormat="true"
-          Command="dsymutil &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
-    <Exec Condition="'$(_IsApplePlatform)' == 'true' and '$(StripSymbols)' == 'true'"
-          IgnoreStandardErrorWarningFormat="true"
-          Command="strip -no_code_signature_warning -x &quot;%(_AggregateExecutableReferencePath.ShimBinary)&quot;" />
+    <CsharpcExecTool Condition="'$(_IsApplePlatform)' == 'true' and ('$(NativeDebugSymbols)' == 'true' or '$(StripSymbols)' == 'true')"
+                    Tool="dsymutil"
+                    Arguments="%(_AggregateExecutableReferencePath.ShimBinary)"
+                    IgnoreStderrWarnings="true" />
+    <CsharpcExecTool Condition="'$(_IsApplePlatform)' == 'true' and '$(StripSymbols)' == 'true'"
+                    Tool="strip"
+                    Arguments="-no_code_signature_warning;-x;%(_AggregateExecutableReferencePath.ShimBinary)"
+                    IgnoreStderrWarnings="true" />
   </Target>
 
   <Target Name="NativeCompile"

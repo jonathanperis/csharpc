@@ -102,10 +102,24 @@ def parse_version(text):
     return (nums, 1 if not tail else 0, tail[0] if tail else "")
 
 
+NUGET_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024
+
+
+def validate_nuget_token(value, label):
+    if not value or ".." in value or not NUGET_TOKEN_RE.match(value):
+        raise ValueError(f"invalid NuGet {label}: {value!r}")
+    return value
+
+
 class Package:
     def __init__(self, pid, version, work):
-        self.id, self.version = pid, version
-        self.dir = os.path.join(work, "pkgs", f"{pid.lower()}.{version.lower()}")
+        self.id = validate_nuget_token(pid, "package id")
+        self.version = validate_nuget_token(version, "package version")
+        pkgs_root = os.path.realpath(os.path.join(work, "pkgs"))
+        self.dir = os.path.join(work, "pkgs", f"{self.id.lower()}.{self.version.lower()}")
+        if not os.path.realpath(self.dir).startswith(pkgs_root + os.sep):
+            raise ValueError(f"package path escapes cache directory: {self.dir!r}")
         self.dlls, self.dependencies, self.tfm = [], [], None
 
     def download(self):
@@ -115,16 +129,31 @@ class Package:
             shutil.rmtree(tmp, ignore_errors=True)
             os.makedirs(tmp, exist_ok=True)
             try:
+                tmp_abs = os.path.realpath(tmp)
+                extracted = 0
                 with zipfile.ZipFile(io.BytesIO(data)) as z:
-                    for name in z.namelist():
+                    for info in z.infolist():
+                        name = info.filename
                         # Only metadata and managed libraries; nothing that could run (tools/, build/, content/).
                         if name.endswith(".nuspec") and "/" not in name or (name.startswith("lib/") and name.endswith(".dll")):
-                            target = os.path.normpath(os.path.join(tmp, name))
-                            if not target.startswith(os.path.abspath(tmp) + os.sep):
+                            target = os.path.realpath(os.path.normpath(os.path.join(tmp_abs, name)))
+                            if not target.startswith(tmp_abs + os.sep):
                                 continue  # path traversal in a crafted archive
+                            extracted += info.file_size
+                            if extracted > MAX_UNCOMPRESSED_BYTES:
+                                raise ValueError(f"package {self.id} {self.version} exceeds {MAX_UNCOMPRESSED_BYTES} uncompressed bytes")
                             os.makedirs(os.path.dirname(target), exist_ok=True)
-                            with z.open(name) as src, open(target, "wb") as dst:
-                                shutil.copyfileobj(src, dst)
+                            written = 0
+                            with z.open(info) as src, open(target, "wb") as dst:
+                                while chunk := src.read(65536):
+                                    written += len(chunk)
+                                    if written > MAX_UNCOMPRESSED_BYTES:
+                                        raise ValueError(f"package {self.id} {self.version} exceeds {MAX_UNCOMPRESSED_BYTES} uncompressed bytes")
+                                    dst.write(chunk)
+                            if written > info.file_size:
+                                extracted += written - info.file_size
+                                if extracted > MAX_UNCOMPRESSED_BYTES:
+                                    raise ValueError(f"package {self.id} {self.version} exceeds {MAX_UNCOMPRESSED_BYTES} uncompressed bytes")
                 os.rename(tmp, self.dir)
             except Exception:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -161,8 +190,9 @@ class Package:
             if "compile" in exclude and "runtime" in exclude:
                 continue
             v = lower_bound(d.get("version") or "")
-            if d.get("id") and v:
-                result.append((d.get("id"), v))
+            dep_id = d.get("id")
+            if dep_id and v:
+                result.append((validate_nuget_token(dep_id, "dependency id"), validate_nuget_token(v, "dependency version")))
         return result
 
 
@@ -285,7 +315,10 @@ def survey_one(pkg_id, version, args, framework, cache, local=None):
         dlls = [d for p in closure.values() for d in p.dlls]
         result["assemblies"] = [os.path.basename(d) for d in root.dlls]
         result["dependencies"] = sorted(f"{p.id} {p.version}" for k, p in closure.items() if k != pkg_id.lower())
-    proj = os.path.join(args.work, "consumers", pkg_id)
+    consumers_root = os.path.realpath(os.path.join(args.work, "consumers"))
+    proj = os.path.join(args.work, "consumers", validate_nuget_token(pkg_id, "package id"))
+    if not os.path.realpath(proj).startswith(consumers_root + os.sep):
+        raise ValueError(f"consumer path escapes work directory: {proj!r}")
     os.makedirs(proj, exist_ok=True)
     with open(os.path.join(proj, "Program.cs"), "w") as f:
         f.write('System.Console.WriteLine("survey");\n')

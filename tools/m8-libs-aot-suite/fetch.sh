@@ -9,6 +9,10 @@ SRC_DIR="${1:-/tmp/m8-libs-aot-suite-src}"
 REPO_URL="https://github.com/dotnet/runtime.git"
 RUNTIME_TAG="v11.0.0"
 RUNTIME_SHA="deae2e32bf0e018e09d64597b7c59b62b73bb3ce"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+# shellcheck source=../m8-common.sh
+source "$ROOT/tools/m8-common.sh"
 
 SPARSE_DIRS=(
   src/libraries/Microsoft.Extensions.Caching.Abstractions/tests/TrimmingTests
@@ -43,6 +47,7 @@ if [[ -f "$SRC_DIR/.sha" && "$(cat "$SRC_DIR/.sha")" == "$RUNTIME_SHA" && -d "$S
   exit 0
 fi
 
+m8_require_safe_dir "m8-libs-aot-suite/fetch" "$SRC_DIR" "$ROOT"
 rm -rf "$SRC_DIR"
 echo "fetching dotnet/runtime@$RUNTIME_SHA ($RUNTIME_TAG, sparse: 25 libraries TrimmingTests dirs) -> $SRC_DIR"
 git clone --filter=blob:none --no-checkout --depth=1 --branch "$RUNTIME_TAG" "$REPO_URL" "$SRC_DIR"

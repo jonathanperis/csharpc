@@ -18,19 +18,67 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 export PATH="$HOME/.dotnet11:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
-bin="${SLICER_BIN:-/tmp/csharpc-slicer}"
-need_build=0
-if [ ! -f "$bin/Slicer.dll" ]; then
-  need_build=1
-else
-  for src in "$here"/*.cs "$here"/*.csproj; do
-    if [ "$src" -nt "$bin/Slicer.dll" ]; then
-      need_build=1
-      break
-    fi
-  done
+bin="${SLICER_BIN:-${XDG_CACHE_HOME:-$HOME/.cache}/csharpc/slicer}"
+if [[ -L "$bin" ]]; then
+  echo "slice.sh: refusing symlink cache path '$bin'" >&2
+  exit 1
 fi
-[ "$need_build" -eq 0 ] || dotnet build "$here" -c Release -o "$bin" > /dev/null
+mkdir -p -m 0700 "$(dirname "$bin")"
+if [[ ! -d "$bin" ]]; then
+  mkdir -m 0700 "$bin"
+fi
+chmod 0700 "$bin" 2>/dev/null || true
+if [[ ! -O "$bin" ]]; then
+  echo "slice.sh: cache directory '$bin' is not owned by current user" >&2
+  exit 1
+fi
+
+slicer_stamp="$(
+  {
+    dotnet --version 2>/dev/null || echo unknown
+    for src in "$here"/*.cs "$here"/*.csproj; do
+      [[ -f "$src" ]] || continue
+      if command -v sha256sum >/dev/null 2>&1; then sha256sum "$src"; else shasum -a 256 "$src"; fi
+    done
+  } | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print $1}'
+)"
+
+need_build=0
+if [[ ! -f "$bin/Slicer.dll" || ! -f "$bin/.stamp" || "$(cat "$bin/.stamp" 2>/dev/null || true)" != "$slicer_stamp" ]]; then
+  need_build=1
+fi
+if [[ "$need_build" -ne 0 ]]; then
+  lockdir="${bin}.lock"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"${bin}.flock"
+    flock 9
+  else
+    while ! mkdir "$lockdir" 2>/dev/null; do sleep 0.1; done
+    trap 'rmdir "$lockdir" 2>/dev/null || true' EXIT
+  fi
+  if [[ ! -f "$bin/Slicer.dll" || ! -f "$bin/.stamp" || "$(cat "$bin/.stamp" 2>/dev/null || true)" != "$slicer_stamp" ]]; then
+    stage="$(mktemp -d "${bin}.tmp.XXXXXX")"
+    trap 'rm -rf "$stage"; rmdir "$lockdir" 2>/dev/null || true' EXIT
+    dotnet build "$here" -c Release -o "$stage" > /dev/null
+    printf '%s\n' "$slicer_stamp" > "$stage/.stamp"
+    # Swap contents atomically within the same parent filesystem.
+    old="${bin}.old.$$"
+    mv "$bin" "$old"
+    if ! mv "$stage" "$bin"; then
+      mv "$old" "$bin" 2>/dev/null || true
+      exit 1
+    fi
+    chmod 0700 "$bin"
+    rm -rf "$old"
+    trap 'rmdir "$lockdir" 2>/dev/null || true' EXIT
+  fi
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>&-
+  else
+    rmdir "$lockdir" 2>/dev/null || true
+    trap - EXIT
+  fi
+fi
 out="$1"; roots="$2"; shift 2
 mode=emit
 if [ "${1:-}" = analyze ]; then mode=analyze; shift; fi

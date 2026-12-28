@@ -25,8 +25,29 @@ if [[ -z ${CSHARPC_VERSION:-} ]]; then
 else
   VERSION="$CSHARPC_VERSION"
 fi
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+  echo "pack-release: invalid version '$VERSION' (expected SemVer)" >&2
+  exit 2
+fi
 bytes_of() { wc -c < "$1" | tr -d '[:space:]'; }
 dir_bytes() { LC_ALL=C find "$1" -type f -exec wc -c {} + 2>/dev/null | LC_ALL=C awk '!(NF == 2 && $2 == "total") { s += $1 } END { printf "%.0f\n", s + 0 }'; }
+write_sha256() {
+  local target="$1"
+  local base
+  base="$(basename "$target")"
+  local digest=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    digest="$(sha256sum "$target" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    digest="$(shasum -a 256 "$target" | awk '{print $1}')"
+  elif command -v python3 >/dev/null 2>&1; then
+    digest="$(python3 -c 'import hashlib,sys; h=hashlib.sha256(); f=open(sys.argv[1],"rb"); [h.update(c) for c in iter(lambda:f.read(1048576),b"")]; print(h.hexdigest())' "$target")"
+  else
+    echo "pack-release: need sha256sum, shasum, or python3 to emit checksums" >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$digest" "$base" > "${target}.sha256"
+}
 
 case "$RID" in
   linux-x64|linux-arm64|osx-arm64|win-x64) ;;
@@ -265,6 +286,9 @@ else
   tar -C "$OUT_ROOT" -czf "$ARCHIVE" "$NAME"
 fi
 
+write_sha256 "$ARCHIVE"
+write_sha256 "$NUPKG"
+
 {
   echo "rid=$RID"
   echo "version=$VERSION"
@@ -282,5 +306,7 @@ fi
 } | tee "$ARCHIVE_DIR/${NAME}.sizes.txt"
 
 echo "pack-release: wrote $ARCHIVE"
+echo "pack-release: wrote ${ARCHIVE}.sha256"
 echo "pack-release: wrote $NUPKG"
+echo "pack-release: wrote ${NUPKG}.sha256"
 echo "$ARCHIVE"

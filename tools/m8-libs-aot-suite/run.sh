@@ -42,21 +42,7 @@ if [[ $BUILD == 1 || ! -f "$CSHARPC_DLL" ]]; then
   "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "compiler build failed"; exit 1; }
 fi
 
-canon_path() {
-  python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
-}
-work_real=""
-[[ -n "$WORK" ]] && work_real="$(canon_path "$WORK")"
-home_real="$(canon_path "${HOME:-/}")"
-tmp_real="$(canon_path /tmp)"
-root_real="$(canon_path "$ROOT")"
-[[ -n "$WORK" && -n "$work_real" && "$WORK" != "." && "$WORK" != ".." \
-   && "$work_real" != "/" && "$work_real" != "$home_real" \
-   && "$work_real" != "/tmp" && "$work_real" != "$tmp_real" \
-   && "$work_real" != "$root_real" ]] || {
-  echo "m8-libs-aot-suite: refusing unsafe --work directory '$WORK'" >&2
-  exit 2
-}
+m8_require_safe_dir "m8-libs-aot-suite" "$WORK" "$ROOT"
 rm -rf "$WORK/results" "$WORK/logs"
 mkdir -p "$WORK/results" "$WORK/logs"
 python3 -I "$HERE/discover.py" "$SRC_DIR" "$WORK" "$HERE/excluded.tsv" "$TFM" "$AOT_RID" || exit 1
@@ -66,10 +52,7 @@ one() {
   local repro_dir; repro_dir="$(dirname "$csproj")"
   local proj_file; proj_file="$(basename "$csproj")"
   local L="$WORK/logs/$tid" R="$WORK/results/$tid.tsv"
-  [[ -n "$tid" && "$tid" != "." && "$tid" != ".." && "$tid" != */* ]] || {
-    echo "m8-libs-aot-suite: refusing unsafe test id '$tid'" >&2
-    return 1
-  }
+  m8_require_safe_id "m8-libs-aot-suite" "$tid" || return 1
   rm -rf "$L"; mkdir -p "$L"
 
   local CAT="" DETAIL="" AOT_CAT="" AOT_DETAIL="" CC_MS="-" AOT_MS="-" CC_BYTES="-" AOT_BYTES="-"

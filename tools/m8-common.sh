@@ -55,6 +55,44 @@ except subprocess.TimeoutExpired:
 }
 export -f run_timeout
 
+m8_canon_path() {
+  python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
+}
+export -f m8_canon_path
+
+m8_require_safe_dir() { # label path [repo_root]
+  local label="$1" path="$2" repo_root="${3:-}"
+  local real home_real tmp_real root_real
+  [[ -n "$path" && "$path" != "." && "$path" != ".." ]] || {
+    echo "$label: refusing unsafe directory '$path'" >&2
+    exit 2
+  }
+  real="$(m8_canon_path "$path")"
+  home_real="$(m8_canon_path "${HOME:-/}")"
+  tmp_real="$(m8_canon_path /tmp)"
+  [[ -n "$real" && "$real" != "/" && "$real" != "$home_real" && "$real" != "/tmp" && "$real" != "$tmp_real" ]] || {
+    echo "$label: refusing unsafe directory '$path' (resolves to '$real')" >&2
+    exit 2
+  }
+  if [[ -n "$repo_root" ]]; then
+    root_real="$(m8_canon_path "$repo_root")"
+    [[ "$real" != "$root_real" ]] || {
+      echo "$label: refusing unsafe directory '$path' (resolves to repo root '$root_real')" >&2
+      exit 2
+    }
+  fi
+}
+export -f m8_require_safe_dir
+
+m8_require_safe_id() { # label id
+  local label="$1" id="$2"
+  [[ -n "$id" && "$id" != "." && "$id" != ".." && "$id" != */* && "$id" != *\\* && "$id" != *..* ]] || {
+    echo "$label: refusing unsafe id '$id'" >&2
+    return 1
+  }
+}
+export -f m8_require_safe_id
+
 m8_init_common_env() { # suite_name
   local suite="$1"
   export DOTNET="${DOTNET:-dotnet}"

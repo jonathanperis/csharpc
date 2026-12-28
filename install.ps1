@@ -5,7 +5,7 @@
 #   irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
 #   .\install.ps1 [-Version v0.2.0-alpha]
 #
-# After install you still need LLVM-MinGW (clang + lld) on PATH; libLLVM-18.dll is bundled.
+# After install you still need LLVM-MinGW (clang + lld) on PATH; libLLVM-20.dll is bundled.
 param(
     [string]$Version = "",
     [string]$Repo = "jonathanperis/csharpc",
@@ -13,6 +13,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
+    throw "invalid repository '$Repo'"
+}
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
+} catch {
+}
 if (-not $InstallDir) {
     $InstallDir = Join-Path $env:LOCALAPPDATA "csharpc"
 }
@@ -30,6 +37,9 @@ if (-not $Version) {
     $tag = $Version
     if (-not $tag.StartsWith("v")) { $tag = "v$tag" }
 }
+if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$') {
+    throw "invalid release tag '$tag'"
+}
 $ver = $tag.TrimStart("v")
 $asset = "csharpc-$ver-$rid.zip"
 $base = "https://github.com/$Repo/releases/download/$tag"
@@ -42,26 +52,57 @@ try {
     Invoke-WebRequest -Uri "$base/$asset" -OutFile $zip -UseBasicParsing
     Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sums -UseBasicParsing
 
-    $expected = (Get-Content $sums | Where-Object { $_ -match [regex]::Escape($asset) } | Select-Object -First 1)
-    if (-not $expected) { throw "SHA256SUMS has no entry for $asset" }
-    $expectedHash = ($expected -split '\s+')[0].ToLowerInvariant()
+    $pattern = '^\s*([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($asset) + '\s*$'
+    $matchLine = (Get-Content $sums | Where-Object { $_ -match $pattern } | Select-Object -First 1)
+    if (-not $matchLine) { throw "SHA256SUMS has no entry for $asset" }
+    $null = $matchLine -match $pattern
+    $expectedHash = $Matches[1].ToLowerInvariant()
     $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
     if ($expectedHash -ne $actualHash) {
         throw "checksum mismatch for $asset (expected $expectedHash, got $actualHash)"
     }
 
+    if (($env:CSHARPC_SKIP_ATTESTATION -ne "1") -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+        & gh auth status *> $null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "install.ps1: verifying GitHub build provenance attestation"
+            & gh attestation verify $zip --repo $Repo
+            if ($LASTEXITCODE -ne 0) { throw "attestation verification failed for $asset" }
+        } else {
+            Write-Warning "install.ps1: gh is not authenticated; skipping Sigstore attestation check"
+        }
+    }
+
+    # Extract to a staging directory before replacing any existing install.
+    $extract = Join-Path $tmpdir "extract"
+    New-Item -ItemType Directory -Path $extract | Out-Null
+    Expand-Archive -Path $zip -DestinationPath $extract
+    $bundle = Get-ChildItem -Directory $extract | Where-Object { $_.Name -like "csharpc-*" } | Select-Object -First 1
+    if (-not $bundle) { throw "archive had no csharpc-* directory" }
+    if (-not ((Test-Path (Join-Path $bundle.FullName "csharpc.exe")) -and (Test-Path (Join-Path $bundle.FullName "corelib")))) {
+        throw "archive did not contain expected csharpc layout"
+    }
+
     # Replace only a previous csharpc install (or an empty directory), never an arbitrary -InstallDir.
+    $parent = Split-Path -Parent $InstallDir
+    if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent | Out-Null }
+    $backup = ""
     if (Test-Path $InstallDir) {
         $previous = (Test-Path (Join-Path $InstallDir "csharpc.exe")) -and (Test-Path (Join-Path $InstallDir "corelib"))
         $empty = -not (Get-ChildItem -Force $InstallDir | Select-Object -First 1)
         if (-not ($previous -or $empty)) { throw "$InstallDir exists and is not a csharpc install; choose another -InstallDir" }
-        Remove-Item -Recurse -Force $InstallDir
+        $backup = "$InstallDir.bak.$PID"
+        Move-Item -Path $InstallDir -Destination $backup
     }
-    New-Item -ItemType Directory -Path $InstallDir | Out-Null
-    Expand-Archive -Path $zip -DestinationPath $tmpdir
-    $bundle = Get-ChildItem -Directory $tmpdir | Where-Object { $_.Name -like "csharpc-*" } | Select-Object -First 1
-    if (-not $bundle) { throw "archive had no csharpc-* directory" }
-    Copy-Item -Path (Join-Path $bundle.FullName "*") -Destination $InstallDir -Recurse
+    try {
+        Move-Item -Path $bundle.FullName -Destination $InstallDir
+    } catch {
+        if ($backup -and (Test-Path $backup) -and -not (Test-Path $InstallDir)) {
+            Move-Item -Path $backup -Destination $InstallDir
+        }
+        throw
+    }
+    if ($backup -and (Test-Path $backup)) { Remove-Item -Recurse -Force $backup }
 
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if ($userPath -notlike "*$InstallDir*") {
