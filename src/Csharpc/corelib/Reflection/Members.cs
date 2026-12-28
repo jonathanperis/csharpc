@@ -947,7 +947,7 @@ namespace CsharpcCoreLib
             if (inherit && IsVirtual && (Attributes & MethodAttributes.NewSlot) == 0 && (ReflectionRecords.MethodExtraFlags(_record) & 2) == 0)
                 throw new NotSupportedException("GetCustomAttributes(inherit: true) of an override is not supported by csharpc yet.");
             int raw = inherit ? ReflectionRecords.MethodAttributeCount(_record) : OwnAttributeCount();
-            return ReflectionRuntime.IsDefined(ReflectionRecords.MethodAttributes(_record), raw, attributeType);
+            return ReflectionRuntime.IsDefined(ReflectionRecords.MethodAttributes(_record), raw, attributeType, extensionKnown: true);
         }
         public override object[] GetCustomAttributes(bool inherit) => GetCustomAttributes(typeof(object), inherit);
         public override object[] GetCustomAttributes(Type attributeType, bool inherit)
@@ -956,7 +956,7 @@ namespace CsharpcCoreLib
             if (inherit && IsVirtual && (Attributes & MethodAttributes.NewSlot) == 0 && (ReflectionRecords.MethodExtraFlags(_record) & 2) == 0)
                 throw new NotSupportedException("GetCustomAttributes(inherit: true) of an override is not supported by csharpc yet.");
             int raw = inherit ? ReflectionRecords.MethodAttributeCount(_record) : OwnAttributeCount();
-            return ReflectionRuntime.CreateAttributes(ReflectionRecords.MethodAttributes(_record), raw, attributeType);
+            return ReflectionRuntime.CreateAttributes(ReflectionRecords.MethodAttributes(_record), raw, attributeType, extensionKnown: true);
         }
         public override IList<CustomAttributeData> GetCustomAttributesData() => ReflectionRuntime.AttributeData(ReflectionRecords.MethodAttributes(_record), OwnAttributeCount());
 
@@ -1778,14 +1778,14 @@ namespace CsharpcCoreLib
             new NotSupportedException("The custom attributes of this member are not supported by csharpc yet: it can't reproduce the attributes " +
                 "the C# compiler synthesizes for it (nullable annotations, state machines, readonly members, ...).");
 
-        internal static object[] CreateAttributes(byte* records, int raw, Type attributeType)
+        internal static object[] CreateAttributes(byte* records, int raw, Type attributeType, bool extensionKnown = false)
         {
             ArgumentNullException.ThrowIfNull(attributeType);
             int count = raw & 0xFFFFFF;
             bool all = attributeType == typeof(object);
             if (!all && attributeType != typeof(Attribute) && !attributeType.IsSubclassOf(typeof(Attribute)) && !attributeType.IsInterface)
                 throw new ArgumentException("Type passed in must be derived from System.Attribute or System.Attribute itself.");
-            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType)) throw UnknownAttributes();
+            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType) && !(extensionKnown && attributeType == typeof(ExtensionAttribute))) throw UnknownAttributes();
             List<object> list = null;
             for (int i = 0; i < count; i++)
             {
@@ -1810,13 +1810,13 @@ namespace CsharpcCoreLib
             return result;
         }
 
-        internal static bool IsDefined(byte* records, int raw, Type attributeType)
+        internal static bool IsDefined(byte* records, int raw, Type attributeType, bool extensionKnown = false)
         {
             ArgumentNullException.ThrowIfNull(attributeType);
             int count = raw & 0xFFFFFF;
             for (int i = 0; i < count; i++)
                 if (attributeType.IsAssignableFrom(TypeOf(ReflectionRecords.AttributeType(records + i * ReflectionRecords.AttributeSize)))) return true;
-            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType)) throw UnknownAttributes();
+            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType) && !(extensionKnown && attributeType == typeof(ExtensionAttribute))) throw UnknownAttributes();
             return false;
         }
 
