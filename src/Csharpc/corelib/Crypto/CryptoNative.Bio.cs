@@ -231,6 +231,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_BioNewManagedSpan", Trigger + "CryptoNative_BioNewManagedSpan")]
         public static IntPtr BioNewManagedSpan()
         {
+            RequireOpenSsl();
             ERR_clear_error();
             IntPtr method = GetManagedSpanBioMethod();
             return method == IntPtr.Zero ? IntPtr.Zero : BIO_new(method);
@@ -418,6 +419,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_BioNewSocketReplay", Trigger + "CryptoNative_BioNewSocketReplay")]
         public static IntPtr BioNewSocketReplay(nint fd, byte* prefix, int prefixLen)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (fd < 0 || fd > int.MaxValue || prefixLen < 0 || (prefixLen > 0 && prefix == null)) return IntPtr.Zero;
             IntPtr method = GetSocketReplayBioMethod();

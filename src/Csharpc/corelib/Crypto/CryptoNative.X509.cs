@@ -144,6 +144,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_DecodeX509", Trigger + "CryptoNative_DecodeX509")]
         public static IntPtr DecodeX509(byte* buf, int len)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (buf == null || len <= 0) return IntPtr.Zero;
             return d2i_X509(IntPtr.Zero, &buf, len);
