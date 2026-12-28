@@ -350,6 +350,13 @@ void csrt_pinvoke_free_cotask(void* p) {
 #endif
 }
 
+void* csrt_pinvoke_alloc_cotask(int64_t bytes) {
+    if (bytes < 0 || (uint64_t)bytes > SIZE_MAX) { csrt_throw_out_of_memory(NULL); return NULL; }
+    void* p = alloc_pinvoke_mem(bytes ? (size_t)bytes : 1, true);
+    if (!p) { csrt_throw_out_of_memory(NULL); return NULL; }
+    return p;
+}
+
 static size_t encode_utf16_to_utf8(const uint16_t* chars, int32_t length, unsigned char* out, size_t max_bytes) {
     size_t n = 0;
     for (int32_t i = 0; i < length; i++) {
