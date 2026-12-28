@@ -17,7 +17,7 @@ using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
 {
-    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Interface, Inherited = false)]
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Interface | AttributeTargets.Delegate, Inherited = false)]
     internal sealed class ShadowsAttribute : Attribute
     {
         public ShadowsAttribute(string name) { }

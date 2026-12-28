@@ -75,10 +75,10 @@ const app = await instantiate(fetch("./app.wasm"), {
 console.log(app.exports.Mul(6, 7));
 ```
 
-- **Zero overhead on plain modules:** `csharpc_js_*` bridge exports are emitted only when the program uses `[JSImport]` or `[JSExport]`.
-- **Supported marshaling types:** `void`, `bool`, `byte`, `char`, `short`, `int`, `long` (`Int52` and `BigInt64`), `float`, `double`, `nint`, `void*`, UTF-16 `string`, `Exception` (propagated both ways as `JSException` / `Error`), and nullable primitives.
-- **Explicit `PlatformNotSupportedException` boundaries:** `Task` / `Task<T>`, arrays, `ArraySegment<T>`, `Span<T>`, and dynamic `JSHost.ImportAsync` (pass imported modules via `instantiate(..., { imports })` instead).
-- **Verified in CI:** `tests/browser-wasm.sh` checks payload size (`< 100 KiB` `.wasm` + `.mjs`), source and IL (`.dll`) `[JSImport]`/`[JSExport]` round-trips in Node.js, and `instantiateStreaming` in headless Chromium.
+- **Zero overhead on plain modules:** `csharpc_js_*` bridge exports are emitted only when the program uses `[JSImport]` or `[JSExport]`, and `csharpc_js_pump` / `csharpc_js_settle_task` are emitted only when `Task` / `Task<T>` crosses the JS boundary.
+- **Supported marshaling types:** `void`, `bool`, `byte`, `char`, `short`, `int`, `long` (`Int52` and `BigInt64`), `float`, `double`, `nint`, `void*`, UTF-16 `string`, `Exception` (propagated both ways as `JSException` / `Error`), nullable primitives, `byte[]` / `int[]` / `float[]` / `double[]` / `string[]`, `Span<T>` / `ArraySegment<T>` (`[JSMarshalAs<JSType.MemoryView>]` for `byte`/`int`/`float`/`double`, copying in-place `Span<T>` mutations back to caller `TypedArray`s), and `Task` / `Task<T>` ↔ JS `Promise` (including Wasm timer pumping via `csharpc_js_pump`).
+- **Explicit `PlatformNotSupportedException` boundaries:** `JSObject`, `Object`, `Action` / `Func` callbacks, `DateTime` / `DateTimeOffset`, unsupported element/result types (such as nested `Task` or arbitrary object arrays), and dynamic `JSHost.ImportAsync` (pass imported modules via `instantiate(..., { imports })` instead).
+- **Verified in CI:** `tests/browser-wasm.sh` checks payload size (`< 100 KiB` uncompressed `.wasm` + `.mjs`, `< 150 KiB` gzipped), source and IL (`.dll`) `[JSImport]`/`[JSExport]` round-trips in Node.js (primitives, strings, arrays, `Span<byte>`/`ArraySegment<byte>`, `Task`/`Task<T>` ↔ `Promise` with `Task.Delay`), and `instantiateStreaming` in headless Chromium.
 
 ## Exceptions, GC, and native shims
 
