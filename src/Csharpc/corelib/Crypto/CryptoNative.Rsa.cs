@@ -34,6 +34,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpPKeyCreateRsa", Trigger + "CryptoNative_EvpPKeyCreateRsa")]
         public static IntPtr EvpPKeyCreateRsa(IntPtr currentKey)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             IntPtr pkey = EVP_PKEY_new();
             if (pkey == IntPtr.Zero) return IntPtr.Zero;
@@ -48,6 +49,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_RsaGenerateKey", Trigger + "CryptoNative_RsaGenerateKey")]
         public static IntPtr RsaGenerateKey(int keySize)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             IntPtr ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, IntPtr.Zero);
             if (ctx == IntPtr.Zero) return IntPtr.Zero;

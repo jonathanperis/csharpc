@@ -105,6 +105,10 @@ jobs:
         if: steps.skip.outputs.skip != 'true'
         run: CSHARPC_NO_BUILD=1 bash tests/android-workload-apk.sh --build-only "$RUNNER_TEMP/android-apk"
 
+      - name: Build and verify arm64-linux-android workload PublishAot APK
+        if: steps.skip.outputs.skip != 'true'
+        run: CSHARPC_NO_BUILD=1 bash tests/android-workload-apk.sh --rid android-arm64 --build-only "$RUNNER_TEMP/android-apk-arm64"
+
       - name: Enable KVM
         if: steps.skip.outputs.skip != 'true'
         run: |

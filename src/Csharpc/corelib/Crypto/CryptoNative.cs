@@ -78,6 +78,9 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern void ERR_error_string_n(ulong e, byte* buf, nuint len);
         [DllImport(LibCrypto)] private static extern void ERR_put_error(int lib, int func, int reason, byte* file, int line);
         [DllImport(LibCrypto)] private static extern int RAND_bytes(byte* buf, int num);
+#if CSHARPC_TARGET_ANDROID
+        [DllImport("libc")] private static extern void arc4random_buf(byte* buf, nuint nbytes);
+#endif
         [DllImport(LibCrypto)] private static extern IntPtr OSSL_PROVIDER_try_load(IntPtr libctx, byte* name, int retainFallbacks);
         [DllImport(LibCrypto)] internal static extern void* CRYPTO_zalloc(nuint num, byte* file, int line);
         [DllImport(LibCrypto)] internal static extern void* CRYPTO_malloc(nuint num, byte* file, int line);
@@ -118,7 +121,19 @@ namespace CsharpcCoreLib
         private static readonly object s_initLock = new object();
         private static volatile int s_initState; // 0: not run; 1: done
         private static int s_initStatus = 1;
+#if CSHARPC_TARGET_ANDROID
+        private static volatile bool s_androidHasOpenSsl;
+#endif
         internal static int g_x509_ocsp_index = -1, g_ssl_sess_cert_index = -1, g_x509_store_ctx_leaf_index = -1;
+
+        internal static void RequireOpenSsl()
+        {
+#if CSHARPC_TARGET_ANDROID
+            if (!s_androidHasOpenSsl)
+                throw new PlatformNotSupportedException(
+                    "OpenSSL 3 (libcrypto.so.3 / libssl.so.3) is not available on Android; use the .NET Android workload (net11.0-android) for native Android TLS/crypto, or bundle OpenSSL 3 libraries with the application.");
+#endif
+        }
 
         [RuntimeExport("CryptoNative_EnsureOpenSslInitialized", Trigger + "CryptoNative_EnsureOpenSslInitialized")]
         public static int EnsureOpenSslInitialized()
@@ -136,6 +151,23 @@ namespace CsharpcCoreLib
 
         private static int EnsureOpenSslInitializedCore()
         {
+#if CSHARPC_TARGET_ANDROID
+            // Allow Interop.Crypto.cctor to succeed so bionic-backed RandomNumberGenerator works on stock Android;
+            // OpenSSL-backed entry points call RequireOpenSsl() and throw PlatformNotSupportedException lazily.
+            if (!NativeLibrary.TryLoad(LibCrypto, out IntPtr cryptoHandle))
+            {
+                s_androidHasOpenSsl = false;
+                return 0;
+            }
+            NativeLibrary.Free(cryptoHandle);
+            if (!NativeLibrary.TryLoad(LibSsl, out IntPtr sslHandle))
+            {
+                s_androidHasOpenSsl = false;
+                return 0;
+            }
+            NativeLibrary.Free(sslHandle);
+            s_androidHasOpenSsl = true;
+#endif
             const ulong common = 0x4 /* ADD_ALL_CIPHERS */ | 0x8 /* ADD_ALL_DIGESTS */ | 0x80000 /* NO_ATEXIT */
                 | 0x2 /* LOAD_CRYPTO_STRINGS */ | 0x200000 /* LOAD_SSL_STRINGS */;
             // With the configuration first; a malformed openssl.cnf must not stop the program, so again without it, as the shim does.
@@ -187,11 +219,16 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_OpenSslVersionNumber", Trigger + "CryptoNative_OpenSslVersionNumber")]
-        public static long OpenSslVersionNumber() => (long)OpenSSL_version_num();
+        public static long OpenSslVersionNumber()
+        {
+            RequireOpenSsl();
+            return (long)OpenSSL_version_num();
+        }
 
         [RuntimeExport("CryptoNative_RegisterLegacyAlgorithms", Trigger + "CryptoNative_RegisterLegacyAlgorithms")]
         public static void RegisterLegacyAlgorithms()
         {
+            RequireOpenSsl();
             fixed (byte* legacy = "legacy\0"u8)
                 OSSL_PROVIDER_try_load(IntPtr.Zero, legacy, 1);
             // Whether it loaded or not.
@@ -233,9 +270,15 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_GetRandomBytes", Trigger + "CryptoNative_GetRandomBytes")]
         public static int GetRandomBytes(byte* buf, int num)
         {
+#if CSHARPC_TARGET_ANDROID
+            if (num < 0 || (num > 0 && buf == null)) return 0;
+            if (num > 0) arc4random_buf(buf, (nuint)num);
+            return 1;
+#else
             if (num < 0 || (num > 0 && buf == null)) return 0;
             ERR_clear_error();
             return RAND_bytes(buf, num) == 1 ? 1 : 0;
+#endif
         }
     }
 }

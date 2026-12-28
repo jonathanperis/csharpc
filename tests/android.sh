@@ -169,6 +169,38 @@ else
   bad "x86_64-linux-android --emit obj emulated TLS compile" "$WORK/log"
 fi
 
+# ---- 2d. Android RNG uses bionic arc4random_buf and OpenSSL 3 init is lazy/fail-closed ----
+cat > "$WORK/rng_android.cs" <<'CS'
+using System;
+using System.Security.Cryptography;
+
+byte[] buf = new byte[32];
+RandomNumberGenerator.Fill(buf);
+Console.WriteLine(buf.Length);
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/rng_android.cs" --target aarch64-linux-android --emit llvm-ir -O2 -o "$WORK/rng_arm64.ll" > "$WORK/log" 2>&1 \
+   && grep -q 'call void @arc4random_buf' "$WORK/rng_arm64.ll" \
+   && ! grep -q 'RAND_bytes' "$WORK/rng_arm64.ll" \
+   && awk '/define.*CryptoInitializer5cctorEv/{f=1} f && /NativeLibraryImpl7TryLoad/{hit=1} f && /PlatformNotSupportedException/{bad=1} f && /^}/{f=0} END{exit (hit && !bad) ? 0 : 1}' "$WORK/rng_arm64.ll"; then
+  ok "aarch64-linux-android RandomNumberGenerator.Fill uses arc4random_buf with lazy OpenSSL 3 check"
+else
+  bad "aarch64-linux-android RandomNumberGenerator.Fill IR (arc4random_buf / lazy OpenSSL 3)" "$WORK/log"
+fi
+
+cat > "$WORK/sha_android.cs" <<'CS'
+using System;
+using System.Security.Cryptography;
+
+byte[] buf = new byte[3];
+Console.WriteLine(SHA256.HashData(buf).Length);
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/sha_android.cs" --target aarch64-linux-android --emit llvm-ir -O2 -o "$WORK/sha_arm64.ll" > "$WORK/log" 2>&1 \
+   && grep -q 'csrt_MT_System_PlatformNotSupportedException' "$WORK/sha_arm64.ll"; then
+  ok "aarch64-linux-android SHA256.HashData emits PlatformNotSupportedException guard when OpenSSL 3 is absent"
+else
+  bad "aarch64-linux-android SHA256.HashData IR (RequireOpenSsl PlatformNotSupportedException)" "$WORK/log"
+fi
+
 # ---- 3. Clear error when no NDK is configured ----
 echo 'System.Console.WriteLine("hi");' > "$WORK/hello.cs"
 if [[ ! -d /usr/local/lib/android/sdk/ndk ]]; then

@@ -16,6 +16,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_CreateMemoryBio", Trigger + "CryptoNative_CreateMemoryBio")]
         public static IntPtr CreateMemoryBio()
         {
+            RequireOpenSsl();
             ERR_clear_error();
             return BIO_new(BIO_s_mem());
         }
@@ -23,6 +24,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_BioNewFile", Trigger + "CryptoNative_BioNewFile")]
         public static IntPtr BioNewFile(byte* filename, byte* mode)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             return BIO_new_file(filename, mode);
         }

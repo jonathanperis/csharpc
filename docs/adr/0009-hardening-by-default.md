@@ -23,3 +23,19 @@ Security is csharpc's top priority, ahead of speed and size. Because csharpc own
 
 - **Strong default baseline:** Hardens `csrt` with stack canaries, `_FORTIFY_SOURCE=3`, stack-clash protection, and zeroed locals without taxing safe managed code with per-function canaries.
 - **Opt-in `max` mitigations:** CET/BTI+PAC, Spectre v1 SLH, register zeroing, and managed `sspstrong` remain in `max` because CET carries call-heavy overhead without user-space IBT enforcement on Linux, while SLH and register zeroing carry substantial runtime cost.
+
+## IBT-Only Default Evaluation (2026-12-28)
+
+Measured x86-64 Linux `-O2` binaries produced by `csharpc` (LLVM 20 + runtime LTO) across three modes: current `--hardening default`, a temporary IBT-only variant (`-fcf-protection=branch` on `csrt` and `cf-protection-branch = 1` on the managed module, verified via `readelf -nW` as `Properties: x86 feature: IBT` without `SHSTK`), and `--hardening max` (`IBT, SHSTK` + SLH + register zeroing + managed `sspstrong`). All variants produced byte-identical stdout.
+
+| Program | `default` (B) | `IBT-only` (B) | `max` (B) | `default` median (ms) | `IBT-only` median (ms) | `max` median (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| `hello` | 32,656 | 32,816 (`+160`, `+0.49%`) | 49,200 (`+16,544`, `+50.66%`) | — | — | — |
+| `fib` | 244,928 | 249,184 (`+4,256`, `+1.74%`) | 380,288 (`+135,360`, `+55.27%`) | 31.40 | 34.77 (`+10.73%`) | 85.81 (`+173.26%`) |
+| `quicksort` | 249,088 | 249,248 (`+160`, `+0.06%`) | 384,448 (`+135,360`, `+54.34%`) | 368.00 | 378.92 (`+2.97%`) | 508.52 (`+38.19%`) |
+| `spectralnorm` | 274,032 | 278,288 (`+4,256`, `+1.55%`) | 429,888 (`+155,856`, `+56.88%`) | 50.61 | 51.08 (`+0.94%`) | 51.54 (`+1.86%`) |
+| `nbody` | 274,096 | 278,352 (`+4,256`, `+1.55%`) | 425,856 (`+151,760`, `+55.37%`) | 211.76 | 215.20 (`+1.63%`) | 275.43 (`+30.07%`) |
+
+- **Sizes** are stripped (`strip`). `hello` grows past the `32,768 B` budget in `tests/size.sh` by `48 B` (`+160 B` note + `endbr64` padding); `fib`, `spectralnorm`, and `nbody` cross a `4 KiB` page boundary (`+4,256 B`).
+- **Wall times** are 5-run medians after 1 warmup run (`fib` runs 2–5 were `33.29–35.54 ms` vs `default` runs 1–3 `30.56–31.40 ms`).
+- **Decision:** Keep `--hardening default` free of `endbr64` landing pads where Linux does not enforce user-space IBT, avoiding a `+0.94%–10.73%` speed regression and `+160–4,256 B` size cost with zero enforced security benefit on Linux. Keep full CET/BTI+PAC, SLH, register zeroing, and managed `sspstrong` in `--hardening max` for hostile-input services.

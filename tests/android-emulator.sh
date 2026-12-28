@@ -543,6 +543,37 @@ printf 'OK SimpleTest (2,1)\nOK NestedCycles (2,1)\nOK BridgeCycle (1,0)\nOK Dia
 env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/java_marshal_test.cs" --target x86_64-linux-android --native-library "$WORK/java_bridge.o" -O2 -o "$WORK/java_marshal_x64"
 run_android "x86_64-linux-android JavaMarshal Tarjan SCC GC bridge executes" "$WORK/java_marshal_x64" "$WORK/java_marshal.expected"
 
+# 5. Standalone Android crypto: arc4random_buf RNG works without OpenSSL 3, and SHA256 throws PlatformNotSupportedException cleanly
+cat > "$WORK/crypto_android_test.cs" <<'CS'
+using System;
+using System.Security.Cryptography;
+
+byte[] buf = new byte[32];
+RandomNumberGenerator.Fill(buf);
+bool nonZero = false;
+foreach (byte b in buf) if (b != 0) { nonZero = true; break; }
+Console.WriteLine($"rng_nonzero={nonZero}");
+
+try
+{
+    _ = SHA256.HashData(buf);
+    Console.WriteLine("sha256=unexpected_ok");
+}
+catch (Exception ex)
+{
+    Exception? root = ex;
+    while (root is TypeInitializationException && root.InnerException is not null)
+        root = root.InnerException;
+    bool ok = root is PlatformNotSupportedException
+        && root.Message.Contains("OpenSSL 3", StringComparison.Ordinal)
+        && root.Message.Contains("Android", StringComparison.Ordinal);
+    Console.WriteLine(ok ? "sha256=pnse_ok" : $"sha256=bad:{root.GetType().Name}:{root.Message}");
+}
+CS
+printf 'rng_nonzero=True\nsha256=pnse_ok\n' > "$WORK/crypto_android.expected"
+env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/crypto_android_test.cs" --target x86_64-linux-android -O2 -o "$WORK/crypto_android_x64"
+run_android "x86_64-linux-android RNG uses arc4random_buf and missing OpenSSL 3 throws PlatformNotSupportedException" "$WORK/crypto_android_x64" "$WORK/crypto_android.expected"
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

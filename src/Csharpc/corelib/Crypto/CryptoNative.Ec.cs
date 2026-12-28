@@ -17,6 +17,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EcDsaSignHash", Trigger + "CryptoNative_EcDsaSignHash")]
         public static int EcDsaSignHash(IntPtr pkey, IntPtr extraHandle, byte* hash, int hashLen, byte* destination, int destinationLen)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (pkey == IntPtr.Zero || hashLen < 0 || destinationLen < 0 || (hash == null && hashLen > 0) || (destination == null && destinationLen > 0)) return -1;
             // Avoid OpenSSL size-query mode when an empty span pins to NULL.
@@ -34,6 +35,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EcDsaVerifyHash", Trigger + "CryptoNative_EcDsaVerifyHash")]
         public static int EcDsaVerifyHash(IntPtr pkey, IntPtr extraHandle, byte* hash, int hashLen, byte* signature, int signatureLen)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (pkey == IntPtr.Zero || hashLen < 0 || signatureLen < 0 || (hash == null && hashLen > 0) || (signature == null && signatureLen > 0)) return -1;
             IntPtr ctx = EvpPKeyCtxCreateFromPKey(pkey, extraHandle);
@@ -66,6 +68,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_CreateEvpPkeyFromEcKey", Trigger + "CryptoNative_CreateEvpPkeyFromEcKey")]
         public static IntPtr CreateEvpPkeyFromEcKey(IntPtr ecKey, int* outKeySize)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (outKeySize == null) return IntPtr.Zero;
             *outKeySize = 0;

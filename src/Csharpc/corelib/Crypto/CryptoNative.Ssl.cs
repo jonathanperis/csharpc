@@ -229,6 +229,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslCtxCreate", Trigger + "CryptoNative_SslCtxCreate")]
         public static IntPtr SslCtxCreate(IntPtr method)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (method == IntPtr.Zero) return IntPtr.Zero;
             IntPtr ctx = SSL_CTX_new(method);
@@ -279,6 +280,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslCreate", Trigger + "CryptoNative_SslCreate")]
         public static IntPtr SslCreate(IntPtr ctx)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             IntPtr ret = SSL_new(ctx);
             // Opportunistically ask the server for a stapled OCSP response.

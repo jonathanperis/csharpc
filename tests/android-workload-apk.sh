@@ -9,9 +9,9 @@
 # succeed without exceptions or SIGABRT.
 #
 # Usage:
-#   tests/android-workload-apk.sh                       # build + run in a temp dir
-#   tests/android-workload-apk.sh --build-only <dir>    # build APK & verify .so, save into <dir>
-#   tests/android-workload-apk.sh --run-only <dir>      # install & boot APK from <dir> via adb
+#   tests/android-workload-apk.sh                                    # build + run android-x64 in a temp dir
+#   tests/android-workload-apk.sh [--rid <rid>] --build-only <dir>   # build APK & verify .so (android-x64 | android-arm64)
+#   tests/android-workload-apk.sh --run-only <dir>                   # install & boot android-x64 APK from <dir> via adb
 source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"  # bash >= 4.4 (#198)
 set -euo pipefail
 
@@ -23,25 +23,42 @@ PKG_ID="dev.csharpc.android.smoke"
 ACTIVITY="dev.csharpc.android.smoke.MainActivity"
 APK_NAME="AndroidSmoke-Signed.apk"
 MODE="both"
+RID="android-x64"
 ARTIFACT_DIR=""
 
-if [[ $# -gt 0 ]]; then
+while [[ $# -gt 0 ]]; do
   case "$1" in
+    --rid)
+      RID="${2:-}"
+      [[ "$RID" == "android-x64" || "$RID" == "android-arm64" ]] || { echo "usage: unsupported --rid '$RID' (android-x64 | android-arm64)" >&2; exit 2; }
+      shift 2
+      ;;
     --build-only)
       MODE="build"
       ARTIFACT_DIR="${2:-}"
-      [[ -n "$ARTIFACT_DIR" ]] || { echo "usage: $0 --build-only <artifact_dir>" >&2; exit 2; }
+      [[ -n "$ARTIFACT_DIR" ]] || { echo "usage: $0 [--rid <rid>] --build-only <artifact_dir>" >&2; exit 2; }
+      shift 2
       ;;
     --run-only)
       MODE="run"
       ARTIFACT_DIR="${2:-}"
       [[ -n "$ARTIFACT_DIR" ]] || { echo "usage: $0 --run-only <artifact_dir>" >&2; exit 2; }
+      shift 2
       ;;
     *)
-      echo "usage: $0 [--build-only <dir> | --run-only <dir>]" >&2
+      echo "usage: $0 [--rid android-x64|android-arm64] [--build-only <dir> | --run-only <dir>]" >&2
       exit 2
       ;;
   esac
+done
+
+case "$RID" in
+  android-x64)   ABI="x86_64";    ELF_ARCH="X86-64" ;;
+  android-arm64) ABI="arm64-v8a"; ELF_ARCH="AArch64" ;;
+esac
+if [[ "$MODE" == "both" && "$RID" != "android-x64" ]]; then
+  echo "usage: --rid $RID requires --build-only <dir>" >&2
+  exit 2
 fi
 
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
@@ -169,11 +186,11 @@ CS
     -p:JavaSdkDirectory="$java_sdk" \
     -nologo
 
-  echo "Publishing AndroidSmoke APK with csharpc PublishAot..."
+  echo "Publishing AndroidSmoke APK ($RID) with csharpc PublishAot..."
   local publish_log="$ARTIFACT_DIR/publish.log"
   env -u CSHARPC_CC "$DOTNET" publish "$proj_dir/AndroidSmoke.csproj" \
     -c Release \
-    -r android-x64 \
+    -r "$RID" \
     -p:PublishAot=true \
     -p:AndroidPackageFormat=apk \
     -p:AcceptAndroidSDKLicenses=true \
@@ -187,35 +204,35 @@ CS
     echo "FAIL: publish did not invoke csharpc (missing 'Generating native code (csharpc)' in publish.log)" >&2
     exit 1
   fi
-  echo "PASS: publish invoked csharpc"
+  echo "PASS: publish invoked csharpc ($RID)"
 
   local signed_apk=""
-  for dir in "$proj_dir/bin/Release/net11.0-android/android-x64/publish" "$proj_dir/bin/Release/net11.0-android/android-x64"; do
+  for dir in "$proj_dir/bin/Release/net11.0-android/$RID/publish" "$proj_dir/bin/Release/net11.0-android/$RID"; do
     if [[ -d "$dir" ]]; then
       signed_apk="$(find "$dir" -maxdepth 1 -type f -name '*-Signed.apk' | head -n 1 || true)"
       [[ -n "$signed_apk" ]] && break
     fi
   done
-  [[ -n "$signed_apk" && -f "$signed_apk" ]] || { echo "FAIL: signed APK not found under $proj_dir/bin/Release/net11.0-android/android-x64" >&2; exit 1; }
+  [[ -n "$signed_apk" && -f "$signed_apk" ]] || { echo "FAIL: signed APK not found under $proj_dir/bin/Release/net11.0-android/$RID" >&2; exit 1; }
   cp "$signed_apk" "$ARTIFACT_DIR/$APK_NAME"
   echo "PASS: packaged $APK_NAME ($(stat -c%s "$ARTIFACT_DIR/$APK_NAME") bytes)"
 
   local apk_entries
   apk_entries="$(unzip -Z1 "$ARTIFACT_DIR/$APK_NAME")"
-  if ! grep -Fxq 'lib/x86_64/libAndroidSmoke.so' <<< "$apk_entries"; then
-    echo "FAIL: APK missing lib/x86_64/libAndroidSmoke.so" >&2
+  if ! grep -Fxq "lib/$ABI/libAndroidSmoke.so" <<< "$apk_entries"; then
+    echo "FAIL: APK missing lib/$ABI/libAndroidSmoke.so" >&2
     printf '%s\n' "$apk_entries" >&2
     exit 1
   fi
 
   local so_dir="$WORK/so"
   mkdir -p "$so_dir"
-  unzip -qo "$ARTIFACT_DIR/$APK_NAME" 'lib/x86_64/libAndroidSmoke.so' -d "$so_dir"
-  local so="$so_dir/lib/x86_64/libAndroidSmoke.so"
+  unzip -qo "$ARTIFACT_DIR/$APK_NAME" "lib/$ABI/libAndroidSmoke.so" -d "$so_dir"
+  local so="$so_dir/lib/$ABI/libAndroidSmoke.so"
   local hdr dynsyms dyn
   hdr="$(readelf -h "$so")"
   grep -q 'ELF64' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not ELF64" >&2; echo "$hdr" >&2; exit 1; }
-  grep -q 'X86-64' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not X86-64" >&2; echo "$hdr" >&2; exit 1; }
+  grep -q "$ELF_ARCH" <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not $ELF_ARCH" >&2; echo "$hdr" >&2; exit 1; }
   grep -q 'DYN' <<< "$hdr" || { echo "FAIL: libAndroidSmoke.so is not ET_DYN" >&2; echo "$hdr" >&2; exit 1; }
 
   dynsyms="$(readelf --dyn-syms -W "$so")"
@@ -236,7 +253,25 @@ CS
     echo "$dyn" >&2
     exit 1
   fi
-  echo "PASS: lib/x86_64/libAndroidSmoke.so verified (ELF64 X86-64 DYN, JNI_OnLoad exported, bionic libc.so)"
+  if grep -q 'libcrypto\.so\.3' <<< "$dyn"; then
+    echo "FAIL: libAndroidSmoke.so unexpectedly depends on libcrypto.so.3" >&2
+    echo "$dyn" >&2
+    exit 1
+  fi
+  if [[ "$ELF_ARCH" == "AArch64" ]]; then
+    local phdrs align load_count=0
+    phdrs="$(readelf -W -l "$so")"
+    while read -r align; do
+      load_count=$((load_count + 1))
+      if (( align < 16384 )); then
+        echo "FAIL: AArch64 LOAD segment alignment $align < 16 KiB" >&2
+        echo "$phdrs" >&2
+        exit 1
+      fi
+    done < <(awk '/^[[:space:]]*LOAD /{ print $NF }' <<< "$phdrs")
+    (( load_count > 0 )) || { echo "FAIL: no LOAD segments found in $so" >&2; exit 1; }
+  fi
+  echo "PASS: lib/$ABI/libAndroidSmoke.so verified (ELF64 $ELF_ARCH DYN, JNI_OnLoad exported, bionic libc.so, zero libcrypto.so.3)"
 }
 
 dump_logcat() {

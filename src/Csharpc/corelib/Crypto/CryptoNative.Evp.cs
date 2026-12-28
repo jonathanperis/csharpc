@@ -106,6 +106,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpMdCtxCreate", Trigger + "CryptoNative_EvpMdCtxCreate")]
         public static IntPtr EvpMdCtxCreate(IntPtr type)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             IntPtr ctx = EVP_MD_CTX_new();
             if (ctx == IntPtr.Zero)
@@ -215,6 +216,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpDigestOneShot", Trigger + "CryptoNative_EvpDigestOneShot")]
         public static int EvpDigestOneShot(IntPtr type, void* source, int sourceSize, byte* md, uint* mdSize)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             if (type == IntPtr.Zero || sourceSize < 0 || md == null || mdSize == null) return 0;
             IntPtr ctx = EvpMdCtxCreate(type);
@@ -288,6 +290,7 @@ namespace CsharpcCoreLib
 
         private static IntPtr FetchMd(int slot, ReadOnlySpan<byte> name, bool nonFips)
         {
+            RequireOpenSsl();
             nint md = Volatile.Read(ref s_fetchedMds[slot]);
             if (md != 0) return (IntPtr)md;
             ERR_clear_error();
@@ -336,6 +339,7 @@ namespace CsharpcCoreLib
         public static int Pbkdf2(byte* password, int passwordLength, byte* salt, int saltLength, int iterations, IntPtr digest,
             byte* destination, int destinationLength)
         {
+            RequireOpenSsl();
             if (passwordLength < 0 || saltLength < 0 || iterations <= 0 || digest == IntPtr.Zero || destination == null || destinationLength < 0)
                 return -1;
             ERR_clear_error();
@@ -371,6 +375,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_HmacCreate", Trigger + "CryptoNative_HmacCreate")]
         public static IntPtr HmacCreate(byte* key, int keyLen, IntPtr md)
         {
+            RequireOpenSsl();
             if (keyLen < 0 || (key == null && keyLen != 0) || md == IntPtr.Zero) return IntPtr.Zero;
             if (Volatile.Read(ref s_evpMacHmacFetched) == 0)
             {
@@ -643,6 +648,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpMacCtxNew", Trigger + "CryptoNative_EvpMacCtxNew")]
         public static IntPtr EvpMacCtxNew(IntPtr mac)
         {
+            RequireOpenSsl();
             ERR_clear_error();
             return EVP_MAC_CTX_new(mac);
         }
@@ -791,6 +797,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpCipherCreatePartial", Trigger + "CryptoNative_EvpCipherCreatePartial")]
         public static IntPtr EvpCipherCreatePartial(IntPtr type)
         {
+            RequireOpenSsl();
             if (type == IntPtr.Zero) return IntPtr.Zero;
             ERR_clear_error();
             IntPtr ctx = EVP_CIPHER_CTX_new();
@@ -949,6 +956,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpKdfFetch", Trigger + "CryptoNative_EvpKdfFetch")]
         public static IntPtr EvpKdfFetch(byte* algorithm, int* haveFeature)
         {
+            RequireOpenSsl();
             if (haveFeature == null) return IntPtr.Zero;
             *haveFeature = 0;
             if (algorithm == null) return IntPtr.Zero;
