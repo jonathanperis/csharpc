@@ -182,7 +182,7 @@ if [[ -z "$FILTER" || "IlApp" == *"$FILTER"* ]]; then
   lib="$WORK/il/IlShapes/bin/Release/net11.0/IlShapes.dll"
   (cd "$WORK/il/IlApp" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected"
   if "$DOTNET" "$CSHARPC_DLL" "$WORK/il/IlApp/Program.cs" -r "$lib" -o "$WORK/loose" > "$WORK/log" 2>&1; then
-    run_expect_zero "$WORK/actual" "$WORK/loose" || true; check "IlApp: csharpc Program.cs -r IlShapes.dll" "$WORK/expected" "$WORK/actual"
+    run_expect_zero_raw "$WORK/actual" "$WORK/loose" || true; check "IlApp: csharpc Program.cs -r IlShapes.dll" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlApp: csharpc -r"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 
@@ -192,7 +192,7 @@ if [[ -z "$FILTER" || "IlApp" == *"$FILTER"* ]]; then
   if "$DOTNET" build "$WORK/il/IlApp/IlApp.csproj" -c Release -o "$WORK/ilmain" -v quiet -nologo > "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$WORK/ilmain/IlApp.dll" -O0 -o "$WORK/ilmain-exe/" > "$WORK/log" 2>&1; then
     (cd "$WORK/il/IlApp" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected"
-    run_expect_zero "$WORK/actual" "$WORK/ilmain-exe/IlApp" || true; check "IlApp: csharpc IlApp.dll (the program as IL)" "$WORK/expected" "$WORK/actual"
+    run_expect_zero_raw "$WORK/actual" "$WORK/ilmain-exe/IlApp" || true; check "IlApp: csharpc IlApp.dll (the program as IL)" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlApp: csharpc IlApp.dll"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 
@@ -210,7 +210,7 @@ if [[ -z "$FILTER" || "IlSelfContainedApp" == *"$FILTER"* ]]; then
   if "$DOTNET" build "$sc/IlSelfContainedApp.csproj" -c Release -p:IlRid="$rid" -o "$WORK/scmain" -v quiet -nologo > "$WORK/log" 2>&1 \
      && [[ -f "$WORK/scmain/System.Private.CoreLib.dll" ]] \
      && "$DOTNET" "$CSHARPC_DLL" "$WORK/scmain/IlSelfContainedApp.dll" -O0 -o "$WORK/scmain-exe/" > "$WORK/log" 2>&1; then
-    run_expect_zero "$WORK/actual" "$WORK/scmain-exe/IlSelfContainedApp" || true; check "IlSelfContainedApp: csharpc IlSelfContainedApp.dll (a self-contained build)" "$WORK/expected" "$WORK/actual"
+    run_expect_zero_raw "$WORK/actual" "$WORK/scmain-exe/IlSelfContainedApp" || true; check "IlSelfContainedApp: csharpc IlSelfContainedApp.dll (a self-contained build)" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlSelfContainedApp: csharpc IlSelfContainedApp.dll"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 
@@ -221,7 +221,7 @@ if [[ -z "$FILTER" || "IlAspNetCoreApp" == *"$FILTER"* ]]; then
   if "$DOTNET" build "$WORK/il/IlAspNetCoreApp/IlAspNetCoreApp.csproj" -c Release -o "$WORK/webmain" -v quiet -nologo > "$WORK/log" 2>&1 \
      && grep -q '"Microsoft.AspNetCore.App"' "$WORK/webmain/IlAspNetCoreApp.runtimeconfig.json" \
      && "$DOTNET" "$CSHARPC_DLL" "$WORK/webmain/IlAspNetCoreApp.dll" -O0 -o "$WORK/webmain-exe/" > "$WORK/log" 2>&1; then
-    (cd "$WORK/il/IlAspNetCoreApp" && run_expect_zero "$WORK/actual" "$WORK/webmain-exe/IlAspNetCoreApp") || true
+    (cd "$WORK/il/IlAspNetCoreApp" && run_expect_zero_raw "$WORK/actual" "$WORK/webmain-exe/IlAspNetCoreApp") || true
     check "IlAspNetCoreApp: csharpc IlAspNetCoreApp.dll (frameworks from runtimeconfig.json)" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlAspNetCoreApp: csharpc IlAspNetCoreApp.dll"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
@@ -252,13 +252,13 @@ if [[ -z "$FILTER" || "RidApp" == *"$FILTER"* ]]; then
     rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
     for opt in -O0 -O2; do
       if "$DOTNET" "$CSHARPC_DLL" "$rd/RidApp/RidApp.csproj" "$opt" -o "$WORK/rid$opt/RidApp" > "$WORK/log" 2>&1; then
-        run_expect_zero "$WORK/actual" "$WORK/rid$opt/RidApp" || true; check "RidApp $opt: runtimes/<rid> assets from the project" "$WORK/expected" "$WORK/actual"
+        run_expect_zero_raw "$WORK/actual" "$WORK/rid$opt/RidApp" || true; check "RidApp $opt: runtimes/<rid> assets from the project" "$WORK/expected" "$WORK/actual"
       else echo "FAIL RidApp $opt: csharpc RidApp.csproj"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
     done
     rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
     if "$DOTNET" build "$rd/RidApp/RidApp.csproj" -c Release -o "$WORK/ridmain" -v quiet -nologo > "$WORK/log" 2>&1 \
        && "$DOTNET" "$CSHARPC_DLL" "$WORK/ridmain/RidApp.dll" -O0 -o "$WORK/ridmain-exe/RidApp" > "$WORK/log" 2>&1; then
-      run_expect_zero "$WORK/actual" "$WORK/ridmain-exe/RidApp" || true; check "RidApp: runtimes/<rid> assets of the program as IL (deps.json)" "$WORK/expected" "$WORK/actual"
+      run_expect_zero_raw "$WORK/actual" "$WORK/ridmain-exe/RidApp" || true; check "RidApp: runtimes/<rid> assets of the program as IL (deps.json)" "$WORK/expected" "$WORK/actual"
     else echo "FAIL RidApp: csharpc RidApp.dll"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
   else echo "FAIL RidApp: building the RidPkg test package"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
 fi
