@@ -304,6 +304,7 @@ public sealed partial class ModuleCodeGen
             FinishNestedTypes();
             FinishPInvokeResolver();
             FinishRuntimeMarshalRegistry();
+            FinishDelegateThunkMap();
             ResolveTaskMethodTables();
             FinishMethodDictionaries();
             FinishStringPool();
@@ -1426,7 +1427,7 @@ public sealed partial class ModuleCodeGen
 
         var structType = Llvm.NamedStruct("class." + Mangler.MetadataName(type));
         var layout = new ClassLayout { Type = type, InstanceType = structType, Base = baseLayout };
-        _layouts[type] = layout;
+        RecordLayout(type, layout);
         NoteAnnotatedHierarchy(type);
 
         // Fields: header, then inherited fields (same indices as in the base), then our own.
@@ -1605,7 +1606,7 @@ public sealed partial class ModuleCodeGen
         layout.SlotOf[getMessage.OriginalDefinition] = ExceptionMessageSlot;
         var getStackTrace = exception.GetMembers("StackTrace").OfType<IPropertySymbol>().First().GetMethod!;
         layout.SlotOf[getStackTrace.OriginalDefinition] = ExceptionStackTraceSlot;
-        _layouts[type] = layout;
+        RecordLayout(type, layout);
 
         if (s_runtimeExceptionTypes.Contains(name))
         {

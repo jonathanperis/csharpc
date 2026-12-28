@@ -63,7 +63,7 @@ public sealed partial class ModuleCodeGen
     {
         var canonicalLayout = GetStructLayout(canonical);
         var layout = new StructLayout { Type = exact, LlvmType = canonicalLayout.LlvmType };
-        _structs[exact] = layout;
+        RecordStruct(exact, layout);
         if (canonicalLayout.ByteOffset is { } canonicalOffsets)
         {
             var offsets = new Dictionary<IFieldSymbol, uint>(SymbolEqualityComparer.Default);
@@ -257,7 +257,7 @@ public sealed partial class ModuleCodeGen
                 || inlineArray.ConstructorArguments is not [{ Value: int length }] || length <= 0)
                 throw CompileError.Unsupported($"[InlineArray] struct '{type.Name}'", type);
             var arrayLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-            _structs[type] = arrayLayout;
+            RecordStruct(type, arrayLayout);
             arrayLayout.FieldIndex[fields[0]] = 0;
             arrayLayout.FieldIndex[fields[0].OriginalDefinition] = 0;
             LlvmContext.SetBody(arrayLayout.LlvmType, [LlvmContext.Array(FieldStorage(fields[0]), (uint)length)]);
@@ -275,7 +275,7 @@ public sealed partial class ModuleCodeGen
             var size = (int)Types.Target.SizeOf(storage);
             if (size == 0 || custom.Size % size != 0) throw custom.Rejection;
             var bufferLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-            _structs[type] = bufferLayout;
+            RecordStruct(type, bufferLayout);
             bufferLayout.FieldIndex[element] = 0;
             bufferLayout.FieldIndex[element.OriginalDefinition] = 0;
             LlvmContext.SetBody(bufferLayout.LlvmType, [LlvmContext.Array(storage, (uint)(custom.Size / size))]);
@@ -287,7 +287,7 @@ public sealed partial class ModuleCodeGen
         if (custom is { Size: > 0 } && !InstanceFields(type).Any())
         {
             var paddingLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-            _structs[type] = paddingLayout;
+            RecordStruct(type, paddingLayout);
             LlvmContext.SetBody(paddingLayout.LlvmType, IsAutoLayout(type) ? [Llvm.I8] : [LlvmContext.Array(Llvm.I8, (uint)custom.Size)]);
             return paddingLayout;
         }
@@ -309,7 +309,7 @@ public sealed partial class ModuleCodeGen
             if (largestAlign == maxAlign && totalSize % maxAlign == 0)
             {
                 var unionLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-                _structs[type] = unionLayout;
+                RecordStruct(type, unionLayout);
                 foreach (var f in unionFields)
                 {
                     unionLayout.FieldIndex[f] = 0;
@@ -342,7 +342,7 @@ public sealed partial class ModuleCodeGen
             && explicitFields.All(custom.Offsets.ContainsKey))
         {
             var explicitLayout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-            _structs[type] = explicitLayout; // field types may mention other structs
+            RecordStruct(type, explicitLayout); // field types may mention other structs
             List<LLVMTypeRef> parts = [];
             List<(IFieldSymbol Field, int Offset)> placed = [];
             ulong end = 0, align = 1;
@@ -370,7 +370,7 @@ public sealed partial class ModuleCodeGen
         }
 
         var layout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-        _structs[type] = layout; // register first: field types may mention other structs
+        RecordStruct(type, layout); // register first: field types may mention other structs
 
         List<LLVMTypeRef> elements = [];
         foreach (var f in type.GetMembers().OfType<IFieldSymbol>().Where(f => !f.IsStatic && !f.IsConst))
@@ -521,7 +521,7 @@ public sealed partial class ModuleCodeGen
         var carrier = Llvm.IntTypeOf((int)(align * 8));
         var layout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)), ByteOffset = offsets };
         foreach (var (f, offset) in offsets.ToList()) offsets[f.OriginalDefinition] = offset;
-        _structs[type] = layout;
+        RecordStruct(type, layout);
         LlvmContext.SetBody(layout.LlvmType, size == align ? [carrier] : [carrier, LlvmContext.Array(Llvm.I8, CheckedUInt(size - align, custom.Rejection))]);
         if (target.SizeOf(layout.LlvmType) != size || target.AlignOf(layout.LlvmType) != align) throw custom.Rejection;
         return layout;
@@ -558,7 +558,7 @@ public sealed partial class ModuleCodeGen
             .Concat(fields.Where(f => Class(f) == 1).OrderByDescending(PrimitiveSize)) // OrderBy is stable: declaration order within a size
             .Concat(fields.Where(f => Class(f) == 2)).ToList();
         var layout = new StructLayout { Type = type, LlvmType = Llvm.NamedStruct("struct." + Mangler.MetadataName(type)) };
-        _structs[type] = layout; // register first: field types may mention other structs
+        RecordStruct(type, layout); // register first: field types may mention other structs
         // The runtime's offsets; the LLVM struct gets byte padding wherever its own placement would fall short of them.
         ulong end = 0, align = 1;
         List<LLVMTypeRef> elements = [];

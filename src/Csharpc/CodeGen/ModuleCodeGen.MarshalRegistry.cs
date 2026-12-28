@@ -63,10 +63,23 @@ public sealed partial class ModuleCodeGen
     private readonly List<ITypeSymbol> _rtMarshalRetry = [];
     private readonly HashSet<ITypeSymbol> _rtMarshalRetrySet = new(SymbolEqualityComparer.Default);
     private int _rtMarshalReqScanned, _rtMarshalTypeMtScanned, _rtMarshalStructCount, _rtMarshalLayoutCount;
-    private (int Layouts, int Structs, int Removals) _rtMarshalRescanned = (-1, -1, -1);
+    private readonly List<INamedTypeSymbol> _rtMarshalAddedStructs = [];
+    private readonly List<INamedTypeSymbol> _rtMarshalAddedLayouts = [];
     private LLVMValueRef _runtimeMarshalHead;
     private bool _usesRuntimeMarshalRegistry;
     private bool _addedBuiltinRuntimeMarshalTypes;
+
+    private void RecordStruct(INamedTypeSymbol type, StructLayout layout)
+    {
+        _structs[type] = layout;
+        _rtMarshalAddedStructs.Add(type);
+    }
+
+    private void RecordLayout(INamedTypeSymbol type, ClassLayout layout)
+    {
+        _layouts[type] = layout;
+        _rtMarshalAddedLayouts.Add(type);
+    }
 
     internal static bool IsOpenMarshalGeneric(INamedTypeSymbol type)
     {
@@ -557,33 +570,16 @@ public sealed partial class ModuleCodeGen
         }
         while (_rtMarshalReqScanned < _runtimeMarshalRequested.Count)
             TryAddType(_runtimeMarshalRequested[_rtMarshalReqScanned++]);
-        // BuildOrForget removes failed entries from _structs/_layouts and increments _layoutRemovals;
-        // once a removal occurred, Dictionary slot reuse breaks insertion-order Skip(prev), so rescan all keys.
-        bool rescan = _layoutRemovals != 0;
-        if (rescan)
+        // Drain append-only insertion queues so BuildOrForget removals never force O(N*R) full dictionary rescans.
+        while (_rtMarshalStructCount < _rtMarshalAddedStructs.Count)
         {
-            var state = (_layouts.Count, _structs.Count, _layoutRemovals);
-            if (_rtMarshalRescanned != state)
-            {
-                _rtMarshalRescanned = state;
-                foreach (var t in _structs.Keys.ToArray()) TryAddType(t);
-                foreach (var t in _layouts.Keys.ToArray()) TryAddType(t);
-            }
+            var t = _rtMarshalAddedStructs[_rtMarshalStructCount++];
+            if (_structs.ContainsKey(t)) TryAddType(t);
         }
-        else
+        while (_rtMarshalLayoutCount < _rtMarshalAddedLayouts.Count)
         {
-            if (_structs.Count != _rtMarshalStructCount)
-            {
-                var prev = _rtMarshalStructCount;
-                _rtMarshalStructCount = _structs.Count;
-                foreach (var t in _structs.Keys.Skip(prev).ToArray()) TryAddType(t);
-            }
-            if (_layouts.Count != _rtMarshalLayoutCount)
-            {
-                var prev = _rtMarshalLayoutCount;
-                _rtMarshalLayoutCount = _layouts.Count;
-                foreach (var t in _layouts.Keys.Skip(prev).ToArray()) TryAddType(t);
-            }
+            var t = _rtMarshalAddedLayouts[_rtMarshalLayoutCount++];
+            if (_layouts.ContainsKey(t)) TryAddType(t);
         }
         while (_rtMarshalTypeMtScanned < _typeMts.Count)
             if (_typeMts[_rtMarshalTypeMtScanned++].Type is ITypeSymbol ts)
@@ -595,13 +591,13 @@ public sealed partial class ModuleCodeGen
     private void FinishRuntimeMarshalRegistry()
     {
         if (!_usesRuntimeMarshalRegistry || _runtimeMarshalHead.IsNull) return;
-        var cur = LlvmContext.Null(Llvm.Ptr);
         var ni = Types.NativeInt;
+        var entryType = Llvm.Struct(Llvm.Ptr, ni, ni, ni, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
+        var entries = new LLVMValueRef[_runtimeMarshalNodes.Count + 1];
         for (var i = 0; i < _runtimeMarshalNodes.Count; i++)
         {
             var n = _runtimeMarshalNodes[i];
-            var init = Llvm.ConstStruct(
-                cur,
+            entries[i] = Llvm.ConstStruct(
                 n.Mt,
                 Llvm.ConstInt(ni, n.Size),
                 Llvm.ConstInt(ni, n.Flags),
@@ -610,8 +606,18 @@ public sealed partial class ModuleCodeGen
                 n.FromNative,
                 n.Destroy,
                 n.Alloc);
-            cur = Module.AddGlobal($"csharpc.marshal_runtime.node.{i}", Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Internal);
         }
-        Native.LLVMSetInitializer(_runtimeMarshalHead, cur);
+        entries[^1] = Llvm.ConstStruct(
+            LlvmContext.Null(Llvm.Ptr),
+            Llvm.ConstInt(ni, 0),
+            Llvm.ConstInt(ni, 0),
+            Llvm.ConstInt(ni, 0),
+            LlvmContext.Null(Llvm.Ptr),
+            LlvmContext.Null(Llvm.Ptr),
+            LlvmContext.Null(Llvm.Ptr),
+            LlvmContext.Null(Llvm.Ptr));
+        var tableInit = LlvmContext.ConstArray(entryType, entries);
+        var tableGlobal = Module.AddGlobal("csharpc.marshal_runtime.table", Native.LLVMTypeOf(tableInit), tableInit, constant: true, linkage: LLVMLinkage.Internal);
+        Native.LLVMSetInitializer(_runtimeMarshalHead, tableGlobal);
     }
 }

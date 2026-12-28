@@ -44,7 +44,7 @@ public sealed partial class ModuleCodeGen
         layout.MethodTable = TaskTypeOf(source) is { } sourceTask ? TaskMethodTable(sourceTask, observed: false) : ExternalGlobal("csrt_Task_MT");
         _pendingKnownLayoutMts.Enqueue((layout.MethodTable, layout.Type));
         MarkRuntimeHandle(layout.MethodTable);
-        _layouts[type] = layout;
+        RecordLayout(type, layout);
         return layout;
     }
 }
