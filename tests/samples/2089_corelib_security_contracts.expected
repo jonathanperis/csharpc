@@ -1,0 +1,7 @@
+Create(null): equals
+noHash Equals(2,2): True
+noHash GetHashCode threw NotSupportedException
+corrupt typeCount rejected
+corrupt resources rejected
+corrupt dataOffset rejected
+dict ok: True

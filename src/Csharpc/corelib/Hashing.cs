@@ -1053,6 +1053,7 @@ namespace CsharpcCoreLib
             public HmacHashEngine(HmacEngine hmac) { _hmac = hmac; }
             public override int HashSizeInBytes => _hmac.HashSizeInBytes;
             public override void Reset() => _hmac.Finish();
+            public void Clear() => _hmac.Dispose();
             public override void Append(ReadOnlySpan<byte> data) => _hmac.Append(data);
             public override byte[] Finish() => _hmac.Finish();
             public override void Finish(Span<byte> destination) => _hmac.Finish(destination);
@@ -1103,7 +1104,13 @@ namespace CsharpcCoreLib
             return true;
         }
 
-        public void Dispose() { _disposed = true; }
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_engine is HmacHashEngine hmac) hmac.Clear();
+            else _engine.Reset();
+        }
     }
 }
 #endif

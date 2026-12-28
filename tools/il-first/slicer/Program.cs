@@ -233,9 +233,8 @@ sealed class Cli
                     c.Replace["Interop::GetCryptographicallySecureRandomBytes"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamSupport::GetCryptographicallySecureRandomBytes";
                     // The Windows CoreLib's Guid.NewGuid calls ole32's CoCreateGuid instead: the same CSPRNG, with v4's version and variant bits.
                     c.Replace["Interop/Ole32::CoCreateGuid"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamSupport::CoCreateGuid";
-                    c.Redirect["System.Collections.Generic.NonRandomizedStringEqualityComparer"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamNonRandomizedStringEqualityComparer";
-                    c.Redirect["System.Collections.Generic.IInternalStringEqualityComparer"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamInternalStringEqualityComparer";
-                    c.Redirect["System.Collections.Generic.RandomizedStringEqualityComparer"] = "CsharpcCoreLib:CsharpcCoreLib.UpstreamRandomizedStringEqualityComparer";
+                    foreach (var (upstream, corelib) in CsharpcCoreLibRedirects.CoreLibInternalTypes.StringComparers)
+                        c.Redirect[upstream] = "CsharpcCoreLib:" + corelib;
                     // Interop and Interop.Sys come from the IL (the error mapping and the managed wrappers); their libSystem.Native P/Invokes are
                     // csharpc's C# contract over its libc layer (corelib/IO/SystemNative*.cs, ModuleCodeGen.PInvoke), not the pack's shim.
                     c.Stop.AddRange(["Interop/Globalization"]);
