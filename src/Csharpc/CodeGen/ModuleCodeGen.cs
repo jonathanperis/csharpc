@@ -718,11 +718,21 @@ public sealed partial class ModuleCodeGen
     /// forever (and exhaust memory), so a nesting cutoff turns it into an explicit diagnostic.
     /// </summary>
     private const int MaxGenericDepth = 16;
+    private readonly Dictionary<ITypeSymbol, int> _genericDepth = new(SymbolEqualityComparer.Default);
 
-    private static bool ExceedsGenericDepth(IMethodSymbol method)
+    private bool ExceedsGenericDepth(IMethodSymbol method)
     {
-        var depth = method.TypeArguments.Select(GenericDepth).DefaultIfEmpty(0).Max();
-        if (method.ContainingType is { } owner) depth = Math.Max(depth, GenericDepth(owner) - 1);
+        var depth = 0;
+        foreach (var arg in method.TypeArguments)
+        {
+            var argDepth = GenericDepth(arg);
+            if (argDepth > depth) depth = argDepth;
+        }
+        if (method.ContainingType is { } owner)
+        {
+            var ownerDepth = GenericDepth(owner) - 1;
+            if (ownerDepth > depth) depth = ownerDepth;
+        }
         return depth > MaxGenericDepth;
     }
 
@@ -735,14 +745,38 @@ public sealed partial class ModuleCodeGen
             method.OriginalDefinition);
     }
 
-    private static int GenericDepth(ITypeSymbol type) => type switch
+    private int GenericDepth(ITypeSymbol type)
     {
-        IArrayTypeSymbol a => 1 + GenericDepth(a.ElementType),
-        IPointerTypeSymbol p => 1 + GenericDepth(p.PointedAtType),
-        INamedTypeSymbol n => 1 + Math.Max(n.TypeArguments.Select(GenericDepth).DefaultIfEmpty(0).Max(),
-            n.ContainingType is { } outer ? GenericDepth(outer) - 1 : 0),
-        _ => 1,
-    };
+        if (_genericDepth.TryGetValue(type, out var cached)) return cached;
+        int depth;
+        switch (type)
+        {
+            case IArrayTypeSymbol a:
+                depth = 1 + GenericDepth(a.ElementType);
+                break;
+            case IPointerTypeSymbol p:
+                depth = 1 + GenericDepth(p.PointedAtType);
+                break;
+            case INamedTypeSymbol n:
+                var inner = 0;
+                foreach (var arg in n.TypeArguments)
+                {
+                    var argDepth = GenericDepth(arg);
+                    if (argDepth > inner) inner = argDepth;
+                }
+                if (n.ContainingType is { } outer)
+                {
+                    var outerDepth = GenericDepth(outer) - 1;
+                    if (outerDepth > inner) inner = outerDepth;
+                }
+                depth = 1 + inner;
+                break;
+            default:
+                depth = 1;
+                break;
+        }
+        return _genericDepth[type] = depth;
+    }
 
     /// <summary>
     /// Lambdas and local functions get one copy per substitution of their enclosing generic code
