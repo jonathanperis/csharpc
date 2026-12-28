@@ -244,7 +244,7 @@ namespace CsharpcCoreLib
             }
             if (target is Array)
                 return (IntPtr)Libc.csrt_array_data(CoreIntrinsics.ObjectToPointer(target));
-            return (IntPtr)(CoreIntrinsics.ObjectAddress(target) + sizeof(IntPtr));
+            return (IntPtr)(CoreIntrinsics.ObjectAddress(target) + (target is ValueType ? 8 : sizeof(IntPtr)));
         }
 
         public static IntPtr ToIntPtr(GCHandle value) => Of(value)._handle;

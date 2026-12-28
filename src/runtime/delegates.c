@@ -13,6 +13,7 @@ typedef struct Delegate {
     void* fn;
     csrt_Array* list;
 } Delegate;
+_Static_assert(sizeof(Delegate) == 4 * sizeof(void*), "Delegate size must match ModuleCodeGen.DelegateMethodTable");
 
 static int64_t count_of(const Delegate* d) { return d->list ? d->list->length : 1; }
 static Delegate* entry_at(Delegate* d, int64_t i) { return d->list ? ((Delegate**)d->list->data)[i] : d; }

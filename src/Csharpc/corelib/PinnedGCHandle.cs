@@ -35,11 +35,13 @@ namespace CsharpcCoreLib
 
         public bool IsAllocated => _handle != IntPtr.Zero;
 
-        /// <summary>The address of the object's data, as .NET defines it: just past the method table (an array's length field, a class's first field).</summary>
+        /// <summary>The address of the object's data, as .NET defines it: just past the method table (an array's length field, a class's first field, or a boxed value type's 8-byte-aligned payload).</summary>
         public void* GetAddressOfObjectData()
         {
             object target = H(_handle).Target;
-            return target == null ? null : CoreIntrinsics.ObjectAddress(target) + sizeof(IntPtr);
+            if (target == null) return null;
+            int offset = (target is ValueType || target is Array) ? 8 : sizeof(IntPtr);
+            return CoreIntrinsics.ObjectAddress(target) + offset;
         }
 
         public void Dispose()
