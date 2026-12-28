@@ -194,7 +194,9 @@ public sealed partial class ModuleCodeGen
             var mref = reader.GetMemberReference((MemberReferenceHandle)row.Constructor);
             if (mref.GetKind() != MemberReferenceKind.Method || !reader.StringComparer.Equals(mref.Name, ".ctor")) continue;
             if (mref.Parent.Kind != HandleKind.TypeSpecification) continue;
-            var kind = PeekTypeMapAttributeKind(reader, (TypeSpecificationHandle)mref.Parent);
+            TypeMapAttributeKind kind;
+            try { kind = PeekTypeMapAttributeKind(reader, (TypeSpecificationHandle)mref.Parent); }
+            catch (Exception e) when (e is BadImageFormatException or ArgumentOutOfRangeException) { continue; }
             if (kind == TypeMapAttributeKind.None) continue;
 
             INamedTypeSymbol? attrType;
@@ -250,11 +252,13 @@ public sealed partial class ModuleCodeGen
         switch (coded & 3)
         {
             case 0:
+                if (row > reader.GetTableRowCount(TableIndex.TypeDef)) return TypeMapAttributeKind.None;
                 var td = reader.GetTypeDefinition(MetadataTokens.TypeDefinitionHandle(row));
                 ns = reader.GetString(td.Namespace);
                 name = reader.GetString(td.Name);
                 break;
             case 1:
+                if (row > reader.GetTableRowCount(TableIndex.TypeRef)) return TypeMapAttributeKind.None;
                 var tr = reader.GetTypeReference(MetadataTokens.TypeReferenceHandle(row));
                 ns = reader.GetString(tr.Namespace);
                 name = reader.GetString(tr.Name);

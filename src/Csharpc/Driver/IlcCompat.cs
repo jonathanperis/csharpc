@@ -1088,15 +1088,13 @@ public static class IlcCompat
             || File.Exists(Path.Combine(dir, "..", "native", "System.Private.CoreLib.dll"))
             || File.Exists(Path.Combine(dir, "..", "..", "native", "System.Private.CoreLib.dll")));
 
+        var isBareName = string.IsNullOrEmpty(Path.GetDirectoryName(rawSpec));
         var isKnownNetCore = KnownNetCoreNames.Value.Contains(asmName);
         var isKnownAspNet = KnownAspNetCoreNames.Value.Contains(asmName);
         if (isKnownAspNet)
         {
-            // Distinguish shared-framework Microsoft.AspNetCore.* from standalone user/NuGet DLLs only when in a pack/missing/ref/facade,
-            // or for Microsoft.AspNetCore.* assemblies shipped by the framework.
-            if (!File.Exists(fullPath) || dirHasCoreLib
-                || asmName.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase)
-                || IsReferenceOrCoreLibFacade(fullPath))
+            // Distinguish shared-framework Microsoft.AspNetCore.* from standalone user/NuGet DLLs only when in a pack/bare-missing/ref/facade.
+            if ((isBareName && !File.Exists(fullPath)) || dirHasCoreLib || IsReferenceOrCoreLibFacade(fullPath))
             {
                 isAspNetCore = true;
                 return true;
@@ -1105,14 +1103,14 @@ public static class IlcCompat
 
         if (isKnownNetCore)
         {
-            if (!File.Exists(fullPath)) return true;
+            if (isBareName && !File.Exists(fullPath)) return true;
             if (dirHasCoreLib) return true;
             if (IsReferenceOrCoreLibFacade(fullPath)) return true;
         }
 
-        // Handle NativeAOT/self-contained System.Private.* assemblies alongside CoreLib or when unreferenced directly.
+        // Handle NativeAOT/self-contained System.Private.* assemblies alongside CoreLib or bare pseudo-references.
         if (asmName.StartsWith("System.Private.", StringComparison.OrdinalIgnoreCase)
-            && (!File.Exists(fullPath) || dirHasCoreLib))
+            && ((isBareName && !File.Exists(fullPath)) || dirHasCoreLib))
             return true;
 
         return false;

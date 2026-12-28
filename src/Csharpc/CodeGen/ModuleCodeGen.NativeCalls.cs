@@ -82,6 +82,8 @@ public sealed partial class ModuleCodeGen
                 throw CompileError.Unsupported($"'{type}' in the signature of an unmanaged function pointer or [UnmanagedCallersOnly] method (marshalled by .NET)");
         if (!adapt) return null;
         var parameters = signature.Parameters.Select(p => ClassifyNativeCallParameter(p, disableMarshalling)).ToList();
+        if (parameters.FirstOrDefault(p => p.Layout is not null) is { } nonBlittable)
+            throw CompileError.Unsupported($"non-blittable struct '{nonBlittable.Type}' in the signature of an unmanaged function pointer or [UnmanagedCallersOnly] method");
         var (native, kind, structType, sret) = ClassifyNativeCallReturn(signature, disableMarshalling);
         return new NativeShape(parameters, native, kind, structType, sret);
     }
@@ -135,7 +137,10 @@ public sealed partial class ModuleCodeGen
                 case ParamKind.Struct:
                 {
                     var coerced = CoercedStruct(p.NativeTypes);
-                    var slot = b.Alloca(LargerOf(p.StructType, coerced), "abi");
+                    var slotType = LargerOf(p.StructType, coerced);
+                    var slot = b.Alloca(slotType, "abi");
+                    if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(p.StructType))
+                        b.Store(LlvmContext.Null(slotType), slot);
                     b.Store(value, slot);
                     for (var k = 0; k < p.NativeTypes.Length; k++)
                         args.Add(b.Load(p.NativeTypes[k], b.StructGep(coerced, slot, (uint)k)));
@@ -168,7 +173,10 @@ public sealed partial class ModuleCodeGen
                 break;
             case ParamKind.Struct:
             {
-                var slot = b.Alloca(LargerOf(shape.ReturnStruct, shape.NativeReturn), "ret");
+                var slotType = LargerOf(shape.ReturnStruct, shape.NativeReturn);
+                var slot = b.Alloca(slotType, "ret");
+                if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(shape.NativeReturn))
+                    b.Store(LlvmContext.Null(slotType), slot);
                 b.Store(result, slot);
                 b.Ret(b.Load(shape.ReturnStruct, slot));
                 break;
@@ -333,7 +341,10 @@ public sealed partial class ModuleCodeGen
                 case ParamKind.Struct:
                 {
                     var coerced = CoercedStruct(p.NativeTypes);
-                    var slot = b.Alloca(LargerOf(p.StructType, coerced), "abi");
+                    var slotType = LargerOf(p.StructType, coerced);
+                    var slot = b.Alloca(slotType, "abi");
+                    if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(coerced))
+                        b.Store(LlvmContext.Null(slotType), slot);
                     for (var k = 0; k < p.NativeTypes.Length; k++) b.Store(thunk.Param(next + (uint)k), b.StructGep(coerced, slot, (uint)k));
                     args.Add(b.Load(p.StructType, slot));
                     break;
@@ -346,7 +357,14 @@ public sealed partial class ModuleCodeGen
             }
             next += (uint)p.NativeTypes.Length;
         }
-        var retSlot = shape.ReturnKind == ParamKind.Struct ? b.Alloca(LargerOf(shape.ReturnStruct, shape.NativeReturn), "ret") : default;
+        LLVMValueRef retSlot = default;
+        if (shape.ReturnKind == ParamKind.Struct)
+        {
+            var slotType = LargerOf(shape.ReturnStruct, shape.NativeReturn);
+            retSlot = b.Alloca(slotType, "ret");
+            if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(shape.ReturnStruct))
+                b.Store(LlvmContext.Null(slotType), retSlot);
+        }
         var (fencePad, wasmBarrier) = BeginNativeExceptionFence(b, thunk);
         var result = b.Call(target.Type, target.Fn, [.. args]);
         EndNativeExceptionFenceNormal(b, wasmBarrier);

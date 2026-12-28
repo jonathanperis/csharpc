@@ -28,11 +28,10 @@ public sealed partial class ModuleCodeGen
     internal LLVMValueRef DisplayClassMethodTable(EnvScope scope, string name, INamedTypeSymbol owner, ulong size)
     {
         if (_displayClasses.TryGetValue(scope, out var mt)) return mt;
-        string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
         var (dcMtName, dcMtNameFlag) = MtNameField(name);
         var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), dcMtName, Llvm.ConstInt(Llvm.I32, (long)size), Llvm.ConstUInt(Llvm.I32, dcMtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
-            LlvmContext.ConstArray(Llvm.Ptr, [.. defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn)]));
+            LlvmContext.ConstArray(Llvm.Ptr, DefaultObjectSlots()));
         mt = Module.AddGlobal("csrt.displayclass." + name, Native.LLVMTypeOf(init), init, constant: true, linkage: LLVMLinkage.Private);
         RegisterTypeMethodTable(mt, new DisplayClassType(name, owner));
         return _displayClasses[scope] = mt;

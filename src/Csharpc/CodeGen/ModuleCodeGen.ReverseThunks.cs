@@ -403,7 +403,10 @@ public sealed partial class ModuleCodeGen
                 case ParamKind.Struct:
                 {
                     var coerced = CoercedStruct(p.NativeTypes);
-                    var slot = b.Alloca(LargerOf(p.StructType, coerced), "abi");
+                    var slotType = LargerOf(p.StructType, coerced);
+                    var slot = b.Alloca(slotType, "abi");
+                    if (Types.Target.SizeOf(slotType) > Types.Target.SizeOf(coerced))
+                        b.Store(LlvmContext.Null(slotType), slot);
                     for (var k = 0; k < p.NativeTypes.Length; k++) b.Store(adapter.Param(next + (uint)k), b.StructGep(coerced, slot, (uint)k));
                     args.Add(b.Load(p.StructType, slot));
                     break;
@@ -619,6 +622,7 @@ public sealed partial class FunctionCodeGen
             _m.CString("a native callback was made on a delegate that has been garbage collected: keep the delegate passed to Marshal.GetFunctionPointerForDelegate reachable while native code can call it"));
         _b.Unreachable();
         _b.PositionAtEnd(call);
+        var (fencePad, wasmBarrier) = _m.BeginNativeExceptionFence(_b, _fn.Fn);
 
         var args = new List<LLVMValueRef>();
         List<(LLVMValueRef Slot, LLVMValueRef NativePtr, ModuleCodeGen.DelegateParam Param)> byRefWritebacks = [];
@@ -730,9 +734,7 @@ public sealed partial class FunctionCodeGen
         foreach (var p in invoke.Parameters) managed.Add(p.RefKind == RefKind.None ? T.Value(p.Type) : L.Ptr);
         var returnType = invoke.ReturnsVoid ? L.Void : T.Value(invoke.ReturnType);
         var fnType = L.FunctionType(returnType, [.. managed]);
-        var (fencePad, wasmBarrier) = _m.BeginNativeExceptionFence(_b, _fn.Fn);
         var result = InvokeDelegate(del, returnType, (target, fn) => _b.Call(fnType, fn, [target, .. args]));
-        _m.EndNativeExceptionFenceNormal(_b, wasmBarrier);
 
         foreach (var (mSlot, nativePtr, p) in byRefWritebacks)
         {
@@ -783,6 +785,7 @@ public sealed partial class FunctionCodeGen
 
         if (invoke.ReturnsVoid)
         {
+            _m.EndNativeExceptionFenceNormal(_b, wasmBarrier);
             _b.RetVoid();
         }
         else
@@ -799,6 +802,7 @@ public sealed partial class FunctionCodeGen
                     L.Ptr),
                 _ => result,
             };
+            _m.EndNativeExceptionFenceNormal(_b, wasmBarrier);
             _b.Ret(retVal);
         }
         _m.EmitNativeExceptionFencePad(_b, fencePad, wasmBarrier);

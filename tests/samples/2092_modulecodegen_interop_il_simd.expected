@@ -1,0 +1,3 @@
+generic-sizeof=ok
+h22=6,6,True,True
+avx-cvt=-2147483648,2,2,-2,-2147483648,0,0,4

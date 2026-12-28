@@ -1413,7 +1413,7 @@ namespace CsharpcCoreLib
             }
             nint mt = *(nint*)CoreIntrinsics.ObjectToPointer(o);
             nint* node = MarshalImpl.FindMarshalNode(mt, head);
-            if (node == null || node[2] < 0 || (node[3] & (MarshalImpl.MarshalFlagFixedBuffer | MarshalImpl.MarshalFlagAnsiChar)) != 0)
+            if (node == null || node[2] < 0 || (node[3] & (MarshalImpl.MarshalFlagFixedBuffer | MarshalImpl.MarshalFlagAnsiChar | MarshalImpl.MarshalFlagGeneric)) != 0 || node[5] == 0)
                 throw new ArgumentException("Type '" + o.GetType() + "' cannot be marshaled as an unmanaged structure; no meaningful size or offset can be computed.");
             void* nativeBuf = Libc.Alloc((nuint)node[2]);
             nint strCount = node[4];

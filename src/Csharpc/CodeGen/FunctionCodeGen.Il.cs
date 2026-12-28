@@ -819,7 +819,7 @@ public sealed partial class FunctionCodeGen
             }
             target.Entry = entry;
             target.EntryStores = stores;
-            target.Carried = IlCarry(values);
+            target.Carried = target.NoConstantCarry ? IlCarryDynamicOnly(values) : IlCarry(values);
             RecordIlTransferFlow(target, values);
         }
         else

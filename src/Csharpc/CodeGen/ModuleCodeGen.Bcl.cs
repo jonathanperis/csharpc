@@ -15,8 +15,8 @@ public sealed partial class ModuleCodeGen
     private LLVMValueRef[] DefaultObjectSlots() => _defaultObjectSlots ??=
     [
         Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
-        Runtime("csrt_object_equals_default", Llvm.Ptr, Llvm.Ptr).Fn,
-        Runtime("csrt_object_get_hash_code_default", Llvm.Ptr, Llvm.Ptr).Fn,
+        Runtime("csrt_object_equals_default", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn,
+        Runtime("csrt_object_get_hash_code_default", Llvm.I32, Llvm.Ptr).Fn,
     ];
 
     private LoweredFunction NewComparer(string key, out bool existed)

@@ -205,6 +205,14 @@ public sealed partial class FunctionCodeGen
             }
             case ILOpCode.Switch:
             {
+                if (_ilIndex == block.Last && il.FoldedBranches is not null && il.FoldedBranches.TryGetValue(block.Start, out var only))
+                {
+                    Pop();
+                    var target = IlTarget(only);
+                    IlTransfer(target, stack);
+                    _b.Br(target.Llvm);
+                    return true;
+                }
                 var value = IlInt(Pop());
                 if (value.Kind != IlKind.Int32) value = value with { Value = _b.Cast(LLVMOpcode.Trunc, value.Value, L.I32) };
                 var fallthrough = IlTarget(instruction.Next);

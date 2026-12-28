@@ -652,7 +652,22 @@ public sealed partial class FunctionCodeGen
                 var srcEl = AnyX86VectorElementAt(parameters[0].Type, at) ?? PointeeAt(parameters[0].Type);
                 if (srcEl is not { } se) return null;
                 if (se.IsFloat && wide.Bits == 32)
-                    return Raw(_b.Cast(wide.IsSigned ? LLVMOpcode.FPToSI : LLVMOpcode.FPToUI, View(a[0], se), VectorOf(wide)));
+                {
+                    var dstVec = VectorOf(wide);
+                    var srcVec = View(a[0], se);
+                    var is512Src = se.Count * se.Bits == 512;
+                    if (wide.IsSigned)
+                    {
+                        if (is512Src)
+                            return Intrinsic(se.Bits == 32 ? "llvm.x86.avx512.mask.cvtps2dq.512" : "llvm.x86.avx512.mask.cvtpd2dq.512",
+                                dstVec, srcVec, LlvmContext.Null(dstVec), L.ConstInt(L.IntType(se.Count), -1), L.ConstInt(L.I32, 4));
+                        return Intrinsic(se.Bits == 32 ? "llvm.x86.avx.cvt.ps2dq.256" : "llvm.x86.avx.cvt.pd2dq.256", dstVec, srcVec);
+                    }
+                    if (is512Src)
+                        return Intrinsic(se.Bits == 32 ? "llvm.x86.avx512.mask.cvtps2udq.512" : "llvm.x86.avx512.mask.cvtpd2udq.512",
+                            dstVec, srcVec, LlvmContext.Null(dstVec), L.ConstInt(L.IntType(se.Count), -1), L.ConstInt(L.I32, 4));
+                    return null;
+                }
                 if (se.IsFloat) return null;
                 var count = wide.Count;
                 LLVMValueRef narrow;
