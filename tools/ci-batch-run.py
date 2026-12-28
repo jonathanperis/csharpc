@@ -782,6 +782,7 @@ def main() -> int:
 
     passed = 0
     failed = 0
+    skipped = 0
     failed_names: list[str] = []
     for name in selected:
         rc, text = results[name]
@@ -791,9 +792,11 @@ def main() -> int:
         elif rc == 1:
             failed += 1
             failed_names.append(f"{name} [{opt}]")
+        elif rc == 2:
+            skipped += 1
     sys.stdout.flush()
     print(
-        f"[batch-summary] total={len(selected)} passed={passed} failed={failed} elapsed={time.monotonic() - t_start:.1f}s",
+        f"[batch-summary] total={len(selected)} passed={passed} failed={failed} skipped={skipped} elapsed={time.monotonic() - t_start:.1f}s",
         file=sys.stderr,
         flush=True,
     )
@@ -801,7 +804,7 @@ def main() -> int:
     summary_path = os.environ.get("CSHARPC_BATCH_SUMMARY_OUT", "")
     if summary_path:
         Path(summary_path).write_text(
-            json.dumps({"passed": passed, "failed": failed, "failed_names": failed_names}),
+            json.dumps({"passed": passed, "failed": failed, "skipped": skipped, "failed_names": failed_names}),
             encoding="utf-8",
         )
     return 0 if failed == 0 else 1

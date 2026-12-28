@@ -8,6 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../tests/require-bash.sh"  # bash >= 4.4 
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-dotnet}"
+source "$ROOT/tests/platform.sh"
 HAS_GDB=0; command -v gdb > /dev/null && HAS_GDB=1
 HAS_LLDB=0; command -v lldb > /dev/null && HAS_LLDB=1
 HAS_PYTHON=0; command -v python3 > /dev/null && HAS_PYTHON=1
@@ -256,7 +257,7 @@ GDB
   if "$DOTNET" build "$ILDIR/DebugApp/DebugApp.csproj" -c Debug -o "$ILDIR/out" -v quiet -nologo > "$OUT/il-build.log" 2>&1 \
      && "${CSHARPC[@]}" -g -O0 "$ILDIR/out/DebugApp.dll" -o "$ILDIR/app0" > "$OUT/il-compile.log" 2>&1 \
      && "${CSHARPC[@]}" -g -O2 "$ILDIR/out/DebugApp.dll" -o "$ILDIR/app2" >> "$OUT/il-compile.log" 2>&1; then
-    "$ILDIR/app0" > "$OUT/il-run.out" 2>&1
+    run_expect_zero "$OUT/il-run.out" "$ILDIR/app0" || true
     check "IL -O0 -g binary runs" "$OUT/il-run.out" "sum=21"
 
     cat > "$OUT/il-locals.gdb" <<GDB
@@ -303,7 +304,7 @@ GDB
     # An assembly without a PDB still compiles with -g (no lines for it, no crash).
     rm -f "$ILDIR/out/DebugApp.pdb"
     if "${CSHARPC[@]}" -g -O0 "$ILDIR/out/DebugApp.dll" -o "$ILDIR/nopdb" > "$OUT/il-nopdb.log" 2>&1; then
-      "$ILDIR/nopdb" > "$OUT/il-nopdb.out" 2>&1
+      run_expect_zero "$OUT/il-nopdb.out" "$ILDIR/nopdb" || true
       check "IL -g without the program's PDB" "$OUT/il-nopdb.out" "sum=21"
     else echo "FAIL IL -g without a PDB: compile"; sed 's/^/     /' "$OUT/il-nopdb.log" | head; fail=$((fail + 1)); fi
   else

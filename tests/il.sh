@@ -23,11 +23,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOTNET="${DOTNET:-dotnet}"
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 NuGetAudit=false
+source "$ROOT/tests/platform.sh"
 WORK="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$WORK"' EXIT
 FILTER="${1:-}"
 pass=0; fail=0
-case "$(uname -s)" in Darwin) HOST_OS=macos ;; MINGW*|MSYS*|CYGWIN*) HOST_OS=windows ;; *) HOST_OS=linux ;; esac
 
 check() { # name expected actual
   if diff -u "$2" "$3" > "$WORK/diff"; then echo "PASS $1"; pass=$((pass + 1));
@@ -182,7 +182,7 @@ if [[ -z "$FILTER" || "IlApp" == *"$FILTER"* ]]; then
   lib="$WORK/il/IlShapes/bin/Release/net11.0/IlShapes.dll"
   (cd "$WORK/il/IlApp" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected"
   if "$DOTNET" "$CSHARPC_DLL" "$WORK/il/IlApp/Program.cs" -r "$lib" -o "$WORK/loose" > "$WORK/log" 2>&1; then
-    "$WORK/loose" > "$WORK/actual" 2>&1; check "IlApp: csharpc Program.cs -r IlShapes.dll" "$WORK/expected" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/loose" || true; check "IlApp: csharpc Program.cs -r IlShapes.dll" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlApp: csharpc -r"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 
@@ -192,7 +192,7 @@ if [[ -z "$FILTER" || "IlApp" == *"$FILTER"* ]]; then
   if "$DOTNET" build "$WORK/il/IlApp/IlApp.csproj" -c Release -o "$WORK/ilmain" -v quiet -nologo > "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$WORK/ilmain/IlApp.dll" -O0 -o "$WORK/ilmain-exe/" > "$WORK/log" 2>&1; then
     (cd "$WORK/il/IlApp" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected"
-    "$WORK/ilmain-exe/IlApp" > "$WORK/actual" 2>&1; check "IlApp: csharpc IlApp.dll (the program as IL)" "$WORK/expected" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/ilmain-exe/IlApp" || true; check "IlApp: csharpc IlApp.dll (the program as IL)" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlApp: csharpc IlApp.dll"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 
@@ -210,7 +210,7 @@ if [[ -z "$FILTER" || "IlSelfContainedApp" == *"$FILTER"* ]]; then
   if "$DOTNET" build "$sc/IlSelfContainedApp.csproj" -c Release -p:IlRid="$rid" -o "$WORK/scmain" -v quiet -nologo > "$WORK/log" 2>&1 \
      && [[ -f "$WORK/scmain/System.Private.CoreLib.dll" ]] \
      && "$DOTNET" "$CSHARPC_DLL" "$WORK/scmain/IlSelfContainedApp.dll" -O0 -o "$WORK/scmain-exe/" > "$WORK/log" 2>&1; then
-    "$WORK/scmain-exe/IlSelfContainedApp" > "$WORK/actual" 2>&1; check "IlSelfContainedApp: csharpc IlSelfContainedApp.dll (a self-contained build)" "$WORK/expected" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/scmain-exe/IlSelfContainedApp" || true; check "IlSelfContainedApp: csharpc IlSelfContainedApp.dll (a self-contained build)" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlSelfContainedApp: csharpc IlSelfContainedApp.dll"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
 
@@ -221,7 +221,7 @@ if [[ -z "$FILTER" || "IlAspNetCoreApp" == *"$FILTER"* ]]; then
   if "$DOTNET" build "$WORK/il/IlAspNetCoreApp/IlAspNetCoreApp.csproj" -c Release -o "$WORK/webmain" -v quiet -nologo > "$WORK/log" 2>&1 \
      && grep -q '"Microsoft.AspNetCore.App"' "$WORK/webmain/IlAspNetCoreApp.runtimeconfig.json" \
      && "$DOTNET" "$CSHARPC_DLL" "$WORK/webmain/IlAspNetCoreApp.dll" -O0 -o "$WORK/webmain-exe/" > "$WORK/log" 2>&1; then
-    (cd "$WORK/il/IlAspNetCoreApp" && "$WORK/webmain-exe/IlAspNetCoreApp") > "$WORK/actual" 2>&1
+    (cd "$WORK/il/IlAspNetCoreApp" && run_expect_zero "$WORK/actual" "$WORK/webmain-exe/IlAspNetCoreApp") || true
     check "IlAspNetCoreApp: csharpc IlAspNetCoreApp.dll (frameworks from runtimeconfig.json)" "$WORK/expected" "$WORK/actual"
   else echo "FAIL IlAspNetCoreApp: csharpc IlAspNetCoreApp.dll"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 fi
@@ -252,13 +252,13 @@ if [[ -z "$FILTER" || "RidApp" == *"$FILTER"* ]]; then
     rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
     for opt in -O0 -O2; do
       if "$DOTNET" "$CSHARPC_DLL" "$rd/RidApp/RidApp.csproj" "$opt" -o "$WORK/rid$opt/RidApp" > "$WORK/log" 2>&1; then
-        "$WORK/rid$opt/RidApp" > "$WORK/actual" 2>&1; check "RidApp $opt: runtimes/<rid> assets from the project" "$WORK/expected" "$WORK/actual"
+        run_expect_zero "$WORK/actual" "$WORK/rid$opt/RidApp" || true; check "RidApp $opt: runtimes/<rid> assets from the project" "$WORK/expected" "$WORK/actual"
       else echo "FAIL RidApp $opt: csharpc RidApp.csproj"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
     done
     rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
     if "$DOTNET" build "$rd/RidApp/RidApp.csproj" -c Release -o "$WORK/ridmain" -v quiet -nologo > "$WORK/log" 2>&1 \
        && "$DOTNET" "$CSHARPC_DLL" "$WORK/ridmain/RidApp.dll" -O0 -o "$WORK/ridmain-exe/RidApp" > "$WORK/log" 2>&1; then
-      "$WORK/ridmain-exe/RidApp" > "$WORK/actual" 2>&1; check "RidApp: runtimes/<rid> assets of the program as IL (deps.json)" "$WORK/expected" "$WORK/actual"
+      run_expect_zero "$WORK/actual" "$WORK/ridmain-exe/RidApp" || true; check "RidApp: runtimes/<rid> assets of the program as IL (deps.json)" "$WORK/expected" "$WORK/actual"
     else echo "FAIL RidApp: csharpc RidApp.dll"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
   else echo "FAIL RidApp: building the RidPkg test package"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
 fi
@@ -269,8 +269,12 @@ fi
 if [[ -z "$FILTER" || "framework-il" == *"$FILTER"* ]]; then
   expect_failure() { # name expected-text csharpc-args...
     local name="$1" text="$2"; shift 2
-    if "$DOTNET" "$CSHARPC_DLL" "$@" -O0 -o "$WORK/fwil" > "$WORK/log" 2>&1; then
+    local rc=0
+    "$DOTNET" "$CSHARPC_DLL" "$@" -O0 -o "$WORK/fwil" > "$WORK/log" 2>&1 || rc=$?
+    if [[ $rc -eq 0 ]]; then
       echo "FAIL $name: compiled, but a diagnostic was expected"; fail=$((fail+1))
+    elif [[ $rc -ne 1 ]]; then
+      echo "FAIL $name: expected exit 1, got $rc"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1))
     elif grep -qF -- "$text" "$WORK/log"; then echo "PASS $name"; pass=$((pass+1))
     else echo "FAIL $name: wrong diagnostic"; sed 's/^/     /' "$WORK/log" | head; echo "     expected: $text"; fail=$((fail+1)); fi
   }

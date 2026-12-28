@@ -214,7 +214,7 @@ try {
 }
 </script>
 HTML
-  python3 - "$WORK" "$CHROME" > "$WORK/chrome.log" 2>&1 <<'PY'
+  if python3 - "$WORK" "$CHROME" > "$WORK/chrome.log" 2>&1 <<'PY'
 import functools, http.server, socketserver, subprocess, sys, threading
 work, chrome = sys.argv[1], sys.argv[2]
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -232,14 +232,14 @@ with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
         out = subprocess.check_output([
             chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
             "--virtual-time-budget=10000", "--dump-dom", f"http://127.0.0.1:{port}/index.html"
-        ], stderr=subprocess.DEVNULL, text=True, timeout=60)
+        ], stderr=subprocess.STDOUT, text=True, timeout=60)
         if '<pre id="out">BROWSER_OK</pre>' not in out:
             print(out)
             sys.exit(1)
     finally:
         httpd.shutdown()
 PY
-  if [[ $? -eq 0 ]]; then
+  then
     ok "browser-wasm hello + JSInterop execute in headless Chromium (instantiateStreaming)"
   else
     bad "browser-wasm in headless Chromium" "$WORK/chrome.log"

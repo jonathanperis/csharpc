@@ -126,12 +126,12 @@ else echo "FAIL --splitinit from IL"; sed 's/^/     /' "$WORK/log" | head -20; f
 # (its references compiled from IL too).
 fresh
 if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/App.csproj" -p:WeavedPath="$(host_path "$WORK/Weaved.dll")" -o "$WORK/init/" > "$WORK/log" 2>&1; then
-  "$WORK/init/App$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "module initializers of every assembly: csharpc <project>" "$MODULE_EXPECTED" "$WORK/actual"
+  run_expect_zero "$WORK/actual" "$WORK/init/App$EXE_SUFFIX" || true; check "module initializers of every assembly: csharpc <project>" "$MODULE_EXPECTED" "$WORK/actual"
 else echo "FAIL module initializers: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 fresh
 if (cd "$WORK/src/ModuleInit/App" && "$DOTNET" build -c Release -v quiet -p:WeavedPath="$(host_path "$WORK/Weaved.dll")" > "$WORK/log" 2>&1) \
    && "$DOTNET" "$CSHARPC_DLL" "$WORK/src/ModuleInit/App/bin/Release/net11.0/App.dll" -o "$WORK/init-il/" >> "$WORK/log" 2>&1; then
-  "$WORK/init-il/App$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "module initializers of every assembly: the program as IL" "$MODULE_EXPECTED" "$WORK/actual"
+  run_expect_zero "$WORK/actual" "$WORK/init-il/App$EXE_SUFFIX" || true; check "module initializers of every assembly: the program as IL" "$MODULE_EXPECTED" "$WORK/actual"
 else echo "FAIL module initializers: the program as IL"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 
 run_dlopen() { # name library
@@ -160,11 +160,11 @@ done
 if [[ $HOST_OS == windows ]]; then
   if [[ -f "$WORK/shared-O2/NativeExports.lib" ]] \
      && clang -O1 "$HOSTING/host.c" -o "$WORK/host-linked.exe" -L"$WORK/shared-O2" -lNativeExports > "$WORK/log" 2>&1; then
-    PATH="$WORK/shared-O2:$PATH" "$WORK/host-linked.exe" > "$WORK/actual" 2>&1; check "NativeLib=Shared: a host linked against the library" "$WORK/expected-linked" "$WORK/actual"
+    PATH="$WORK/shared-O2:$PATH" run_expect_zero "$WORK/actual" "$WORK/host-linked.exe" || true; check "NativeLib=Shared: a host linked against the library" "$WORK/expected-linked" "$WORK/actual"
   else echo "FAIL NativeLib=Shared: linking the host against the library"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail + 1)); fi
 else
   if clang -O1 "$HOSTING/host.c" -o "$WORK/host-linked" -L"$WORK/shared-O2" -lNativeExports -Wl,-rpath,"$WORK/shared-O2" -pthread > "$WORK/log" 2>&1; then
-    "$WORK/host-linked" > "$WORK/actual" 2>&1; check "NativeLib=Shared: a host linked against the library" "$WORK/expected-linked" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/host-linked" || true; check "NativeLib=Shared: a host linked against the library" "$WORK/expected-linked" "$WORK/actual"
   else echo "FAIL NativeLib=Shared: linking the host against the library"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail + 1)); fi
 fi
 
@@ -181,7 +181,7 @@ if "$DOTNET" "$CSHARPC_DLL" "$WORK/src/NativeExports/NativeExports.csproj" -p:Na
     clang -O1 "$HOSTING/host.c" -o "$WORK/host-static" "$WORK/static/$STATIC_NAME" -lm -ldl -pthread > "$WORK/log" 2>&1 && link_ok=1
   fi
   if [[ $link_ok == 1 ]]; then
-    "$WORK/host-static$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "NativeLib=Static: a host linked with the archive" "$WORK/expected-linked" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/host-static$EXE_SUFFIX" || true; check "NativeLib=Static: a host linked with the archive" "$WORK/expected-linked" "$WORK/actual"
   else echo "FAIL NativeLib=Static: linking the host"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 else echo "FAIL NativeLib=Static"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1)); fi
 
@@ -318,17 +318,17 @@ CS
 if clang -O1 -Wall -Wextra -c "$WORK/hosted-io/host.c" -o "$WORK/hosted-io/host.o" > "$WORK/log" 2>&1 \
    && "$DOTNET" "$CSHARPC_DLL" --splitinit --native-library "$WORK/hosted-io/host.o" \
         "$WORK/hosted-io/Program.cs" -o "$WORK/hosted-io/app$EXE_SUFFIX" >> "$WORK/log" 2>&1; then
-  "$WORK/hosted-io/app$EXE_SUFFIX" argv > "$WORK/actual" 2>&1
+  run_expect_zero "$WORK/actual" "$WORK/hosted-io/app$EXE_SUFFIX" argv || true
   expected_hex="0063,0061,0066,00E9"
   if grep -q '^expected:0063,0061,0066,0065' "$WORK/actual"; then expected_hex="0063,0061,0066,0065"; fi
   printf 'expected:%s\nargs:%s\ncmdline:%s\n' "$expected_hex" "$expected_hex" "$expected_hex" | platform_expected > "$WORK/hosted-argv.expected"
   check "CustomNativeMain: non-ASCII argv encoding" "$WORK/hosted-argv.expected" "$WORK/actual"
 
-  printf 'A\r\n\032B\r\n' | "$WORK/hosted-io/app$EXE_SUFFIX" read1 > "$WORK/actual" 2>&1
+  printf 'A\r\n\032B\r\n' | run_expect_zero "$WORK/actual" "$WORK/hosted-io/app$EXE_SUFFIX" read1 || true
   printf 'read:65,13,10,26\nrest:0042,000D,000A\n' | platform_expected > "$WORK/hosted-read1.expected"
   check "CustomNativeMain: Console.Read and Console.In.ReadToEnd preserve CRLF and Ctrl+Z" "$WORK/hosted-read1.expected" "$WORK/actual"
 
-  printf 'hi\032there\r\nrest\r\n' | "$WORK/hosted-io/app$EXE_SUFFIX" read2 > "$WORK/actual" 2>&1
+  printf 'hi\032there\r\nrest\r\n' | run_expect_zero "$WORK/actual" "$WORK/hosted-io/app$EXE_SUFFIX" read2 || true
   printf 'line:0068,0069,001A,0074,0068,0065,0072,0065\nrest:0072,0065,0073,0074,000D,000A\n' | platform_expected > "$WORK/hosted-read2.expected"
   check "CustomNativeMain: Console.ReadLine and stored TextReader.ReadToEnd preserve CRLF and Ctrl+Z" "$WORK/hosted-read2.expected" "$WORK/actual"
 else

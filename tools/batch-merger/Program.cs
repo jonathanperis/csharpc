@@ -100,7 +100,7 @@ internal static class Program
         {
             var entry = manifest.Samples[i];
             var ns = $"__B_{i}";
-            if (!TryPrepare(entry, ns, out var sample, out var skipReason))
+            if (!TryPrepare(entry, ns, manifest.Directives, out var sample, out var skipReason))
             {
                 result.Skipped[entry.Name] = skipReason;
                 continue;
@@ -144,7 +144,7 @@ internal static class Program
         {
             var entry = manifest.Samples[i];
             var entryClass = $"__Entry_{i}";
-            if (!TryPrepareMultiFile(entry, entryClass, usedGlobalTypes, out var sample, out var sampleTypes, out var skipReason))
+            if (!TryPrepareMultiFile(entry, entryClass, manifest.Directives, usedGlobalTypes, out var sample, out var sampleTypes, out var skipReason))
             {
                 result.Skipped[entry.Name] = skipReason;
                 continue;
@@ -167,6 +167,8 @@ internal static class Program
             }
 
             Directory.CreateDirectory(outDir);
+            foreach (var stale in Directory.EnumerateFiles(outDir, "s_*.cs"))
+                File.Delete(stale);
             var driverPath = Path.Combine(outDir, "driver.cs");
             File.WriteAllText(driverPath, driverSource, utf8);
             result.Files.Add(driverPath);
@@ -199,6 +201,7 @@ internal static class Program
     private static bool TryPrepareMultiFile(
         SampleEntry entry,
         string entryClass,
+        List<string> manifestDirectives,
         HashSet<string> usedGlobalTypes,
         out PreparedSample? prepared,
         out HashSet<string> sampleTypes,
@@ -215,6 +218,8 @@ internal static class Program
         }
 
         var raw = File.ReadAllText(entry.Path);
+        if (!CheckDirectivesMatch(raw, manifestDirectives, out skipReason))
+            return false;
         var stripped = StripLeadingDirectives(raw);
         var tree = CSharpSyntaxTree.ParseText(stripped, s_parseOptions, entry.Path);
 
@@ -240,6 +245,12 @@ internal static class Program
             if (!u.GlobalKeyword.IsKind(SyntaxKind.None))
             {
                 skipReason = "global-using";
+                return false;
+            }
+            if (!u.StaticKeyword.IsKind(SyntaxKind.None) &&
+                u.Name?.ToString().Trim() is "System.Environment" or "Environment" or "System.Console" or "Console" or "global::System.Environment" or "global::System.Console")
+            {
+                skipReason = $"forbidden-using-static:{u.Name}";
                 return false;
             }
         }
@@ -293,10 +304,12 @@ internal static class Program
                     break;
                 case MemberAccessExpressionSyntax ma:
                     var memberName = ma.Name.Identifier.ValueText;
-                    var exprText = ma.Expression.ToString();
+                    var exprText = ma.Expression.ToString().Replace("global::", "", StringComparison.Ordinal);
                     if ((exprText is "Assembly" or "System.Reflection.Assembly") ||
-                        ((exprText is "Environment" or "System.Environment") && memberName == "Exit") ||
-                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError"))
+                        ((exprText is "Environment" or "System.Environment") && memberName is "Exit" or "SetEnvironmentVariable") ||
+                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError") ||
+                        ((exprText is "CultureInfo" or "System.Globalization.CultureInfo") && memberName is "CurrentCulture" or "CurrentUICulture" or "DefaultThreadCurrentCulture" or "DefaultThreadCurrentUICulture") ||
+                        ((exprText is "AppContext" or "System.AppContext") && memberName == "SetSwitch"))
                     {
                         skipReason = $"forbidden-call:{exprText}.{memberName}";
                         return false;
@@ -307,6 +320,19 @@ internal static class Program
 
         var globalStatements = root.Members.OfType<GlobalStatementSyntax>().ToList();
         var otherMembers = root.Members.Where(m => m is not GlobalStatementSyntax).ToList();
+
+        // Reject global extension methods in multi-file global scope (overload resolution leaks across samples).
+        foreach (var cd in otherMembers.OfType<ClassDeclarationSyntax>())
+        {
+            if (cd.Members.OfType<MethodDeclarationSyntax>().Any(md =>
+                    md.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)) &&
+                    md.ParameterList.Parameters.Count > 0 &&
+                    md.ParameterList.Parameters[0].Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))))
+            {
+                skipReason = "global-extension-method";
+                return false;
+            }
+        }
 
         var usingsText = new StringBuilder();
         foreach (var u in root.Usings)
@@ -362,6 +388,11 @@ internal static class Program
 
                 var partialSet = new HashSet<MemberDeclarationSyntax>(partialPrograms, ReferenceEqualityComparer.Instance);
                 CollectGlobalTypes(otherMembers, skipSet: partialSet, sampleTypes);
+                if (sampleTypes.Overlaps(s_shadowedSystemTypes))
+                {
+                    skipReason = "shadows-system-type";
+                    return false;
+                }
                 if (sampleTypes.Overlaps(usedGlobalTypes))
                 {
                     skipReason = "type-collision";
@@ -372,7 +403,7 @@ internal static class Program
                 var kindKw = isStruct ? "struct" : "class";
                 var rewriters = new Dictionary<MemberDeclarationSyntax, EntryTypeRewriter>(ReferenceEqualityComparer.Instance);
                 foreach (var p in partialPrograms)
-                    rewriters[p] = new EntryTypeRewriter(p, entryClass, null);
+                    rewriters[p] = new EntryTypeRewriter(new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance) { p }, entryClass, null);
 
                 var sb = new StringBuilder();
                 if (usingsText.Length > 0)
@@ -475,16 +506,31 @@ internal static class Program
 
         string? renameTo = null;
         string targetTypeName = entryType.Identifier.ValueText;
+        var entryParts = new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance) { entryType };
         var skipForTypes = new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance);
         if (entryType.Identifier.ValueText == "Program" &&
             !root.DescendantNodes().OfType<IdentifierNameSyntax>().Any(id => id.Identifier.ValueText == "Program"))
         {
             renameTo = entryClass;
             targetTypeName = entryClass;
-            skipForTypes.Add(entryType);
+            foreach (var part in otherMembers.OfType<TypeDeclarationSyntax>())
+            {
+                if (part.Identifier.ValueText == "Program" &&
+                    part.TypeParameterList is null &&
+                    part.Modifiers.Any(mod => mod.IsKind(SyntaxKind.PartialKeyword)))
+                {
+                    entryParts.Add(part);
+                }
+            }
+            foreach (var part in entryParts) skipForTypes.Add(part);
         }
 
         CollectGlobalTypes(otherMembers, skipSet: skipForTypes, sampleTypes);
+        if (sampleTypes.Overlaps(s_shadowedSystemTypes))
+        {
+            skipReason = "shadows-system-type";
+            return false;
+        }
         if (sampleTypes.Overlaps(usedGlobalTypes))
         {
             skipReason = "type-collision";
@@ -509,6 +555,10 @@ internal static class Program
                 break;
             case "Task<int>":
             case "System.Threading.Tasks.Task<int>":
+            case "Task<Int32>":
+            case "Task<System.Int32>":
+            case "System.Threading.Tasks.Task<Int32>":
+            case "System.Threading.Tasks.Task<System.Int32>":
                 dispatchCall = $"return {targetTypeName}.__BatchMain().GetAwaiter().GetResult();";
                 break;
             default:
@@ -516,13 +566,13 @@ internal static class Program
                 return false;
         }
 
-        var rewriter = new EntryTypeRewriter(entryType, renameTo, entryMethod);
+        var rewriter = new EntryTypeRewriter(entryParts, renameTo, entryMethod);
         var wrapped = new StringBuilder();
         if (usingsText.Length > 0)
             wrapped.AppendLine(usingsText.ToString());
         foreach (var m in otherMembers)
         {
-            var rewritten = ReferenceEquals(m, entryType) ? rewriter.Visit(m) : m;
+            var rewritten = entryParts.Contains(m) ? rewriter.Visit(m) : m;
             wrapped.AppendLine(rewritten.ToFullString());
         }
 
@@ -556,6 +606,7 @@ internal static class Program
     private static bool TryPrepare(
         SampleEntry entry,
         string ns,
+        List<string> manifestDirectives,
         out PreparedSample? prepared,
         out string skipReason)
     {
@@ -569,6 +620,8 @@ internal static class Program
         }
 
         var raw = File.ReadAllText(entry.Path);
+        if (!CheckDirectivesMatch(raw, manifestDirectives, out skipReason))
+            return false;
         var stripped = StripLeadingDirectives(raw);
         var tree = CSharpSyntaxTree.ParseText(stripped, s_parseOptions, entry.Path);
 
@@ -596,6 +649,12 @@ internal static class Program
             if (!u.GlobalKeyword.IsKind(SyntaxKind.None))
             {
                 skipReason = "global-using";
+                return false;
+            }
+            if (!u.StaticKeyword.IsKind(SyntaxKind.None) &&
+                u.Name?.ToString().Trim() is "System.Environment" or "Environment" or "System.Console" or "Console" or "global::System.Environment" or "global::System.Console")
+            {
+                skipReason = $"forbidden-using-static:{u.Name}";
                 return false;
             }
         }
@@ -649,10 +708,12 @@ internal static class Program
                     break;
                 case MemberAccessExpressionSyntax ma:
                     var memberName = ma.Name.Identifier.ValueText;
-                    var exprText = ma.Expression.ToString();
+                    var exprText = ma.Expression.ToString().Replace("global::", "", StringComparison.Ordinal);
                     if ((exprText is "Assembly" or "System.Reflection.Assembly") ||
-                        ((exprText is "Environment" or "System.Environment") && memberName == "Exit") ||
-                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError"))
+                        ((exprText is "Environment" or "System.Environment") && memberName is "Exit" or "SetEnvironmentVariable") ||
+                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError") ||
+                        ((exprText is "CultureInfo" or "System.Globalization.CultureInfo") && memberName is "CurrentCulture" or "CurrentUICulture" or "DefaultThreadCurrentCulture" or "DefaultThreadCurrentUICulture") ||
+                        ((exprText is "AppContext" or "System.AppContext") && memberName == "SetSwitch"))
                     {
                         skipReason = $"forbidden-call:{exprText}.{memberName}";
                         return false;
@@ -663,6 +724,19 @@ internal static class Program
 
         var globalStatements = root.Members.OfType<GlobalStatementSyntax>().ToList();
         var otherMembers = root.Members.Where(m => m is not GlobalStatementSyntax).ToList();
+
+        // Reject global extension methods in multi-file global scope (overload resolution leaks across samples).
+        foreach (var cd in otherMembers.OfType<ClassDeclarationSyntax>())
+        {
+            if (cd.Members.OfType<MethodDeclarationSyntax>().Any(md =>
+                    md.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)) &&
+                    md.ParameterList.Parameters.Count > 0 &&
+                    md.ParameterList.Parameters[0].Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))))
+            {
+                skipReason = "global-extension-method";
+                return false;
+            }
+        }
 
         var usingsText = new StringBuilder();
         foreach (var u in root.Usings)
@@ -810,13 +884,13 @@ internal static class Program
         return true;
     }
 
-    private class EntryTypeRewriter(TypeDeclarationSyntax entryType, string? newTypeName, MethodDeclarationSyntax? entryMethod)
+    private class EntryTypeRewriter(HashSet<MemberDeclarationSyntax> entryTypes, string? newTypeName, MethodDeclarationSyntax? entryMethod)
         : CSharpSyntaxRewriter
     {
         public override SyntaxNode? VisitClassDeclaration(ClassDeclarationSyntax node)
         {
             var visited = (ClassDeclarationSyntax)base.VisitClassDeclaration(node)!;
-            if (!ReferenceEquals(node, entryType))
+            if (!entryTypes.Contains(node))
                 return visited;
             if (newTypeName is not null)
                 visited = visited.WithIdentifier(SyntaxFactory.Identifier(visited.Identifier.LeadingTrivia, newTypeName, visited.Identifier.TrailingTrivia));
@@ -826,11 +900,27 @@ internal static class Program
         public override SyntaxNode? VisitStructDeclaration(StructDeclarationSyntax node)
         {
             var visited = (StructDeclarationSyntax)base.VisitStructDeclaration(node)!;
-            if (!ReferenceEquals(node, entryType))
+            if (!entryTypes.Contains(node))
                 return visited;
             if (newTypeName is not null)
                 visited = visited.WithIdentifier(SyntaxFactory.Identifier(visited.Identifier.LeadingTrivia, newTypeName, visited.Identifier.TrailingTrivia));
             return visited.WithModifiers(MakeInternal(visited.Modifiers));
+        }
+
+        public override SyntaxNode? VisitConstructorDeclaration(ConstructorDeclarationSyntax node)
+        {
+            var visited = (ConstructorDeclarationSyntax)base.VisitConstructorDeclaration(node)!;
+            if (newTypeName is not null && node.Parent is TypeDeclarationSyntax parent && entryTypes.Contains(parent))
+                visited = visited.WithIdentifier(SyntaxFactory.Identifier(visited.Identifier.LeadingTrivia, newTypeName, visited.Identifier.TrailingTrivia));
+            return visited;
+        }
+
+        public override SyntaxNode? VisitDestructorDeclaration(DestructorDeclarationSyntax node)
+        {
+            var visited = (DestructorDeclarationSyntax)base.VisitDestructorDeclaration(node)!;
+            if (newTypeName is not null && node.Parent is TypeDeclarationSyntax parent && entryTypes.Contains(parent))
+                visited = visited.WithIdentifier(SyntaxFactory.Identifier(visited.Identifier.LeadingTrivia, newTypeName, visited.Identifier.TrailingTrivia));
+            return visited;
         }
 
         public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node)
@@ -860,8 +950,41 @@ internal static class Program
     }
 
     private sealed class InternalEntryRewriter(TypeDeclarationSyntax entryType, MethodDeclarationSyntax entryMethod)
-        : EntryTypeRewriter(entryType, null, entryMethod)
+        : EntryTypeRewriter(new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance) { entryType }, null, entryMethod)
     {
+    }
+
+    private static readonly HashSet<string> s_shadowedSystemTypes = new(StringComparer.Ordinal)
+    {
+        "Console", "Environment", "Math", "String", "Object", "Exception", "Task",
+        "Convert", "Array", "Enum", "Guid", "DateTime", "TimeSpan", "GC", "Buffer",
+        "BitConverter", "Path", "File", "Directory", "Stream", "MemoryStream",
+        "Encoding", "Regex", "Uri", "JsonSerializer",
+    };
+
+    private static bool CheckDirectivesMatch(string text, List<string> manifestDirectives, out string skipReason)
+    {
+        skipReason = "";
+        var expected = new HashSet<string>(
+            manifestDirectives.Select(d => d.Trim()).Where(d => d.Length > 0),
+            StringComparer.Ordinal);
+        using var reader = new StringReader(text);
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            if (line.StartsWith("#:", StringComparison.Ordinal))
+            {
+                if (!expected.Contains(line.Trim()))
+                {
+                    skipReason = $"directive-mismatch:{line.Trim()}";
+                    return false;
+                }
+                continue;
+            }
+            if (!string.IsNullOrWhiteSpace(line) && !line.TrimStart().StartsWith("//", StringComparison.Ordinal))
+                break;
+        }
+        return true;
     }
 
     private static string StripLeadingDirectives(string text)

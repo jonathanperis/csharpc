@@ -417,16 +417,25 @@ cfg = {
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(cfg, fh)
 PYCFG
-    CSHARPC_BATCH_SUMMARY_OUT="$batch_summary" python3 "$ROOT/tools/ci-batch-run.py" < "$batch_cfg" || true
+    local batch_rc=0
+    CSHARPC_BATCH_SUMMARY_OUT="$batch_summary" python3 "$ROOT/tools/ci-batch-run.py" < "$batch_cfg" || batch_rc=$?
     if [[ -f "$batch_summary" ]]; then
-      local bp bf bname
-      bp="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["passed"])' "$batch_summary")"
-      bf="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["failed"])' "$batch_summary")"
-      pass=$((pass + bp))
-      fail=$((fail + bf))
-      while IFS= read -r bname; do
-        [[ -n "$bname" ]] && failed+=("$bname")
-      done < <(python3 -c 'import json,sys; [print(x) for x in json.load(open(sys.argv[1]))["failed_names"]]' "$batch_summary")
+      local bp bf bs bname bvalid=0
+      bp="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["passed"]))' "$batch_summary" 2>/dev/null)" \
+        && bf="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d["failed"]))' "$batch_summary" 2>/dev/null)" \
+        && bs="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(int(d.get("skipped", 0)))' "$batch_summary" 2>/dev/null)" \
+        && bvalid=1
+      if (( bvalid == 1 && bp + bf + bs == n && (batch_rc == 0 || (batch_rc == 1 && bf > 0)) )); then
+        pass=$((pass + bp))
+        fail=$((fail + bf))
+        while IFS= read -r bname; do
+          [[ -n "$bname" ]] && failed+=("$bname")
+        done < <(python3 -c 'import json,sys; [print(x) for x in json.load(open(sys.argv[1]))["failed_names"]]' "$batch_summary")
+        return
+      fi
+      echo "FAIL batch runner: incomplete or failed run (exit $batch_rc, summary ${bp:-?}+${bf:-?}+${bs:-?} vs $n selected)"
+      fail=$((fail + 1))
+      failed+=("batch-runner [$opt]")
       return
     fi
   fi

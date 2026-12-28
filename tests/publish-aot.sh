@@ -300,7 +300,7 @@ CS
       && grep -q -- "--feature:System.Diagnostics.StackTrace.IsSupported=false" "$rsp"
     check_true "options: .ilc.rsp carries Size/Invariant/StackTrace=false flags" "$?"
 
-    "$pub_opt/OptApp$EXE_SUFFIX" > "$WORK/opt.actual" 2>&1
+    run_expect_zero "$WORK/opt.actual" "$pub_opt/OptApp$EXE_SUFFIX" || true
     cat > "$WORK/opt.expected" <<'EOF'
 inv=True;culture=True
 hasTrace=False;msg=boom
@@ -399,8 +399,7 @@ CS
   pub_dp="$WORK/dp/pub"
   if run_publish "$WORK/dp.log" "$WORK/dp/DirectPInvokeApp.csproj" -c Release -r "$RID" \
       "${COMMON_PROPS[@]}" -o "$(win_path "$pub_dp")"; then
-    "$pub_dp/DirectPInvokeApp$EXE_SUFFIX" > "$WORK/dp.raw" 2>&1
-    tr -d '\r' < "$WORK/dp.raw" > "$WORK/dp.actual"
+    run_expect_zero "$WORK/dp.actual" "$pub_dp/DirectPInvokeApp$EXE_SUFFIX" || true
     if [[ $HOST_OS == windows ]]; then
       printf 'add=42 scale=25\n' > "$WORK/dp.expected"
     else
@@ -542,8 +541,7 @@ EOF
     shared_host_flags=()
     [[ $HOST_OS == linux ]] && shared_host_flags=(-ldl)
     if "$CC" "$WORK/nativelib/host_shared.c" "${shared_host_flags[@]}" -o "$WORK/nativelib/host_shared$EXE_SUFFIX" > "$WORK/nl-shared-cc.log" 2>&1; then
-      "$WORK/nativelib/host_shared$EXE_SUFFIX" "$(win_path "$pub_shared/$SHARED_NAME")" > "$WORK/nl-shared.raw" 2>&1
-      tr -d '\r' < "$WORK/nl-shared.raw" > "$WORK/nl-shared.actual"
+      run_expect_zero "$WORK/nl-shared.actual" "$WORK/nativelib/host_shared$EXE_SUFFIX" "$(win_path "$pub_shared/$SHARED_NAME")" || true
       check_diff "nativelib-shared: dynamic load host output" "$WORK/nativelib/expected" "$WORK/nl-shared.actual"
     else
       echo "FAIL nativelib-shared: building host_shared failed"
@@ -570,8 +568,7 @@ EOF
       windows) "$CC" "$WORK/nativelib/host_static.c" "$(win_path "$pub_static/$STATIC_NAME")" -fuse-ld=lld -rtlib=compiler-rt -unwindlib=libunwind -static -lole32 -lws2_32 -lntdll -lbcrypt -lssp -o "$WORK/nativelib/host_static.exe" > "$WORK/nl-static-cc.log" 2>&1 && static_link_ok=1 ;;
     esac
     if [[ $static_link_ok == 1 ]]; then
-      "$WORK/nativelib/host_static$EXE_SUFFIX" > "$WORK/nl-static.raw" 2>&1
-      tr -d '\r' < "$WORK/nl-static.raw" > "$WORK/nl-static.actual"
+      run_expect_zero "$WORK/nl-static.actual" "$WORK/nativelib/host_static$EXE_SUFFIX" || true
       check_diff "nativelib-static: linked C host output" "$WORK/nativelib/expected" "$WORK/nl-static.actual"
     else
       echo "FAIL nativelib-static: linking host_static failed"
@@ -750,7 +747,7 @@ CS
   pub_web="$WORK/web/pub"
   if run_publish "$WORK/web.log" "$WORK/web/WebApi.csproj" -c Release -r "$RID" \
       "${COMMON_PROPS[@]}" -o "$(win_path "$pub_web")"; then
-    "$pub_web/WebApi$EXE_SUFFIX" > "$WORK/web.actual" 2>&1
+    run_expect_zero "$WORK/web.actual" "$pub_web/WebApi$EXE_SUFFIX" || true
     check_diff "webapi: Kestrel MapGet self-request matches dotnet run" "$WORK/web.expected" "$WORK/web.actual"
     check_no_dlls "webapi" "$pub_web"
   else
@@ -831,7 +828,7 @@ CS
           --no-restore -p:RestorePackagesPath="$pkgs_win" \
           -p:IlcToolsPath="$NONEXISTENT_ILC" \
           -o "$(win_path "$pub_nuget")"; then
-        "$pub_nuget/NugetPublishAot$EXE_SUFFIX" > "$WORK/nuget.actual" 2>&1
+        run_expect_zero "$WORK/nuget.actual" "$pub_nuget/NugetPublishAot$EXE_SUFFIX" || true
         check_diff "nuget: UseCsharpcPublishAot=true matches dotnet run" "$WORK/nuget.expected" "$WORK/nuget.actual"
         check_no_dlls "nuget" "$pub_nuget"
       else
@@ -984,7 +981,8 @@ TXT
       -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$pub_order")"; then
     grep -q -- "--order:" "$WORK/flags/order/obj/Release/net11.0/$RID/native/OrderPub.ilc.rsp"
     check_true "ilc-flags: IlcRspFile forwards --order" "$?"
-    order_out="$("$pub_order/OrderPub$EXE_SUFFIX" | tr -d '\r')"
+    run_expect_zero "$WORK/flags/order.actual" "$pub_order/OrderPub$EXE_SUFFIX" || true
+    order_out="$(cat "$WORK/flags/order.actual")"
     [[ "$order_out" == "True:6" ]]
     check_true "ilc-flags: PublishAot IlcOrderFile orders functions" "$?" "got '$order_out'"
   else
@@ -1011,8 +1009,10 @@ CS
   pub_gc="$WORK/flags/gc-pub"
   if run_publish "$WORK/flags/gc.log" "$WORK/flags/gc/ServerGcPub.csproj" -c Release -r "$RID" \
       -p:PublishAot=true "${COMMON_PROPS[@]}" -o "$(win_path "$pub_gc")"; then
-    gc_out="$("$pub_gc/ServerGcPub$EXE_SUFFIX" | tr -d '\r')"
-    gc_off="$(DOTNET_gcServer=0 "$pub_gc/ServerGcPub$EXE_SUFFIX" | tr -d '\r')"
+    run_expect_zero "$WORK/flags/gc.actual" "$pub_gc/ServerGcPub$EXE_SUFFIX" || true
+    gc_out="$(cat "$WORK/flags/gc.actual")"
+    run_expect_zero "$WORK/flags/gc-off.actual" env DOTNET_gcServer=0 "$pub_gc/ServerGcPub$EXE_SUFFIX" || true
+    gc_off="$(cat "$WORK/flags/gc-off.actual")"
     [[ "$gc_out" == True:* && "$gc_off" == *:False ]]
     check_true "ilc-flags: PublishAot ServerGarbageCollection toggles GCSettings.IsServerGC" "$?" "got '$gc_out' / '$gc_off'"
   else
@@ -1046,7 +1046,8 @@ TXT
       -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
       -p:IlcOrderFile=order.txt \
       -p:ServerGarbageCollection=true > "$WORK/flags/sdk-fwd.log" 2>&1; then
-    sdk_fwd_out="$("$WORK/flags/sdk-fwd/bin/Release/net11.0/$RID/SdkFwd$EXE_SUFFIX" | tr -d '\r')"
+    run_expect_zero "$WORK/flags/sdk-fwd.actual" "$WORK/flags/sdk-fwd/bin/Release/net11.0/$RID/SdkFwd$EXE_SUFFIX" || true
+    sdk_fwd_out="$(cat "$WORK/flags/sdk-fwd.actual")"
     [[ "$sdk_fwd_out" == "True:6" ]]
     check_true "ilc-flags: Csharpc.Sdk forwards -p:IlcOrderFile and -p:ServerGarbageCollection" "$?" "got '$sdk_fwd_out'"
   else
@@ -1076,7 +1077,8 @@ CS
       -p:UseCsharpc=true -p:CustomAfterMicrosoftCommonTargets="$SDK_TARGETS_MSBUILD" \
       -p:CsharpcCompilerPath="$CSHARPC_DLL_MSBUILD" \
       -p:UseSystemResourceKeys=true > "$WORK/flags/reskeys.log" 2>&1; then
-    reskeys_out="$("$WORK/flags/reskeys/bin/Release/net11.0/$RID/ResKeys$EXE_SUFFIX" | tr -d '\r' | paste -sd '|')"
+    run_expect_zero "$WORK/flags/reskeys.actual" "$WORK/flags/reskeys/bin/Release/net11.0/$RID/ResKeys$EXE_SUFFIX" || true
+    reskeys_out="$(paste -sd '|' "$WORK/flags/reskeys.actual")"
     [[ "$reskeys_out" == "Arg_NullReferenceException|Argument_ArrayGetInterfaceMap|0" ]]
     check_true "ilc-flags: Csharpc.Sdk -p:UseSystemResourceKeys=true outputs exact resource keys" "$?" "got '$reskeys_out'"
   else
@@ -1293,7 +1295,7 @@ OUT
   pub_rc=$?
   check_true "ilc-flags: PublishAot TrimmerRootDescriptor + ILLink.Descriptors.xml + AssociatedSourceType builds" "$pub_rc" "$(tail -5 "$WORK/flags/desc-pub.log")"
   if [[ $pub_rc == 0 ]]; then
-    "$WORK/flags/desc-pub/DescApp$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/flags/desc.actual"
+    run_expect_zero "$WORK/flags/desc.actual" "$WORK/flags/desc-pub/DescApp$EXE_SUFFIX" || true
     check_diff "ilc-flags: PublishAot descriptors and AssociatedSourceType runtime parity" "$WORK/flags/desc.expected" "$WORK/flags/desc.actual"
   fi
   cat > "$WORK/flags/desc/cli.cs" <<'CS'
@@ -1311,7 +1313,7 @@ XML
   check_true "ilc-flags: standalone CLI --descriptor compiles" "$?" "$(tail -5 "$WORK/flags/cli-desc.log")"
   if [[ -x "$WORK/flags/desc/cli$EXE_SUFFIX" ]]; then
     printf 'True\nFalse\n' > "$WORK/flags/cli.expected"
-    "$WORK/flags/desc/cli$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/flags/cli.actual"
+    run_expect_zero "$WORK/flags/cli.actual" "$WORK/flags/desc/cli$EXE_SUFFIX" || true
     check_diff "ilc-flags: standalone CLI --descriptor output" "$WORK/flags/cli.expected" "$WORK/flags/cli.actual"
   fi
   echo '<linker' > "$WORK/flags/desc/bad.xml"
@@ -1354,7 +1356,8 @@ XML
   "$DOTNET" "$CSHARPC_DLL" "$WORK/flags/desc/subst.cs" --substitution "$WORK/flags/desc/subst.xml" -o "$WORK/flags/desc/subst$EXE_SUFFIX" > "$WORK/flags/cli-subst.log" 2>&1
   check_true "ilc-flags: standalone CLI --substitution compiles" "$?" "$(tail -5 "$WORK/flags/cli-subst.log")"
   if [[ -x "$WORK/flags/desc/subst$EXE_SUFFIX" ]]; then
-    subst_out="$("$WORK/flags/desc/subst$EXE_SUFFIX" | tr -d '\r')"
+    run_expect_zero "$WORK/flags/subst.actual" "$WORK/flags/desc/subst$EXE_SUFFIX" || true
+    subst_out="$(cat "$WORK/flags/subst.actual")"
     [[ "$subst_out" == "False:99:77:True:True:False" ]]
     check_true "ilc-flags: standalone CLI --substitution output" "$?" "got '$subst_out'"
   fi
@@ -1420,7 +1423,7 @@ CS
   check_true "ilc-flags: folded multi-project <assembly> descriptor compiles" "$?" "$(tail -5 "$WORK/flags/folded.log")"
   if [[ -x "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" ]]; then
     printf 'folded-lib:kept\nfolded-other:not-rooted\nfolded-app:not-rooted\nexp-other:False\nexp-app:False\n' > "$WORK/flags/folded.expected"
-    "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/flags/folded.actual"
+    run_expect_zero "$WORK/flags/folded.actual" "$WORK/flags/folded/out/FoldedApp$EXE_SUFFIX" || true
     check_diff "ilc-flags: folded <assembly> roots only declaring project" "$WORK/flags/folded.expected" "$WORK/flags/folded.actual"
   fi
 fi

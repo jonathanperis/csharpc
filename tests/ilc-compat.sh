@@ -400,7 +400,7 @@ cat > "$WORK/gen-outer.rsp" <<EOF
 EOF
 
 if "$DOTNET" "$CSHARPC_DLL" @"$WORK/gen-outer.rsp" > "$WORK/gen-rsp.log" 2>&1; then
-  "$WORK/gen out/hello$EXE_SUFFIX" | tr -d '\r' > "$WORK/gen.actual"
+  run_expect_zero "$WORK/gen.actual" "$WORK/gen out/hello$EXE_SUFFIX" || true
   printf 'hello from general rsp\n' > "$WORK/gen.expected"
   check "general CLI @file.rsp recursive expansion" "$WORK/gen.expected" "$WORK/gen.actual"
 else
@@ -452,7 +452,7 @@ if "$DOTNET" build "$WORK/feat/Feat.csproj" -c Release -v quiet -nologo > "$WORK
        --runtimeopt:Custom.RuntimeOpt=val123 \
        --runtimeknob:Custom.RuntimeKnob=knob456 \
        --nostacktracedata > "$WORK/feat.log" 2>&1; then
-    "$WORK/feat/feat$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat.actual"
+    run_expect_zero "$WORK/feat.actual" "$WORK/feat/feat$EXE_SUFFIX" || true
     printf 'feature=True\nopt=val123\nknob=knob456\nhasTrace=False\nmsg=boom\n' > "$WORK/feat.expected"
     check "ilc --feature / --runtimeopt / --nostacktracedata / --instruction-set" "$WORK/feat.expected" "$WORK/feat.actual"
   else
@@ -470,7 +470,7 @@ if "$DOTNET" build "$WORK/feat/Feat.csproj" -c Release -v quiet -nologo > "$WORK
        --runtimeopt:Custom.RuntimeOpt=val123 \
        --runtimeknob:Custom.RuntimeKnob=knob456 \
        --nostacktracedata > "$WORK/feat-base.log" 2>&1; then
-    "$WORK/feat/feat-base$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat-base.actual"
+    run_expect_zero "$WORK/feat-base.actual" "$WORK/feat/feat-base$EXE_SUFFIX" || true
     check "ilc --instruction-set:base" "$WORK/feat.expected" "$WORK/feat-base.actual"
   else
     echo "FAIL ilc --instruction-set:base compile"
@@ -494,7 +494,7 @@ EOF
 @sub dir/nested.ilc.rsp
 EOF
   if (cd "$WORK/other cwd" && "$DOTNET" "$CSHARPC_DLL" --ilc @"$WORK/rsp parent/parent.ilc.rsp") > "$WORK/feat-nested.log" 2>&1; then
-    "$WORK/feat/feat-nested$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat-nested.actual"
+    run_expect_zero "$WORK/feat-nested.actual" "$WORK/feat/feat-nested$EXE_SUFFIX" || true
     check "ilc nested @sub dir/nested.ilc.rsp relative to parent from other cwd" "$WORK/feat.expected" "$WORK/feat-nested.actual"
   else
     echo "FAIL ilc nested @sub dir/nested.ilc.rsp compile"
@@ -517,7 +517,7 @@ $(native_path "$WORK/with spaces/late dir/Feat.dll")
 --nostacktracedata
 EOF
   if "$DOTNET" "$CSHARPC_DLL" @"$WORK/with spaces/rsp/late.rsp" > "$WORK/feat-late.log" 2>&1; then
-    "$WORK/with spaces/late out/feat-late$EXE_SUFFIX" | tr -d '\r' > "$WORK/feat-late.actual"
+    run_expect_zero "$WORK/feat-late.actual" "$WORK/with spaces/late out/feat-late$EXE_SUFFIX" || true
     check "late --ilc inside .rsp re-expands unquoted paths with spaces" "$WORK/feat.expected" "$WORK/feat-late.actual"
   else
     echo "FAIL late --ilc inside .rsp compile"

@@ -271,16 +271,19 @@ fi
 wasm_p1="$WORK/app-p1-exnref.wasm"
 if "$DOTNET" "$CSHARPC_DLL" "$WORK/App.cs" --target wasm32-wasip1 -O2 -o "$wasm_p1" >"$WORK/log" 2>&1; then
   check_cli_run "wasip1 exnref (-O2)" "$wasm_p1"
-  "$WASM_TOOLS" print "$wasm_p1" >"$WORK/app-p1.wat" 2>"$WORK/log"
-  if grep -q "try_table" "$WORK/app-p1.wat" && grep -qE "^\s*throw\b" "$WORK/app-p1.wat"; then
-    ok "wasip1 exnref emits try_table and throw"
+  if "$WASM_TOOLS" print "$wasm_p1" >"$WORK/app-p1.wat" 2>"$WORK/log"; then
+    if grep -q "try_table" "$WORK/app-p1.wat" && grep -qE "^\s*throw\b" "$WORK/app-p1.wat"; then
+      ok "wasip1 exnref emits try_table and throw"
+    else
+      bad "wasip1 exnref WAT check" "missing try_table or throw in WAT"
+    fi
+    if grep -q "csrt_pending_exception" "$WORK/app-p1.wat"; then
+      bad "wasip1 exnref no pending global" "csrt_pending_exception still present in WAT"
+    else
+      ok "wasip1 exnref zero csrt_pending_exception"
+    fi
   else
-    bad "wasip1 exnref WAT check" "missing try_table or throw in WAT"
-  fi
-  if grep -q "csrt_pending_exception" "$WORK/app-p1.wat"; then
-    bad "wasip1 exnref no pending global" "csrt_pending_exception still present in WAT"
-  else
-    ok "wasip1 exnref zero csrt_pending_exception"
+    bad "wasip1 exnref wasm-tools print" "$(cat "$WORK/log")"
   fi
 else
   bad "compile wasip1 exnref" "$(cat "$WORK/log")"
@@ -290,6 +293,15 @@ fi
 wasm_poll="$WORK/app-p1-polling.wasm"
 if CSHARPC_WASM_EH=polling "$DOTNET" "$CSHARPC_DLL" "$WORK/App.cs" --target wasm32-wasip1 -O2 -o "$wasm_poll" >"$WORK/log" 2>&1; then
   check_cli_run "wasip1 polling fallback (-O2)" "$wasm_poll"
+  if "$WASM_TOOLS" print "$wasm_poll" >"$WORK/app-p1-poll.wat" 2>"$WORK/log"; then
+    if grep -q "csrt_pending_exception" "$WORK/app-p1-poll.wat" && ! grep -q "try_table" "$WORK/app-p1-poll.wat"; then
+      ok "wasip1 polling fallback WAT uses csrt_pending_exception without try_table"
+    else
+      bad "wasip1 polling fallback WAT check" "expected csrt_pending_exception and no try_table in WAT"
+    fi
+  else
+    bad "wasip1 polling fallback wasm-tools print" "$(cat "$WORK/log")"
+  fi
 else
   bad "compile wasip1 polling fallback" "$(cat "$WORK/log")"
 fi

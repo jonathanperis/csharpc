@@ -182,6 +182,14 @@ def main():
     with open(os.path.join(work, "summary.md"), "w", encoding="utf-8") as f:
         f.write(summary + "\n")
     print(summary)
+    missing = [t for t in tests if t not in results]
+    failed = [t for t in in_scope if results[t]["cat"] != "PASS"]
+    if missing or failed:
+        if missing:
+            print(f"m8-aot-suite: {len(missing)} selected test(s) missing results: {', '.join(missing)}", file=sys.stderr)
+        if failed:
+            print(f"m8-aot-suite: {len(failed)} in-scope test(s) failed: {', '.join(failed)}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
