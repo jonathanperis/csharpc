@@ -71,6 +71,7 @@ jobs:
         if: always()
         with:
           name: survey-shard-${{ matrix.shard }}
+          overwrite: true
           path: |
             shard.md
             results-${{ matrix.shard }}.json
@@ -95,6 +96,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: il-survey
+          overwrite: true
           path: |
             il-survey.md
             shards/*/results-*.json
@@ -147,6 +149,7 @@ jobs:
         if: always()
         with:
           name: roslyn-shard-${{ matrix.shard }}
+          overwrite: true
           path: |
             shard.md
             results-${{ matrix.shard }}.json
@@ -171,6 +174,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: roslyn-survey
+          overwrite: true
           path: |
             roslyn-survey.md
             shards/*/results-*.json
@@ -212,6 +216,7 @@ jobs:
         if: always()
         with:
           name: aspnetcore-shard-${{ matrix.shard }}
+          overwrite: true
           path: |
             shard.md
             results-${{ matrix.shard }}.json
@@ -236,6 +241,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aspnetcore-survey
+          overwrite: true
           path: |
             aspnetcore-survey.md
             shards/*/results-*.json

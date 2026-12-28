@@ -46,8 +46,10 @@ jobs:
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
 
       - name: Run the corpus
+        env:
+          COMPAT_FILTER: ${{ github.event.inputs.filter }}
         run: |
-          tools/compat/run.sh -j 4 --corpus "$RUNNER_TEMP/compat-corpus" --work "$RUNNER_TEMP/compat-work" ${{ github.event.inputs.filter }} | tail -60
+          tools/compat/run.sh -j 4 --corpus "$RUNNER_TEMP/compat-corpus" --work "$RUNNER_TEMP/compat-work" ${COMPAT_FILTER:+"$COMPAT_FILTER"} | tail -60
           cat "$RUNNER_TEMP/compat-work/summary.md" >> "$GITHUB_STEP_SUMMARY"
           # One results.tsv in the committed format (run.sh header: id, category, detail, NativeAOT columns), sorted.
           cat "$RUNNER_TEMP"/compat-work/results/*.tsv | sort > results.tsv
@@ -63,6 +65,7 @@ jobs:
         if: always()
         with:
           name: compat-results
+          overwrite: true
           path: |
             results.tsv
             summary.md

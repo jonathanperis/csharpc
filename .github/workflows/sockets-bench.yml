@@ -89,3 +89,4 @@ jobs:
           path: sockets-bench.md
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
