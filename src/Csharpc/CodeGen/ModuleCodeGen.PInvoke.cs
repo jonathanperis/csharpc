@@ -954,8 +954,10 @@ public sealed partial class FunctionCodeGen
                     case ModuleCodeGen.ParamKind.Array:
                     {
                         var slot = _allocas.Alloca(L.Ptr, "parr");
+                        var origSlot = _allocas.Alloca(L.Ptr, "parr.orig");
                         nativeParamValueForIndex[i] = slot;
                         _b.Store(LlvmContext.Null(L.Ptr), slot);
+                        _b.Store(LlvmContext.Null(L.Ptr), origSlot);
                         var elemType = S(((IArrayTypeSymbol)p.Type).ElementType);
                         var elemSize = T.Target.SizeOf(T.Storage(elemType));
                         if (p.HasIn)
@@ -967,10 +969,13 @@ public sealed partial class FunctionCodeGen
                             _b.PositionAtEnd(nn);
                             var len = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), inArr, 1));
                             var copyBytes = CheckedByteCount(len, elemSize);
-                            var allocFn = m.CoreLibHelperMethod("Libc", "Alloc");
-                            var nBuf = _b.Call(allocFn.Type, allocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, copyBytes, L.ConstInt(L.I64, 0)), copyBytes, L.ConstInt(L.I64, 1))]);
+                            var allocBytes = _b.Select(_b.ICmp(LLVMIntPredicate.SGT, copyBytes, L.ConstInt(L.I64, 0)), copyBytes, L.ConstInt(L.I64, 1));
+                            // Allocate with CoTaskMemAlloc on Windows (malloc on Unix) to match .NET's
+                            // ref/out array ownership contract and csrt_pinvoke_free_cotask.
+                            var nBuf = CallRuntime("csrt_pinvoke_alloc_cotask", L.Ptr, [L.I64], allocBytes);
                             MemMove(nBuf, ArrayElementAddress(inArr, elemType, L.ConstInt(L.I64, 0)), copyBytes, noReferences: true);
                             _b.Store(nBuf, slot);
+                            _b.Store(nBuf, origSlot);
                             _b.Br(dn);
                             _b.PositionAtEnd(dn);
                         }
@@ -1007,6 +1012,24 @@ public sealed partial class FunctionCodeGen
                                 _b.Store(outArr, value);
                                 _b.Br(dn);
                                 _b.PositionAtEnd(dn);
+                            });
+                        }
+                        else if (p.HasIn)
+                        {
+                            cleanupNonArray.Add(() =>
+                            {
+                                var orig = _b.Load(L.Ptr, origSlot);
+                                var cur = _b.Load(L.Ptr, slot);
+                                var freeB = NewBlock("parrin.free");
+                                var doneB = NewBlock("parrin.done");
+                                var shouldFree = _b.BinOp(LLVMOpcode.And,
+                                    _b.ICmp(LLVMIntPredicate.NE, orig, LlvmContext.Null(L.Ptr)),
+                                    _b.ICmp(LLVMIntPredicate.EQ, cur, orig));
+                                _b.CondBr(shouldFree, freeB, doneB);
+                                _b.PositionAtEnd(freeB);
+                                CallRuntime("csrt_pinvoke_free_cotask", L.Void, [L.Ptr], orig);
+                                _b.Br(doneB);
+                                _b.PositionAtEnd(doneB);
                             });
                         }
                         break;

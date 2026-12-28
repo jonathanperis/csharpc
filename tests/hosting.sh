@@ -335,6 +335,110 @@ else
   echo "FAIL CustomNativeMain: hosted argv and stdin test build"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1))
 fi
 
+# ── P/Invoke ref/out/in blittable LPArray CoTaskMem ownership (regression for malloc/CoTaskMemFree mismatch & in-only leak) ──
+mkdir -p "$WORK/pinvoke-cotask"
+cat > "$WORK/pinvoke-cotask/native.c" <<'C'
+#include <stdlib.h>
+#include <stdint.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <objbase.h>
+static void* cotask_alloc(size_t n) { return CoTaskMemAlloc(n); }
+static void cotask_free(void* p) { CoTaskMemFree(p); }
+#else
+static void* cotask_alloc(size_t n) { return malloc(n); }
+static void cotask_free(void* p) { free(p); }
+#endif
+
+int pinvoke_in_ref_array(int32_t** arr, int32_t len) {
+    if (!arr || !*arr) return -1;
+    int s = 0;
+    for (int i = 0; i < len; i++) s += (*arr)[i];
+    return s;
+}
+
+int pinvoke_ref_array_passthrough(int32_t** arr, int32_t* len) {
+    if (!arr || !*arr || !len) return -1;
+    for (int i = 0; i < *len; i++) (*arr)[i] += 10;
+    return *len;
+}
+
+int pinvoke_ref_array_replace(int32_t** arr, int32_t* len) {
+    if (!arr || !len) return -1;
+    if (*arr) cotask_free(*arr);
+    int32_t n = 3;
+    int32_t* buf = (int32_t*)cotask_alloc((size_t)n * sizeof(int32_t));
+    if (!buf) return -2;
+    buf[0] = 7; buf[1] = 8; buf[2] = 9;
+    *arr = buf;
+    *len = n;
+    return 1;
+}
+
+int pinvoke_out_array(int32_t** arr, int32_t* len) {
+    if (!arr || !len) return -1;
+    int32_t n = 2;
+    int32_t* buf = (int32_t*)cotask_alloc((size_t)n * sizeof(int32_t));
+    if (!buf) return -2;
+    buf[0] = 42; buf[1] = 43;
+    *arr = buf;
+    *len = n;
+    return 1;
+}
+C
+cat > "$WORK/pinvoke-cotask/Program.cs" <<'CS'
+using System;
+using System.Runtime.InteropServices;
+
+static class Native
+{
+    [DllImport("__Internal", EntryPoint = "pinvoke_in_ref_array")]
+    public static extern int InRefArray([In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] ref int[] arr, int len);
+
+    [DllImport("__Internal", EntryPoint = "pinvoke_ref_array_passthrough")]
+    public static extern int RefPassThrough([In, Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] ref int[] arr, ref int len);
+
+    [DllImport("__Internal", EntryPoint = "pinvoke_ref_array_replace")]
+    public static extern int RefReplace([In, Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] ref int[] arr, ref int len);
+
+    [DllImport("__Internal", EntryPoint = "pinvoke_out_array")]
+    public static extern int OutArray([MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] out int[] arr, out int len);
+}
+
+class Program
+{
+    static void Main()
+    {
+        int[] a = [1, 2, 3, 4];
+        int s = 0;
+        for (int i = 0; i < 16; i++) s = Native.InRefArray(ref a, a.Length);
+        Console.WriteLine($"in:{s}");
+
+        int[] b = [1, 2];
+        int blen = b.Length;
+        int br = Native.RefPassThrough(ref b, ref blen);
+        Console.WriteLine($"pass:{br}:{string.Join(",", b)}");
+
+        int[] c = [1, 2];
+        int clen = c.Length;
+        int cr = Native.RefReplace(ref c, ref clen);
+        Console.WriteLine($"replace:{cr}:{string.Join(",", c)}");
+
+        int dr = Native.OutArray(out int[] d, out int dlen);
+        Console.WriteLine($"out:{dr}:{dlen}:{string.Join(",", d)}");
+    }
+}
+CS
+if clang -O1 -Wall -Wextra -c "$WORK/pinvoke-cotask/native.c" -o "$WORK/pinvoke-cotask/native.o" > "$WORK/log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --native-library "$WORK/pinvoke-cotask/native.o" \
+        "$WORK/pinvoke-cotask/Program.cs" -o "$WORK/pinvoke-cotask/app$EXE_SUFFIX" >> "$WORK/log" 2>&1; then
+  "$WORK/pinvoke-cotask/app$EXE_SUFFIX" > "$WORK/actual" 2>&1
+  printf 'in:10\npass:2:11,12\nreplace:1:7,8,9\nout:1:2:42,43\n' | platform_expected > "$WORK/pinvoke-cotask.expected"
+  check "P/Invoke: ref/in/out LPArray CoTaskMem ownership" "$WORK/pinvoke-cotask.expected" "$WORK/actual"
+else
+  echo "FAIL P/Invoke: ref/in/out LPArray CoTaskMem ownership build"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
