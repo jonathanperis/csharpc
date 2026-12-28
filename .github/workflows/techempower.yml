@@ -87,14 +87,17 @@ jobs:
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 
       - name: Build NativeAOT, csharpc and JIT, and their images
+        env:
+          TE_ONLY: ${{ inputs.only || 'aot,csharpc,jit' }}
         run: |
-          python3 benchmarks/techempower/harness.py build --app ${{ matrix.app }} --out build --only "${{ inputs.only || 'aot,csharpc,jit' }}" --images
-          tar -czf build-${{ matrix.app }}.tgz build
+          python3 benchmarks/techempower/harness.py build --app "${{ matrix.app }}" --out build --only "$TE_ONLY" --images
+          tar -czf "build-${{ matrix.app }}.tgz" build
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: techempower-build-${{ matrix.app }}
           path: build-${{ matrix.app }}.tgz
+          overwrite: true
 
   measure:
     name: measure (${{ matrix.app }}, ${{ matrix.test }})
@@ -160,16 +163,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify and load
+        env:
+          TE_ROUNDS: ${{ inputs.rounds || '3' }}
         run: |
-          tar -xzf build-${{ matrix.app }}.tgz
+          tar -xzf "build-${{ matrix.app }}.tgz"
           ulimit -n 65535 || true
-          python3 benchmarks/techempower/harness.py measure --app ${{ matrix.app }} --builds build --test ${{ matrix.test }} --out measure --rounds "${{ inputs.rounds || '3' }}"
+          python3 benchmarks/techempower/harness.py measure --app "${{ matrix.app }}" --builds build --test "${{ matrix.test }}" --out measure --rounds "$TE_ROUNDS"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: techempower-measure-${{ matrix.app }}-${{ matrix.test }}
           path: measure/
+          overwrite: true
 
   report:
     needs: [build, measure]
@@ -196,3 +202,4 @@ jobs:
         with:
           name: techempower
           path: techempower-results/
+          overwrite: true

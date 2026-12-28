@@ -110,6 +110,7 @@ jobs:
           path: src/Csharpc/bin/Release/net11.0
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -117,6 +118,7 @@ jobs:
           path: tools/batch-merger/bin/Release/net11.0
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # Non-PR cross-platform build: starts in parallel with build-primary (not gated on Stage 1).
   build-cross-parallel:
@@ -162,15 +164,15 @@ jobs:
           path: src/Csharpc/bin/Release/net11.0
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   diff:
     name: ${{ matrix.job_name }}
-    needs: [plan, build-primary, build-cross-parallel]
+    needs: [plan, build-primary]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.build-primary.result == 'success' &&
-      (needs.plan.outputs.two_stage == 'true' || needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success') &&
       needs.plan.outputs.mode != 'docs' &&
       needs.plan.outputs.mode != 'tree' &&
       needs.plan.outputs.mode != 'skip' &&
@@ -254,15 +256,15 @@ jobs:
             result.txt
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   suites:
     name: ${{ matrix.job_name }}
-    needs: [plan, build-primary, build-cross-parallel]
+    needs: [plan, build-primary]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.build-primary.result == 'success' &&
-      (needs.plan.outputs.two_stage == 'true' || needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success') &&
       needs.plan.outputs.run_suites == 'true' &&
       needs.plan.outputs.has_primary_suites == 'true'
     runs-on: ${{ matrix.runner }}
@@ -322,6 +324,7 @@ jobs:
           path: result.txt
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # Stage 2 build: on pull requests, starts once x86-64 diff passes (overlapping Stage 2 with
   # suites (x86-64)) so broken PRs never burn arm64, macos-arm64, or windows-x64 runners.
@@ -376,19 +379,20 @@ jobs:
           path: src/Csharpc/bin/Release/net11.0
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   diff-cross:
     name: ${{ matrix.job_name }}
-    needs: [plan, build-primary, build-cross]
+    needs: [plan, build-primary, build-cross, build-cross-parallel]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.build-primary.result == 'success' &&
-      needs.build-cross.result == 'success' &&
+      ((needs.plan.outputs.two_stage == 'true' && needs.build-cross.result == 'success') ||
+       (needs.plan.outputs.two_stage != 'true' && (needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success'))) &&
       needs.plan.outputs.mode != 'docs' &&
       needs.plan.outputs.mode != 'tree' &&
       needs.plan.outputs.mode != 'skip' &&
-      needs.plan.outputs.two_stage == 'true' &&
       needs.plan.outputs.has_cross_diff == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
@@ -469,17 +473,18 @@ jobs:
             result.txt
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   suites-cross:
     name: ${{ matrix.job_name }}
-    needs: [plan, build-primary, build-cross]
+    needs: [plan, build-primary, build-cross, build-cross-parallel]
     if: >-
       !cancelled() &&
       needs.plan.result == 'success' &&
       needs.build-primary.result == 'success' &&
-      needs.build-cross.result == 'success' &&
+      ((needs.plan.outputs.two_stage == 'true' && needs.build-cross.result == 'success') ||
+       (needs.plan.outputs.two_stage != 'true' && (needs.plan.outputs.has_build_cross != 'true' || needs.build-cross-parallel.result == 'success'))) &&
       needs.plan.outputs.run_suites == 'true' &&
-      needs.plan.outputs.two_stage == 'true' &&
       needs.plan.outputs.has_cross_suites == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
@@ -538,6 +543,7 @@ jobs:
           path: result.txt
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   tree:
     name: tree (identical tested tree)
@@ -546,9 +552,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: |
-          echo "Same tree as ${{ needs.plan.outputs.parent_sha }}, which already passed the full gate."
-          echo "${{ needs.plan.outputs.reason }}"
+      - env:
+          PARENT_SHA: ${{ needs.plan.outputs.parent_sha }}
+          PLAN_REASON: ${{ needs.plan.outputs.reason }}
+        run: |
+          echo "Same tree as ${PARENT_SHA}, which already passed the full gate."
+          echo "$PLAN_REASON"
 
   gate:
     name: test (${{ matrix.platform }})
@@ -569,19 +578,25 @@ jobs:
 
       - name: Docs-only
         if: needs.plan.outputs.mode == 'docs'
+        env:
+          PARENT_SHA: ${{ needs.plan.outputs.parent_sha }}
+          PLAN_REASON: ${{ needs.plan.outputs.reason }}
         run: |
           echo "Docs-only change. The compiler suite did not run."
-          echo "Parent gate: ${{ needs.plan.outputs.parent_sha }}"
+          echo "Parent gate: ${PARENT_SHA}"
           echo "Required check 'test (${{ matrix.platform }})' reports success."
-          echo "${{ needs.plan.outputs.reason }}"
+          echo "$PLAN_REASON"
 
       - name: Identical tree
         if: needs.plan.outputs.mode == 'tree'
+        env:
+          PARENT_SHA: ${{ needs.plan.outputs.parent_sha }}
+          PLAN_REASON: ${{ needs.plan.outputs.reason }}
         run: |
           echo "This push has the same tree as a commit that already passed the full gate. The compiler suite did not run."
-          echo "Tested commit: ${{ needs.plan.outputs.parent_sha }}"
+          echo "Tested commit: ${PARENT_SHA}"
           echo "Required check 'test (${{ matrix.platform }})' reports success."
-          echo "${{ needs.plan.outputs.reason }}"
+          echo "$PLAN_REASON"
 
       - name: Download shard results
         if: needs.plan.outputs.mode == 'full'

@@ -281,6 +281,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle-${{ matrix.rid }}
+          overwrite: true
           path: |
             artifacts/release/csharpc-*-${{ matrix.rid }}.*
             artifacts/release/nupkg/csharpc.${{ matrix.rid }}.*.nupkg
@@ -433,6 +434,7 @@ jobs:
           path: artifacts/sdk/Csharpc.Sdk.*.nupkg
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   smoke-sdk:
     name: smoke (Csharpc.Sdk)

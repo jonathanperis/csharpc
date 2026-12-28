@@ -179,6 +179,7 @@ jobs:
         if: failure() && matrix.opt == '-O0'
         with:
           name: native-diff
+          overwrite: true
           path: |
             native-diff.log
             native-diff/*.diff
@@ -197,6 +198,7 @@ jobs:
           name: selfhost-log${{ matrix.opt }}
           path: selfhost.log
           if-no-files-found: ignore
+          overwrite: true
 
       # The suite below runs this compiler (a self-compile that printed diagnostics but linked is still tested).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -206,6 +208,7 @@ jobs:
           path: src/Csharpc/bin/Release/net11.0/csharpc-native
           retention-days: 1
           if-no-files-found: ignore
+          overwrite: true
 
   native-suite:
     name: native csharpc (${{ matrix.native }}) on the differential suite, shard ${{ matrix.shard }}/8

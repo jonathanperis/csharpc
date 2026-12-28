@@ -167,6 +167,10 @@ validate_target() {
     all|-O0|-O2) ;;
     *) echo "bad opt '$OPT' (want all, -O0, or -O2)" >&2; return 1 ;;
   esac
+  if [[ "$FILTER" == *$'\n'* || "$FILTER" == *$'\r'* ]]; then
+    echo "bad filter (newlines are not allowed)" >&2
+    return 1
+  fi
   [[ "$REPEAT" =~ ^[1-9][0-9]*$ ]] || { echo "bad repeat '$REPEAT'" >&2; return 1; }
   if (( REPEAT > 50 )); then
     echo "repeat $REPEAT is above the cap of 50" >&2
@@ -313,7 +317,7 @@ for line in sys.stdin:
         if two_stage:
             (p_diff if platform == "x86-64" else c_diff).append(item)
         else:
-            p_diff.append(item)
+            (p_diff if platform in ("x86-64", "wasm32-wasi") else c_diff).append(item)
     elif kind == "suites":
         _, job, platform, os_, runner, artifact, bin_art = parts
         seen_platforms.add(platform)
@@ -329,7 +333,7 @@ for line in sys.stdin:
         if two_stage:
             (p_suites if platform == "x86-64" else c_suites).append(item)
         else:
-            p_suites.append(item)
+            (p_suites if platform in ("x86-64", "wasm32-wasi") else c_suites).append(item)
     else:
         raise SystemExit(f"bad matrix row {line!r}")
 build_cross = [cross_defs[p] for p in ("arm64", "macos-arm64", "windows-x64") if p in seen_platforms]
@@ -491,6 +495,15 @@ windows_oracle_scope() {
   fi
 }
 
+emit_multiline_output() {
+  local key="$1" value="$2" delim
+  delim="EOF_$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  while [[ "$value" == *"$delim"* ]]; do
+    delim="EOF_$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  done
+  printf '%s<<%s\n%s\n%s\n' "$key" "$delim" "$value" "$delim"
+}
+
 emit_outputs() {
   local dest="${GITHUB_OUTPUT:-}"
   local diff_json suites_json p_diff_json p_suites_json c_diff_json c_suites_json build_cross_json
@@ -519,9 +532,7 @@ emit_outputs() {
   [[ -n "$out" ]] || out=/dev/stdout
   {
     echo "mode=$MODE"
-    echo "filter<<EOF_FILTER"
-    printf '%s\n' "$FILTER"
-    echo "EOF_FILTER"
+    emit_multiline_output "filter" "$FILTER"
     echo "platforms=$PLATFORMS"
     echo "opt=$OPT"
     echo "repeat=$REPEAT"
@@ -535,33 +546,17 @@ emit_outputs() {
     echo "has_cross_diff=$has_cross_diff"
     echo "has_cross_suites=$has_cross_suites"
     echo "has_build_cross=$has_build_cross"
-    echo "reason<<EOF_REASON"
-    printf '%s\n' "$REASON"
-    echo "EOF_REASON"
+    emit_multiline_output "reason" "$REASON"
     echo "parent_sha=${DOCS_PARENT:-}"
     echo "reduced_platforms=$(reduced_platforms)"
-    echo "windows_oracle=${WINDOWS_ORACLE:-full}"
-    echo "diff_matrix<<EOF_DIFF"
-    printf '%s\n' "$diff_json"
-    echo "EOF_DIFF"
-    echo "suites_matrix<<EOF_SUITES"
-    printf '%s\n' "$suites_json"
-    echo "EOF_SUITES"
-    echo "primary_diff_matrix<<EOF_PDIFF"
-    printf '%s\n' "$p_diff_json"
-    echo "EOF_PDIFF"
-    echo "primary_suites_matrix<<EOF_PSUITES"
-    printf '%s\n' "$p_suites_json"
-    echo "EOF_PSUITES"
-    echo "cross_diff_matrix<<EOF_CDIFF"
-    printf '%s\n' "$c_diff_json"
-    echo "EOF_CDIFF"
-    echo "cross_suites_matrix<<EOF_CSUITES"
-    printf '%s\n' "$c_suites_json"
-    echo "EOF_CSUITES"
-    echo "build_cross_matrix<<EOF_BCROSS"
-    printf '%s\n' "$build_cross_json"
-    echo "EOF_BCROSS"
+    emit_multiline_output "windows_oracle" "${WINDOWS_ORACLE:-full}"
+    emit_multiline_output "diff_matrix" "$diff_json"
+    emit_multiline_output "suites_matrix" "$suites_json"
+    emit_multiline_output "primary_diff_matrix" "$p_diff_json"
+    emit_multiline_output "primary_suites_matrix" "$p_suites_json"
+    emit_multiline_output "cross_diff_matrix" "$c_diff_json"
+    emit_multiline_output "cross_suites_matrix" "$c_suites_json"
+    emit_multiline_output "build_cross_matrix" "$build_cross_json"
   } >>"$out"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
@@ -663,19 +658,27 @@ cmd_emit() {
   fi
 
   if [[ "$MODE" == full ]]; then
-    local files="" anchor=""
+    local files="" anchor="" diff_ok=0
     if [[ "$event" == pull_request && -n "${CI_BASE:-}" && -n "${CI_SHA:-}" ]]; then
-      if git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null; then
-        files="$(git diff --no-renames --name-only "$CI_BASE" "$CI_SHA" || true)"
+      if git cat-file -e "${CI_BASE}^{commit}" 2>/dev/null && git cat-file -e "${CI_SHA}^{commit}" 2>/dev/null; then
         anchor="$CI_BASE"
+        if files="$(git diff --no-renames --name-only "$CI_BASE" "$CI_SHA")"; then
+          diff_ok=1
+        else
+          REASON="git diff failed; failing closed to full suite."
+        fi
       fi
     elif [[ "$event" == push && -n "${CI_BEFORE:-}" && "$CI_BEFORE" != 0000000* && -n "${CI_SHA:-}" ]]; then
-      if git cat-file -e "${CI_BEFORE}^{commit}" 2>/dev/null; then
-        files="$(git diff --no-renames --name-only "$CI_BEFORE" "$CI_SHA" || true)"
+      if git cat-file -e "${CI_BEFORE}^{commit}" 2>/dev/null && git cat-file -e "${CI_SHA}^{commit}" 2>/dev/null; then
         anchor="$CI_BEFORE"
+        if files="$(git diff --no-renames --name-only "$CI_BEFORE" "$CI_SHA")"; then
+          diff_ok=1
+        else
+          REASON="git diff failed; failing closed to full suite."
+        fi
       fi
     fi
-    if [[ -n "$anchor" ]] && is_docs_list <<< "$files"; then
+    if (( diff_ok == 1 )) && [[ -n "$anchor" ]] && is_docs_list <<< "$files"; then
       if find_green_ancestor "$anchor"; then
         MODE=docs
         RUN_SUITES=false
@@ -1032,17 +1035,19 @@ assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"
 import json, sys
 lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
 _, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
-assert {r["platform"] for r in p_diff} == {"x86-64", "arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], p_diff)
-assert {r["platform"] for r in p_suites} == {"x86-64", "arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], p_suites)
-assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert {r["platform"] for r in p_diff} == {"x86-64", "wasm32-wasi"}, (sys.argv[1], p_diff)
+assert {r["platform"] for r in p_suites} == {"x86-64", "wasm32-wasi"}, (sys.argv[1], p_suites)
+assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64"}, (sys.argv[1], c_diff)
+assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64"}, (sys.argv[1], c_suites)
 assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
 '
   check_matrix_split "partial macos-arm64" false partial macos-arm64 true '
 import json, sys
 lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.strip()]
 _, _, p_diff, _, c_diff, c_suites, bcross = lines
-assert [r["platform"] for r in p_diff] == ["macos-arm64"], (sys.argv[1], p_diff)
-assert c_diff == [] and c_suites == [], (sys.argv[1], c_diff, c_suites)
+assert p_diff == [], (sys.argv[1], p_diff)
+assert [r["platform"] for r in c_diff] == ["macos-arm64"], (sys.argv[1], c_diff)
+assert c_suites == [], (sys.argv[1], c_suites)
 assert [r["platform"] for r in bcross] == ["macos-arm64"], (sys.argv[1], bcross)
 '
   check_matrix_split "partial x86-64" false partial x86-64 true '
@@ -1067,6 +1072,14 @@ assert all(group == [] for group in lines), (sys.argv[1], lines)
   grep -qx 'has_cross_diff=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_cross_diff=false"; fail=1; }
   grep -qx 'has_cross_suites=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_cross_suites=false"; fail=1; }
   grep -qx 'has_build_cross=false' <<<"$skip_out" || { echo "emit_outputs skip missing has_build_cross=false"; fail=1; }
+  ! grep -q '^filter<<EOF_FILTER$' <<<"$skip_out" || { echo "emit_outputs must not use static EOF_FILTER delimiter"; fail=1; }
+  ! grep -q '^reason<<EOF_REASON$' <<<"$skip_out" || { echo "emit_outputs must not use static EOF_REASON delimiter"; fail=1; }
+  grep -Eq '^windows_oracle<<EOF_[0-9a-f]{32}$' <<<"$skip_out" || { echo "emit_outputs must wrap windows_oracle with random delimiter"; fail=1; }
+
+  # Newline in FILTER is rejected (H-12).
+  if (FILTER=$'foo\nbar' PLATFORMS=all OPT=all REPEAT=1 SKIP_OTHER=true validate_target 2>/dev/null); then
+    echo "validate_target accepted newline in FILTER"; fail=1
+  fi
 
   # Every platform has a parallelism, every name in serial/heavy/weight lists is a real sample, and
   # heavy samples are not also in serial-samples.txt (which would defeat heavy-sample concurrency).
@@ -1149,6 +1162,16 @@ assert all(group == [] for group in lines), (sys.argv[1], lines)
     echo hi > tests/platform.sh && $g add tests/platform.sh && $g commit -q -m H
     H="$(git rev-parse HEAD)"
     [[ "$(windows_oracle_scope pull_request "$A" "$H")" == "full" ]] || { echo "oracle scope platform.sh PR should be full"; rc=1; }
+
+    # Missing CI_SHA / failed git diff must fail closed to mode=full (H-13).
+    local fail_closed_out="$tmp/fail_closed.out"
+    : >"$fail_closed_out"
+    if (CI_EVENT=pull_request CI_REF=refs/pull/1/merge CI_BASE="$A" CI_SHA="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" \
+        CI_REPO="" GITHUB_OUTPUT="$fail_closed_out" GITHUB_STEP_SUMMARY="" cmd_emit); then
+      grep -qx 'mode=full' "$fail_closed_out" || { echo "cmd_emit did not fail closed to mode=full on bad CI_SHA"; rc=1; }
+    else
+      echo "cmd_emit exited non-zero on bad CI_SHA"; rc=1
+    fi
     exit "$rc"
   ) || fail=1
 

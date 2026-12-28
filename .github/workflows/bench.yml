@@ -87,6 +87,7 @@ jobs:
         if: always()
         with:
           name: bench-${{ matrix.arch }}
+          overwrite: true
           path: |
             bench.md
             gc.md
@@ -134,6 +135,7 @@ jobs:
         if: always()
         with:
           name: bench-instructions-${{ matrix.arch }}
+          overwrite: true
           path: |
             instructions.md
             instructions-concurrent.md
@@ -188,6 +190,7 @@ jobs:
         if: always()
         with:
           name: bench-concurrent-${{ matrix.arch }}
+          overwrite: true
           path: |
             bench-concurrent.md
             gc-concurrent.md
