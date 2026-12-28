@@ -704,7 +704,9 @@ public sealed partial class ModuleCodeGen
             foreach (var root in roots)
             {
                 var key = VirtualDispatchKey(layout, root);
-                if (_dispatchedVirtuals.TryGetValue(root, out var keys) && keys.Any(k => DispatchReaches((0, k), key))) { _slotRequests.Enqueue((table, i, -1)); break; }
+                if (_dispatchedVirtuals.TryGetValue(root, out var keys)
+                    && (key is null ? keys.Count > 0 : (keys.Contains(null) || keys.Contains(key))))
+                { _slotRequests.Enqueue((table, i, -1)); break; }
                 if (!_slotsByRoot.TryGetValue(root, out var waiting)) _slotsByRoot[root] = waiting = [];
                 waiting.Add((table, i, key));
             }

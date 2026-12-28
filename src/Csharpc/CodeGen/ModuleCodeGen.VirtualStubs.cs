@@ -102,6 +102,17 @@ public sealed partial class ModuleCodeGen
             }
         }
 
+        var pgoCountCache = new Dictionary<nint, (bool Found, ulong Count)>();
+        bool TryCachedPgoCount(LLVMValueRef fn, out ulong count)
+        {
+            if (pgoCountCache.TryGetValue(fn.Handle, out var entry)) { count = entry.Count; return entry.Found; }
+            count = 0;
+            var found = PgoProfile is { } prof
+                && Native.TakeName(fn) is { Length: > 0 } cname
+                && prof.TryGetFunctionCount(cname, out count);
+            pgoCountCache[fn.Handle] = (found, count);
+            return found;
+        }
         using var b = new IrBuilder(Llvm);
         foreach (var stub in _virtualStubs.Values)
         {
@@ -121,7 +132,7 @@ public sealed partial class ModuleCodeGen
             }
 
             var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
-            var (guards, defaultCallee, distinctCallees, profileCounts) = GuardedVirtualImplementations(stub, byBase);
+            var (guards, defaultCallee, distinctCallees, profileCounts) = GuardedVirtualImplementations(stub, byBase, TryCachedPgoCount);
             if (guards.Count == 0)
             {
                 Llvm.AddFunctionAttribute(stub.Fn, "alwaysinline");
@@ -193,7 +204,7 @@ public sealed partial class ModuleCodeGen
     }
 
     private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, LLVMValueRef DefaultCallee, int DistinctCallees, Dictionary<nint, (ulong ProfileCount, int ClassCount)>? ProfileCounts)
-        GuardedVirtualImplementations(VirtualCallStub stub, Dictionary<ClassLayout, List<PendingMethodTable>> byBase)
+        GuardedVirtualImplementations(VirtualCallStub stub, Dictionary<ClassLayout, List<PendingMethodTable>> byBase, PgoCountLookup tryGetPgoCount)
     {
         var isUserHierarchy = IsUserCodeType(stub.Layout.Type);
         var baseMaxClasses = isUserHierarchy ? MaxGuardedVirtualClasses : 4;
@@ -222,7 +233,7 @@ public sealed partial class ModuleCodeGen
             else
             {
                 ulong pcount = 0;
-                if (PgoProfile is { } prof && Native.TakeName(callee) is { Length: > 0 } cname && prof.TryGetFunctionCount(cname, out pcount) && pcount > 0)
+                if (PgoProfile is { } prof && tryGetPgoCount(callee, out pcount) && pcount > 0)
                 {
                     hasProfileData = true;
                     if (prof.IsHot(pcount)) hasHotProfile = true;

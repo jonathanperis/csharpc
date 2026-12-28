@@ -128,6 +128,23 @@ public sealed partial class ModuleCodeGen
             }
         }
 
+        var alwaysThrowsCache = new Dictionary<nint, bool>();
+        var pgoCountCache = new Dictionary<nint, (bool Found, ulong Count)>();
+        bool CachedAlwaysThrows(LLVMValueRef fn)
+        {
+            if (alwaysThrowsCache.TryGetValue(fn.Handle, out var throws)) return throws;
+            return alwaysThrowsCache[fn.Handle] = AlwaysThrows(fn);
+        }
+        bool TryCachedPgoCount(LLVMValueRef fn, out ulong count)
+        {
+            if (pgoCountCache.TryGetValue(fn.Handle, out var entry)) { count = entry.Count; return entry.Found; }
+            count = 0;
+            var found = PgoProfile is { } prof
+                && Native.TakeName(fn) is { Length: > 0 } cname
+                && prof.TryGetFunctionCount(cname, out count);
+            pgoCountCache[fn.Handle] = (found, count);
+            return found;
+        }
         var lookup = Runtime("csrt_interface_slots_cached", Llvm.Ptr, Llvm.Ptr, Llvm.Ptr, Llvm.Ptr);
         var optNoneKind = Native.LLVMGetEnumAttributeKindForName("optnone", 7);
         var alwaysInlineKind = Native.LLVMGetEnumAttributeKindForName("alwaysinline", 12);
@@ -141,7 +158,7 @@ public sealed partial class ModuleCodeGen
             var returnsVoid = Native.LLVMGetTypeKind(Native.LLVMGetReturnType(stub.CalleeType)) == LLVMTypeKind.Void;
             b.PositionAtEnd(b.AppendBlock(stub.Fn, "entry"));
 
-            var (guards, exhaustive, hasProfileData) = GuardedImplementations(stub, implementers, nonExhaustive);
+            var (guards, exhaustive, hasProfileData) = GuardedImplementations(stub, implementers, nonExhaustive, TryCachedPgoCount);
             if (guards.Count == 0)
             {
                 var result = CachedDispatch(b, stub, lookup, args, site);
@@ -158,10 +175,9 @@ public sealed partial class ModuleCodeGen
                 else
                 {
                     ulong pcount = 0;
-                    if (hasProfileData && Native.TakeName(callee) is { Length: > 0 } cname)
-                        PgoProfile!.TryGetFunctionCount(cname, out pcount);
+                    if (hasProfileData) TryCachedPgoCount(callee, out pcount);
                     calleeCounts[callee.Handle] = (callee, 1, pcount);
-                    if (AlwaysThrows(callee))
+                    if (CachedAlwaysThrows(callee))
                     {
                         throwCallees.Add(callee.Handle);
                         if (Native.LLVMGetLinkage(callee) == LLVMLinkage.Internal
@@ -484,10 +500,13 @@ public sealed partial class ModuleCodeGen
     /// implementations) and each slot holds a function of the call's type; else none. Also reports whether
     /// that set is exhaustive (no runtime/builtin, variant, or IDynamicInterfaceCastable receivers possible).
     /// </summary>
+    private delegate bool PgoCountLookup(LLVMValueRef fn, out ulong count);
+
     private (List<(LLVMValueRef MethodTable, LLVMValueRef Callee)> Guards, bool Exhaustive, bool HasProfileData) GuardedImplementations(
         InterfaceCallStub stub,
         Dictionary<nint, List<(LLVMValueRef Global, Func<int, LLVMValueRef> Resolve)>> implementers,
-        HashSet<nint> nonExhaustive)
+        HashSet<nint> nonExhaustive,
+        PgoCountLookup tryGetPgoCount)
     {
         if (!implementers.TryGetValue(stub.Interface.Handle, out var tables)) return ([], false, false);
         var maxClasses = PgoProfile is not null ? MaxPgoGuardedClasses : MaxGuardedClasses;
@@ -503,7 +522,7 @@ public sealed partial class ModuleCodeGen
             if (callee.IsNull || Native.LLVMIsAFunction(callee).IsNull || Native.LLVMGlobalGetValueType(callee).Handle != stub.CalleeType.Handle) return ([], false, false);
             guards.Add((mtGlobal, callee));
             if (callees.Add(callee.Handle) && callees.Count > maxCallees) return ([], false, false);
-            if (PgoProfile is { } prof && Native.TakeName(callee) is { Length: > 0 } cname && prof.TryGetFunctionCount(cname, out var pc) && pc > 0)
+            if (PgoProfile is { } prof && tryGetPgoCount(callee, out var pc) && pc > 0)
             {
                 hasProfileData = true;
                 if (prof.IsHot(pc)) hasHotProfile = true;

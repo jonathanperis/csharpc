@@ -135,7 +135,6 @@ public sealed partial class ModuleCodeGen
         TriggerBranchGateForGenericDef(definition);
         if (s_traceDam) Console.Error.WriteLine($"[csharpc] makegeneric {definition}");
         _makeGenericOrder.Add(definition);
-        _rootedRootsScanned = 0;
     }
 
     /// <summary>A type a call to a [RequiresUnreferencedCode] method names (or reaches from one that it names).</summary>
@@ -146,7 +145,6 @@ public sealed partial class ModuleCodeGen
         if (type.SpecialType == SpecialType.System_Object) _objectRooted = true;
         if (s_traceDam) Console.Error.WriteLine($"[csharpc] root {type}");
         _reflectionRootOrder.Add(type);
-        _rootedDefinitionsScanned = 0;
     }
 
     /// <summary>Instantiates the definitions over the roots found so far; true when a type was created.</summary>

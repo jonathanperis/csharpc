@@ -2390,12 +2390,21 @@ public sealed partial class ModuleCodeGen
         return flags;
     }
 
-    private static bool ImplementsInterfaceMember(IMethodSymbol method)
+    private readonly Dictionary<INamedTypeSymbol, HashSet<IMethodSymbol>> _implementedInterfaceMembers = new(SymbolEqualityComparer.Default);
+
+    private bool ImplementsInterfaceMember(IMethodSymbol method)
     {
-        foreach (var itf in method.ContainingType.AllInterfaces)
-            foreach (var member in itf.GetMembers().OfType<IMethodSymbol>())
-                if (SymbolEqualityComparer.Default.Equals(method.ContainingType.FindImplementationForInterfaceMember(member), method)) return true;
-        return false;
+        var owner = method.ContainingType;
+        if (!_implementedInterfaceMembers.TryGetValue(owner, out var set))
+        {
+            set = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+            foreach (var itf in owner.AllInterfaces)
+                foreach (var member in itf.GetMembers().OfType<IMethodSymbol>())
+                    if (owner.FindImplementationForInterfaceMember(member) is IMethodSymbol impl)
+                        set.Add(impl);
+            _implementedInterfaceMembers[owner] = set;
+        }
+        return set.Contains(method);
     }
 
     /// <summary>The parameter rows of an IL method by sequence number (0: the return value).</summary>

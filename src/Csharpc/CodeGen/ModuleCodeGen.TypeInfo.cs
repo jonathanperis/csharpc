@@ -100,22 +100,30 @@ public sealed partial class ModuleCodeGen
 
     private int _metadataMethodTableDepth;
     private readonly HashSet<nint> _runtimeHandleMts = [];
+    private readonly Dictionary<nint, TypeInfoRecord> _typeInfoByHandle = [];
+    private readonly Queue<TypeInfoRecord> _selectGetPendingRecords = [];
+
+    private void AddRuntimeHandleMt(nint handle)
+    {
+        if (_runtimeHandleMts.Add(handle) && _typeInfoByHandle.TryGetValue(handle, out var rec))
+            _selectGetPendingRecords.Enqueue(rec);
+    }
 
     internal LLVMValueRef MarkRuntimeHandle(LLVMValueRef mt)
     {
-        if (_metadataMethodTableDepth == 0 && !mt.IsNull) _runtimeHandleMts.Add(mt.Handle);
+        if (_metadataMethodTableDepth == 0 && !mt.IsNull) AddRuntimeHandleMt(mt.Handle);
         return mt;
     }
 
     internal void ForceRuntimeHandle(LLVMValueRef mt)
     {
-        if (!mt.IsNull) _runtimeHandleMts.Add(mt.Handle);
+        if (!mt.IsNull) AddRuntimeHandleMt(mt.Handle);
     }
 
     internal void RegisterTypeMethodTable(LLVMValueRef mt, object type)
     {
         if (!_canonMethodTable.IsNull && mt.Handle == _canonMethodTable.Handle) return; // a canonical form is not a type
-        if (_metadataMethodTableDepth == 0) _runtimeHandleMts.Add(mt.Handle);
+        if (_metadataMethodTableDepth == 0) AddRuntimeHandleMt(mt.Handle);
         if (_typeMtSeen.Add(mt.Handle)) { _typeMts.Add((mt, type)); _typeOfMt[mt.Handle] = type; }
     }
 
@@ -249,7 +257,14 @@ public sealed partial class ModuleCodeGen
             if (type is ITypeSymbol symbol && IsOpenInstance(symbol)) continue;
             // A type that can't be described is an error of its own; keep describing the rest (and
             // lowering what they reference) so one compile reports everything.
-            try { _typeInfoRecords.Add(TypeInfoRecordFor(mt, type)); }
+            try
+            {
+                var rec = TypeInfoRecordFor(mt, type);
+                _typeInfoRecords.Add(rec);
+                var h = rec.Fields[0].Handle;
+                _typeInfoByHandle[h] = rec;
+                if (_runtimeHandleMts.Contains(h)) _selectGetPendingRecords.Enqueue(rec);
+            }
             catch (CompileError error) { Errors.Add(error); }
         }
         return any;
@@ -303,10 +318,10 @@ public sealed partial class ModuleCodeGen
             // description points at needs a method table — its definition, its arguments, and (the same
             // way) its own interfaces. int's ~30 generic-math interfaces and each array's IList<T> family
             // were a method table, a name and an entry each: ~190 KB of an expression-tree program.
-            foreach (var rec in _typeInfoRecords)
+            while (_selectGetPendingRecords.TryDequeue(out var rec))
             {
                 var handle = rec.Fields[0].Handle;
-                if (!_runtimeHandleMts.Contains(handle) || !_selectGetRecordsHandled.Add(handle)) continue;
+                if (!_selectGetRecordsHandled.Add(handle)) continue;
                 foreach (var entry in rec.Interfaces)
                     _selectGetWork.Enqueue(entry);
             }
