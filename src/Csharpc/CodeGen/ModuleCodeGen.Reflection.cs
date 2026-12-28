@@ -1555,6 +1555,7 @@ public sealed partial class ModuleCodeGen
         // [StructLayout] is the type's layout flag, not a listed attribute. [NullableContext] and [Nullable] come first.
         var declared = definition.GetAttributes().Where(a => !IsUnlistedAttribute(a)).Select(FromAttributeData).OfType<AttributeInstance>().ToList();
         if (NullableTypeAttributes(definition) is { } nullable) { declared.InsertRange(0, nullable); nullableExplicit = true; }
+        else if (NullableOf(definition) is { Explicit: true, Oblivious: true }) nullableExplicit = true;
         // A type that declares `required` members is marked [RequiredMember] (after the nullable ones).
         if (definition.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }) && RequiredMemberInstance() is { } required) declared.Add(required);
         return declared;
