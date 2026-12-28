@@ -1750,11 +1750,16 @@ public sealed partial class ModuleCodeGen
                 if (!seen.Add(PropertyRoot(p))) continue; // overridden lower down
                 var definition = p.OriginalDefinition;
                 var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
-                var attributes = il is not null
-                    ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
-                    : (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
-                        ? new AttributeSet([], 0, true)
-                        : SourcePropertyAttributes(definition);
+                AttributeSet attributes;
+                if (il is not null)
+                    attributes = new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false);
+                else
+                {
+                    var pset = SourcePropertyAttributes(definition);
+                    attributes = (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
+                        ? pset with { Unknown = true, NullableExplicit = pset.NullableExplicit || FrameworkPropertyNullable(definition) is not null }
+                        : pset;
+                }
                 if (ShouldApplyAttributeDataflow(p)) KeepDamAttributeArguments(attributes.Instances);
                 MarkPropertyAccessors(p);
                 uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u)
@@ -2091,9 +2096,10 @@ public sealed partial class ModuleCodeGen
             if (field.IsConst) attributes |= 0x40 | 0x8000; // Literal | HasDefault
             if (field.IsImplicitlyDeclared && field.AssociatedSymbol is not IPropertySymbol)
                 throw CompileError.Unsupported($"reflection over the compiler-generated field '{field}'", field);
+            var fset = SourceFieldAttributes(definition);
             set = (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
-                ? new AttributeSet([], 0, true)
-                : SourceFieldAttributes(definition);
+                ? fset with { Unknown = true, NullableExplicit = fset.NullableExplicit || FrameworkFieldNullable(definition) is not null }
+                : fset;
         }
         if (field.IsVolatile) attributes |= 1u << 29; // CSRT_FIELD_VOLATILE
         if (ShouldApplyAttributeDataflow(field)) KeepDamAttributeArguments(set.Instances);
@@ -2485,9 +2491,10 @@ public sealed partial class ModuleCodeGen
         var definition = method.OriginalDefinition;
         if (il is null)
         {
-            if (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
-                return FrameworkMethodNullable(definition) is { } methodNullable ? FrameworkNullableSet(methodNullable) : new AttributeSet([], 0, true);
-            return SourceMethodAttributes(definition);
+            var mset = SourceMethodAttributes(definition);
+            return (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
+                ? mset with { Unknown = true, NullableExplicit = mset.NullableExplicit || FrameworkMethodNullable(definition) is not null }
+                : mset;
         }
         var row = il.MethodDefinitionOf(definition);
         // [PreserveSig] is a pseudo-custom attribute taken from the method's flags ([DllImport] is another in CoreCLR; NativeAOT keeps none).
@@ -2518,10 +2525,11 @@ public sealed partial class ModuleCodeGen
     {
         if (row is not { } r)
         {
+            var pset = SourceParameterAttributes(p);
             var owner = p.ContainingSymbol.OriginalDefinition;
-            if (owner.MetadataToken != 0 || !owner.Locations.Any(l => l.IsInSource))
-                return owner is IMethodSymbol ms && FrameworkParameterNullable(ms, p.Ordinal + 1) is { } paramNullable ? FrameworkNullableSet(paramNullable) : new AttributeSet([], 0, true);
-            return SourceParameterAttributes(p);
+            return (owner.MetadataToken != 0 || !owner.Locations.Any(l => l.IsInSource))
+                ? pset with { Unknown = true, NullableExplicit = pset.NullableExplicit || (owner is IMethodSymbol ms && FrameworkParameterNullable(ms, p.Ordinal + 1) is not null) }
+                : pset;
         }
         var list = DecodeAttributes(r.Assembly, r.Row.GetCustomAttributes(), IlGenericContext.For(p.ContainingSymbol.OriginalDefinition)).ToList();
         // Pseudo-custom attributes come last, as CoreCLR lists them: [In], [Out], [Optional].
