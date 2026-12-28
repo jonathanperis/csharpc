@@ -169,6 +169,13 @@ typedef struct {
     int32_t nfailed;          // atomic
 } WhenAllState;
 
+typedef struct {
+    csrt_Object header;
+    csrt_Task* result;
+    csrt_Array* tasks;
+    int32_t won;              // atomic 0 -> 1
+} WhenAnyState;
+
 static _Noreturn void async_fail(const char* message) {
     fflush(stdout);
     fprintf(stderr, "Unhandled exception. System.InvalidOperationException: %s\n", message);
@@ -1233,6 +1240,50 @@ static bool add_continuation(csrt_Task* t, intptr_t kind, void* p) {
     return add_continuation_slow(t, kind, p);
 }
 
+static void remove_continuation(csrt_Task* t, intptr_t kind, void* p) {
+    task_lock(t);
+    if (task_state(t) != T_PENDING || t->ncont == 0) {
+        task_unlock(t);
+        return;
+    }
+    if (t->ncont < 0) {
+        if (t->ncont == -(int32_t)kind && (void*)t->conts == p) {
+            t->conts = NULL;
+            t->ncont = 0;
+        }
+        task_unlock(t);
+        return;
+    }
+    csrt_Array* conts = t->conts;
+    int32_t n = t->ncont;
+    int32_t write = 0;
+    void** entries = words(conts);
+    for (int32_t i = 0; i < n; i++) {
+        if ((intptr_t)entries[i * 2] == kind && entries[i * 2 + 1] == p) continue;
+        if (write != i) {
+            entries[write * 2] = entries[i * 2];
+            CSRT_STORE_REF(entries[write * 2 + 1], entries[i * 2 + 1]);
+        }
+        write++;
+    }
+    for (int32_t i = write; i < n; i++) {
+        entries[i * 2] = NULL;
+        entries[i * 2 + 1] = NULL;
+    }
+    t->ncont = write;
+    if (write == 0) t->conts = NULL;
+    task_unlock(t);
+}
+
+static void detach_when_any_losers(WhenAnyState* s, csrt_Task* winner) {
+    csrt_Array* tasks = s->tasks;
+    if (!tasks) return;
+    for (int64_t i = 0; i < tasks->length; i++) {
+        csrt_Task* other = words(tasks)[i];
+        if (other && other != winner) remove_continuation(other, K_WHEN_ANY, s);
+    }
+}
+
 // Threads blocked in csrt_task_wait. Only completing a task someone waits for (TF_WAITED) touches
 // these: a server's main thread blocks in app.Run() for its whole life, and waking it on every task
 // completion cost a futex wake and a context switch per request (18 % of the TechEmpower profile).
@@ -1472,7 +1523,20 @@ static void chain(csrt_Task* from, csrt_Task* to) {
     csrt_task_complete(to);
 }
 
-static void when_any_hit(csrt_Task* any, csrt_Task* winner, bool async_conts) {
+static void when_any_complete_direct(csrt_Task* any, csrt_Task* winner) {
+    task_lock(any);
+    bool first = task_state(any) == T_PENDING && *(void**)any->payload == NULL;
+    if (first) {
+        CSRT_DIRTY_BEFORE(any->payload, sizeof(void*));
+        memcpy(any->payload, &winner, sizeof(void*));
+        CSRT_DIRTY_AFTER(any->payload, sizeof(void*));
+    }
+    task_unlock(any);
+    if (first) csrt_task_try_complete(any);
+}
+
+static void when_any_hit(WhenAnyState* s, csrt_Task* winner, bool async_conts) {
+    csrt_Task* any = s->result;
     // Only the first completion wins; the payload is written under the result task's lock.
     task_lock(any);
     bool first = task_state(any) == T_PENDING && *(void**)any->payload == NULL;
@@ -1482,9 +1546,13 @@ static void when_any_hit(csrt_Task* any, csrt_Task* winner, bool async_conts) {
         CSRT_DIRTY_BEFORE(any->payload, sizeof(void*));
         memcpy(any->payload, &winner, sizeof(void*));
         CSRT_DIRTY_AFTER(any->payload, sizeof(void*));
+        __atomic_store_n(&s->won, 1, __ATOMIC_RELEASE);
     }
     task_unlock(any);
-    if (first) csrt_task_try_complete(any);
+    if (first) {
+        detach_when_any_losers(s, winner);
+        csrt_task_try_complete(any);
+    }
 }
 
 // Like .NET, `await` continuations run synchronously on the thread that completes the task (the
@@ -2041,6 +2109,7 @@ static void add_timer(int64_t deadline, csrt_Task* task, CancellationSource* tok
 }
 
 bool csrt_cts_transition(CancellationSource* cts);
+static bool remove_word_locked(csrt_Array* array, int32_t* count, void* value);
 
 /// Hands every timer due at `now` to the pool, earliest first (ties in creation order). Caller holds s_tlock.
 static void fire_due_timers_locked(int64_t now) {
@@ -2057,6 +2126,9 @@ static void fire_due_timers_locked(int64_t now) {
             // pool worker (544 on macOS) and rescheduling sees the transition atomically.
             should_notify = !token->canceled;
             if (should_notify) __atomic_store_n(&token->canceled, 1, __ATOMIC_RELEASE);
+        } else if (t && token && token->callbacks) {
+            // Detach completed Task.Delay(ms, token) tasks immediately so long-lived tokens do not retain them.
+            remove_word_locked(token->callbacks, &token->ncallbacks, t);
         }
         pthread_mutex_unlock(&s_tlock);
         if (t) enqueue(K_TIMER_TASK, t, NULL);
@@ -2497,6 +2569,10 @@ void csrt_cts_link(CancellationSource* linked, CancellationSource* token) {
     csrt_Array* spare = NULL;
     for (;;) {
         pthread_mutex_lock(&s_tlock);
+        if (__atomic_load_n(&linked->disposed, __ATOMIC_ACQUIRE) & CTS_DISPOSED) {
+            pthread_mutex_unlock(&s_tlock);
+            return;
+        }
         int64_t needed = 0;
         if (try_push_word_locked(&linked->parents, &linked->nparents, token, &spare, &needed)) {
             pthread_mutex_unlock(&s_tlock);
@@ -2507,6 +2583,8 @@ void csrt_cts_link(CancellationSource* linked, CancellationSource* token) {
         if (!spare) return;  // wasm32: OOM throw returns (CSRT_THROWS)
     }
     csrt_token_register(token, linked);
+    if (__atomic_load_n(&linked->disposed, __ATOMIC_ACQUIRE) & CTS_DISPOSED)
+        csrt_cts_unregister(token, linked);
 }
 
 /// CancellationTokenSource.CreateLinkedTokenSource(a, b): canceled when either token is (registered
@@ -2559,10 +2637,18 @@ csrt_Task* csrt_task_when_any(csrt_Array* tasks) {
     csrt_Task* result = csrt_task_new(sizeof(void*));
     for (int64_t i = 0; i < tasks->length; i++) {
         csrt_Task* t = words(tasks)[i];
-        if (task_state(t) != T_PENDING) { when_any_hit(result, t, false); return result; }
+        if (task_state(t) != T_PENDING) { when_any_complete_direct(result, t); return result; }
     }
-    for (int64_t i = 0; i < tasks->length; i++)
-        if (!add_continuation(words(tasks)[i], K_WHEN_ANY, result)) when_any_hit(result, words(tasks)[i], false);
+    WhenAnyState* s = csrt_alloc(&csrt_Object_MT.header, sizeof(WhenAnyState));
+    CSRT_STORE_REF(s->result, result);
+    CSRT_STORE_REF(s->tasks, tasks);
+    for (int64_t i = 0; i < tasks->length; i++) {
+        if (__atomic_load_n(&s->won, __ATOMIC_ACQUIRE)) break;
+        csrt_Task* t = words(tasks)[i];
+        if (!add_continuation(t, K_WHEN_ANY, s)) { when_any_hit(s, t, false); break; }
+    }
+    if (__atomic_load_n(&s->won, __ATOMIC_ACQUIRE))
+        detach_when_any_losers(s, *(csrt_Task**)result->payload);
     return result;
 }
 

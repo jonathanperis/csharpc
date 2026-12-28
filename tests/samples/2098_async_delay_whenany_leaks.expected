@@ -1,0 +1,3 @@
+delay_done=200 delay_cancelled=True
+linked_ok=4
+whenany_async_wins=100 whenany_fast_wins=50 never=99
