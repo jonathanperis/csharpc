@@ -272,18 +272,23 @@ wasm_p1="$WORK/app-p1-exnref.wasm"
 if "$DOTNET" "$CSHARPC_DLL" "$WORK/App.cs" --target wasm32-wasip1 -O2 -o "$wasm_p1" >"$WORK/log" 2>&1; then
   check_cli_run "wasip1 exnref (-O2)" "$wasm_p1"
   if "$WASM_TOOLS" print "$wasm_p1" >"$WORK/app-p1.wat" 2>"$WORK/log"; then
-    if grep -q "try_table" "$WORK/app-p1.wat" && grep -qE "^\s*throw\b" "$WORK/app-p1.wat"; then
-      ok "wasip1 exnref emits try_table and throw"
+    if grep -q "try_table" "$WORK/app-p1.wat" && grep -qE "^\s*throw\b" "$WORK/app-p1.wat" && grep -qE "^\s*\(tag\b" "$WORK/app-p1.wat"; then
+      ok "wasip1 exnref emits try_table, throw, and tag"
     else
-      bad "wasip1 exnref WAT check" "missing try_table or throw in WAT"
+      bad "wasip1 exnref WAT check" "missing try_table, throw, or tag in WAT"
     fi
-    if grep -q "csrt_pending_exception" "$WORK/app-p1.wat"; then
-      bad "wasip1 exnref no pending global" "csrt_pending_exception still present in WAT"
+  else
+    bad "wasip1 exnref wasm-tools print" "$(cat "$WORK/log")"
+  fi
+  # Stripped -O2 .wasm has no name section, so verify csrt_pending_exception absence in LLVM IR.
+  if "$DOTNET" "$CSHARPC_DLL" "$WORK/App.cs" --target wasm32-wasip1 -O2 --emit llvm-ir -o "$WORK/app-p1-exnref.ll" >"$WORK/log" 2>&1; then
+    if grep -q "csrt_pending_exception" "$WORK/app-p1-exnref.ll"; then
+      bad "wasip1 exnref no pending global" "csrt_pending_exception still present in LLVM IR"
     else
       ok "wasip1 exnref zero csrt_pending_exception"
     fi
   else
-    bad "wasip1 exnref wasm-tools print" "$(cat "$WORK/log")"
+    bad "wasip1 exnref emit llvm-ir" "$(cat "$WORK/log")"
   fi
 else
   bad "compile wasip1 exnref" "$(cat "$WORK/log")"
@@ -294,13 +299,23 @@ wasm_poll="$WORK/app-p1-polling.wasm"
 if CSHARPC_WASM_EH=polling "$DOTNET" "$CSHARPC_DLL" "$WORK/App.cs" --target wasm32-wasip1 -O2 -o "$wasm_poll" >"$WORK/log" 2>&1; then
   check_cli_run "wasip1 polling fallback (-O2)" "$wasm_poll"
   if "$WASM_TOOLS" print "$wasm_poll" >"$WORK/app-p1-poll.wat" 2>"$WORK/log"; then
-    if grep -q "csrt_pending_exception" "$WORK/app-p1-poll.wat" && ! grep -q "try_table" "$WORK/app-p1-poll.wat"; then
-      ok "wasip1 polling fallback WAT uses csrt_pending_exception without try_table"
+    if ! grep -q "try_table" "$WORK/app-p1-poll.wat" && ! grep -qE "^\s*throw\b" "$WORK/app-p1-poll.wat" && ! grep -qE "^\s*\(tag\b" "$WORK/app-p1-poll.wat"; then
+      ok "wasip1 polling fallback WAT omits try_table, throw, and tag"
     else
-      bad "wasip1 polling fallback WAT check" "expected csrt_pending_exception and no try_table in WAT"
+      bad "wasip1 polling fallback WAT check" "unexpected try_table, throw, or tag in WAT"
     fi
   else
     bad "wasip1 polling fallback wasm-tools print" "$(cat "$WORK/log")"
+  fi
+  # Stripped -O2 .wasm has no name section, so verify csrt_pending_exception usage in LLVM IR.
+  if CSHARPC_WASM_EH=polling "$DOTNET" "$CSHARPC_DLL" "$WORK/App.cs" --target wasm32-wasip1 -O2 --emit llvm-ir -o "$WORK/app-p1-poll.ll" >"$WORK/log" 2>&1; then
+    if grep -q "csrt_pending_exception" "$WORK/app-p1-poll.ll"; then
+      ok "wasip1 polling fallback LLVM IR uses csrt_pending_exception"
+    else
+      bad "wasip1 polling fallback LLVM IR check" "missing csrt_pending_exception in LLVM IR"
+    fi
+  else
+    bad "wasip1 polling fallback emit llvm-ir" "$(cat "$WORK/log")"
   fi
 else
   bad "compile wasip1 polling fallback" "$(cat "$WORK/log")"

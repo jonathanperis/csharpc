@@ -747,7 +747,7 @@ CS
   pub_web="$WORK/web/pub"
   if run_publish "$WORK/web.log" "$WORK/web/WebApi.csproj" -c Release -r "$RID" \
       "${COMMON_PROPS[@]}" -o "$(win_path "$pub_web")"; then
-    run_expect_zero "$WORK/web.actual" "$pub_web/WebApi$EXE_SUFFIX" || true
+    run_expect_zero_raw "$WORK/web.actual" "$pub_web/WebApi$EXE_SUFFIX" || true
     check_diff "webapi: Kestrel MapGet self-request matches dotnet run" "$WORK/web.expected" "$WORK/web.actual"
     check_no_dlls "webapi" "$pub_web"
   else
