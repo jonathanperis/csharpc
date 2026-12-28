@@ -81,7 +81,7 @@ namespace CsharpcCoreLib
         private ExecutionFlow _executionFlow; // the captured context's flow (null: the default context)
         private ExceptionDispatchInfo _error;
         private short _version;
-        private bool _completed;
+        private int _completed;
         private bool _hasExecutionContext; // ExecutionContext.Capture() returned non-null (flow not suppressed)
         private bool _runContinuationsAsynchronously;
 
@@ -102,7 +102,7 @@ namespace CsharpcCoreLib
             _executionFlow = null;
             _hasExecutionContext = false;
             _capturedContext = null;
-            _completed = false;
+            Volatile.Write(ref _completed, 0);
         }
 
         internal void SetException(Exception error)
@@ -114,7 +114,7 @@ namespace CsharpcCoreLib
         internal ValueTaskSourceStatus GetStatus(short token)
         {
             ValidateToken(token);
-            return Volatile.Read(ref _continuation) == null || !Volatile.Read(ref _completed) ? ValueTaskSourceStatus.Pending
+            return Volatile.Read(ref _continuation) == null || Volatile.Read(ref _completed) == 0 ? ValueTaskSourceStatus.Pending
                 : _error == null ? ValueTaskSourceStatus.Succeeded
                 : _error.SourceException is OperationCanceledException ? ValueTaskSourceStatus.Canceled
                 : ValueTaskSourceStatus.Faulted;
@@ -122,18 +122,18 @@ namespace CsharpcCoreLib
 
         internal void EnsureCompleted(short token)
         {
-            if (token != _version || !Volatile.Read(ref _completed)) ValueTaskSourceSentinel.Invalid();
+            if (token != _version || Volatile.Read(ref _completed) == 0) ValueTaskSourceSentinel.Invalid();
         }
 
         internal void ValidateForGetResult(short token)
         {
-            if (token != _version || !Volatile.Read(ref _completed) || _error != null) ThrowForFailedGetResult(token);
+            if (token != _version || Volatile.Read(ref _completed) == 0 || _error != null) ThrowForFailedGetResult(token);
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private void ThrowForFailedGetResult(short token)
         {
-            if (token != _version || !Volatile.Read(ref _completed)) ValueTaskSourceSentinel.Invalid();
+            if (token != _version || Volatile.Read(ref _completed) == 0) ValueTaskSourceSentinel.Invalid();
             _error.Throw();
         }
 
@@ -141,30 +141,36 @@ namespace CsharpcCoreLib
         {
             if (continuation == null) throw new ArgumentNullException("continuation");
             ValidateToken(token);
+            bool hasEc = false;
+            ExecutionFlow flow = null;
             if ((flags & ValueTaskSourceOnCompletedFlags.FlowExecutionContext) != 0 && !ExecutionContextImpl.IsFlowSuppressed())
             {
-                _hasExecutionContext = true;
-                _executionFlow = ExecutionFlow.Current;
+                hasEc = true;
+                flow = ExecutionFlow.Current;
             }
+            object capturedCtx = null;
             if ((flags & ValueTaskSourceOnCompletedFlags.UseSchedulingContext) != 0)
             {
                 SynchronizationContext sc = SynchronizationContextImpl.CurrentCustom;
-                if (sc != null) _capturedContext = sc;
-                else if (TaskSupport.t_currentScheduler is { } ts && ts != TaskSchedulerImpl.Default) _capturedContext = ts; // TaskScheduler.Current, unless Default
+                if (sc != null) capturedCtx = sc;
+                else if (TaskSupport.t_currentScheduler is { } ts && ts != TaskSchedulerImpl.Default) capturedCtx = ts; // TaskScheduler.Current, unless Default
             }
-            object stored = _continuation;
+            object stored = Volatile.Read(ref _continuation);
             if (stored == null)
             {
+                _hasExecutionContext = hasEc;
+                _executionFlow = flow;
+                _capturedContext = capturedCtx;
                 _continuationState = state;
                 stored = Interlocked.CompareExchange(ref _continuation, continuation, null);
                 if (stored == null) return;
             }
             // Already completed.
             if (!ReferenceEquals(stored, ValueTaskSourceSentinel.Completed)) ValueTaskSourceSentinel.Invalid();
-            switch (_capturedContext)
+            switch (capturedCtx)
             {
                 case null:
-                    if (_hasExecutionContext) ThreadPool.QueueUserWorkItem(continuation, state, preferLocal: true);
+                    if (hasEc) ThreadPool.QueueUserWorkItem(continuation, state, preferLocal: true);
                     else ThreadPool.UnsafeQueueUserWorkItem(continuation, state, preferLocal: true);
                     break;
                 case SynchronizationContext sc:
@@ -183,8 +189,7 @@ namespace CsharpcCoreLib
 
         internal void SignalCompletion()
         {
-            if (Volatile.Read(ref _completed)) ValueTaskSourceSentinel.Invalid();
-            Volatile.Write(ref _completed, true);
+            if (Interlocked.Exchange(ref _completed, 1) != 0) ValueTaskSourceSentinel.Invalid();
             var continuation = Volatile.Read(ref _continuation) ?? Interlocked.CompareExchange(ref _continuation, ValueTaskSourceSentinel.Completed, null);
             if (continuation == null) return;
             if (!_hasExecutionContext)

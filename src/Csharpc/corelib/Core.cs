@@ -303,7 +303,7 @@ namespace CsharpcCoreLib
         // `create` is off), after which csrt_mutex_created_new tells whether the call created it.
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_mutex_new();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_semaphore_new(int initialCount, int maximumCount);
-        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_mutex_open(string name, int scope, bool create);
+        [MethodImpl(MethodImplOptions.InternalCall)] public static extern object csrt_mutex_open(string name, int scope, bool create, bool initiallyOwned);
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern int csrt_mutex_created_new();
         [MethodImpl(MethodImplOptions.InternalCall)] public static extern bool csrt_event_named(object handle);
         // WaitHandle's SafeWaitHandle and classes deriving from WaitHandle (#552, runtime/threads.c; Threading/WaitRegistrations.cs).

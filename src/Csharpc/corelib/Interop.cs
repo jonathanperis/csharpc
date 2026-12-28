@@ -858,6 +858,43 @@ namespace CsharpcCoreLib
     [Shadows("System.Runtime.InteropServices.Marshalling.AnsiStringMarshaller")]
     internal static unsafe class AnsiStringMarshallerImpl
     {
+#if CSHARPC_TARGET_WINDOWS
+        public static byte* ConvertToUnmanaged(string managed) => (byte*)WindowsMarshal.ToAnsi(managed, coTaskMem: true);
+        public static string ConvertToManaged(byte* unmanaged) => unmanaged == null ? null : WindowsMarshal.FromAnsi(unmanaged, -1);
+        public static void Free(byte* unmanaged) { if (unmanaged != null) WindowsMarshal.CoTaskMemFree(unmanaged); }
+
+        [Shadows("System.Runtime.InteropServices.Marshalling.AnsiStringMarshaller+ManagedToUnmanagedIn")]
+        internal unsafe ref struct AnsiManagedToUnmanagedIn
+        {
+            private byte* _native;
+            private bool _allocated;
+
+            public static int BufferSize => Utf8StringMarshallerImpl.Utf8ManagedToUnmanagedIn.BufferSize;
+
+            public void FromManaged(string managed, Span<byte> buffer)
+            {
+                _allocated = false;
+                if (managed == null) { _native = null; return; }
+                fixed (byte* b = buffer)
+                {
+                    if (WindowsMarshal.TryToAnsiIntoBuffer(managed, b, buffer.Length))
+                    {
+                        _native = b;
+                        return;
+                    }
+                }
+                _native = (byte*)WindowsMarshal.ToAnsi(managed, coTaskMem: true);
+                _allocated = true;
+            }
+
+            public byte* ToUnmanaged() => _native;
+
+            public void Free()
+            {
+                if (_allocated && _native != null) WindowsMarshal.CoTaskMemFree(_native);
+            }
+        }
+#else
         public static byte* ConvertToUnmanaged(string managed) => Utf8.ToNative(managed);
         public static string ConvertToManaged(byte* unmanaged) => Utf8.FromNative(unmanaged);
         public static void Free(byte* unmanaged) => Libc.free(unmanaged);
@@ -879,6 +916,7 @@ namespace CsharpcCoreLib
 
             public void Free() => _inner.Free();
         }
+#endif
     }
 
     [Shadows("System.Runtime.InteropServices.Marshalling.Utf16StringMarshaller")]
@@ -1246,6 +1284,23 @@ namespace CsharpcCoreLib
 
         private static byte* Alloc(nuint bytes, bool coTaskMem) => (byte*)Check(coTaskMem ? CoTaskMemAlloc(bytes) : LocalAlloc(0, bytes));
 
+        /// <summary>Attempts to encode <paramref name="s"/> as CP_ACP into <paramref name="buffer"/> including the trailing NUL.</summary>
+        public static bool TryToAnsiIntoBuffer(string s, byte* buffer, int bufferLength)
+        {
+            if (bufferLength <= 0) return false;
+            if (s.Length == 0) { buffer[0] = 0; return true; }
+            fixed (char* chars = s)
+            {
+                int n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, chars, s.Length, null, 0, null, null);
+                if (n <= 0) throw new ArgumentException("Unable to convert string to ANSI.", "s");
+                if (n >= bufferLength) return false;
+                if (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, chars, s.Length, buffer, n, null, null) <= 0)
+                    throw new ArgumentException("Unable to convert string to ANSI.", "s");
+                buffer[n] = 0;
+                return true;
+            }
+        }
+
         /// <summary>Marshal.StringToHGlobalAnsi/StringToCoTaskMemAnsi: CP_ACP without best-fit mapping, as .NET.</summary>
         public static IntPtr ToAnsi(string s, bool coTaskMem)
         {
@@ -1411,18 +1466,24 @@ namespace CsharpcCoreLib
             nint* node = (nint*)stateBuf[1];
             void** origStrings = (void**)stateBuf[3];
             void* managedAddr = (void*)stateBuf[4];
-            if (isOut != 0)
+            try
             {
-                var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
-                fromNative(nativeBuf, managedAddr, origStrings, 1);
+                if (isOut != 0)
+                {
+                    var fromNative = (delegate*<void*, void*, void**, byte, void>)node[6];
+                    fromNative(nativeBuf, managedAddr, origStrings, 1);
+                }
+                else if (node[7] != 0)
+                {
+                    var destroy = (delegate*<void*, void**, void>)node[7];
+                    destroy(nativeBuf, origStrings);
+                }
             }
-            else if (node[7] != 0)
+            finally
             {
-                var destroy = (delegate*<void*, void**, void>)node[7];
-                destroy(nativeBuf, origStrings);
+                if (origStrings != null) Libc.free(origStrings);
+                Libc.free(nativeBuf);
             }
-            if (origStrings != null) Libc.free(origStrings);
-            Libc.free(nativeBuf);
         }
     }
 
@@ -1434,31 +1495,53 @@ namespace CsharpcCoreLib
             if (arr == null) return null;
             int len = arr.Length;
             byte** native = (byte**)Libc.Alloc((nuint)(len == 0 ? 1 : len) * (nuint)sizeof(nint));
-            byte** orig = (byte**)Libc.Alloc((nuint)(len == 0 ? 1 : len) * (nuint)sizeof(nint));
-            for (int i = 0; i < len; i++)
+            byte** orig = null;
+            int initialized = 0;
+            try
             {
-                byte* ns = isIn != 0 ? CoreIntrinsics.csrt_pinvoke_string_to_cotask(arr[i], encoding) : null;
-                native[i] = ns;
-                orig[i] = ns;
+                orig = (byte**)Libc.Alloc((nuint)(len == 0 ? 1 : len) * (nuint)sizeof(nint));
+                for (int i = 0; i < len; i++)
+                {
+                    byte* ns = isIn != 0 ? CoreIntrinsics.csrt_pinvoke_string_to_cotask(arr[i], encoding) : null;
+                    native[i] = ns;
+                    orig[i] = ns;
+                    initialized++;
+                }
+                origPtrs = orig;
+                return native;
             }
-            origPtrs = orig;
-            return native;
+            catch
+            {
+                for (int i = 0; i < initialized; i++)
+                {
+                    if (orig != null && orig[i] != null) CoreIntrinsics.csrt_pinvoke_free_cotask(orig[i]);
+                }
+                if (orig != null) Libc.free(orig);
+                Libc.free(native);
+                throw;
+            }
         }
 
         public static void FromNative(string[] arr, byte** native, byte** orig, int encoding, byte isOut)
         {
             if (native == null) return;
             int len = arr.Length;
-            for (int i = 0; i < len; i++)
+            try
             {
-                byte* cur = native[i];
-                if (isOut != 0)
-                    arr[i] = CoreIntrinsics.csrt_pinvoke_string_from_native(cur, encoding, release: true);
-                else if (orig != null && cur == orig[i] && cur != null)
-                    CoreIntrinsics.csrt_pinvoke_free_cotask(cur);
+                for (int i = 0; i < len; i++)
+                {
+                    byte* cur = native[i];
+                    if (isOut != 0)
+                        arr[i] = CoreIntrinsics.csrt_pinvoke_string_from_native(cur, encoding, release: true);
+                    else if (orig != null && cur == orig[i] && cur != null)
+                        CoreIntrinsics.csrt_pinvoke_free_cotask(cur);
+                }
             }
-            if (orig != null) Libc.free(orig);
-            Libc.free(native);
+            finally
+            {
+                if (orig != null) Libc.free(orig);
+                Libc.free(native);
+            }
         }
     }
 }

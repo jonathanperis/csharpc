@@ -2569,7 +2569,8 @@ csrt_Event* csrt_mutex_new(void) {
 
 /// A handle onto the named mutex `name` in `scope` (current-user and current-session bits), creating it when `create`;
 /// NULL when it doesn't exist and `create` is off. csrt_mutex_created_new() tells whether this call created it.
-csrt_Event* csrt_mutex_open(csrt_String* name, int32_t scope, bool create) {
+/// When `initially_owned` is set and this call creates the mutex, ownership is assigned before releasing `s_named_lock`.
+csrt_Event* csrt_mutex_open(csrt_String* name, int32_t scope, bool create, bool initially_owned) {
     __atomic_store_n(&s_mutex_op, mutex_op, __ATOMIC_RELEASE);
     csrt_Event* handle = mutex_alloc();  // allocated before the lock: an allocation may collect
     csrt_Event* fresh = NULL;
@@ -2606,6 +2607,13 @@ csrt_Event* csrt_mutex_open(csrt_String* name, int32_t scope, bool create) {
             static const csrt_MethodTable mt_not_supported = { NULL, "System.NotSupportedException", 0, 0, NULL, 0, 0 };
             throw_msg(&mt_not_supported, "csharpc: a named mutex shared between processes is not supported yet; the name is in use by another process.");
             return NULL;
+        }
+        if (initially_owned) {
+            s->owner = MUTEX_SELF;
+            s->recursion = 1;
+            s->count = 0;
+            CSRT_STORE_REF(s->next_owned, tl_owned_mutexes);
+            tl_owned_mutexes = s;
         }
         CSRT_STORE_REF(s->next_named, s_named_head);
         s_named_head = s;

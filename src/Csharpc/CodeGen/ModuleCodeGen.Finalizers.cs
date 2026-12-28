@@ -17,8 +17,11 @@ public sealed partial class ModuleCodeGen
     {
         var chain = new List<IMethodSymbol>();
         var calledByChild = false;
-        for (INamedTypeSymbol? type = layout.Type; type is { SpecialType: not SpecialType.System_Object } && IsUserType(type); type = type.BaseType)
+        // Walk ClassLayout.Base (already resolved through CoreLib.TryMap) rather than raw BaseType so
+        // user/IL subclasses of shadowed CoreLib types (e.g. SafeHandle -> SafeHandleImpl) see shadow finalizers.
+        for (ClassLayout? current = layout; current is not null && !current.IsLibrary && IsUserType(current.Type); current = current.Base)
         {
+            var type = current.Type;
             var finalizer = type.GetMembers("Finalize").OfType<IMethodSymbol>().FirstOrDefault(m =>
                 m is { IsStatic: false, ReturnsVoid: true, Parameters.IsEmpty: true, TypeParameters.IsEmpty: true }
                 && (m.MethodKind == MethodKind.Destructor || m.IsOverride));

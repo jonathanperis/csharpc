@@ -167,9 +167,17 @@ namespace CsharpcCoreLib
             return ticks < 0 ? ticks + TicksPerDay : ticks;
         }
 
+        private static long ToTicksSaturating(double ticks)
+        {
+            if (double.IsNaN(ticks)) return 0;
+            if (ticks >= 9223372036854775808.0) return long.MaxValue;
+            if (ticks <= -9223372036854775808.0) return long.MinValue;
+            return (long)ticks;
+        }
+
         public TimeOnly Add(TimeSpan value) => Make(Wrap(_ticks + value.Ticks % TicksPerDay));
-        public TimeOnly AddHours(double value) => Add(TimeSpan.FromHours(value));
-        public TimeOnly AddMinutes(double value) => Add(TimeSpan.FromMinutes(value));
+        public TimeOnly AddHours(double value) => Make(Wrap(_ticks + ToTicksSaturating(value * TicksPerHour) % TicksPerDay));
+        public TimeOnly AddMinutes(double value) => Make(Wrap(_ticks + ToTicksSaturating(value * TicksPerMinute) % TicksPerDay));
 
         public bool IsBetween(TimeOnly start, TimeOnly end)
         {

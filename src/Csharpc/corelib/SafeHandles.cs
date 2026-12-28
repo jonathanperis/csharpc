@@ -5,8 +5,8 @@
 // SafeHandle{ZeroOrMinusOne,MinusOne}IsInvalid.cs; see THIRD-PARTY-NOTICES.md.
 // SafeHandle's reference counting and its closed/disposed state machine are .NET's: framework IL compiled
 // by csharpc (System.IO.Compression's zlib streams) derives from it and its [LibraryImport] marshalling
-// adds and releases references around every native call. SafeHandle declares no finalizer here (docs/04-runtime.md):
-// a handle that is never disposed is released when the process exits, not when it is collected.
+// adds and releases references around every native call. SafeHandleImpl declares a finalizer calling
+// Dispose(false) and suppresses finalization when ownsHandle is false or on Dispose().
 #nullable disable
 using System;
 using System.Buffers;
@@ -32,7 +32,10 @@ namespace CsharpcCoreLib
             handle = invalidHandleValue;
             _state = RefCountOne; // ref count 1, neither closed nor disposed
             _ownsHandle = ownsHandle;
+            if (!ownsHandle) GC.SuppressFinalize(this);
         }
+
+        ~SafeHandleImpl() => Dispose(disposing: false);
 
         internal bool OwnsHandle => _ownsHandle;
 #if CSHARPC_TARGET_WINDOWS
@@ -65,6 +68,7 @@ namespace CsharpcCoreLib
         public void Dispose()
         {
             Dispose(disposing: true);
+            GC.SuppressFinalize(this);
         }
 
         protected virtual void Dispose(bool disposing) => InternalRelease(disposeOrFinalizeOperation: true);
@@ -119,8 +123,8 @@ namespace CsharpcCoreLib
             {
                 // The release must not change the last P/Invoke error the caller may read next.
                 int lastError = Marshal.GetLastPInvokeError();
-                ReleaseHandle();
-                Marshal.SetLastPInvokeError(lastError);
+                try { ReleaseHandle(); }
+                finally { Marshal.SetLastPInvokeError(lastError); }
             }
 #if CSHARPC_TARGET_WINDOWS
             else if ((newState & (RefCount | Disposed | Closed)) == (RefCountOne | Disposed) && this is SafeWaitHandleImpl waitHandle)

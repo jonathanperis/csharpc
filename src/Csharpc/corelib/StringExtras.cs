@@ -333,7 +333,28 @@ namespace CsharpcCoreLib
             int count = 0, start = 0;
             while (true)
             {
-                int index = count == destination.Length - 1 ? -1 : source.Slice(start).IndexOf(separator);
+                if (count == destination.Length - 1)
+                {
+                    if (trim)
+                    {
+                        while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                    }
+                    if (!keepEmpty)
+                    {
+                        while (start < source.Length && source[start] == separator)
+                        {
+                            start++;
+                            if (trim)
+                            {
+                                while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                            }
+                        }
+                    }
+                    if (keepEmpty || source.Length > start)
+                        destination[count++] = new Range(start, source.Length);
+                    break;
+                }
+                int index = source.Slice(start).IndexOf(separator);
                 int end = index < 0 ? source.Length : start + index;
                 int s = start, e = end;
                 if (trim)
@@ -390,7 +411,28 @@ namespace CsharpcCoreLib
             int count = 0, start = 0;
             while (true)
             {
-                int index = separator.IsEmpty || count == destination.Length - 1 ? -1 : source.Slice(start).IndexOf(separator);
+                if (separator.IsEmpty || count == destination.Length - 1)
+                {
+                    if (trim)
+                    {
+                        while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                    }
+                    if (!keepEmpty && !separator.IsEmpty)
+                    {
+                        while (start < source.Length && source.Slice(start).StartsWith(separator))
+                        {
+                            start += separator.Length;
+                            if (trim)
+                            {
+                                while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                            }
+                        }
+                    }
+                    if (keepEmpty || source.Length > start)
+                        destination[count++] = new Range(start, source.Length);
+                    break;
+                }
+                int index = source.Slice(start).IndexOf(separator);
                 int end = index < 0 ? source.Length : start + index;
                 int s = start, e = end;
                 if (trim)

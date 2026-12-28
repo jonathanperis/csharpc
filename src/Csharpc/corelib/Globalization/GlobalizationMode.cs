@@ -237,20 +237,29 @@ namespace CsharpcCoreLib.Globalization
             const string extension = ".dylib";
             bool versionAtEnd = false;
             string suffixAndSeparator = icuSuffix.Length > 0 || version.Length > 0 ? icuSuffix + "." : "";
+#elif CSHARPC_TARGET_WINDOWS
+            const string extension = ".dll";
+            bool versionAtEnd = false;
+            string suffixAndSeparator = icuSuffix;
 #else
             string extension = version.Length > 0 ? "so." : "so";
             bool versionAtEnd = true;
             string suffixAndSeparator = icuSuffix + ".";
 #endif
 
-#if !CSHARPC_TARGET_MACOS
+#if !CSHARPC_TARGET_MACOS && !CSHARPC_TARGET_WINDOWS
             // In Linux we need to load libicudata first because libicuuc and libicui18n depend on it. In order for the loader to find
             // it on the same path, we load it before loading the other two libraries.
             LoadLibrary(CreateLibraryName("libicudata", suffixAndSeparator, extension, version, versionAtEnd));
 #endif
 
+#if CSHARPC_TARGET_WINDOWS
+            IntPtr icuucLib = LoadLibrary(CreateLibraryName("icuuc", suffixAndSeparator, extension, version, versionAtEnd));
+            IntPtr icuinLib = LoadLibrary(CreateLibraryName("icuin", suffixAndSeparator, extension, version, versionAtEnd));
+#else
             IntPtr icuucLib = LoadLibrary(CreateLibraryName("libicuuc", suffixAndSeparator, extension, version, versionAtEnd));
             IntPtr icuinLib = LoadLibrary(CreateLibraryName("libicui18n", suffixAndSeparator, extension, version, versionAtEnd));
+#endif
 
             Interop.Globalization.InitICUFunctions(icuucLib, icuinLib, version, icuSuffix.Length > 0 ? icuSuffix : null);
         }
