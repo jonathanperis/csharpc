@@ -381,8 +381,8 @@ public sealed partial class ModuleCodeGen
     /// <summary>ILCompiler's MaximallyConstructableType: an allocated class; any other type (struct, interface, abstract class) used as a runtime type.</summary>
     private bool IsMaximallyConstructed(ITypeSymbol type)
     {
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named && ExistingLayout(named) is { } layout)
-            return IsConstructed(layout);
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsAbstract: false, IsStatic: false } named)
+            return ExistingLayout(named) is { } layout && IsConstructed(layout);
         return IsNecessaryType(type);
     }
 

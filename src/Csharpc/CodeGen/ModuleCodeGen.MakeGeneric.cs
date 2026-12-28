@@ -764,14 +764,28 @@ public sealed partial class ModuleCodeGen
     private (List<ITypeSymbol> Types, bool HasUnknown, HashSet<ITypeSymbol> LocalTypes) ResolveTypeExprsWithLocality(
         IEnumerable<TypeValueExpr> exprs,
         List<ITypeSymbol>? canonArgs,
-        int depth = 0)
+        int depth = 0) => ResolveTypeExprsCore(exprs, canonArgs, depth, out _);
+
+    private (List<ITypeSymbol> Types, bool HasUnknown, bool ViaReturn) ResolveSingleTypeExpr(
+        TypeValueExpr expr,
+        List<ITypeSymbol>? canonArgs)
+    {
+        var (types, hasUnknown, _) = ResolveTypeExprsCore([expr], canonArgs, 0, out var viaReturn);
+        return (types, hasUnknown, viaReturn);
+    }
+
+    private (List<ITypeSymbol> Types, bool HasUnknown, HashSet<ITypeSymbol> LocalTypes) ResolveTypeExprsCore(
+        IEnumerable<TypeValueExpr> exprs,
+        List<ITypeSymbol>? canonArgs,
+        int depth,
+        out bool viaReturnOnly)
     {
         var types = new List<ITypeSymbol>();
         var seenTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         var localTypes = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         var hasUnknown = false;
         var viaReturn = false;
-        if (depth > 8) return (types, true, localTypes);
+        if (depth > 8) { viaReturnOnly = false; return (types, true, localTypes); }
         void AddType(ITypeSymbol t, bool nonLocal)
         {
             if (!nonLocal) localTypes.Add(t);
@@ -915,7 +929,7 @@ public sealed partial class ModuleCodeGen
         }
 
         foreach (var e in exprs) Walk(e, canonArgs, depth, nonLocal: false);
-        if (depth == 0) _lastResolveViaReturn = viaReturn && localTypes.Count == 0;
+        viaReturnOnly = viaReturn && localTypes.Count == 0;
         return (types, hasUnknown, localTypes);
     }
 
@@ -1059,8 +1073,9 @@ public sealed partial class ModuleCodeGen
         return any;
     }
 
-    private void PropagateTypeMemberQueries()
+    private bool PropagateTypeMemberQueries()
     {
+        var any = false;
         for (var q = 0; q < _typeMemberQueries.Count; q++)
         {
             var (owners, caller, kinds, name) = _typeMemberQueries[q];
@@ -1079,7 +1094,10 @@ public sealed partial class ModuleCodeGen
                         {
                             var site = _makeGenericSites[siteRef.SiteId];
                             if (!site.MemberQueries.Contains((kinds, name)))
+                            {
                                 site.MemberQueries.Add((kinds, name));
+                                any = true;
+                            }
                             break;
                         }
                         case DirectTypeExpr direct when !interprocedural:
@@ -1115,12 +1133,12 @@ public sealed partial class ModuleCodeGen
             }
         }
         _typeMemberQueriesApplied = _typeMemberQueries.Count;
+        return any;
     }
 
     private bool CloseMakeGenericTypeSites()
     {
-        var any = false;
-        PropagateTypeMemberQueries();
+        var any = PropagateTypeMemberQueries();
 
         foreach (var site in _makeGenericSites)
         {
@@ -1128,23 +1146,42 @@ public sealed partial class ModuleCodeGen
 
             foreach (var canonArgs in contexts)
             {
-                var (receivers, recUnknown) = ResolveTypeExprs(site.ReceiverExprs, canonArgs);
-                // NativeAOT's dataflow is per method: a receiver known only through another method's return value is unknown to it,
-                // so the instantiation is a necessary (unconstructed) type there — GetUninitializedObject of it is NotSupportedException.
-                var constructible = !_lastResolveViaReturn;
+                // NativeAOT's dataflow is per method: track constructibility per receiver expression so a
+                // MethodReturn receiver sharing a site with a direct/local receiver does not poison the other.
+                var recUnknown = false;
                 var defs = new List<INamedTypeSymbol>();
-                var defSeen = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-                foreach (var r in receivers)
-                    if (r is INamedTypeSymbol { IsGenericType: true } n && (n.IsUnboundGenericType || n.IsDefinition) && defSeen.Add(n.OriginalDefinition))
-                        defs.Add(n.OriginalDefinition);
+                var defConstructible = new Dictionary<INamedTypeSymbol, bool>(SymbolEqualityComparer.Default);
+                foreach (var expr in site.ReceiverExprs)
+                {
+                    var (exprTypes, exprUnknown, exprViaReturn) = ResolveSingleTypeExpr(expr, canonArgs);
+                    if (exprUnknown) recUnknown = true;
+                    foreach (var r in exprTypes)
+                    {
+                        if (r is INamedTypeSymbol { IsGenericType: true } n && (n.IsUnboundGenericType || n.IsDefinition))
+                        {
+                            var def = n.OriginalDefinition;
+                            var isConstructible = !exprViaReturn;
+                            if (!defConstructible.TryGetValue(def, out var prev))
+                            {
+                                defs.Add(def);
+                                defConstructible[def] = isConstructible;
+                            }
+                            else if (isConstructible && !prev)
+                            {
+                                defConstructible[def] = true;
+                            }
+                        }
+                    }
+                }
 
                 if (recUnknown && defs.Count == 0 && site.ScopeOwner is not null)
                     foreach (var def in _makeGenericOrder)
-                        if (SymbolEqualityComparer.Default.Equals(EnclosingTestScope(def), site.ScopeOwner) && defSeen.Add(def))
+                        if (SymbolEqualityComparer.Default.Equals(EnclosingTestScope(def), site.ScopeOwner) && defConstructible.TryAdd(def, true))
                             defs.Add(def);
 
                 foreach (var def in defs)
                 {
+                    var constructible = defConstructible[def];
                     var isProgramOrRdXml = IsProgramType(def) || IsProgramOrPackageType(def) || IsRdXmlTemplateDefinition(def);
                     if (!isProgramOrRdXml)
                     {
@@ -1272,6 +1309,7 @@ public sealed partial class ModuleCodeGen
                 {
                     site.Results.Add(closed);
                     _makeGenericFlowDirty = true;
+                    changed = true;
                 }
                 changed |= InstantiateMakeGenericTarget(closed, constructible);
             }
@@ -1289,8 +1327,6 @@ public sealed partial class ModuleCodeGen
         }
         return any;
     }
-
-    private bool _lastResolveViaReturn;
 
     private bool InstantiateMakeGenericTarget(INamedTypeSymbol closed, bool constructible = true)
     {

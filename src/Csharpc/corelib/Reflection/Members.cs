@@ -1934,7 +1934,10 @@ namespace CsharpcCoreLib
                 if ((described & 128) != 0)
                     throw new NotSupportedException("Inherited custom attributes of '" + type + "' (from '" + b + "') are not supported by csharpc yet.");
                 if ((described & 16) == 0) continue;
-                if ((ReflectionRecords.InfoAttributeCount(info) & 0xFFFFFF) > 0)
+                int attrCountWord = ReflectionRecords.InfoAttributeCount(info);
+                if ((attrCountWord & ReflectionRuntime.AttributesUnknown) != 0)
+                    throw new NotSupportedException("Inherited custom attributes of '" + type + "' (from '" + b + "') are not supported by csharpc yet.");
+                if ((attrCountWord & 0xFFFFFF) > 0)
                     throw new NotSupportedException("Inherited custom attributes of '" + type + "' (from '" + b + "') are not supported by csharpc yet.");
             }
         }
