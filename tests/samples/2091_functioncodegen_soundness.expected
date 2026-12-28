@@ -1,0 +1,25 @@
+ptr-int=OverflowException
+ptr-uint=OverflowException
+neg-int=OverflowException
+neg-ulong=18446744073709551615
+dcache-same-type=True
+dcache-res=String,Object
+myscope=107
+lock-default-dispose=ok
+taskrun=11,42
+fixed3-eq=True
+fixed3-eq2=True hash-eq=True
+fixed3-diff0=False
+fixed4i-eq=True
+fixed4i-eq2=True hash-eq=True
+fixed4i-diff0=False
+sb=p=12.5 plain=7
+covar=pair,ok
+nullable-pat=False,True,reads=0
+empty-span-null=True
+byval=ArgumentException
+exact-null=0
+rec1=4
+rec2=False
+type-eq=True
+volatile=5

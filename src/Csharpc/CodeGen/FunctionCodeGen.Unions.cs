@@ -60,12 +60,23 @@ public sealed partial class FunctionCodeGen
     /// <summary>A pattern applied to a union value (or a nullable union struct): null when it isn't one.</summary>
     private LLVMValueRef? TryUnionPatternTest(LLVMValueRef value, ITypeSymbol? inputType, IPatternOperation pattern)
     {
-        // `pet is null` on `Pet?`: no value, or a union whose contents are null.
+        // `pet is null` / `pet is not null` / binary null patterns on `Pet?`: no value, or a union whose contents are null.
         if (TypeMapper.IsNullable(inputType) && TypeMapper.NullableUnderlying(inputType!) is var underlying
-            && ModuleCodeGen.IsUnionType(underlying) && IsNullConstant(pattern))
+            && ModuleCodeGen.IsUnionType(underlying))
         {
-            var (has, payload, _) = NullableParts(value, inputType!);
-            return ShortCircuit(isAnd: false, [() => _b.Not(has), () => UnionContentsAreNull(payload, (INamedTypeSymbol)underlying)]);
+            if (IsNullConstant(pattern))
+            {
+                var (has, payload, _) = NullableParts(value, inputType!);
+                return ShortCircuit(isAnd: false, [() => _b.Not(has), () => UnionContentsAreNull(payload, (INamedTypeSymbol)underlying)]);
+            }
+            if (pattern is INegatedPatternOperation negated && TryUnionPatternTest(value, inputType, negated.Pattern) is { } inner)
+                return _b.Not(inner);
+            if (pattern is IBinaryPatternOperation binary && ContainsNullPattern(binary))
+                return ShortCircuit(isAnd: binary.OperatorKind != BinaryOperatorKind.Or,
+                [
+                    () => TryUnionPatternTest(value, inputType, binary.LeftPattern) ?? PatternTest(value, inputType, binary.LeftPattern),
+                    () => TryUnionPatternTest(value, inputType, binary.RightPattern) ?? PatternTest(value, inputType, binary.RightPattern),
+                ]);
         }
         if (!ModuleCodeGen.IsUnionType(inputType)) return null;
         var union = (INamedTypeSymbol)inputType!;
@@ -95,6 +106,14 @@ public sealed partial class FunctionCodeGen
 
     private static bool IsNullConstant(IPatternOperation pattern) =>
         pattern is IConstantPatternOperation { Value.ConstantValue: { HasValue: true, Value: null } };
+
+    private static bool ContainsNullPattern(IPatternOperation pattern) => pattern switch
+    {
+        IConstantPatternOperation => IsNullConstant(pattern),
+        INegatedPatternOperation negated => ContainsNullPattern(negated.Pattern),
+        IBinaryPatternOperation binary => ContainsNullPattern(binary.LeftPattern) || ContainsNullPattern(binary.RightPattern),
+        _ => false,
+    };
 
     /// <summary>The pattern applied to the union's contents: `TryGetValue(out T)` for a type test when declared, else `Value`.</summary>
     private LLVMValueRef UnionContentsTest(LLVMValueRef union, INamedTypeSymbol unionType, IPatternOperation pattern)

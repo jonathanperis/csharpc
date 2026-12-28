@@ -81,7 +81,9 @@ public sealed partial class FunctionCodeGen
             // Narrow (unbox when a value type is matched out of a reference), then bind `var` designation.
             narrowed = matched.IsValueType && value.Type.IsPointer
                 ? LoadValue(BoxPayload(value), matched)
-                : value;
+                : inputType is not null && TypeMapper.IsNullable(inputType) && !TypeMapper.IsNullable(matched)
+                    ? NullablePayload(value, matched)
+                    : value;
             if (pattern.DeclaredSymbol is ILocalSymbol local)
                 StoreValue(ToStorage(Coerce(narrowed, matched, S(local.Type)), S(local.Type)), LocalSlot(local));
             return L.True;

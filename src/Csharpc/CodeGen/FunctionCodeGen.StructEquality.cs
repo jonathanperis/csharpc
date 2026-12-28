@@ -37,6 +37,33 @@ public sealed partial class FunctionCodeGen
         || t.TypeKind is TypeKind.Enum or TypeKind.Pointer or TypeKind.FunctionPointer;
 
     /// <summary>
+    /// Matches real .NET 11 ValueType.Equals/GetHashCode on fixed-size buffer fields: only element 0
+    /// (FixedElementField) participates, avoiding an 8-byte OOB read on smaller buffers like fixed byte[3].
+    /// </summary>
+    private bool TryFixedBufferField(IFieldSymbol f, out ITypeSymbol elementType)
+    {
+        if (f.IsFixedSizeBuffer && f.Type is IPointerTypeSymbol p && f.FixedSize > 0)
+        {
+            elementType = p.PointedAtType;
+            return true;
+        }
+        if (f.Type is INamedTypeSymbol ft && _m.Il.OwnerOf(ft) is not null
+            && ft.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.UnsafeValueTypeAttribute")
+            && InstanceFields(ft).ToList() is [var elemField])
+        {
+            var arrayTy = Native.LLVMStructGetTypeAtIndex(_m.GetStructLayout(ft).LlvmType, 0);
+            var len = arrayTy.Kind == LLVMTypeKind.Array ? Native.LLVMGetArrayLength2(arrayTy) : 0;
+            if (len > 0 && len <= int.MaxValue)
+            {
+                elementType = elemField.Type;
+                return true;
+            }
+        }
+        elementType = null!;
+        return false;
+    }
+
+    /// <summary>
     /// Whether comparing/hashing a value of this type runs no user code (so it may be evaluated eagerly,
     /// out of order, or more often than .NET does). <paramref name="hash"/>: GetHashCode, else Equals.
     /// </summary>
@@ -56,7 +83,9 @@ public sealed partial class FunctionCodeGen
         if (UserStruct(t) is { } s)
             return ModuleCodeGen.StructOverride(s, "Equals") is null && ModuleCodeGen.StructOverride(s, "GetHashCode") is null
                 && (hash || GenericInterfaceImpl(s, "System.IEquatable`1", "Equals") is null)
-                && InstanceFields(s).All(f => RunsNoUserCode(f.Type, hash, depth + 1));
+                && InstanceFields(s).All(f => TryFixedBufferField(f, out var elem)
+                    ? RunsNoUserCode(elem, hash, depth + 1)
+                    : RunsNoUserCode(f.Type, hash, depth + 1));
         return false;
     }
 
@@ -122,9 +151,13 @@ public sealed partial class FunctionCodeGen
     {
         var (a, b) = (ParamOf(0), ParamOf(1));
         var fields = InstanceFields(layout.Type).ToList();
-        Func<LLVMValueRef> Compare(IFieldSymbol f) =>
-            () => ObjectEquals(f.Type, LoadValue(FieldAddressOn(a, f), f.Type), LoadValue(FieldAddressOn(b, f), f.Type));
-        if (fields.All(f => RunsNoUserCode(f.Type, hash: false)))
+        Func<LLVMValueRef> Compare(IFieldSymbol f) => () =>
+        {
+            if (TryFixedBufferField(f, out var elemType))
+                return ObjectEquals(elemType, LoadValue(FieldAddressOn(a, f), elemType), LoadValue(FieldAddressOn(b, f), elemType));
+            return ObjectEquals(f.Type, LoadValue(FieldAddressOn(a, f), f.Type), LoadValue(FieldAddressOn(b, f), f.Type));
+        };
+        if (fields.All(f => TryFixedBufferField(f, out var elem) ? RunsNoUserCode(elem, hash: false) : RunsNoUserCode(f.Type, hash: false)))
         {
             // No user code involved: evaluate every field (straight-line code LLVM can merge into wide compares).
             var all = L.True;
@@ -249,9 +282,15 @@ public sealed partial class FunctionCodeGen
     {
         foreach (var f in InstanceFields(type))
         {
+            var fieldAddress = FieldAddressOn(address, f);
+            if (TryFixedBufferField(f, out var elemType))
+            {
+                if (RunsNoUserCode(elemType, hash: true))
+                    h = HashMix(h, HashOf(elemType, LoadValue(fieldAddress, elemType), null!));
+                continue;
+            }
             var ft = _m.CoreLib.Map(f.Type);
             if (!RunsNoUserCode(ft, hash: true)) continue;
-            var fieldAddress = FieldAddressOn(address, f);
             if (UserStruct(ft) is { } nested && depth < 16)
                 h = MixPureFields(nested, fieldAddress, h, depth + 1);
             else if (ft is INamedTypeSymbol inlineArray && TypeMapper.LibraryInlineArrayLength(inlineArray) is { } length)

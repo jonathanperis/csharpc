@@ -183,19 +183,49 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>
     /// T when IL local <paramref name="local"/> is exactly `typeof(T)` wherever it is read: its one store is
-    /// `ldtoken T; call Type.GetTypeFromHandle` and its address is never taken.
+    /// unconditionally executed on entry (before any branch, throwing call, or exception region), and its address is never taken.
     /// </summary>
     private ITypeSymbol? IlExactTypeofLocal(int local)
     {
         if (IlTypeofStoredIn(local) is not [var type]) return null;
+        var instructions = IlBody.Instructions;
         var stores = 0;
-        foreach (var instruction in IlBody.Instructions)
+        var storeIdx = -1;
+        for (var i = 0; i < instructions.Length; i++)
         {
-            var op = instruction.OpCode;
+            var op = instructions[i].OpCode;
             int? index = op is ILOpCode.Stloc_0 or ILOpCode.Stloc_1 or ILOpCode.Stloc_2 or ILOpCode.Stloc_3 ? op - ILOpCode.Stloc_0
-                : op is ILOpCode.Stloc_s or ILOpCode.Stloc or ILOpCode.Ldloca_s or ILOpCode.Ldloca ? (int)instruction.Int : null;
+                : op is ILOpCode.Stloc_s or ILOpCode.Stloc or ILOpCode.Ldloca_s or ILOpCode.Ldloca ? (int)instructions[i].Int : null;
             if (index != local) continue;
             if (op is ILOpCode.Ldloca_s or ILOpCode.Ldloca || ++stores > 1) return null;
+            storeIdx = i;
+        }
+        if (storeIdx < 0) return null;
+        var storeOffset = instructions[storeIdx].Offset;
+        foreach (var r in IlBody.Regions)
+        {
+            if (r.TryOffset <= storeOffset && storeOffset < r.TryOffset + r.TryLength) return null;
+            if (r.HandlerOffset <= storeOffset && storeOffset < r.HandlerOffset + r.HandlerLength) return null;
+            if (r.Kind == ExceptionRegionKind.Filter && r.FilterOffset <= storeOffset && storeOffset < r.HandlerOffset) return null;
+        }
+        foreach (var inst in instructions)
+        {
+            if (inst.Targets is not { } targets) continue;
+            foreach (var target in targets)
+                if (target <= storeOffset) return null;
+        }
+        for (var i = 0; i < storeIdx; i++)
+        {
+            var op = instructions[i].OpCode;
+            int? readIdx = op is ILOpCode.Ldloc_0 or ILOpCode.Ldloc_1 or ILOpCode.Ldloc_2 or ILOpCode.Ldloc_3 ? op - ILOpCode.Ldloc_0
+                : op is ILOpCode.Ldloc_s or ILOpCode.Ldloc ? (int)instructions[i].Int : null;
+            if (readIdx == local) return null;
+            var safe = op is ILOpCode.Nop or ILOpCode.Ldarg_0 or ILOpCode.Ldarg_1 or ILOpCode.Ldarg_2 or ILOpCode.Ldarg_3 or ILOpCode.Ldarg_s or ILOpCode.Ldarg
+                or ILOpCode.Ldloc_0 or ILOpCode.Ldloc_1 or ILOpCode.Ldloc_2 or ILOpCode.Ldloc_3 or ILOpCode.Ldloc_s or ILOpCode.Ldloc
+                or >= ILOpCode.Ldc_i4_m1 and <= ILOpCode.Ldc_r8
+                or ILOpCode.Ldnull or ILOpCode.Ldstr or ILOpCode.Ldtoken or ILOpCode.Dup or ILOpCode.Pop
+                || (op == ILOpCode.Call && i > 0 && TryDecodeTypeofHandle(i - 1, i) is not null);
+            if (!safe) return null;
         }
         return type;
     }

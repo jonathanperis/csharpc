@@ -1603,18 +1603,14 @@ public sealed partial class FunctionCodeGen
         LLVMValueRef address;
         if (op is ILOpCode.Ldsfld or ILOpCode.Ldsflda or ILOpCode.Stsfld)
         {
-            address = StaticEventSlot(e);
+            address = EventStaticBackingAddress(e, ensureCctor: true);
         }
         else
         {
             var instance = Pop();
             if (instance.Kind != IlKind.Ref) throw new IlException($"event field '{e.Name}' of a {instance.Kind} value");
             if (!instance.NonNull) NullCheck(instance.Value);
-            var layout = _m.GetLayout((INamedTypeSymbol)S(e.ContainingType));
-            var index = layout.EventFieldIndex.FirstOrDefault(kv => kv.Key.Name == e.Name
-                && SymbolEqualityComparer.Default.Equals(kv.Key.OriginalDefinition, e.OriginalDefinition)).Value;
-            if (index == 0) throw new IlException($"event '{e.Name}' has no storage in the layout of '{layout.Type}'");
-            address = _b.StructGep(layout.InstanceType, instance.Value, index, e.Name);
+            address = EventInstanceBackingAddress(e, instance.Value, null);
         }
         switch (op)
         {

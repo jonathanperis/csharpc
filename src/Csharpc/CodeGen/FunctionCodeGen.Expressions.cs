@@ -327,9 +327,11 @@ public sealed partial class FunctionCodeGen
             && (iiOwner.TypeKind == TypeKind.Interface || _m.IsUserType(iiOwner)))
             return ReadModifyWriteImplicitIndexer(ii, iiOwner, iiLength, iiIndexer, modify);
         var address = StoreAddress(target, out var covariant);
-        var (updated, value) = modify(LoadValue(address, type));
+        var isVolatile = target is IFieldReferenceOperation { Field.IsVolatile: true };
+        var (updated, value) = modify(isVolatile ? VolatileLoad(address, type) : LoadValue(address, type));
         if (covariant is { } c) NullableArrayStoreCheck(c.Array, c.Type, updated, c.MayBeNull);
-        StoreValue(ToStorage(updated, type), address);
+        if (isVolatile) VolatileStore(updated, address, type);
+        else StoreValue(ToStorage(updated, type), address);
         return value;
     }
 
@@ -931,7 +933,29 @@ public sealed partial class FunctionCodeGen
             if (c.IsTryCast) return IsInst(value, to, c);
             return CastClass(value, to, c);
         }
-        return ConvertNumeric(value, from, to, c, c.IsChecked && !c.Conversion.IsImplicit);
+        var isChecked = (c.IsChecked || (from is IPointerTypeSymbol && IsCheckedPointerConversion(c))) && !c.Conversion.IsImplicit;
+        return ConvertNumeric(value, from, to, c, isChecked);
+    }
+
+    /// <summary>
+    /// Roslyn leaves <see cref="IConversionOperation.IsChecked"/> false on explicit pointer-to-integer casts
+    /// even inside <c>checked</c> contexts, although csc emits <c>conv.ovf.*</c> and .NET throws OverflowException.
+    /// </summary>
+    private bool IsCheckedPointerConversion(IConversionOperation c)
+    {
+        if (c.IsChecked) return true;
+        for (var node = c.Syntax; node is not null; node = node.Parent)
+        {
+            if (node is Microsoft.CodeAnalysis.CSharp.Syntax.CheckedExpressionSyntax ce)
+                return ce.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.CheckedExpression);
+            if (node is Microsoft.CodeAnalysis.CSharp.Syntax.CheckedStatementSyntax cs)
+                return cs.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.CheckedStatement);
+            if (node is Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax
+                or Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax
+                or Microsoft.CodeAnalysis.CSharp.Syntax.BaseMethodDeclarationSyntax)
+                break;
+        }
+        return _m.Compilation.Options is Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions { CheckOverflow: true };
     }
 
     /// <summary>Converts between types that may differ only in representation (numeric/enum), else passes through.</summary>
@@ -960,6 +984,12 @@ public sealed partial class FunctionCodeGen
         var dst = T.Value(to);
         if (!dst.IsInteger) return; // to float/double never overflows in C#
         var (srcSigned, dstSigned) = (TypeMapper.IsSigned(from), TypeMapper.IsSigned(to));
+        if (src.IsPointer)
+        {
+            value = _b.Cast(LLVMOpcode.PtrToInt, value, T.NativeInt);
+            src = T.NativeInt;
+            srcSigned = false;
+        }
         var width = (int)dst.IntWidth;
         if (src.IsFloatingPoint)
         {

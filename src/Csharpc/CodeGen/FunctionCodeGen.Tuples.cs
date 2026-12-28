@@ -1,5 +1,6 @@
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Csharpc.CodeGen;
@@ -141,11 +142,64 @@ public sealed partial class FunctionCodeGen
         type is INamedTypeSymbol { Name: "AppendInterpolatedStringHandler", ContainingType.Name: "StringBuilder" } && !Frontend.UpstreamSlice.Serves("System.Text.StringBuilder");
 
     /// <summary>
-    /// This function creates a StringBuilder handler with a format provider (sb.Append(provider, $"...")): its
-    /// handlers may be corelib StringBuilderProviderHandler objects, so their calls go through the corelib.
-    /// Set when the creation is lowered, which comes before the calls on that handler.
+    /// Per-handler tracking for StringBuilder interpolation handlers created with a format provider
+    /// (sb.Append(provider, $"...")), so mixing provider and plain sb.Append($"...") in one method
+    /// never confuses StringBuilderProviderHandler* with StringBuilder*.
     /// </summary>
-    private bool _sbProviderHandlers;
+    private HashSet<object>? _sbProviderHandlerKeys;
+    private HashSet<object>? _sbPlainHandlerKeys;
+    private bool _sbUntrackedProviderHandler;
+
+    private static object? HandlerStorageKey(IOperation? op)
+    {
+        while (op is not null)
+        {
+            switch (op)
+            {
+                case ILocalReferenceOperation l: return l.Local;
+                case IFlowCaptureReferenceOperation fcr: return fcr.Id;
+                case IFlowCaptureOperation fc: return fc.Id;
+                case IVariableDeclaratorOperation vd: return vd.Symbol;
+                case IAddressOfOperation addr: op = addr.Reference; continue;
+                case IConversionOperation conv: op = conv.Operand; continue;
+                default: return null;
+            }
+        }
+        return null;
+    }
+
+    private void RecordStringBuilderHandlerKind(IObjectCreationOperation creation, bool hasProvider)
+    {
+        object? key = null;
+        for (var p = creation.Parent; p is not null; p = p.Parent)
+        {
+            if (p is IConversionOperation) continue;
+            if (p is ISimpleAssignmentOperation assign) key = HandlerStorageKey(assign.Target);
+            else if (p is IFlowCaptureOperation fc) key = fc.Id;
+            else if (p is IVariableInitializerOperation vi && vi.Parent is IVariableDeclaratorOperation vd) key = vd.Symbol;
+            break;
+        }
+        if (key is not null)
+        {
+            if (hasProvider) (_sbProviderHandlerKeys ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(key);
+            else (_sbPlainHandlerKeys ??= new HashSet<object>(ReferenceEqualityComparer.Instance)).Add(key);
+        }
+        else if (hasProvider)
+        {
+            _sbUntrackedProviderHandler = true;
+        }
+    }
+
+    private bool IsProviderHandlerInstance(IOperation? instance)
+    {
+        var key = HandlerStorageKey(instance);
+        if (key is not null)
+        {
+            if (_sbProviderHandlerKeys is not null && _sbProviderHandlerKeys.Contains(key)) return true;
+            if (_sbPlainHandlerKeys is not null && _sbPlainHandlerKeys.Contains(key)) return false;
+        }
+        return _sbUntrackedProviderHandler;
+    }
 
     private LLVMValueRef EmitProviderHandlerCall(IInvocationOperation inv, IMethodSymbol target)
     {
@@ -182,7 +236,7 @@ public sealed partial class FunctionCodeGen
     {
         // DefaultInterpolatedStringHandler (string.Create(provider, ...), FormattableString, interpolation in
         // IL) is the corelib shadow InterpolatedStringHandler.cs, which carries the format provider.
-        if (IsStringBuilderHandler(target.ContainingType) && !target.IsStatic && _sbProviderHandlers)
+        if (IsStringBuilderHandler(target.ContainingType) && !target.IsStatic && IsProviderHandlerInstance(inv.Instance))
             return EmitProviderHandlerCall(inv, target);
         if (IsStringBuilderHandler(target.ContainingType) && !target.IsStatic)
         {

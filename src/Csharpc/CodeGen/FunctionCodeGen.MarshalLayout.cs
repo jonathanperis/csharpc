@@ -741,8 +741,11 @@ public sealed partial class FunctionCodeGen
                     _b.PositionAtEnd(nonNull);
                     var len = _b.Load(L.I64, _b.StructGep(T.ArrayHeader(L.I8), arr, 1));
                     var sc = L.ConstInt(L.I64, arraySizeConst);
-                    var cnt = _b.Select(_b.ICmp(LLVMIntPredicate.SLT, len, sc), len, sc);
-                    cnt = _b.Select(_b.ICmp(LLVMIntPredicate.SGT, cnt, L.ConstInt(L.I64, 0)), cnt, L.ConstInt(L.I64, 0));
+                    ThrowLibraryExceptionIf(_b.ICmp(LLVMIntPredicate.SLT, len, sc),
+                        "System.ArgumentException",
+                        "Type could not be marshaled because the length of an embedded array instance does not match the declared length in the layout.");
+                    ZeroOrigStringSlots(ChildOrigStrings(origStrings, arraySizeConst * elem.StringSlotCount, stringSlotIndex), arraySizeConst * elem.StringSlotCount);
+                    var cnt = sc;
                     if (!elem.IsClass && NativeLayoutIsManaged(elem))
                     {
                         var src0 = ArrayElementAddress(arr, arrElemType, L.ConstInt(L.I64, 0));

@@ -294,13 +294,9 @@ public sealed partial class FunctionCodeGen
         var target = ParamOf(0);
         var at = new IlValueOperation(syntax, ObjectType, () => target);
         LLVMValueRef address;
-        if (e.IsStatic) address = StaticEventSlot(e);
+        if (e.IsStatic) address = EventStaticBackingAddress(e, ensureCctor: true);
         else if (!e.ContainingType.IsValueType && _m.IsUserType(e.ContainingType))
-        {
-            var layout = _m.GetLayout((INamedTypeSymbol)S(e.ContainingType));
-            if (!TryEventFieldIndex(layout, e, out var index)) throw CompileError.Unsupported($"event '{e.Name}' without a backing field", e);
-            address = _b.StructGep(layout.InstanceType, target, index, e.Name);
-        }
+            address = EventInstanceBackingAddress(e, target, null);
         else throw CompileError.Unsupported($"the backing field of event '{e}' of a value or library type", e);
         var type = S(e.Type);
         if (set)

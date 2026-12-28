@@ -579,9 +579,10 @@ public sealed partial class FunctionCodeGen
             var builder = EmitValue(creation.Arguments.First(a => a.Parameter!.Ordinal == 2).Value);
             if (creation.Arguments.FirstOrDefault(a => a.Parameter!.Ordinal == 3) is { Value.ConstantValue: not { HasValue: true, Value: null } } provider)
             {
-                _sbProviderHandlers = true;
+                RecordStringBuilderHandlerKind(creation, hasProvider: true);
                 return CallCoreLib("StringBuilderProviderHandler", "Create", builder, EmitValue(provider.Value));
             }
+            RecordStringBuilderHandlerKind(creation, hasProvider: false);
             return builder;
         }
         if (type.IsValueType) return EmitValueTypeCreation(creation, type);

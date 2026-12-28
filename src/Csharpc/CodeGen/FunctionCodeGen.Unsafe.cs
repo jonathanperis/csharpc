@@ -100,7 +100,12 @@ public sealed partial class FunctionCodeGen
             var chars = _b.StructGep(T.StringHeader, str, 2);
             return _b.Select(_b.ICmp(LLVMIntPredicate.EQ, str, LlvmContext.Null(L.Ptr)), LlvmContext.Null(L.Ptr), chars);
         }
-        if (TypeMapper.IsSpan(type)) return _b.ExtractValue(EmitValue(source), 0);
+        if (TypeMapper.IsSpan(type))
+        {
+            var span = EmitValue(source);
+            var len = _b.ExtractValue(span, 1);
+            return _b.Select(_b.ICmp(LLVMIntPredicate.EQ, len, L.ConstInt(L.I32, 0)), LlvmContext.Null(L.Ptr), _b.ExtractValue(span, 0));
+        }
         throw CompileError.Unsupported($"fixed on '{type}'", source);
     }
 
@@ -361,7 +366,8 @@ public sealed partial class FunctionCodeGen
         if (!types.Zip(signature.Parameters).All(x => SymbolEqualityComparer.Default.Equals(x.First, x.Second.Type))
             || !SymbolEqualityComparer.Default.Equals(returnType, signature.ReturnType))
             signature = ((IFunctionPointerTypeSymbol)_m.Compilation.CreateFunctionPointerTypeSymbol(returnType, signature.RefKind,
-                [.. types], [.. signature.Parameters.Select(p => p.RefKind)], signature.CallingConvention)).Signature;
+                [.. types], [.. signature.Parameters.Select(p => p.RefKind)], signature.CallingConvention,
+                signature.UnmanagedCallingConventionTypes)).Signature;
         if (_m.NativeCallStub(signature, _method?.ContainingAssembly) is { } stub) return _b.Call(stub.Type, stub.Fn, [fn, .. args]);
         var call = _b.Call(FunctionPointerType(signature), fn, args);
         foreach (var (index, attribute) in _m.NativeExtensionAttributes(signature)) Native.LLVMAddCallSiteAttribute(call, index, attribute);
