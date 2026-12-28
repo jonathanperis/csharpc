@@ -61,10 +61,7 @@ namespace CsharpcCoreLib
         private static object CreateNamed(bool initiallyOwned, string name, int scope)
         {
             ValidateName(name);
-            object handle = CoreIntrinsics.csrt_mutex_open(name, scope, true);
-            // Only the call that creates the mutex owns it.
-            if (initiallyOwned && CoreIntrinsics.csrt_mutex_created_new() != 0) CoreIntrinsics.csrt_event_wait(handle, 0);
-            return handle;
+            return CoreIntrinsics.csrt_mutex_open(name, scope, true, initiallyOwned);
         }
 
         public static object OpenExisting(string name) => Open(name, true, default, true);
@@ -85,7 +82,7 @@ namespace CsharpcCoreLib
             }
             else stripped = StripCheckingOptions(name, options, out scope);
             ValidateName(stripped);
-            object handle = CoreIntrinsics.csrt_mutex_open(stripped, scope, false);
+            object handle = CoreIntrinsics.csrt_mutex_open(stripped, scope, false, false);
             if (handle == null && throwIfMissing) throw new WaitHandleCannotBeOpenedException();
             return handle;
         }

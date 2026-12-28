@@ -419,8 +419,10 @@ public sealed class CoreLib
         if (!HasShadows || !IsLibrary(method)) return _mapMethodRef[original] = method;
         if (_cache.TryGetValue(method, out var cached)) return _mapMethodRef[original] = (IMethodSymbol)cached;
         var result = method;
-        // Hand-written intrinsics (src/runtime/*.c, LLVM intrinsics) take priority over C# shadows.
-        if (Intrinsics.TryGet(method, out _) || (method.MethodKind == MethodKind.Constructor && Intrinsics.TryGetConstructor(method, out _)))
+        // Hand-written intrinsics (src/runtime/*.c, LLVM intrinsics) take priority over C# shadows,
+        // except Finalize() where a shadowed CoreLib type (e.g. SafeHandleImpl) may define a real finalizer.
+        var isFinalize = method is { Name: "Finalize", IsStatic: false, ReturnsVoid: true, Parameters.IsEmpty: true };
+        if ((!isFinalize && Intrinsics.TryGet(method, out _)) || (method.MethodKind == MethodKind.Constructor && Intrinsics.TryGetConstructor(method, out _)))
         { _cache[method] = method; return _mapMethodRef[original] = method; }
         if (method.ContainingType is { } type && TryMap(type) is { } shadowType
             && MatchDefinition(method.OriginalDefinition, shadowType.OriginalDefinition) is IMethodSymbol match)

@@ -4,6 +4,7 @@
 // from previous location ---" line, and the frames from the Throw() call on (docs/adr/0012-stack-traces.md).
 #nullable disable
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
@@ -34,12 +35,26 @@ namespace CsharpcCoreLib
 
         /// <summary>
         /// .NET (5+): the exception's stack trace becomes the current stack, without throwing it (System.Net.Http
-        /// builds exceptions this way on its error paths). The current frames are not materialized here: the
-        /// exception keeps the trace it had, and Throw() records the frames from where it is thrown.
+        /// builds exceptions this way on its error paths).
         /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static Exception SetCurrentStackTrace(Exception source)
         {
             if (source == null) throw new ArgumentNullException("source");
+            int count = StackFrameImpl.CaptureStack(0, 1, 1, 0, out nint raw);
+            string text;
+            if (count > 0)
+            {
+                text = StackTraceImpl.FormatEnvironmentStackTrace(raw, count)
+                    + Environment.NewLine + "--- End of stack trace from previous location ---" + Environment.NewLine;
+            }
+            else
+            {
+                if (raw != 0) StackFrameImpl.FreeCaptured(raw);
+                text = "";
+            }
+            if (SetRemoteTrace(CoreIntrinsics.ObjectToPointer(source), CoreIntrinsics.ObjectToPointer(text)) == 0)
+                throw new InvalidOperationException();
             return source;
         }
 

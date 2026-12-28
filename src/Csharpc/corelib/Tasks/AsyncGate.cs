@@ -10,13 +10,23 @@ namespace CsharpcCoreLib
 {
     internal sealed class AsyncGate
     {
+        private sealed class Waiter
+        {
+            public readonly TaskCompletionSource Source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            public readonly CancellationToken Token;
+            public CancellationTokenRegistration Registration;
+
+            public Waiter(CancellationToken token) => Token = token;
+        }
+
         private readonly object _lock = new object();
-        private readonly Queue<TaskCompletionSource> _waiters = new Queue<TaskCompletionSource>();
+        private readonly Queue<Waiter> _waiters = new Queue<Waiter>();
         private bool _held;
 
         public Task WaitAsync(CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return Task.FromCanceled(cancellationToken);
+            Waiter waiter;
             lock (_lock)
             {
                 if (!_held)
@@ -24,21 +34,38 @@ namespace CsharpcCoreLib
                     _held = true;
                     return Task.CompletedTask;
                 }
-                var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                waiter = new Waiter(cancellationToken);
                 _waiters.Enqueue(waiter);
-                return waiter.Task;
             }
+            if (cancellationToken.CanBeCanceled)
+            {
+                var reg = cancellationToken.Register(
+                    static state =>
+                    {
+                        var w = (Waiter)state;
+                        w.Source.TrySetCanceled(w.Token);
+                    },
+                    waiter);
+                waiter.Registration = reg;
+                if (waiter.Source.Task.IsCompleted)
+                    reg.Dispose();
+            }
+            return waiter.Source.Task;
         }
 
         public void Release()
         {
-            TaskCompletionSource next = null;
-            lock (_lock)
+            while (true)
             {
-                if (_waiters.Count > 0) next = _waiters.Dequeue();
-                else _held = false;
+                Waiter next = null;
+                lock (_lock)
+                {
+                    if (_waiters.Count > 0) next = _waiters.Dequeue();
+                    else { _held = false; return; }
+                }
+                next.Registration.Dispose();
+                if (next.Source.TrySetResult()) return;
             }
-            next?.SetResult();
         }
     }
 }

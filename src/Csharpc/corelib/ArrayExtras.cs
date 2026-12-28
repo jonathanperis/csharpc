@@ -815,6 +815,8 @@ namespace CsharpcCoreLib
 
         public static void ConstrainedCopyRef(Array source, long sourceIndex, Array destination, long destinationIndex, long length)
         {
+            if (source != null && destination != null && source.Rank != destination.Rank)
+                throw new RankException("The specified arrays must have the same number of dimensions.");
             Type srcElem = source.GetType().GetElementType();
             Type dstElem = destination.GetType().GetElementType();
             if (srcElem == null || dstElem == null || srcElem.IsValueType != dstElem.IsValueType || (srcElem != dstElem && !dstElem.IsAssignableFrom(srcElem)))
@@ -852,6 +854,8 @@ namespace CsharpcCoreLib
                 throw CoreIntrinsics.LibraryFrames(new ArgumentNullException("sourceArray"), "System.ArgumentNullException.Throw(String paramName)\nSystem.Array.CopyImpl(Array sourceArray, Int32 sourceIndex, Array destinationArray, Int32 destinationIndex, Int32 length, Boolean reliable)");
             if (destinationArray == null)
                 throw CoreIntrinsics.LibraryFrames(new ArgumentNullException("destinationArray"), "System.ArgumentNullException.Throw(String paramName)\nSystem.Array.CopyImpl(Array sourceArray, Int32 sourceIndex, Array destinationArray, Int32 destinationIndex, Int32 length, Boolean reliable)");
+            if (sourceArray.Rank != destinationArray.Rank)
+                throw CoreIntrinsics.LibraryFrames(new RankException("The specified arrays must have the same number of dimensions."), "System.Array.CopyImpl(Array sourceArray, Int32 sourceIndex, Array destinationArray, Int32 destinationIndex, Int32 length, Boolean reliable)");
             if (length < 0)
                 throw CoreIntrinsics.LibraryFrames(new ArgumentOutOfRangeException("length", length, "length ('" + length + "') must be a non-negative value."),
                     "System.ArgumentOutOfRangeException.ThrowNegative[T](T value, String paramName)\nSystem.Array.CopyImpl(Array sourceArray, Int32 sourceIndex, Array destinationArray, Int32 destinationIndex, Int32 length, Boolean reliable)");

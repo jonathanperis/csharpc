@@ -152,11 +152,21 @@ namespace CsharpcCoreLib
     {
         private static readonly object s_lock = new object();
         private static Dictionary<nint, EventInfo> s_events;
+        private static Dictionary<(nint, Type), EventInfo> s_reflectedEvents;
 
         private static EventInfo Event(byte* record, Type reflected)
         {
+            bool inherited = reflected != null && ReflectionRecords.EventDeclaring(record) != CoreIntrinsics.csrt_type_handle(reflected);
             lock (s_lock)
             {
+                if (inherited)
+                {
+                    s_reflectedEvents ??= new Dictionary<(nint, Type), EventInfo>();
+                    var rkey = ((nint)record, reflected);
+                    if (!s_reflectedEvents.TryGetValue(rkey, out var inheritedInfo))
+                        s_reflectedEvents[rkey] = inheritedInfo = new RuntimeEventInfoImpl(record, reflected);
+                    return inheritedInfo;
+                }
                 s_events ??= new Dictionary<nint, EventInfo>();
                 if (!s_events.TryGetValue((nint)record, out var info))
                     s_events[(nint)record] = info = new RuntimeEventInfoImpl(record, reflected);
