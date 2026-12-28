@@ -282,6 +282,7 @@ void* csrt_pinvoke_load_library_from(const char* name, uint8_t throw_on_error, u
 /// Resolves `entry` in `library` (DllImport lazy binding); throws like .NET on failure.
 void* csrt_pinvoke_resolve(const char* library, const char* entry) {
     void* handle = load_library_for_pinvoke(library);
+    if (!handle) return NULL;  // wasm32 polling: DllNotFoundException already pending
     void* symbol = find_symbol(handle, entry);
     if (!symbol)
         csrt_throw(&csrt_MT_System_EntryPointNotFoundException.header,

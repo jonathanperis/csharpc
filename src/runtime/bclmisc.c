@@ -41,12 +41,28 @@ static void need_array(csrt_Array* a, const char* param) {
 // ---------------------------------------------------------------------------------------------
 // System.Array
 // ---------------------------------------------------------------------------------------------
-static void range_check(csrt_Array* a, int64_t index, int64_t* length) {
-    if (*length == INT64_MIN) { *length = a->length - index; return; }  // whole array (Reverse(array))
-    if (index < 0) csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'index')"));
-    if (*length < 0) csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'length')"));
-    if (a->length - index < *length)
+static bool range_check(csrt_Array* a, int64_t index, int64_t* length) {
+    if (index < 0) {
+        csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'index')"));
+        return false;
+    }
+    if (*length == INT64_MIN) {
+        if (index > a->length) {
+            csrt_throw(&mt_argument, ascii("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."));
+            return false;
+        }
+        *length = a->length - index;
+        return true;
+    }
+    if (*length < 0) {
+        csrt_throw(&mt_range, ascii("Non-negative number required. (Parameter 'length')"));
+        return false;
+    }
+    if ((uint64_t)index > (uint64_t)a->length || (uint64_t)*length > (uint64_t)(a->length - index)) {
         csrt_throw(&mt_argument, ascii("Offset and length were out of bounds for the array or count is greater than the number of elements from index to the end of the source collection."));
+        return false;
+    }
+    return true;
 }
 
 static void check_1d_array(csrt_Array* a) {
@@ -58,7 +74,7 @@ static void check_1d_array(csrt_Array* a) {
 void csrt_array_reverse(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
     check_1d_array(a);
     if (!a || (a->mt->flags & CSRT_MT_MDARRAY)) return;
-    range_check(a, index, &length);
+    if (!range_check(a, index, &length)) return;
     uint8_t tmp[64];
     uint8_t* base = a->data + index * elem;
     size_t bytes = (size_t)(length * elem);
@@ -198,7 +214,7 @@ int64_t csrt_array_index_of(csrt_Array* a, const void* value, int64_t elem, int3
 }
 
 static int64_t elem_size(int32_t kind) {
-    static const int64_t sizes[] = { 0, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8, 8 };
+    static const int64_t sizes[] = { 0, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8, (int64_t)sizeof(csrt_String*) };
     if ((uint32_t)kind >= sizeof(sizes) / sizeof(sizes[0])) {
         csrt_throw(&mt_argument, ascii("Invalid array element kind."));
         return 0;

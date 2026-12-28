@@ -1,0 +1,14 @@
+single=42
+multi=42
+gchandle=123,456
+pbox=123,456
+parrlen=3
+pstrlen=2
+copy=99
+pobj=99
+rev=1,4,3,2,5
+neg-idx=index
+neg-len=length
+oor-len=ArgumentException
+words=apple,banana,orange,pear
+bs=2

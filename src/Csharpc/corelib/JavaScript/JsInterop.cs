@@ -106,7 +106,7 @@ namespace CsharpcCoreLib
         {
             if ((_flags & FlagOwned) != 0 && _value != 0)
             {
-                Marshal.FreeHGlobal((nint)_value);
+                Marshal.FreeHGlobal((nint)(nuint)(ulong)_value);
                 _value = 0;
                 _length = 0;
                 _flags &= ~FlagOwned;
@@ -123,7 +123,7 @@ namespace CsharpcCoreLib
                 _length = 0;
                 return;
             }
-            int byteCount = value.Length * 2;
+            int byteCount = checked(value.Length * 2);
             nint ptr = byteCount == 0 ? 0 : Marshal.AllocHGlobal(byteCount);
             if (byteCount > 0)
             {
@@ -131,17 +131,28 @@ namespace CsharpcCoreLib
                     Buffer.MemoryCopy(src, (void*)ptr, byteCount, byteCount);
             }
             _flags = byteCount > 0 ? FlagOwned : 0;
-            _value = (long)ptr;
+            _value = (long)(nuint)ptr;
             _length = value.Length;
         }
 
         private string? ReadString()
         {
-            if ((_flags & FlagNull) != 0 || _type == JSMarshalerTypeImpl.TagVoid)
-                return null;
-            string result = _length == 0 ? string.Empty : new string((char*)(nint)_value, 0, _length);
-            FreeOwned();
-            return result;
+            try
+            {
+                if ((_flags & FlagNull) != 0 || _type == JSMarshalerTypeImpl.TagVoid)
+                    return null;
+                if (_length < 0)
+                    throw new ArgumentOutOfRangeException(nameof(_length));
+                if (_length == 0)
+                    return string.Empty;
+                if (_value == 0)
+                    throw new NullReferenceException();
+                return new string((char*)(nuint)(ulong)_value, 0, _length);
+            }
+            finally
+            {
+                FreeOwned();
+            }
         }
 
         public void ToJS(bool value) { _type = JSMarshalerTypeImpl.TagBoolean; _flags = 0; _value = value ? 1 : 0; _length = 0; }
@@ -169,7 +180,15 @@ namespace CsharpcCoreLib
         public void ToJS(int? value) { if (value.HasValue) ToJS(value.Value); else { _type = JSMarshalerTypeImpl.TagInt32; _flags = FlagNull; _value = 0; _length = 0; } }
         public void ToManaged(out int? value) { value = (_flags & FlagNull) != 0 ? null : (int)_value; }
 
-        public void ToJS(long value) { _type = JSMarshalerTypeImpl.TagInt52; _flags = 0; _value = value; _length = 0; }
+        public void ToJS(long value)
+        {
+            if (value is < -9007199254740991L or > 9007199254740991L)
+                throw new OverflowException("Value is outside the JavaScript safe integer range (Int52).");
+            _type = JSMarshalerTypeImpl.TagInt52;
+            _flags = 0;
+            _value = value;
+            _length = 0;
+        }
         public void ToManaged(out long value) { value = _value; }
         public void ToJS(long? value) { if (value.HasValue) ToJS(value.Value); else { _type = JSMarshalerTypeImpl.TagInt52; _flags = FlagNull; _value = 0; _length = 0; } }
         public void ToManaged(out long? value) { value = (_flags & FlagNull) != 0 ? null : _value; }
@@ -194,7 +213,7 @@ namespace CsharpcCoreLib
         public void ToJS(nint? value) { if (value.HasValue) ToJS(value.Value); else { _type = JSMarshalerTypeImpl.TagIntPtr; _flags = FlagNull; _value = 0; _length = 0; } }
         public void ToManaged(out nint? value) { value = (_flags & FlagNull) != 0 ? null : (nint)_value; }
 
-        public void ToJS(void* value) { _type = JSMarshalerTypeImpl.TagIntPtr; _flags = 0; _value = (long)(nint)value; _length = 0; }
+        public void ToJS(void* value) { _type = JSMarshalerTypeImpl.TagIntPtr; _flags = 0; _value = (long)(nuint)value; _length = 0; }
         public void ToManaged(out void* value) { value = (void*)(nint)_value; }
 
         public void ToJS(string? value) => WriteString(JSMarshalerTypeImpl.TagString, value);
@@ -269,6 +288,7 @@ namespace CsharpcCoreLib
             }
             if (arguments.Length > 0 && arguments[0]._type == JSMarshalerTypeImpl.TagException)
             {
+                if (arguments.Length > 1) arguments[1].FreeOwned();
                 arguments[0].ToManaged(out Exception? ex);
                 throw ex ?? new JSExceptionImpl("JavaScript call failed");
             }

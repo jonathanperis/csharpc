@@ -1267,7 +1267,7 @@ public sealed partial class ModuleCodeGen
         if (_globals.TryGetValue(key, out var g)) return MarkRuntimeHandle(g);
         // Delegates compare and hash by invocation list (runtime/delegates.c), as Delegate.Equals does.
         var (mtName, mtNameFlag) = MtNameField(name);
-        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, 32), Llvm.ConstUInt(Llvm.I32, 1024u /* CSRT_MT_DELEGATE */ | mtNameFlag),
+        var init = Llvm.ConstStruct(ExternalGlobal("csrt_Object_MT"), mtName, Llvm.ConstInt(Llvm.I32, (long)(4 * Types.PointerSize)), Llvm.ConstUInt(Llvm.I32, 1024u /* CSRT_MT_DELEGATE */ | mtNameFlag),
             LlvmContext.Null(Llvm.Ptr), Llvm.ConstInt(Llvm.I32, 0), Llvm.ConstInt(Llvm.I32, 0),
             LlvmContext.ConstArray(Llvm.Ptr, Runtime("csrt_object_to_string_default", Llvm.Ptr, Llvm.Ptr).Fn,
                 Runtime("csrt_delegate_equals", Llvm.I1, Llvm.Ptr, Llvm.Ptr).Fn, Runtime("csrt_delegate_get_hash_code", Llvm.I32, Llvm.Ptr).Fn));
