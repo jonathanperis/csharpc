@@ -344,11 +344,22 @@ static UCollator* CloneCollatorWithOptions(const UCollator* pCollator, int32_t o
     }
     else
     {
-        int32_t rulesLength;
+        int32_t rulesLength = 0;
         const UChar* localeRules = ucol_getRules(pCollator, &rulesLength);
+        if (localeRules == NULL || rulesLength < 0 || customRuleLength < 0
+            || rulesLength > INT32_MAX - customRuleLength - 1)
+        {
+            *pErr = U_MEMORY_ALLOCATION_ERROR;
+            return NULL;
+        }
         int32_t completeRulesLength = rulesLength + customRuleLength + 1;
 
         UChar* completeRules = (UChar*)calloc((size_t)completeRulesLength, sizeof(UChar));
+        if (completeRules == NULL)
+        {
+            *pErr = U_MEMORY_ALLOCATION_ERROR;
+            return NULL;
+        }
 
         for (int i = 0; i < rulesLength; i++)
         {
@@ -378,6 +389,15 @@ static UCollator* CloneCollatorWithOptions(const UCollator* pCollator, int32_t o
 
         pClonedCollator = ucol_openRules(completeRules, rulesLength, UCOL_DEFAULT, strength, NULL, pErr);
         free(completeRules);
+    }
+
+    if (U_FAILURE(*pErr) || pClonedCollator == NULL)
+    {
+        if (pClonedCollator != NULL)
+        {
+            ucol_close(pClonedCollator);
+        }
+        return NULL;
     }
 
     if (isIgnoreSymbols)
@@ -656,13 +676,14 @@ static const UCollator* GetCollatorFromSortHandle(SortHandle* pSortHandle, int32
     else
     {
         options &= CompareOptionsMask;
-        UCollator* pCollator = pSortHandle->collatorsPerOption[options];
+        UCollator* pCollator = (UCollator*)pal_atomic_load_ptr((void* volatile*)&pSortHandle->collatorsPerOption[options]);
         if (pCollator != NULL)
         {
             return pCollator;
         }
 
-        pCollator = CloneCollatorWithOptions(pSortHandle->collatorsPerOption[0], options, pErr);
+        UCollator* pBaseCollator = (UCollator*)pal_atomic_load_ptr((void* volatile*)&pSortHandle->collatorsPerOption[0]);
+        pCollator = CloneCollatorWithOptions(pBaseCollator, options, pErr);
         if (U_FAILURE(*pErr) || pCollator == NULL)
         {
             if (pCollator != NULL)
@@ -674,7 +695,7 @@ static const UCollator* GetCollatorFromSortHandle(SortHandle* pSortHandle, int32
         if (!pal_atomic_cas_ptr((void* volatile*)&pSortHandle->collatorsPerOption[options], pCollator, pNull))
         {
             ucol_close(pCollator);
-            pCollator = pSortHandle->collatorsPerOption[options];
+            pCollator = (UCollator*)pal_atomic_load_ptr((void* volatile*)&pSortHandle->collatorsPerOption[options]);
             assert(pCollator != NULL && "pCollator not expected to be null here.");
         }
 
@@ -695,19 +716,24 @@ static inline int32_t CreateNewSearchNode(SortHandle* pSortHandle, int32_t optio
     node->next = NULL;
 
     SearchIteratorNode* pCurrent = &pSortHandle->searchIteratorList[options];
-    assert(pCurrent->searchIterator != NULL && "Search iterator not expected to be NULL at this stage.");
+    assert(pal_atomic_load_ptr((void* volatile*)&pCurrent->searchIterator) != NULL && "Search iterator not expected to be NULL at this stage.");
 
     SearchIteratorNode* pNull = NULL;
     do
     {
-        if (pCurrent->next == NULL && pal_atomic_cas_ptr((void* volatile*)&(pCurrent->next), node, pNull))
+        SearchIteratorNode* pNext = (SearchIteratorNode*)pal_atomic_load_ptr((void* volatile*)&pCurrent->next);
+        if (pNext == NULL)
         {
-            break;
+            if (pal_atomic_cas_ptr((void* volatile*)&(pCurrent->next), node, pNull))
+            {
+                break;
+            }
+            pNext = (SearchIteratorNode*)pal_atomic_load_ptr((void* volatile*)&pCurrent->next);
         }
 
-        assert(pCurrent->next != NULL && "next pointer shouldn't be null.");
+        assert(pNext != NULL && "next pointer shouldn't be null.");
 
-        pCurrent = pCurrent->next;
+        pCurrent = pNext;
 
     } while (true);
 
@@ -721,11 +747,12 @@ static inline int32_t RestoreSearchHandle(SortHandle* pSortHandle, UStringSearch
 
     while (pCurrent != NULL)
     {
-        if (pCurrent->searchIterator == USED_STRING_SEARCH && pal_atomic_cas_ptr((void* volatile*)&(pCurrent->searchIterator), pSearchIterator, USED_STRING_SEARCH))
+        UStringSearch* cur = (UStringSearch*)pal_atomic_load_ptr((void* volatile*)&pCurrent->searchIterator);
+        if (cur == USED_STRING_SEARCH && pal_atomic_cas_ptr((void* volatile*)&(pCurrent->searchIterator), pSearchIterator, USED_STRING_SEARCH))
         {
             return true;
         }
-        pCurrent = pCurrent->next;
+        pCurrent = (SearchIteratorNode*)pal_atomic_load_ptr((void* volatile*)&pCurrent->next);
     }
 
     return false;
@@ -743,7 +770,7 @@ static int32_t GetSearchIteratorUsingCollator(
                         UStringSearch** pSearchIterator)
 {
     options &= CompareOptionsMask;
-    *pSearchIterator = pSortHandle->searchIteratorList[options].searchIterator;
+    *pSearchIterator = (UStringSearch*)pal_atomic_load_ptr((void* volatile*)&pSortHandle->searchIteratorList[options].searchIterator);
     UErrorCode err = U_ZERO_ERROR;
 
     if (*pSearchIterator == NULL)
@@ -779,14 +806,14 @@ static int32_t GetSearchIteratorUsingCollator(
 
     while (*pSearchIterator == USED_STRING_SEARCH || !pal_atomic_cas_ptr((void* volatile*)&(pCurrent->searchIterator), USED_STRING_SEARCH, *pSearchIterator))
     {
-        pCurrent = pCurrent->next;
+        pCurrent = (SearchIteratorNode*)pal_atomic_load_ptr((void* volatile*)&pCurrent->next);
         if (pCurrent == NULL)
         {
             *pSearchIterator = NULL;
             break;
         }
 
-        *pSearchIterator = pCurrent->searchIterator;
+        *pSearchIterator = (UStringSearch*)pal_atomic_load_ptr((void* volatile*)&pCurrent->searchIterator);
     }
 
     if (*pSearchIterator == NULL) // Couldn't find any available handle to borrow then create a new one.

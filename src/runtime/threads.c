@@ -3108,11 +3108,34 @@ typedef struct {
 
 enum { CLASS_UNINITIALIZED, CLASS_RUNNING, CLASS_DONE, CLASS_FAILED };
 
+typedef struct ClassInitWaiter {
+    void* thread;
+    csrt_ClassInit* waiting_on;
+    struct ClassInitWaiter* next;
+} ClassInitWaiter;
+
 static pthread_mutex_t s_class_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_class_init_done = PTHREAD_COND_INITIALIZER;
+static ClassInitWaiter* s_class_init_waiters;
 
-/// 0: the caller runs the initializer now; 1: nothing to do (done, or this thread is running it);
-/// 2: it failed (rethrow ci->exception).
+static bool class_init_would_deadlock(void* self, csrt_ClassInit* target) {
+    csrt_ClassInit* cur = target;
+    for (int hops = 0; cur && hops < 1024; hops++) {
+        if (atomic_load_explicit(&cur->state, memory_order_acquire) != CLASS_RUNNING) return false;
+        void* owner = cur->owner;
+        if (!owner) return false;
+        if (owner == self) return true;
+        csrt_ClassInit* next = NULL;
+        for (ClassInitWaiter* w = s_class_init_waiters; w; w = w->next) {
+            if (w->thread == owner) { next = w->waiting_on; break; }
+        }
+        cur = next;
+    }
+    return false;
+}
+
+/// 0: the caller runs the initializer now; 1: nothing to do (done, this thread is running it, or a
+/// cross-thread .cctor cycle was broken as in ECMA-335 / .NET CoreCLR); 2: it failed (rethrow ci->exception).
 int32_t csrt_class_init_begin(csrt_ClassInit* ci) {
     void* self = (void*)pthread_self();
     pthread_mutex_lock(&s_class_init_lock);
@@ -3132,7 +3155,16 @@ int32_t csrt_class_init_begin(csrt_ClassInit* ci) {
             pthread_mutex_unlock(&s_class_init_lock);
             return 0;
         }
+        if (class_init_would_deadlock(self, ci)) {
+            pthread_mutex_unlock(&s_class_init_lock);
+            return 1;
+        }
+        ClassInitWaiter waiter = { self, ci, s_class_init_waiters };
+        s_class_init_waiters = &waiter;
         pthread_cond_wait(&s_class_init_done, &s_class_init_lock);  // another thread is initializing
+        for (ClassInitWaiter** p = &s_class_init_waiters; *p; p = &(*p)->next) {
+            if (*p == &waiter) { *p = waiter.next; break; }
+        }
     }
 }
 

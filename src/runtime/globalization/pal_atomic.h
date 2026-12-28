@@ -19,3 +19,12 @@ static int pal_atomic_cas_ptr(void* volatile* dest, void* exchange, void* compar
     return InterlockedCompareExchangePointer(dest, exchange, comparand) == comparand;
 #endif
 }
+
+static inline void* pal_atomic_load_ptr(void* volatile* src)
+{
+#if defined(TARGET_UNIX) || defined(TARGET_WASI) || defined(__clang__) || defined(__GNUC__)
+    return __atomic_load_n(src, __ATOMIC_ACQUIRE);
+#elif defined(TARGET_WINDOWS)
+    return InterlockedCompareExchangePointer(src, NULL, NULL);
+#endif
+}

@@ -1,0 +1,5 @@
+cctor_cycle: valid=True finalA=10 finalB=20
+late_alloc_ok=True
+icu: 0,0,3,1 | -1,-1,1,0
+range_ok=1
+signal_reg_ok=True
