@@ -148,8 +148,8 @@
       <_CsharpcLinkArg Include="@(_CsharpcUserLinkerArg->'--linker-arg:%(Identity)')" />
     </ItemGroup>
     <MakeDir Directories="$(NativeIntermediateOutputPath)" />
-    <WriteLinesToFile File="$(_CsharpcPublishAotRspFile)" Lines="@(_CsharpcPublishAotArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
-    <WriteLinesToFile File="$(_CsharpcPublishAotLinkRspFile)" Lines="@(_CsharpcLinkArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcPublishAotRspFile)" Lines="@(_CsharpcPublishAotArg)" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcPublishAotLinkRspFile)" Lines="@(_CsharpcLinkArg)" />
     <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcPublishAotArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
   </Target>
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security;
 
 namespace Csharpc.Frontend;
 
@@ -131,6 +132,8 @@ public static class NativeAotPack
                 Restore(rid, version);
                 dir = Find(rid, version);
             }
+            if (dir is not null && !VerifyPackSignature(rid, version))
+                dir = null;
             s_directories[key] = dir;
             if (dir is null) reason = RestoreFailure(rid, version);
             return dir;
@@ -158,23 +161,102 @@ public static class NativeAotPack
         return Directory.Exists(dir) && File.Exists(Path.Combine(package, ".nupkg.metadata")) ? dir : null;
     }
 
+    private static bool IsSafeVersion(string version)
+    {
+        if (string.IsNullOrEmpty(version) || version.Contains("..", StringComparison.Ordinal)) return false;
+        foreach (var ch in version)
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('.' or '_' or '+' or '-')) return false;
+        return true;
+    }
+
+    private static string? FindSignersFile()
+    {
+        var nextToAssembly = Path.Combine(AppContext.BaseDirectory, "nuget-signers.txt");
+        if (File.Exists(nextToAssembly)) return nextToAssembly;
+        return null;
+    }
+
+    /// <summary>Verifies the downloaded NativeAOT runtime pack .nupkg against the pinned author signers in nuget-signers.txt.</summary>
+    private static bool VerifyPackSignature(string rid, string version)
+    {
+        var pkgId = PackageId(rid).ToLowerInvariant();
+        var ver = version.ToLowerInvariant();
+        var nupkg = Path.Combine(PackagesFolder, pkgId, ver, $"{pkgId}.{ver}.nupkg");
+        if (!File.Exists(nupkg))
+        {
+            s_lastRestoreError = $"missing package archive '{nupkg}' for signature verification";
+            return false;
+        }
+        if (FindSignersFile() is not { } signersPath)
+        {
+            s_lastRestoreError = "missing nuget-signers.txt next to compiler for NativeAOT pack verification";
+            return false;
+        }
+        var fingerprints = File.ReadAllLines(signersPath)
+            .Select(line => line.Trim())
+            .Where(line => line.Length > 0 && !line.StartsWith('#'))
+            .ToArray();
+        if (fingerprints.Length == 0)
+        {
+            s_lastRestoreError = $"no signer fingerprints in '{signersPath}'";
+            return false;
+        }
+        try
+        {
+            var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } host && File.Exists(host) ? host : "dotnet";
+            var psi = new ProcessStartInfo(dotnet) { RedirectStandardOutput = true, RedirectStandardError = true };
+            psi.ArgumentList.Add("nuget");
+            psi.ArgumentList.Add("verify");
+            psi.ArgumentList.Add("--all");
+            psi.ArgumentList.Add(nupkg);
+            foreach (var fp in fingerprints)
+            {
+                psi.ArgumentList.Add("--certificate-fingerprint");
+                psi.ArgumentList.Add(fp);
+            }
+            using var process = Process.Start(psi)!;
+            var stderr = process.StandardError.ReadToEndAsync();
+            var stdout = process.StandardOutput.ReadToEnd();
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+            {
+                var msg = (stderr.Result + "\n" + stdout).Split('\n').FirstOrDefault(l => l.Trim().Length > 0)?.Trim() ?? "";
+                s_lastRestoreError = $"signature verification failed (exit {process.ExitCode})" + (msg.Length > 0 ? ": " + msg : "");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            s_lastRestoreError = e.Message;
+            return false;
+        }
+    }
+
     /// <summary>`dotnet restore` of a project that only downloads the pack (into the NuGet packages folder).</summary>
     private static bool Restore(string rid, string version)
     {
+        if (!IsSafeVersion(version))
+        {
+            s_lastRestoreError = $"invalid framework version '{version}'";
+            return false;
+        }
         try
         {
-            // One directory per process: compiles running in parallel may restore at the same time (NuGet
+            // One directory per call: compiles running in parallel may restore at the same time (NuGet
             // itself serializes the extraction into the packages folder).
             var cache = Path.Combine(Driver.Toolchain.CacheDirectoryPath, "nativeaot-pack",
-                rid + "-" + version + "-" + Environment.ProcessId);
+                $"{rid}-{version}-{Environment.ProcessId}-{Guid.NewGuid():N}");
             Directory.CreateDirectory(cache);
+            var escapedId = SecurityElement.Escape(PackageId(rid));
+            var escapedVersion = SecurityElement.Escape(version);
             File.WriteAllText(Path.Combine(cache, "restore.csproj"), $"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
                     <TargetFramework>net11.0</TargetFramework>
                   </PropertyGroup>
                   <ItemGroup>
-                    <PackageDownload Include="{PackageId(rid)}" Version="[{version}]" />
+                    <PackageDownload Include="{escapedId}" Version="[{escapedVersion}]" />
                   </ItemGroup>
                 </Project>
                 """);

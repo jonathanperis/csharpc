@@ -552,19 +552,30 @@ jobs:
           cp "sdk/Csharpc.Sdk.${VERSION}.nupkg" nupkg/
           cp "sdk/Csharpc.Sdk.${VERSION}.nupkg" release-assets/
           cd release-assets
-          sha256sum csharpc-*.tar.gz csharpc-*.zip csharpc."$VERSION".nupkg Csharpc.Sdk."$VERSION".nupkg > SHA256SUMS 2>/dev/null \
-            || sha256sum csharpc-*.tar.gz csharpc-*.zip > SHA256SUMS
+          shopt -s nullglob
+          archives=(csharpc-*.tar.gz csharpc-*.zip)
+          nupkgs=(csharpc."$VERSION".nupkg Csharpc.Sdk."$VERSION".nupkg)
+          (( ${#archives[@]} > 0 )) || { echo "missing release archives"; ls -la; exit 1; }
+          for pkg in "${nupkgs[@]}"; do
+            [[ -f "$pkg" ]] || { echo "missing expected package $pkg"; ls -la; exit 1; }
+          done
+          sha256sum "${archives[@]}" "${nupkgs[@]}" > SHA256SUMS
           cat SHA256SUMS
           ls -lh
 
-      - name: Attest release archives
+      - name: Attest release assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             release-assets/*.tar.gz
             release-assets/*.zip
+            release-assets/*.nupkg
+            release-assets/SHA256SUMS
 
       - name: Push packages to GitHub Packages
+        env:
+          GH_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.setup.outputs.version }}
         run: |
           set -euo pipefail
           # RID packages first, pointer last (install resolves RIDs from the pointer).
@@ -572,16 +583,16 @@ jobs:
             [[ -f $pkg ]] || continue
             dotnet nuget push "$pkg" \
               --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
-              --api-key "${{ secrets.GITHUB_TOKEN }}" \
+              --api-key "$GH_PACKAGES_TOKEN" \
               --skip-duplicate
           done
-          dotnet nuget push nupkg/csharpc."${{ needs.setup.outputs.version }}".nupkg \
+          dotnet nuget push "nupkg/csharpc.${VERSION}.nupkg" \
             --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
-            --api-key "${{ secrets.GITHUB_TOKEN }}" \
+            --api-key "$GH_PACKAGES_TOKEN" \
             --skip-duplicate
-          dotnet nuget push nupkg/Csharpc.Sdk."${{ needs.setup.outputs.version }}".nupkg \
+          dotnet nuget push "nupkg/Csharpc.Sdk.${VERSION}.nupkg" \
             --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
-            --api-key "${{ secrets.GITHUB_TOKEN }}" \
+            --api-key "$GH_PACKAGES_TOKEN" \
             --skip-duplicate
 
       # GHCR before nuget.org so a pointer-package rejection still ships the container image.
@@ -603,14 +614,22 @@ jobs:
 
       - name: Container image tags
         id: image_tags
+        env:
+          VERSION: ${{ needs.setup.outputs.version }}
+          RELEASE_TAG: ${{ needs.setup.outputs.release_tag }}
+          CHANNEL: ${{ needs.setup.outputs.channel }}
+          PRERELEASE: ${{ needs.setup.outputs.prerelease }}
         run: |
-          tags=$'ghcr.io/jonathanperis/csharpc:${{ needs.setup.outputs.version }}\nghcr.io/jonathanperis/csharpc:${{ needs.setup.outputs.release_tag }}'
-          if [[ '${{ needs.setup.outputs.channel }}' == tag && '${{ needs.setup.outputs.prerelease }}' != true ]]; then
+          tags=$'ghcr.io/jonathanperis/csharpc:'"${VERSION}"$'\nghcr.io/jonathanperis/csharpc:'"${RELEASE_TAG}"
+          if [[ "$CHANNEL" == tag && "$PRERELEASE" != true ]]; then
             tags+=$'\nghcr.io/jonathanperis/csharpc:latest'
           fi
-          echo "tags<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$tags" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          delim="EOF_$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+          {
+            echo "tags<<${delim}"
+            echo "$tags"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push container image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0

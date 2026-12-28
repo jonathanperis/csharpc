@@ -5,6 +5,11 @@
 #   tools/compat/fetch.sh [CORPUS_DIR]      (default /tmp/compat-corpus)
 set -euo pipefail
 CORPUS="${1:-/tmp/compat-corpus}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+# shellcheck source=../m8-common.sh
+source "$ROOT/tools/m8-common.sh"
+m8_require_safe_dir "compat/fetch" "$CORPUS" "$ROOT"
 # repo  commit  paths-to-extract...
 REPOS=(
   "dotnet/samples ab42c8a4251cb90787aa5d3c94b78d28d85bc46b core/console-apps snippets/csharp csharp core/linq core/tutorials"
@@ -19,6 +24,7 @@ for line in "${REPOS[@]}"; do
   name="${repo#*/}"
   dest="$CORPUS/$name"
   if [[ -f "$dest/.sha" && "$(cat "$dest/.sha")" == "$sha" ]]; then echo "$repo@$sha already present"; continue; fi
+  m8_require_safe_dir "compat/fetch" "$dest" "$ROOT"
   rm -rf "$dest"; mkdir -p "$dest"
   echo "fetching $repo@$sha"
   archive="$(mktemp)"

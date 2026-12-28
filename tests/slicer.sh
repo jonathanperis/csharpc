@@ -66,7 +66,7 @@ fi
 # are behind feature switches csharpc folds (ArraySortHelper<T>) or need reflection it has not got (ComparerHelpers), so the IL library
 # that calls it is written with Cecil (tools/il-first/slicer/Synth.cs). create_instance.expected was recorded on real .NET from the
 # same program against a C# Synth that makes the instances with Activator and MakeGenericType.
-SLICER_BIN="${SLICER_BIN:-/tmp/csharpc-slicer}"
+SLICER_BIN="${SLICER_BIN:-${XDG_CACHE_HOME:-$HOME/.cache}/csharpc/slicer}"
 if dotnet "$SLICER_BIN/Slicer.dll" synth-create-instance "$WORK/synth.dll" > "$WORK/synth.log" 2>&1 \
    && env -u CSHARPC_UPSTREAM_MAP dotnet "$CSC" "$OPT" -r "$WORK/synth.dll" "$ROOT/tests/slicer/create_instance.cs" -o "$WORK/create_instance" > "$WORK/create_instance.log" 2>&1 \
    && timeout 60 "$WORK/create_instance" > "$WORK/create_instance.out" 2> /dev/null && cmp -s "$WORK/create_instance.out" "$ROOT/tests/slicer/create_instance.expected"; then

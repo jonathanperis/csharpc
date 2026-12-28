@@ -273,6 +273,118 @@ Updated = result;
     </Task>
   </UsingTask>
 
+  <UsingTask TaskName="CsharpcWriteRspLines" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <FilePath ParameterType="System.String" Required="true" />
+      <Lines ParameterType="System.String[]" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var items = Lines ?? Array.Empty<string>();
+foreach (var line in items)
+{
+    if (line != null && (line.IndexOf('\r') >= 0 || line.IndexOf('\n') >= 0))
+    {
+        Log.LogError("csharpc: response-file entry for '{0}' contains a line break, which is not allowed.", FilePath);
+        return false;
+    }
+}
+var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
+if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+var content = items.Length == 0 ? "" : string.Join(Environment.NewLine, items) + Environment.NewLine;
+if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
+    File.WriteAllText(FilePath, content, new UTF8Encoding(false));
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcExecTool" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Tool ParameterType="System.String" Required="true" />
+      <Arguments ParameterType="System.String[]" />
+      <IgnoreStderrWarnings ParameterType="System.Boolean" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Diagnostics" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var psi = new ProcessStartInfo(Tool)
+{
+    UseShellExecute = false,
+    RedirectStandardOutput = true,
+    RedirectStandardError = true,
+};
+var argListProp = typeof(ProcessStartInfo).GetProperty("ArgumentList");
+var argList = argListProp != null ? argListProp.GetValue(psi, null) as System.Collections.Generic.IList<string> : null;
+if (Arguments != null)
+{
+    if (argList != null)
+    {
+        foreach (var arg in Arguments)
+            argList.Add(arg ?? "");
+    }
+    else
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < Arguments.Length; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            var a = Arguments[i] ?? "";
+            sb.Append('"');
+            for (int j = 0; j < a.Length; )
+            {
+                if (a[j] == '\\')
+                {
+                    int bs = 0;
+                    while (j + bs < a.Length && a[j + bs] == '\\') bs++;
+                    if (j + bs == a.Length) sb.Append('\\', bs * 2);
+                    else if (a[j + bs] == '"') { sb.Append('\\', bs * 2 + 1).Append('"'); j++; }
+                    else sb.Append('\\', bs);
+                    j += bs;
+                }
+                else if (a[j] == '"') { sb.Append("\\\""); j++; }
+                else { sb.Append(a[j]); j++; }
+            }
+            sb.Append('"');
+        }
+        psi.Arguments = sb.ToString();
+    }
+}
+using (var p = Process.Start(psi))
+{
+    if (p == null)
+    {
+        Log.LogError("csharpc: failed to start '{0}'.", Tool);
+        return false;
+    }
+    var stderrTask = p.StandardError.ReadToEndAsync();
+    var stdout = p.StandardOutput.ReadToEnd();
+    p.WaitForExit();
+    var stderr = stderrTask.Result;
+    if (!string.IsNullOrEmpty(stdout))
+        Log.LogMessage(Microsoft.Build.Framework.MessageImportance.Normal, "{0}", stdout.TrimEnd());
+    if (!string.IsNullOrEmpty(stderr))
+    {
+        if (p.ExitCode != 0)
+            Log.LogError("{0}", stderr.TrimEnd());
+        else if (IgnoreStderrWarnings)
+            Log.LogMessage(Microsoft.Build.Framework.MessageImportance.Normal, "{0}", stderr.TrimEnd());
+        else
+            Log.LogWarning("{0}", stderr.TrimEnd());
+    }
+    if (p.ExitCode != 0)
+    {
+        Log.LogError("csharpc: '{0}' exited with code {1}.", Tool, p.ExitCode);
+        return false;
+    }
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <UsingTask TaskName="CsharpcWriteAggregateShimRsp" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <Items ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
@@ -287,22 +399,65 @@ Updated = result;
       <Using Namespace="System.Text" />
       <Code Type="Fragment" Language="cs"><![CDATA[
 var utf8NoBom = new UTF8Encoding(false);
+Func<string, string> quoteRspToken = delegate(string tok)
+{
+    var q = new StringBuilder(tok.Length + 4).Append('"');
+    for (int j = 0; j < tok.Length; )
+    {
+        if (tok[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < tok.Length && tok[j + bs] == '\\') bs++;
+            if (j + bs == tok.Length) q.Append('\\', bs * 2);
+            else if (tok[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (tok[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(tok[j]); j++; }
+    }
+    return q.Append('"').ToString();
+};
+Func<string, bool> checkSingleLine = delegate(string val)
+{
+    if (val != null && (val.IndexOf('\r') >= 0 || val.IndexOf('\n') >= 0))
+    {
+        Log.LogError("csharpc: aggregate shim response-file entry contains a line break, which is not allowed.");
+        return false;
+    }
+    return true;
+};
 foreach (var item in Items)
 {
     var rspPath = item.GetMetadata("ShimCompileLinkRspFile");
     var src = item.GetMetadata("ShimSource") ?? "";
     var bin = item.GetMetadata("ShimBinary") ?? "";
+    if (!checkSingleLine(src) || !checkSingleLine(bin)) return false;
     if (ReplaceBackslashes)
     {
         src = src.Replace('\\', '/');
         bin = bin.Replace('\\', '/');
     }
     var lines = new List<string>();
-    if (CommonArgs != null) lines.AddRange(CommonArgs);
-    lines.Add("\"" + src + "\"");
-    if (LibArgs != null) lines.AddRange(LibArgs);
+    if (CommonArgs != null)
+    {
+        foreach (var a in CommonArgs)
+        {
+            if (!checkSingleLine(a)) return false;
+            lines.Add(a);
+        }
+    }
+    lines.Add(quoteRspToken(src));
+    if (LibArgs != null)
+    {
+        foreach (var a in LibArgs)
+        {
+            if (!checkSingleLine(a)) return false;
+            lines.Add(a);
+        }
+    }
     lines.Add("-o");
-    lines.Add("\"" + bin + "\"");
+    lines.Add(quoteRspToken(bin));
     var dir = Path.GetDirectoryName(Path.GetFullPath(rspPath));
     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
     var content = string.Join(Environment.NewLine, lines) + Environment.NewLine;

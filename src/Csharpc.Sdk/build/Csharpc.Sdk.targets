@@ -116,7 +116,7 @@
       <_CsharpcCompileRspArg Include="&quot;$([MSBuild]::Escape($(_CsharpcIntermediateOutput)))&quot;" />
     </ItemGroup>
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName($(_CsharpcCompileRspFile)))" />
-    <WriteLinesToFile File="$(_CsharpcCompileRspFile)" Lines="@(_CsharpcCompileRspArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcCompileRspFile)" Lines="@(_CsharpcCompileRspArg)" />
     <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcCompileArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
     <PropertyGroup>
       <_CsharpcCompileArgsFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcCompileArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcCompileArgsFlagUnix>
@@ -153,7 +153,7 @@
       <_CsharpcPublishRspArg Include="&quot;$([MSBuild]::Escape($(_CsharpcPublishOutput)))&quot;" />
     </ItemGroup>
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName($(_CsharpcPublishRspFile)))" />
-    <WriteLinesToFile File="$(_CsharpcPublishRspFile)" Lines="@(_CsharpcPublishRspArg)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcPublishRspFile)" Lines="@(_CsharpcPublishRspArg)" />
     <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcPublishArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
     <PropertyGroup>
       <_CsharpcPublishArgsFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcPublishArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcPublishArgsFlagUnix>
