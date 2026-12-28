@@ -131,6 +131,7 @@ def build_lanes(
                 SuiteSpec("framework-native", ("tests/framework-native.sh",)),
                 SuiteSpec("debuginfo", ("tests/debuginfo.sh",)),
                 SuiteSpec("hashseed", ("tests/hashseed.sh",)),
+                SuiteSpec("driver-flags", ("tests/driver-flags.sh",)),
             ],
             [
                 SuiteSpec("dotnet-fork", ("tests/dotnet-fork.sh",)),

@@ -835,16 +835,34 @@ sealed class Slice
     }
 
     /// <summary>
+    /// All instructions targeted by branches or exception-handler boundaries (TryStart, TryEnd,
+    /// HandlerStart, HandlerEnd, FilterStart) so folding passes cannot orphan a live target.
+    /// </summary>
+    public static HashSet<Instruction> CollectProtectedTargets(MethodBody body)
+    {
+        var targeted = new HashSet<Instruction>();
+        foreach (var i in body.Instructions)
+            if (i.Operand is Instruction t) targeted.Add(t);
+            else if (i.Operand is Instruction[] ts) targeted.UnionWith(ts);
+        foreach (var h in body.ExceptionHandlers)
+        {
+            if (h.TryStart is not null) targeted.Add(h.TryStart);
+            if (h.TryEnd is not null) targeted.Add(h.TryEnd);
+            if (h.HandlerStart is not null) targeted.Add(h.HandlerStart);
+            if (h.HandlerEnd is not null) targeted.Add(h.HandlerEnd);
+            if (h.FilterStart is not null) targeted.Add(h.FilterStart);
+        }
+        return targeted;
+    }
+
+    /// <summary>
     /// The instructions a run can reach when the folded getters (Cli.Fold) have their constant values: a `call get_X; brtrue/brfalse` pair
     /// whose branch no other instruction jumps to goes one way only. Null when the method calls no folded getter (everything is live).
     /// </summary>
     public HashSet<Instruction> LiveInstructions(MethodBody body)
     {
         if (Cli.Fold.Count == 0 && Cli.DisabledEventSources.Count == 0 || !body.Instructions.Any(i => Cli.FoldedValueAt(i) is not null)) return null;
-        var targeted = new HashSet<Instruction>();
-        foreach (var i in body.Instructions)
-            if (i.Operand is Instruction t) targeted.Add(t);
-            else if (i.Operand is Instruction[] ts) targeted.UnionWith(ts);
+        var targeted = CollectProtectedTargets(body);
         var live = new HashSet<Instruction>();
         var work = new Stack<Instruction>();
         void Reach(Instruction i) { if (i is not null && live.Add(i)) work.Push(i); }
@@ -855,7 +873,8 @@ sealed class Slice
             var i = work.Pop();
             var code = i.OpCode.Code;
             if (code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S && !targeted.Contains(i)
-                && i.Previous is { } previous && Cli.FoldedValueAt(previous) is { } value)
+                && i.Previous is { } previous && Cli.FoldedValueAt(previous) is { } value
+                && !(Cli.IsDisabledLog(previous.Previous) && targeted.Contains(previous)))
             {
                 Reach(value == (code is Code.Brtrue or Code.Brtrue_S) ? (Instruction)i.Operand : i.Next);
                 continue;

@@ -418,7 +418,7 @@ C
       shared_host_flags=()
       [[ $HOST_OS == linux ]] && shared_host_flags=(-ldl)
       if "$CC" "$WORK/nativelib/host_shared.c" "${shared_host_flags[@]}" -o "$WORK/nativelib/host_shared$EXE_SUFFIX" > "$WORK/nativelib/shared-cc.log" 2>&1; then
-        "$WORK/nativelib/host_shared$EXE_SUFFIX" "$(win_path "$pub_shared/$SHARED_NAME")" 2>&1 | tr -d '\r' > "$WORK/nativelib/shared.actual"
+        run_expect_zero "$WORK/nativelib/shared.actual" "$WORK/nativelib/host_shared$EXE_SUFFIX" "$(win_path "$pub_shared/$SHARED_NAME")" || true
         printf 'fork_add=42\n' > "$WORK/nativelib/shared.expected"
         check_diff "nativelib_shared: dlopen/LoadLibrary fork_add output" "$WORK/nativelib/shared.expected" "$WORK/nativelib/shared.actual"
       else
@@ -459,7 +459,7 @@ C
         windows) "$CC" "$WORK/nativelib/host_static.c" "$(win_path "$pub_static/$STATIC_NAME")" -fuse-ld=lld -rtlib=compiler-rt -unwindlib=libunwind -static -lole32 -lws2_32 -lntdll -lbcrypt -lssp -o "$WORK/nativelib/host_static.exe" > "$WORK/nativelib/static-cc.log" 2>&1 && static_link_ok=1 ;;
       esac
       if [[ $static_link_ok == 1 ]]; then
-        "$WORK/nativelib/host_static$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/nativelib/static.actual"
+        run_expect_zero "$WORK/nativelib/static.actual" "$WORK/nativelib/host_static$EXE_SUFFIX" || true
         printf 'fork_mul=42\n' > "$WORK/nativelib/static.expected"
         check_diff "nativelib_static: linked C host fork_mul output" "$WORK/nativelib/static.expected" "$WORK/nativelib/static.actual"
       else
@@ -694,7 +694,7 @@ CS
   pub_alias="$WORK/alias/pub"
   if run_fork_publish "$WORK/alias/pub.log" "$(win_path "$WORK/alias/App/AliasApp.csproj")" \
       -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_alias")"; then
-    "$pub_alias/AliasApp$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/alias/actual"
+    run_expect_zero "$WORK/alias/actual" "$pub_alias/AliasApp$EXE_SUFFIX" || true
     printf 'dot=11:12 under=21:22\n' > "$WORK/alias/expected"
     check_diff "extern_alias_collision: A.B vs A_B identical type names output" "$WORK/alias/expected" "$WORK/alias/actual"
     check_no_dlls "extern_alias_collision" "$pub_alias"
@@ -781,7 +781,7 @@ CS
   pub_unmanaged="$WORK/unmanaged_asm/pub"
   if run_fork_publish "$WORK/unmanaged_asm/pub.log" "$(win_path "$WORK/unmanaged_asm/App/App.csproj")" \
       -c Release -r "$RID" -p:PublishAot=true -o "$(win_path "$pub_unmanaged")"; then
-    "$pub_unmanaged/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$WORK/unmanaged_asm/actual"
+    run_expect_zero "$WORK/unmanaged_asm/actual" "$pub_unmanaged/App$EXE_SUFFIX" || true
     printf 'main=True:77 dep1=True:101 dep2=False\n' > "$WORK/unmanaged_asm/expected"
     check_diff "unmanaged_entrypoints_assembly: own + Dep1 exported, Dep2 omitted" "$WORK/unmanaged_asm/expected" "$WORK/unmanaged_asm/actual"
     check_no_dlls "unmanaged_entrypoints_assembly" "$pub_unmanaged"
@@ -885,7 +885,7 @@ C
     raw_host_flags=()
     [[ $HOST_OS == linux ]] && raw_host_flags=(-ldl)
     if "$CC" "$WORK/disable_marshal/host.c" "${raw_host_flags[@]}" -o "$WORK/disable_marshal/host$EXE_SUFFIX" > "$WORK/disable_marshal/cc.log" 2>&1; then
-      "$WORK/disable_marshal/host$EXE_SUFFIX" "$(win_path "$pub_raw/$RAW_LIB")" 2>&1 | tr -d '\r' > "$WORK/disable_marshal/actual"
+      run_expect_zero "$WORK/disable_marshal/actual" "$WORK/disable_marshal/host$EXE_SUFFIX" "$(win_path "$pub_raw/$RAW_LIB")" || true
       printf 'char=257 flip0=1 flip1=0 rt=1917\n' > "$WORK/disable_marshal/expected"
       check_diff "disable_runtime_marshalling: 16-bit char and 1-byte bool ABI" "$WORK/disable_marshal/expected" "$WORK/disable_marshal/actual"
       allowed_raw=""; [[ $HOST_OS == windows ]] && allowed_raw="$RAW_LIB"

@@ -220,8 +220,11 @@ done < "$WORK/tests.tsv"
 
 count="$(wc -l < "$selected" | tr -d ' ')"
 echo "running $count NativeAOT runtime tests with -j $JOBS (rid $AOT_RID, work $WORK)"
+xargs_rc=0
 while IFS=$'\t' read -r tid src_rel csproj bin_name native_dir run_env; do
   printf '%s\0%s\0%s\0%s\0%s\0%s\0' "$tid" "$src_rel" "$csproj" "$bin_name" "$native_dir" "$run_env"
-done < "$selected" | xargs -0 -n 6 -P "$JOBS" bash -c 'one "$1" "$2" "$3" "$4" "$5" "$6"; cut -f1,2,4 "$WORK/results/$1.tsv"' _
+done < "$selected" | xargs -0 -n 6 -P "$JOBS" bash -c 'one "$1" "$2" "$3" "$4" "$5" "$6"; cut -f1,2,4 "$WORK/results/$1.tsv"' _ || xargs_rc=$?
 
-python3 -I "$HERE/analyze.py" "$WORK" "$HERE/excluded.tsv"
+analyze_rc=0
+python3 -I "$HERE/analyze.py" "$WORK" "$HERE/excluded.tsv" || analyze_rc=$?
+[[ $xargs_rc -eq 0 && $analyze_rc -eq 0 ]]

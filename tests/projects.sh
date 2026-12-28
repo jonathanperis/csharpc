@@ -38,7 +38,7 @@ for app in HelloProject; do
 
   # 1. CLI
   if "$DOTNET" "$CSHARPC_DLL" "$proj" -o "$WORK/cli/" > "$WORK/log" 2>&1; then
-    "$WORK/cli/$app$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "$app: csharpc <project>" "$WORK/expected" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/cli/$app$EXE_SUFFIX" || true; check "$app: csharpc <project>" "$WORK/expected" "$WORK/actual"
   else echo "FAIL $app: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
   # 2. dotnet build -p:UseCsharpc=true
@@ -46,13 +46,17 @@ for app in HelloProject; do
   if "$DOTNET" build "$proj" -c Release "${common[@]}" > "$WORK/log" 2>&1; then
     exe="$WORK/samples/$app/bin/Release/net11.0/$app$EXE_SUFFIX"
     if file "$exe" | grep -qE "ELF|Mach-O|PE32\+" && ! grep -aq "You must install or update .NET" "$exe"; then
-      "$exe" > "$WORK/actual" 2>&1; check "$app: dotnet build -p:UseCsharpc=true" "$WORK/expected" "$WORK/actual"
+      run_expect_zero "$WORK/actual" "$exe" || true; check "$app: dotnet build -p:UseCsharpc=true" "$WORK/expected" "$WORK/actual"
     else echo "FAIL $app: build output is not the native image"; fail=$((fail+1)); fi
   else echo "FAIL $app: dotnet build"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
 
   # 3. dotnet run -p:UseCsharpc=true
-  (cd "$WORK/samples/$app" && "$DOTNET" run -c Release "${common[@]}" -v quiet 2>/dev/null) > "$WORK/actual"
-  check "$app: dotnet run -p:UseCsharpc=true" "$WORK/expected" "$WORK/actual"
+  exe="$WORK/samples/$app/bin/Release/net11.0/$app$EXE_SUFFIX"
+  if run_expect_zero "$WORK/actual" bash -c 'cd "$1" && shift && "$@"' _ "$WORK/samples/$app" "$DOTNET" run -c Release "${common[@]}" -v quiet; then
+    if file "$exe" | grep -qE "ELF|Mach-O|PE32\+" && ! grep -aq "You must install or update .NET" "$exe"; then
+      check "$app: dotnet run -p:UseCsharpc=true" "$WORK/expected" "$WORK/actual"
+    else echo "FAIL $app: dotnet run -p:UseCsharpc=true did not produce native image"; fail=$((fail+1)); fi
+  else echo "FAIL $app: dotnet run -p:UseCsharpc=true exited non-zero"; sed 's/^/     /' "$WORK/actual" | head -10; fail=$((fail+1)); fi
 
   # 4. NuGet package from a local feed + dotnet publish -p:PublishCsharpc=true
   mkdir -p "$WORK/feed"
@@ -77,7 +81,7 @@ EOF
   version="$(ls "$WORK/feed" | sed -n 's/^Csharpc\.Sdk\.\(.*\)\.nupkg$/\1/p')"
   (cd "$WORK/samples/$app" && "$DOTNET" add package Csharpc.Sdk --version "$version" > /dev/null 2>&1)
   if (cd "$WORK/samples/$app" && "$DOTNET" publish -c Release -p:PublishCsharpc=true -o "$WORK/publish" > "$WORK/log" 2>&1); then
-    "$WORK/publish/$app$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "$app: dotnet publish -p:PublishCsharpc=true (NuGet)" "$WORK/expected" "$WORK/actual"
+    run_expect_zero "$WORK/actual" "$WORK/publish/$app$EXE_SUFFIX" || true; check "$app: dotnet publish -p:PublishCsharpc=true (NuGet)" "$WORK/expected" "$WORK/actual"
     leftovers="$(ls "$WORK/publish" | grep -E '\.dll$' || true)"
     [[ -z "$leftovers" ]] && { echo "PASS $app: publish output is a single native executable"; pass=$((pass+1)); } \
                           || { echo "FAIL $app: managed files left in publish dir: $leftovers"; grep -i -E "csharpc|delet" "$WORK/log" | head -20 | sed "s/^/     /"; fail=$((fail+1)); }
@@ -108,7 +112,7 @@ run_cli_app() { # idx app
   fi
   find "$w/cli-samples" -name bin -o -name obj | xargs rm -rf
   if "$DOTNET" "$CSHARPC_DLL" "$proj" -o "$w/cli/" > "$w/log" 2>&1; then
-    "$w/cli/$app$EXE_SUFFIX" > "$w/actual" 2>&1
+    run_expect_zero "$w/actual" "$w/cli/$app$EXE_SUFFIX" || true
     if diff -u "$w/expected" "$w/actual" > "$w/diff"; then echo "PASS $app: csharpc <project>"; p=1
     else echo "FAIL $app: csharpc <project>"; sed 's/^/     /' "$w/diff" | head -20; f=1; fi
   else echo "FAIL $app: csharpc <project>"; sed 's/^/     /' "$w/log" | head; f=1; fi
@@ -274,7 +278,7 @@ else
     rm -rf "$native/app/bin" "$native/app/obj"
     # Project items: <DirectPInvoke Include="nativeadd" /> and <NativeLibrary Include="libnativeadd.a" />.
     if "$DOTNET" "$CSHARPC_DLL" "$native/app/DirectPInvoke.csproj" -p:NativeArchive="$native/libnativeadd.a" -o "$native/out/" > "$WORK/log" 2>&1; then
-      "$native/out/DirectPInvoke$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "DirectPInvoke: project items (DirectPInvoke + NativeLibrary)" "$WORK/expected" "$WORK/actual"
+      run_expect_zero "$WORK/actual" "$native/out/DirectPInvoke$EXE_SUFFIX" || true; check "DirectPInvoke: project items (DirectPInvoke + NativeLibrary)" "$WORK/expected" "$WORK/actual"
       if [[ $HOST_OS == linux ]]; then
         if ldd "$native/out/DirectPInvoke" | grep -q nativeadd; then echo "FAIL DirectPInvoke: the executable depends on a shared nativeadd"; fail=$((fail+1));
         else echo "PASS DirectPInvoke: the native library is linked in, not loaded"; pass=$((pass+1)); fi
@@ -284,7 +288,7 @@ else
     printf '%s\n' '# NativeAOT list: a library, or one entry point of it' 'nativeadd!native_add' 'nativeadd' > "$native/direct.txt"
     rm -rf "$native/app/bin" "$native/app/obj"
     if "$DOTNET" "$CSHARPC_DLL" "$native/app/DirectPInvoke.csproj" -p:DirectPInvokeListFile="$native/direct.txt" --native-library "$native/libnativeadd.a" -o "$native/out-list/" > "$WORK/log" 2>&1; then
-      "$native/out-list/DirectPInvoke$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "DirectPInvoke: DirectPInvokeList item + --native-library" "$WORK/expected" "$WORK/actual"
+      run_expect_zero "$WORK/actual" "$native/out-list/DirectPInvoke$EXE_SUFFIX" || true; check "DirectPInvoke: DirectPInvokeList item + --native-library" "$WORK/expected" "$WORK/actual"
     else echo "FAIL DirectPInvoke: DirectPInvokeList"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
     # A package that ships only a static archive (runtimes/<rid>/native/libnativeadd.a): the DirectPInvoke of the project links it.
     case "$(uname -s)-$(uname -m)" in
@@ -295,7 +299,7 @@ else
     if "$DOTNET" pack "$native/pkg/NativeArchivePkg.csproj" -c Release -o "$native/feed" -v quiet -nologo -p:NativeArchive="$native/libnativeadd.a" -p:PackRid="$rid" > "$WORK/log" 2>&1; then
       printf '<configuration><packageSources><clear/><add key="local" value="%s"/></packageSources></configuration>\n' "$native/feed" > "$native/app/nuget.config"
       if "$DOTNET" "$CSHARPC_DLL" "$native/app/DirectPInvoke.csproj" -p:NativePackage=true -o "$native/out-pkg/" > "$WORK/log" 2>&1; then
-        "$native/out-pkg/DirectPInvoke$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "DirectPInvoke: static archive from a package's runtimes/<rid>/native" "$WORK/expected" "$WORK/actual"
+        run_expect_zero "$WORK/actual" "$native/out-pkg/DirectPInvoke$EXE_SUFFIX" || true; check "DirectPInvoke: static archive from a package's runtimes/<rid>/native" "$WORK/expected" "$WORK/actual"
         [[ ! -e "$native/out-pkg/libnativeadd.a" ]] && { echo "PASS DirectPInvoke: the archive is linked, not copied next to the executable"; pass=$((pass+1)); } \
                                                     || { echo "FAIL DirectPInvoke: the package's archive was copied next to the executable"; fail=$((fail+1)); }
       else echo "FAIL DirectPInvoke: project with a static-archive package"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
@@ -305,7 +309,7 @@ else
     rm -rf "$native/app/bin" "$native/app/obj"
     if (cd "$native/app" && "$DOTNET" build -c Release -v quiet > "$WORK/log" 2>&1) \
        && "$DOTNET" "$CSHARPC_DLL" "$native/app/bin/Release/net11.0/DirectPInvoke.dll" --directpinvoke:nativeadd --native-library "$native/libnativeadd.a" -o "$native/out-il/" >> "$WORK/log" 2>&1; then
-      "$native/out-il/DirectPInvoke$EXE_SUFFIX" > "$WORK/actual" 2>&1; check "DirectPInvoke: program as IL (--directpinvoke:nativeadd --native-library)" "$WORK/expected" "$WORK/actual"
+      run_expect_zero "$WORK/actual" "$native/out-il/DirectPInvoke$EXE_SUFFIX" || true; check "DirectPInvoke: program as IL (--directpinvoke:nativeadd --native-library)" "$WORK/expected" "$WORK/actual"
     else echo "FAIL DirectPInvoke: program as IL"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
     # Explicit failures: a missing archive is reported by name, a direct import nothing defines is a link error.
     rm -rf "$native/app/bin" "$native/app/obj"
@@ -333,7 +337,7 @@ check_contains() { # name file pattern
 }
 
 if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -o "$naot/props-def/" > "$WORK/log" 2>&1; then
-  "$naot/props-def/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-def"
+  run_expect_zero "$naot/out-def" "$naot/props-def/PropsApp$EXE_SUFFIX" || true
   check_contains "NativeAOT props defaults: StackTraceSupport=false disables stack traces" "$naot/out-def" "has_trace=False"
   check_contains "NativeAOT props defaults: StackTraceSupport=false disables ToString frames" "$naot/out-def" "tostr_has_at=False"
   check_contains "NativeAOT props defaults: StackTraceSupport=false sets stack trace switch" "$naot/out-def" "stack_switch=True:False"
@@ -355,7 +359,7 @@ if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:StripSymbols=tru
   else echo "FAIL StripSymbols=true: size=$sz_size vs unstripped=$sz_props"; fail=$((fail+1)); fi
   if [[ $sz_size -lt $sz_trace ]]; then echo "PASS StackTraceSupport=false: smaller than StackTraceSupport=true ($sz_size < $sz_trace)"; pass=$((pass+1));
   else echo "FAIL StackTraceSupport=false: size=$sz_size vs trace=$sz_trace"; fail=$((fail+1)); fi
-  "$naot/trace-bin/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-trace"
+  run_expect_zero "$naot/out-trace" "$naot/trace-bin/PropsApp$EXE_SUFFIX" || true
   check_contains "StackTraceSupport=true: captures stack trace" "$naot/out-trace" "trace_has_method=True"
   check_contains "StackTraceSupport=true: formats ToString frames" "$naot/out-trace" "tostr_has_at=True"
 else echo "FAIL NativeAOT PropsApp size/trace comparisons"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
@@ -379,7 +383,7 @@ else echo "FAIL CLI -O2 override IR optsize ($optsize_sz vs $optsize_o2, plain=$
 
 ovr_cpu=(--cpu generic); [[ $TARGET_ARCH == x86-64 ]] && ovr_cpu=(-p:IlcInstructionSet=x86-64-v3 --cpu x86-64-v2)
 if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" --strip --stack-traces -O2 -p:AutoreleasePoolSupport=false "${ovr_cpu[@]}" -o "$naot/ovr-bin/" > "$WORK/log" 2>&1; then
-  "$naot/ovr-bin/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-ovr"
+  run_expect_zero "$naot/out-ovr" "$naot/ovr-bin/PropsApp$EXE_SUFFIX" || true
   check_contains "CLI --stack-traces overrides StackTraceSupport=false" "$naot/out-ovr" "trace_has_method=True"
   check_contains "AutoreleasePoolSupport=false overrides default switch" "$naot/out-ovr" "arp_switch=True:False"
   if [[ $TARGET_ARCH == x86-64 ]]; then
@@ -393,7 +397,7 @@ else echo "FAIL CLI override compile"; sed 's/^/     /' "$WORK/log" | head; fail
 feat_ovr=(-p:IlcInstructionSet="base%2C-optimistic" --features +neon)
 [[ $TARGET_ARCH == x86-64 ]] && feat_ovr=(-p:IlcInstructionSet="avx2%2C-optimistic" --features -fma)
 if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" "${feat_ovr[@]}" -o "$naot/feat-ovr/" > "$WORK/log" 2>&1; then
-  "$naot/feat-ovr/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-feat-ovr"
+  run_expect_zero "$naot/out-feat-ovr" "$naot/feat-ovr/PropsApp$EXE_SUFFIX" || true
   if [[ $TARGET_ARCH == x86-64 ]]; then
     check_contains "CLI --features overrides IlcInstructionSet FMA" "$naot/out-feat-ovr" "fma_est=0"
     check_contains "CLI --features preserves optimistic Aes over IlcInstructionSet=-optimistic" "$naot/out-feat-ovr" "aes=True"
@@ -418,7 +422,7 @@ JSON
   if "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/bin/Release/net11.0/PropsApp.dll" -o "$naot/il-props/" > "$WORK/log" 2>&1; then
     if grep -q "CSLLVM0006" "$WORK/log"; then echo "FAIL IL StackTraceSupport=false emitted CSLLVM0006"; fail=$((fail+1));
     else echo "PASS IL StackTraceSupport=false suppresses CSLLVM0006"; pass=$((pass+1)); fi
-    "$naot/il-props/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-il"
+    run_expect_zero "$naot/out-il" "$naot/il-props/PropsApp$EXE_SUFFIX" || true
     check_contains "IL runtimeconfig disables stack traces" "$naot/out-il" "has_trace=False"
     check_contains "IL runtimeconfig enables AutoreleasePool switch" "$naot/out-il" "arp_switch=True:True"
   else echo "FAIL IL StackTraceSupport=false compile"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
@@ -431,10 +435,10 @@ if [[ $TARGET_ARCH == x86-64 ]]; then
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=avx -o "$naot/isa-avx/" >> "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=x86-64-v4 -o "$naot/isa-v4/" >> "$WORK/log" 2>&1 \
      && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet="base%2C-optimistic%2C-sse42%2C-popcnt" -o "$naot/isa-base/" >> "$WORK/log" 2>&1; then
-    "$naot/isa-v3/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v3"
-    "$naot/isa-v3noavx2/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v3noavx2"
-    "$naot/isa-avx/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-avx"
-    "$naot/isa-base/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-base"
+    run_expect_zero "$naot/out-v3" "$naot/isa-v3/PropsApp$EXE_SUFFIX" || true
+    run_expect_zero "$naot/out-v3noavx2" "$naot/isa-v3noavx2/PropsApp$EXE_SUFFIX" || true
+    run_expect_zero "$naot/out-avx" "$naot/isa-avx/PropsApp$EXE_SUFFIX" || true
+    run_expect_zero "$naot/out-base" "$naot/isa-base/PropsApp$EXE_SUFFIX" || true
     check_contains "IlcInstructionSet=x86-64-v3 enables FMA" "$naot/out-v3" "fma_est=1.4210855E-14"
     check_contains "IlcInstructionSet=x86-64-v3 enables wide SIMD and AVX2" "$naot/out-v3" "v256=True v512=False vecB=32 avx=True avx2=True avx512f=False avx512bw=False avx512vl=False bmi1=True bmi2=True lzcnt=True"
     check_contains "IlcInstructionSet=x86-64-v3,-avx2 preserves FMA" "$naot/out-v3noavx2" "fma_est=1.4210855E-14"
@@ -442,7 +446,7 @@ if [[ $TARGET_ARCH == x86-64 ]]; then
     check_contains "IlcInstructionSet=avx keeps MultiplyAddEstimate unfused" "$naot/out-avx" "fma_est=0"
     check_contains "IlcInstructionSet=avx enables Avx only" "$naot/out-avx" "v256=False v512=False vecB=16 avx=True avx2=False"
     if grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
-      "$naot/isa-v4/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-v4"
+      run_expect_zero "$naot/out-v4" "$naot/isa-v4/PropsApp$EXE_SUFFIX" || true
       check_contains "IlcInstructionSet=x86-64-v4 enables AVX-512 and Vector512 with 32B Vector<T>" "$naot/out-v4" "v256=True v512=True vecB=32 avx=True avx2=True avx512f=True avx512bw=True avx512vl=True bmi1=True bmi2=True lzcnt=True"
     elif [[ -s "$naot/isa-v4/PropsApp$EXE_SUFFIX" ]] \
          && "$DOTNET" "$CSHARPC_DLL" "$naot/PropsApp/PropsApp.csproj" -p:IlcInstructionSet=x86-64-v4 --emit llvm-ir -o "$naot/isa-v4.ll" > "$WORK/log" 2>&1 \
@@ -492,7 +496,7 @@ msbuild_isa="neon,crypto"; [[ $TARGET_ARCH == x86-64 ]] && msbuild_isa="avx,fma"
 perl -0777 -i -pe "s#</PropertyGroup>#  <IlcInstructionSet>$msbuild_isa</IlcInstructionSet>\n  </PropertyGroup>#" "$naot/PropsMsbuild/PropsApp.csproj"
 if "$DOTNET" build "$naot/PropsMsbuild/PropsApp.csproj" -c Release -p:UseCsharpc=true \
      "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" > "$WORK/log" 2>&1; then
-  "$naot/PropsMsbuild/bin/Release/net11.0/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-use"
+  run_expect_zero "$naot/out-use" "$naot/PropsMsbuild/bin/Release/net11.0/PropsApp$EXE_SUFFIX" || true
   check_contains "UseCsharpc=true: forwards StackTraceSupport=false" "$naot/out-use" "has_trace=False"
   check_contains "UseCsharpc=true: forwards AutoreleasePoolSupport=true" "$naot/out-use" "arp_switch=True:True"
   [[ $TARGET_ARCH == x86-64 ]] && check_contains "UseCsharpc=true: forwards comma-separated IlcInstructionSet" "$naot/out-use" "fma_est=1.4210855E-14"
@@ -501,7 +505,7 @@ else echo "FAIL UseCsharpc=true with NativeAOT props"; grep -E "error" "$WORK/lo
 find "$naot/PropsMsbuild" -name bin -o -name obj | xargs rm -rf
 if (cd "$naot/PropsMsbuild" && "$DOTNET" publish -c Release -p:PublishCsharpc=true \
       "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$naot/props-pub" > "$WORK/log" 2>&1); then
-  "$naot/props-pub/PropsApp$EXE_SUFFIX" | tr -d '\r' > "$naot/out-pub"
+  run_expect_zero "$naot/out-pub" "$naot/props-pub/PropsApp$EXE_SUFFIX" || true
   check_contains "PublishCsharpc=true: forwards StackTraceSupport=false" "$naot/out-pub" "has_trace=False"
   check_contains "PublishCsharpc=true: forwards AutoreleasePoolSupport=true" "$naot/out-pub" "arp_switch=True:True"
   [[ $TARGET_ARCH == x86-64 ]] && check_contains "PublishCsharpc=true: forwards comma-separated IlcInstructionSet" "$naot/out-pub" "fma_est=1.4210855E-14"
@@ -560,12 +564,12 @@ else
     || { echo "FAIL IlcFrameworkNativePath: dotnet run failed"; fail=$((fail+1)); }
   rm -rf "$naot/FrameworkNativeApp/bin" "$naot/FrameworkNativeApp/obj"
   if "$DOTNET" "$CSHARPC_DLL" "$naot/FrameworkNativeApp/FrameworkNativeApp.csproj" -p:TestShimDir="$fn_shims" -o "$naot/fn-cli/" > "$WORK/log" 2>&1; then
-    "$naot/fn-cli/FrameworkNativeApp$EXE_SUFFIX" > "$naot/fn.actual" 2>&1
+    run_expect_zero "$naot/fn.actual" "$naot/fn-cli/FrameworkNativeApp$EXE_SUFFIX" || true
     check "IlcFrameworkNativePath: csharpc <project> links shims from directory" "$naot/fn.expected" "$naot/fn.actual"
   else echo "FAIL IlcFrameworkNativePath: csharpc <project>"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
   if (cd "$naot/FrameworkNativeApp" && "$DOTNET" publish -c Release -p:PublishCsharpc=true "-p:TestShimDir=$fn_shims/" \
         "-p:CustomAfterMicrosoftCommonTargets=$TARGETS" "-p:CsharpcCompilerPath=$CSHARPC_DLL" -o "$naot/fn-pub" > "$WORK/log" 2>&1); then
-    "$naot/fn-pub/FrameworkNativeApp$EXE_SUFFIX" > "$naot/fn.actual" 2>&1
+    run_expect_zero "$naot/fn.actual" "$naot/fn-pub/FrameworkNativeApp$EXE_SUFFIX" || true
     check "IlcFrameworkNativePath: PublishCsharpc=true forwards trailing-slash path" "$naot/fn.expected" "$naot/fn.actual"
   else echo "FAIL IlcFrameworkNativePath: PublishCsharpc=true"; grep -E "error" "$WORK/log" | head | sed 's/^/     /'; fail=$((fail+1)); fi
   "$DOTNET" "$CSHARPC_DLL" "$naot/FrameworkNativeApp/FrameworkNativeApp.csproj" -p:TestShimDir="$fn_shims" --framework-native-path "$naot/missing-shims" -o "$naot/fn-err/" > "$WORK/log" 2>&1; code=$?
@@ -592,7 +596,7 @@ Console.WriteLine($"fma_est={float.MultiplyAddEstimate(f, f, c)}");
 CS
 if "$DOTNET" "$CSHARPC_DLL" "$naot/file_props.cs" -o "$naot/file-props/" > "$WORK/log" 2>&1 \
    && "$DOTNET" "$CSHARPC_DLL" "$naot/file_props.cs" --emit llvm-ir -o "$naot/file-props.ll" >> "$WORK/log" 2>&1; then
-  "$naot/file-props/file_props$EXE_SUFFIX" | tr -d '\r' > "$naot/out-file"
+  run_expect_zero "$naot/out-file" "$naot/file-props/file_props$EXE_SUFFIX" || true
   check_contains "#:property StackTraceSupport=false disables traces" "$naot/out-file" "has_trace=False"
   check_contains "#:property AutoreleasePoolSupport=true sets switch" "$naot/out-file" "arp_switch=True:True"
   [[ $TARGET_ARCH == x86-64 ]] && check_contains "#:property IlcInstructionSet=avx keeps unfused FMA" "$naot/out-file" "fma_est=0"
@@ -700,7 +704,7 @@ class Program
 CS
 if "$DOTNET" "$CSHARPC_DLL" "$rdxml_dir/rdxml_app.cs" --rdxml "$rdxml_dir/rd.xml" -o "$rdxml_dir/rdxml_app$EXE_SUFFIX" > "$WORK/log" 2>&1; then
   printf 'pub-ok\nsecret=not-kept\nTagA+TagB\nunrooted=not-kept\n' > "$rdxml_dir/expected"
-  "$rdxml_dir/rdxml_app$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$rdxml_dir/actual"
+  run_expect_zero "$rdxml_dir/actual" "$rdxml_dir/rdxml_app$EXE_SUFFIX" || true
   check "--rdxml namespace children, nested generics, Required Public, assembly isolation" "$rdxml_dir/expected" "$rdxml_dir/actual"
 else echo "FAIL --rdxml directives test"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
@@ -732,7 +736,7 @@ PROJ
   echo 'System.Console.WriteLine("pure-analyzer-ok");' > "$pure_dir/App/Program.cs"
   if "$DOTNET" "$CSHARPC_DLL" "$pure_dir/App/App.csproj" -o "$pure_dir/out/" > "$WORK/log" 2>&1; then
     printf 'pure-analyzer-ok\n' > "$pure_dir/expected"
-    "$pure_dir/out/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$pure_dir/actual"
+    run_expect_zero "$pure_dir/actual" "$pure_dir/out/App$EXE_SUFFIX" || true
     check "pure-analyzer DLL skipped without loading" "$pure_dir/expected" "$pure_dir/actual"
   else echo "FAIL pure-analyzer DLL skipped without loading"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 else echo "FAIL pure-analyzer helper library build"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
@@ -801,11 +805,11 @@ PROJ
   printf 'registered=yes\n' > "$bt_dir/expected"
   rm -rf "$bt_dir/app/obj" "$bt_dir/app/bin"
   if "$DOTNET" "$CSHARPC_DLL" "$bt_dir/app/App.csproj" -o "$bt_dir/cold/" > "$WORK/log" 2>&1; then
-    "$bt_dir/cold/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$bt_dir/actual-cold"
+    run_expect_zero "$bt_dir/actual-cold" "$bt_dir/cold/App$EXE_SUFFIX" || true
     check "buildTransitive Compile item on cold compile (#1148)" "$bt_dir/expected" "$bt_dir/actual-cold"
   else echo "FAIL buildTransitive Compile item on cold compile (#1148)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
   if "$DOTNET" "$CSHARPC_DLL" "$bt_dir/app/App.csproj" -o "$bt_dir/warm/" > "$WORK/log" 2>&1; then
-    "$bt_dir/warm/App$EXE_SUFFIX" 2>&1 | tr -d '\r' > "$bt_dir/actual-warm"
+    run_expect_zero "$bt_dir/actual-warm" "$bt_dir/warm/App$EXE_SUFFIX" || true
     check "buildTransitive Compile item on warm compile (#1148)" "$bt_dir/expected" "$bt_dir/actual-warm"
   else echo "FAIL buildTransitive Compile item on warm compile (#1148)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 else echo "FAIL buildTransitive test package pack"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi

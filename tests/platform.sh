@@ -135,6 +135,25 @@ platform_skip() {
     '($1 == os || $1 == arch || $1 == os "-" arch) && $2 == t { $1 = $2 = ""; sub(/^ +/, ""); print; exit }' "$ROOT/tests/platform-skips.txt"
 }
 
+# run_expect_rc <want_rc> <out_file> <cmd...>: runs cmd, strips CR into out_file, and fails if exit status != want_rc.
+run_expect_rc() {
+  local want_rc="$1" out_file="$2"; shift 2
+  local raw="${out_file}.raw" rc=0
+  "$@" > "$raw" 2>&1 || rc=$?
+  tr -d '\r' < "$raw" > "$out_file"
+  rm -f "$raw"
+  if [[ "$rc" != "$want_rc" ]]; then
+    printf '[exit %d, expected %d]\n' "$rc" "$want_rc" >> "$out_file"
+    return 1
+  fi
+  return 0
+}
+
+run_expect_zero() {
+  local out_file="$1"; shift
+  run_expect_rc 0 "$out_file" "$@"
+}
+
 # Prints the sorted dynamic/exported symbol names of a native binary or shared library (one per line).
 platform_exported_syms() {
   local bin="$1"

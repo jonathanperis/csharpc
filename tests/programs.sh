@@ -48,12 +48,12 @@ fi
   || "$DOTNET" build "$ROOT/src/Csharpc" -c Release -v quiet -nologo > /dev/null || { echo "build failed"; exit 1; }
 CSHARPC=("$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll")
 OUT="$(mktemp -d)"
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
 # The corelib's own diagnostics are skipped in normal compiles (speed); check them once here so a
 # broken corelib fails loudly instead of producing wrong code.
-if ! CSHARPC_CHECK_CORELIB=1 "${CSHARPC[@]}" --emit obj "$ROOT/tests/samples/01_hello.cs" -o "$OUT/corelib-check.o" 2> "$OUT/corelib.err"; then
+if ! CSHARPC_CHECK_CORELIB=1 "${CSHARPC[@]}" "${TARGET_FLAGS[@]}" --emit obj "$ROOT/tests/samples/01_hello.cs" -o "$OUT/corelib-check.o" 2> "$OUT/corelib.err"; then
   echo "corelib check FAILED:"; head -20 "$OUT/corelib.err"; exit 1
 fi
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$OUT"' EXIT
 
 JOBS="${CSHARPC_JOBS:-1}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "bad CSHARPC_JOBS '$JOBS'" >&2; exit 2; }
@@ -77,6 +77,10 @@ run_program_one() { # idx name
   fi
   if [[ -n "$reason" ]]; then  # recorded live from real .NET on this machine
     want_code="$(platform_live_expected "$dir" Program.cs "$stdin_file" "$w/$name.want")"
+  elif [[ ! -f "$dir/expected.txt" ]]; then
+    printf '%-24s %-5s %-6s (missing expected.txt)\n' "$name" "" FAIL
+    printf '0 1\n' > "$OUT/$idx.meta"; printf '%s[missing expected.txt]\n' "$name" > "$OUT/$idx.failed"
+    return
   else
     platform_expected < "$dir/expected.txt" > "$w/$name.want"
   fi

@@ -129,7 +129,12 @@ jobs:
           os: linux
 
       - name: tests/il.sh IlRoslynHostApp (-O0)
-        run: CSHARPC_HEAVY_IL=1 /usr/bin/time -v tests/il.sh IlRoslynHostApp 2>&1 | tee host.log; grep -q "0 failed" host.log
+        run: |
+          set -o pipefail
+          CSHARPC_HEAVY_IL=1 /usr/bin/time -v tests/il.sh IlRoslynHostApp 2>&1 | tee host.log
+          il_rc="${PIPESTATUS[0]}"
+          test "$il_rc" -eq 0
+          grep -Eq '(^| )0 failed$' host.log
 
       # The TechEmpower Platform entry (benchmarks/techempower/app) compiled the way the harness builds it, to bitcode (no machine code or link): its
       # failure was seen only in the weekly TechEmpower run for two weeks (#583).

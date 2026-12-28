@@ -152,7 +152,7 @@ def missing_group(member):
 def check(p, workdir):
     src = os.path.join(CONF, p + ".cs")
     exp_path = os.path.join(CONF, p + ".expected")
-    if not os.path.exists(exp_path): return dict(program=p, status="skip", reasons=["no expectation (run --regen)"])
+    if not os.path.exists(exp_path): return dict(program=p, status="fail", reasons=["missing expectation (run --regen)"])
     live = SKIPS.get(p, "").startswith("live:")
     if p in SKIPS and not live: return dict(program=p, status="skip", reasons=[f"platform-dependent on {TARGET_OS}: {SKIPS[p]}"])
     want_code = int(open(os.path.join(CONF, p + ".exitcode")).read()) if os.path.exists(os.path.join(CONF, p + ".exitcode")) else 0

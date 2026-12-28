@@ -787,11 +787,7 @@ sealed class Emitter
             var vars = new List<VariableDefinition>();
             foreach (var v in ob.Variables) { var nv = new VariableDefinition(Type(v.VariableType)); nb.Variables.Add(nv); vars.Add(nv); }
             var live = _s.LiveInstructions(ob);
-            var targeted = live is null ? null : new HashSet<Instruction>();
-            if (targeted is not null)
-                foreach (var i in ob.Instructions)
-                    if (i.Operand is Instruction target) targeted.Add(target);
-                    else if (i.Operand is Instruction[] targets) targeted.UnionWith(targets);
+            var targeted = live is null ? null : Slice.CollectProtectedTargets(ob);
             var map = new Dictionary<Instruction, Instruction>();
             foreach (var i in ob.Instructions) { var ni = Instruction.Create(OpCodes.Nop); if (live is null || live.Contains(i)) ni.OpCode = i.OpCode; map[i] = ni; nb.Instructions.Add(ni); }
             foreach (var i in ob.Instructions)
