@@ -1,0 +1,7 @@
+weak IsAllocated after Free: False
+second weak Free threw InvalidOperationException
+WeakGCHandle IsAllocated after double Dispose: False
+GCHandle<T> IsAllocated after double Dispose: False
+distinct weak handles ok: True
+immortal literals: wrA=True wrB=True cwtA=True cwtB=True keep=3
+concurrent Dispose ok: True

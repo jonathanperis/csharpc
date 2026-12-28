@@ -6,6 +6,7 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -45,12 +46,8 @@ namespace CsharpcCoreLib
 
         public void Dispose()
         {
-            IntPtr handle = _handle;
-            if (handle != IntPtr.Zero)
-            {
-                _handle = IntPtr.Zero;
-                H(handle).Free();
-            }
+            IntPtr handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+            if (handle != IntPtr.Zero) H(handle).Free();
         }
 
         public override bool Equals(object obj) => obj is WeakGCHandle<T> other && Equals(other);

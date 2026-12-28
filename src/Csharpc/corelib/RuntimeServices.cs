@@ -109,14 +109,14 @@ namespace CsharpcCoreLib
         {
             // Slot owner: none (a handle lives until Free, as in .NET); trackResurrection selects the second pass.
             IntPtr slot = WeakSlots.csrt_weak_alloc(CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero, IntPtr.Zero, kind == 1 ? 0 : 2);
-            return To(new GCHandleImpl((IntPtr)(((long)slot) << 3 | (long)kind << 1)));
+            return To(new GCHandleImpl((IntPtr)(((nuint)slot << 3) | ((nuint)kind << 1))));
         }
 
-        /// <summary>ObjectiveCMarshal.CreateReferenceTrackingHandle's handle: a weak slot that tracks resurrection.</summary>
+        /// <summary>ObjectiveCMarshal.CreateReferenceTrackingHandle's handle: a weak slot that tracks resurrection with an immutable ObjC target.</summary>
         internal static GCHandle AllocReferenceTracking(object value)
         {
-            IntPtr slot = WeakSlots.csrt_weak_alloc(CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero, IntPtr.Zero, 2);
-            return To(new GCHandleImpl((IntPtr)(((long)slot) << 3 | 3L << 1)));
+            IntPtr slot = WeakSlots.csrt_weak_alloc(CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero, IntPtr.Zero, 3);
+            return To(new GCHandleImpl((IntPtr)(((nuint)slot << 3) | (3u << 1))));
         }
 
 #if CSHARPC_TARGET_ANDROID
@@ -145,12 +145,12 @@ namespace CsharpcCoreLib
         }
 #endif
 
-        private int Kind => (int)(((nuint)_handle >> 1) & 3u);
+        private static int KindOf(IntPtr raw) => (int)(((nuint)raw >> 1) & 3u);
 
-        private void DecodeStrong(out int index, out uint liveTag)
+        private static void DecodeStrong(IntPtr rawHandle, out int index, out uint liveTag)
         {
-            if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
-            ulong raw = (ulong)(nuint)_handle;
+            if (rawHandle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+            ulong raw = (ulong)(nuint)rawHandle;
             ulong oneBased = (raw >> 3) & IndexMask;
             if (oneBased == 0 || oneBased > (ulong)int.MaxValue) throw new InvalidOperationException("Handle is not initialized.");
             index = (int)(oneBased - 1);
@@ -158,19 +158,20 @@ namespace CsharpcCoreLib
             liveTag = (gen << 1) | 1u;
         }
 
-        public bool IsAllocated => _handle != IntPtr.Zero;
+        public bool IsAllocated => Volatile.Read(ref _handle) != IntPtr.Zero;
 
         public object Target
         {
             get
             {
-                if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+                IntPtr raw = Volatile.Read(ref _handle);
+                if (raw == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
 #if CSHARPC_TARGET_ANDROID
                 // Must not wait for bridge processing (matches .NET GCHandle.GetTarget so HandleContext.GetTargetUnsafe under BridgeLock cannot deadlock).
-                if (IsJava) return CoreIntrinsics.PointerToObject(JavaTracking.csrt_java_handle_target(_handle));
+                if (((nuint)raw & 7u) == 7u) return CoreIntrinsics.PointerToObject(JavaTracking.csrt_java_handle_target(raw));
 #endif
-                if (Kind != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((nuint)_handle >> 3)));
-                DecodeStrong(out int i, out uint liveTag);
+                if (KindOf(raw) != 0) return CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target((IntPtr)((nuint)raw >> 3)));
+                DecodeStrong(raw, out int i, out uint liveTag);
                 lock (Lock)
                 {
                     if (s_targets == null || (uint)i >= (uint)s_used || s_generations[i] != liveTag)
@@ -180,12 +181,13 @@ namespace CsharpcCoreLib
             }
             set
             {
-                if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+                IntPtr raw = Volatile.Read(ref _handle);
+                if (raw == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
 #if CSHARPC_TARGET_ANDROID
-                if (IsJava) { JavaTracking.csrt_java_handle_set(_handle, CoreIntrinsics.ObjectToPointer(value)); return; }
+                if (((nuint)raw & 7u) == 7u) { JavaTracking.csrt_java_handle_set(raw, CoreIntrinsics.ObjectToPointer(value)); return; }
 #endif
-                if (Kind != 0) { WeakSlots.csrt_weak_set((IntPtr)((nuint)_handle >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
-                DecodeStrong(out int i, out uint liveTag);
+                if (KindOf(raw) != 0) { WeakSlots.csrt_weak_set((IntPtr)((nuint)raw >> 3), CoreIntrinsics.ObjectToPointer(value), IntPtr.Zero); return; }
+                DecodeStrong(raw, out int i, out uint liveTag);
                 lock (Lock)
                 {
                     if (s_targets == null || (uint)i >= (uint)s_used || s_generations[i] != liveTag)
@@ -197,24 +199,19 @@ namespace CsharpcCoreLib
 
         public void Free()
         {
-            if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+            IntPtr raw = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+            if (raw == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
 #if CSHARPC_TARGET_ANDROID
-            if (IsJava) { JavaTracking.csrt_java_handle_free(_handle); _handle = IntPtr.Zero; return; }
+            if (((nuint)raw & 7u) == 7u) { JavaTracking.csrt_java_handle_free(raw); return; }
 #endif
-            if (Kind != 0)
+            if (KindOf(raw) != 0)
             {
-                IntPtr slot = (IntPtr)((nuint)_handle >> 3);
-                if (Kind == 3)
-                {
-                    object target = CoreIntrinsics.PointerToObject(WeakSlots.csrt_weak_target(slot));
-                    if (target != null) ObjcTracking.csrt_objc_release_handle(CoreIntrinsics.ObjectToPointer(target));
-                }
-                WeakSlots.csrt_weak_free(slot);
-                _handle = IntPtr.Zero;
+                // csrt_weak_free validates generation + liveness and atomically releases ObjC tracking
+                // using the immutable original target recorded at creation.
+                WeakSlots.csrt_weak_free((IntPtr)((nuint)raw >> 3));
                 return;
             }
-            DecodeStrong(out int i, out uint liveTag);
-            _handle = IntPtr.Zero;
+            DecodeStrong(raw, out int i, out uint liveTag);
             lock (Lock)
             {
                 // Match the slot's live generation so neither double-free nor a stale copy after slot reuse can free another owner's slot.
@@ -229,9 +226,10 @@ namespace CsharpcCoreLib
 
         public IntPtr AddrOfPinnedObject()
         {
-            if (_handle == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
-            if (((nuint)_handle & 1u) == 0 || Kind != 0) throw new InvalidOperationException("Handle is not pinned.");
-            DecodeStrong(out int i, out uint liveTag);
+            IntPtr raw = Volatile.Read(ref _handle);
+            if (raw == IntPtr.Zero) throw new InvalidOperationException("Handle is not initialized.");
+            if (((nuint)raw & 1u) == 0 || KindOf(raw) != 0) throw new InvalidOperationException("Handle is not pinned.");
+            DecodeStrong(raw, out int i, out uint liveTag);
             object target;
             lock (Lock)
             {

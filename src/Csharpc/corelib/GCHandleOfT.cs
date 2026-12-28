@@ -5,6 +5,7 @@
 #nullable disable
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -35,12 +36,8 @@ namespace CsharpcCoreLib
 
         public void Dispose()
         {
-            IntPtr handle = _handle;
-            if (handle != IntPtr.Zero)
-            {
-                _handle = IntPtr.Zero;
-                H(handle).Free();
-            }
+            IntPtr handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+            if (handle != IntPtr.Zero) H(handle).Free();
         }
 
         public static GCHandleOfTImpl<T> FromIntPtr(IntPtr value) => new GCHandleOfTImpl<T>(value);

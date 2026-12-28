@@ -6,6 +6,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace CsharpcCoreLib
 {
@@ -43,12 +44,8 @@ namespace CsharpcCoreLib
 
         public void Dispose()
         {
-            IntPtr handle = _handle;
-            if (handle != IntPtr.Zero)
-            {
-                _handle = IntPtr.Zero;
-                H(handle).Free();
-            }
+            IntPtr handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+            if (handle != IntPtr.Zero) H(handle).Free();
         }
 
         public static PinnedGCHandleImpl<T> FromIntPtr(IntPtr value) => new PinnedGCHandleImpl<T>(value);
