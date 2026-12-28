@@ -64,7 +64,7 @@ fi
 # 1. The archives come from the directory.
 for opt in -O0 -O2; do
   if "${CSHARPC[@]}" "$opt" --framework-native-path "$shims" "$WORK/ZipStored.cs" -o "$WORK/zip$opt$EXE_SUFFIX" > "$WORK/log" 2>&1; then
-    if run_expect_zero "$WORK/actual" "${RUN_PREFIX[@]}" "$WORK/zip$opt$EXE_SUFFIX" && diff -u "$WORK/expected" "$WORK/actual" > "$WORK/diff"; then echo "PASS framework-native: shims linked from the directory [$opt]"; pass=$((pass+1));
+    if run_expect_zero_raw "$WORK/actual" "${RUN_PREFIX[@]}" "$WORK/zip$opt$EXE_SUFFIX" && diff -u "$WORK/expected" "$WORK/actual" > "$WORK/diff"; then echo "PASS framework-native: shims linked from the directory [$opt]"; pass=$((pass+1));
     else echo "FAIL framework-native: shims linked from the directory [$opt]"; sed 's/^/     /' "$WORK/actual" "$WORK/diff" 2>/dev/null | head -20; fail=$((fail+1)); fi
   else echo "FAIL framework-native: compile [$opt]"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 done

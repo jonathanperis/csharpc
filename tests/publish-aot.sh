@@ -300,7 +300,7 @@ CS
       && grep -q -- "--feature:System.Diagnostics.StackTrace.IsSupported=false" "$rsp"
     check_true "options: .ilc.rsp carries Size/Invariant/StackTrace=false flags" "$?"
 
-    run_expect_zero "$WORK/opt.actual" "$pub_opt/OptApp$EXE_SUFFIX" || true
+    run_expect_zero_raw "$WORK/opt.actual" "$pub_opt/OptApp$EXE_SUFFIX" || true
     cat > "$WORK/opt.expected" <<'EOF'
 inv=True;culture=True
 hasTrace=False;msg=boom
@@ -828,7 +828,7 @@ CS
           --no-restore -p:RestorePackagesPath="$pkgs_win" \
           -p:IlcToolsPath="$NONEXISTENT_ILC" \
           -o "$(win_path "$pub_nuget")"; then
-        run_expect_zero "$WORK/nuget.actual" "$pub_nuget/NugetPublishAot$EXE_SUFFIX" || true
+        run_expect_zero_raw "$WORK/nuget.actual" "$pub_nuget/NugetPublishAot$EXE_SUFFIX" || true
         check_diff "nuget: UseCsharpcPublishAot=true matches dotnet run" "$WORK/nuget.expected" "$WORK/nuget.actual"
         check_no_dlls "nuget" "$pub_nuget"
       else
