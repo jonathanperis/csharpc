@@ -474,7 +474,7 @@ public sealed partial class FunctionCodeGen
             var type = L.FunctionType(vector, vector, vector, vector);
             var text = whole is null || r.Count == 1 ? $"{lane} {Register(0, true)}, {Register(2, true)}, {Register(3, true)}, {Register(1, true)}"
                 : $"{whole} {Register(0, false)}, {Register(2, false)}, {Register(3, false)}";
-            return _b.Call(type, InlineAssembly(type, text, whole is null || r.Count == 1 ? "=w,w,w,w" : "=w,0,w,w"), [X(0), X(1), X(2)]);
+            return CallPureAsm(type, text, whole is null || r.Count == 1 ? "=w,w,w,w" : "=w,0,w,w", [X(0), X(1), X(2)]);
         }
         // a right shift by 1..width: all of the lane's bits may go
         LLVMValueRef ShiftRight(LLVMValueRef x, SimdElement lanes, int count, bool arithmetic, bool rounded)
@@ -590,7 +590,7 @@ public sealed partial class FunctionCodeGen
                 var instruction = operation == "MaxNumber" ? "fmaxnm" : "fminnm";
                 var text = $"{instruction} {Register(0, e.Count == 1)}, {Register(1, e.Count == 1)}, {Register(2, e.Count == 1)}";
                 var type = L.FunctionType(vector, vector, vector);
-                return Raw(_b.Call(type, InlineAssembly(type, text, "=w,w,w"), [X(0), X(1)]));
+                return Raw(CallPureAsm(type, text, "=w,w,w", [X(0), X(1)]));
             }
             case "MultiplyAdd": return Raw(Bin(LLVMOpcode.Add, X(0), Product(1, 2)));
             case "MultiplySubtract": return Raw(Bin(LLVMOpcode.Sub, X(0), Product(1, 2)));
@@ -722,6 +722,15 @@ public sealed partial class FunctionCodeGen
             }
         }
         return null;
+    }
+
+    private LLVMValueRef CallPureAsm(LLVMTypeRef type, string text, string constraints, LLVMValueRef[] args)
+    {
+        var call = _b.Call(type, InlineAssembly(type, text, constraints), args);
+        foreach (var attr in (ReadOnlySpan<string>)["memory", "nounwind", "willreturn"])
+            Native.LLVMAddCallSiteAttribute(call, uint.MaxValue,
+                Native.LLVMCreateEnumAttribute(L.Ref, Native.LLVMGetEnumAttributeKindForName(attr, (nuint)attr.Length), 0));
+        return call;
     }
 
     private static LLVMValueRef InlineAssembly(LLVMTypeRef type, string text, string constraints)
