@@ -300,6 +300,20 @@ public static partial class CoreLibAssembly
                     if (type is TypeDeclarationSyntax nested) ScanShadows(nested, metadataName + "+", into);
                     break;
                 }
+                case DelegateDeclarationSyntax del:
+                {
+                    var arity = del.TypeParameterList?.Parameters.Count ?? 0;
+                    var metadataName = prefix + del.Identifier.ValueText + (arity > 0 ? "`" + arity : "");
+                    foreach (var attribute in del.AttributeLists.SelectMany(l => l.Attributes))
+                    {
+                        var name = attribute.Name.ToString();
+                        if (attribute.ArgumentList?.Arguments.FirstOrDefault()?.Expression is not LiteralExpressionSyntax { Token.Value: string real })
+                            continue;
+                        if (IlFirst.Excluded(real)) continue;
+                        if (name is "Shadows" or "ShadowsAttribute") into.Add(new ShadowDeclaration(false, real, metadataName));
+                    }
+                    break;
+                }
             }
         }
     }

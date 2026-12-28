@@ -2,8 +2,9 @@ namespace Csharpc.Driver;
 
 /// <summary>
 /// Emits a zero-dependency ES module host (&lt;output&gt;.mjs) beside a browser-wasm .wasm binary.
-/// Implements the 14 WASI preview 1 imports used by csharpc's runtime plus the [JSImport]/[JSExport]
-/// linear-memory bridge for Node.js and browsers (via WebAssembly.instantiateStreaming).
+/// Implements the 16 WASI preview 1 imports used by csharpc's runtime plus the [JSImport]/[JSExport]
+/// linear-memory bridge (primitives, UTF-16 strings, TypedArray/string[] buffers, Span/ArraySegment,
+/// and Promise&lt;-&gt;Task interop) for Node.js and browsers (via WebAssembly.instantiateStreaming).
 /// </summary>
 internal static class BrowserWasmHost
 {
@@ -25,10 +26,18 @@ const decUtf16 = new TextDecoder("utf-16le");
 const encUtf8 = new TextEncoder();
 
 const TAG_VOID = 0, TAG_BOOL = 1, TAG_BYTE = 2, TAG_CHAR = 3, TAG_I16 = 4, TAG_I32 = 5,
-      TAG_I52 = 6, TAG_BIGI64 = 7, TAG_F32 = 8, TAG_F64 = 9, TAG_IPTR = 10, TAG_STR = 11, TAG_EX = 12;
-const FLAG_NULL = 1, FLAG_OWNED = 2, SLOT_BYTES = 24;
+      TAG_I52 = 6, TAG_BIGI64 = 7, TAG_F32 = 8, TAG_F64 = 9, TAG_IPTR = 10, TAG_STR = 11, TAG_EX = 12,
+      TAG_ARRAY = 17, TAG_ARRAY_SEGMENT = 18, TAG_SPAN = 19, TAG_TASK = 20;
+const FLAG_NULL = 1, FLAG_OWNED = 2, FLAG_TASK_RESOLVED = 4, FLAG_TASK_REJECTED = 8,
+      FLAG_TASK_PENDING = 16, FLAG_OWNED_SLOT = 32, SLOT_BYTES = 24;
 const MAX_SAFE_I52 = 9007199254740991n;
 
+const ELEM_INFO = {
+  [TAG_BYTE]: { Ctor: Uint8Array, size: 1, get: (dv, o) => dv.getUint8(o), set: (dv, o, v) => dv.setUint8(o, v) },
+  [TAG_I32]: { Ctor: Int32Array, size: 4, get: (dv, o) => dv.getInt32(o, true), set: (dv, o, v) => dv.setInt32(o, v, true) },
+  [TAG_F32]: { Ctor: Float32Array, size: 4, get: (dv, o) => dv.getFloat32(o, true), set: (dv, o, v) => dv.setFloat32(o, Math.fround(v), true) },
+  [TAG_F64]: { Ctor: Float64Array, size: 8, get: (dv, o) => dv.getFloat64(o, true), set: (dv, o, v) => dv.setFloat64(o, Number(v), true) },
+};
 export async function instantiate(source = new URL("./{{encoded}}", import.meta.url), options = {}) {
   const args = options.args ?? [];
   const env = options.env ?? {};
@@ -45,11 +54,17 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
     if (p === 0) throw new RangeError("wasm out of memory in csharpc_js_alloc");
     return p;
   };
-  const readUtf16 = (ptr, len) => {
+  const checkSlice = (ptr, bytes) => {
     const p = ptr >>> 0;
-    if (len < 0 || p + len * 2 > memory.buffer.byteLength)
-      throw new RangeError("invalid wasm string slice");
-    return len === 0 ? "" : decUtf16.decode(u8().subarray(p, p + len * 2));
+    if (bytes < 0 || p + bytes > memory.buffer.byteLength)
+      throw new RangeError("invalid wasm memory slice");
+    return p;
+  };
+  const readUtf16 = (ptr, len) => {
+    if (len < 0) throw new RangeError("invalid wasm string length");
+    if (len === 0) return "";
+    const p = checkSlice(ptr, len * 2);
+    return decUtf16.decode(u8().subarray(p, p + len * 2));
   };
   const writeUtf16 = (str) => {
     if (str.length > 0x3fffffff) throw new RangeError("string too large for wasm32");
@@ -59,6 +74,150 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
     const dv = view();
     for (let i = 0; i < str.length; i++) dv.setUint16(ptr + i * 2, str.charCodeAt(i), true);
     return { ptr, len: str.length };
+  };
+  const readTypedArray = (ptr, len, elemTag, copy) => {
+    const info = ELEM_INFO[elemTag];
+    if (!info) throw new TypeError(`unsupported buffer element tag ${elemTag}`);
+    if (len < 0) throw new RangeError("invalid wasm array length");
+    if (len === 0) return new info.Ctor(0);
+    const bytes = len * info.size;
+    const p = checkSlice(ptr, bytes);
+    if (!copy && (p % info.size) === 0) return new info.Ctor(memory.buffer, p, len);
+    const out = new info.Ctor(len);
+    if (elemTag === TAG_BYTE) {
+      out.set(u8().subarray(p, p + bytes));
+    } else {
+      const dv = view();
+      for (let i = 0; i < len; i++) out[i] = info.get(dv, p + i * info.size);
+    }
+    return out;
+  };
+  const writeTypedArray = (val, elemTag) => {
+    const info = ELEM_INFO[elemTag];
+    if (!info) throw new TypeError(`unsupported buffer element tag ${elemTag}`);
+    const src = val instanceof ArrayBuffer ? new info.Ctor(val) : val;
+    const len = src.length;
+    if (len > 0x7fffffff / info.size) throw new RangeError("buffer too large for wasm32");
+    const bytes = len * info.size;
+    if (bytes === 0) return { ptr: 0, len: 0 };
+    const ptr = allocOrThrow(bytes);
+    if (elemTag === TAG_BYTE && src instanceof Uint8Array) {
+      u8().set(src, ptr);
+    } else if (elemTag === TAG_BYTE && ArrayBuffer.isView(src)) {
+      u8().set(new Uint8Array(src.buffer, src.byteOffset, src.byteLength), ptr);
+    } else {
+      const dv = view();
+      for (let i = 0; i < len; i++) info.set(dv, ptr + i * info.size, src[i]);
+    }
+    return { ptr, len };
+  };
+  const copySpanBack = (slot, target, elemTag) => {
+    const info = ELEM_INFO[elemTag];
+    if (!info || !target) return;
+    const dv = view();
+    const len = dv.getInt32(slot + 16, true);
+    if (len <= 0) return;
+    const p = checkSlice(dv.getUint32(slot + 8, true), len * info.size);
+    if (elemTag === TAG_BYTE && target instanceof Uint8Array) {
+      target.set(u8().subarray(p, p + len));
+    } else if (elemTag === TAG_BYTE && ArrayBuffer.isView(target)) {
+      new Uint8Array(target.buffer, target.byteOffset, Math.min(target.byteLength, len)).set(u8().subarray(p, p + Math.min(target.byteLength, len)));
+    } else if (target instanceof info.Ctor) {
+      const n = Math.min(target.length, len);
+      for (let i = 0; i < n; i++) target[i] = info.get(dv, p + i * info.size);
+    }
+  };
+  const readStringArray = (ptr, count) => {
+    if (count < 0) throw new RangeError("invalid wasm string array length");
+    if (count === 0) return [];
+    const headerBytes = count * 4;
+    const p = checkSlice(ptr, headerBytes);
+    const dv = view();
+    const lengths = new Int32Array(count);
+    let totalChars = 0;
+    for (let i = 0; i < count; i++) {
+      const len = dv.getInt32(p + i * 4, true);
+      if (len < -1) throw new RangeError("invalid wasm string element length");
+      lengths[i] = len;
+      if (len > 0) totalChars += len;
+    }
+    checkSlice(p + headerBytes, totalChars * 2);
+    const out = new Array(count);
+    let off = p + headerBytes;
+    const mem = u8();
+    for (let i = 0; i < count; i++) {
+      const len = lengths[i];
+      if (len === -1) out[i] = null;
+      else if (len === 0) out[i] = "";
+      else {
+        out[i] = decUtf16.decode(mem.subarray(off, off + len * 2));
+        off += len * 2;
+      }
+    }
+    return out;
+  };
+  const writeStringArray = (arr) => {
+    const count = arr.length;
+    if (count === 0) return { ptr: 0, len: 0 };
+    let totalChars = 0;
+    for (let i = 0; i < count; i++) {
+      const s = arr[i];
+      if (s !== null && s !== undefined) totalChars += String(s).length;
+    }
+    const headerBytes = count * 4;
+    const totalBytes = headerBytes + totalChars * 2;
+    if (totalBytes > 0x7fffffff) throw new RangeError("string array too large for wasm32");
+    const ptr = allocOrThrow(totalBytes);
+    const dv = view();
+    let off = ptr + headerBytes;
+    for (let i = 0; i < count; i++) {
+      const raw = arr[i];
+      if (raw === null || raw === undefined) {
+        dv.setInt32(ptr + i * 4, -1, true);
+        continue;
+      }
+      const s = String(raw);
+      dv.setInt32(ptr + i * 4, s.length, true);
+      for (let j = 0; j < s.length; j++) {
+        dv.setUint16(off, s.charCodeAt(j), true);
+        off += 2;
+      }
+    }
+    return { ptr, len: count };
+  };
+
+  const decodeSig = (sigPtr, sigLen) => {
+    const bytes = u8().subarray(sigPtr, sigPtr + sigLen);
+    const out = [];
+    for (let i = 0; i + 2 < bytes.length; i += 3)
+      out.push({ tag: bytes[i], elem: bytes[i + 1], sub: bytes[i + 2] });
+    return out;
+  };
+
+  const freeSlot = (slot) => {
+    const dv = view();
+    const flags = dv.getInt32(slot + 4, true);
+    if ((flags & FLAG_OWNED) === 0) return;
+    const p = dv.getUint32(slot + 8, true);
+    if (p !== 0) {
+      if ((flags & FLAG_OWNED_SLOT) !== 0) freeSlot(p);
+      wasmExports.csharpc_js_free(p);
+    }
+    view().setInt32(slot + 4, flags & ~(FLAG_OWNED | FLAG_OWNED_SLOT), true);
+  };
+
+  const pendingExports = new Map();
+  let nextPromiseId = 1;
+  const pendingImports = new Map();
+  let nextImportTaskId = 1;
+  let pumpTimer = null;
+  const schedulePump = () => {
+    if (typeof wasmExports?.csharpc_js_pump !== "function") return;
+    if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null; }
+    const nextMs = Number(wasmExports.csharpc_js_pump());
+    if (nextMs >= 0) {
+      pumpTimer = setTimeout(() => { pumpTimer = null; schedulePump(); }, Math.min(nextMs, 2147483647));
+    }
   };
 
   const readSlot = (base) => {
@@ -84,11 +243,46 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         try {
           return readUtf16(ptr, len);
         } finally {
-          if ((flags & FLAG_OWNED) !== 0 && ptr !== 0) {
-            wasmExports.csharpc_js_free(ptr);
-            view().setInt32(base + 4, flags & ~FLAG_OWNED, true);
-          }
+          freeSlot(base);
         }
+      }
+      case TAG_ARRAY:
+      case TAG_ARRAY_SEGMENT: {
+        const ptr = dv.getUint32(base + 8, true);
+        const len = dv.getInt32(base + 16, true);
+        const elemTag = dv.getInt32(base + 20, true);
+        const res = elemTag === TAG_STR ? readStringArray(ptr, len) : readTypedArray(ptr, len, elemTag, true);
+        freeSlot(base);
+        return res;
+      }
+      case TAG_SPAN: {
+        const ptr = dv.getUint32(base + 8, true);
+        const len = dv.getInt32(base + 16, true);
+        const elemTag = dv.getInt32(base + 20, true);
+        return readTypedArray(ptr, len, elemTag, false);
+      }
+      case TAG_TASK: {
+        if ((flags & FLAG_TASK_PENDING) !== 0) {
+          const id = dv.getInt32(base + 8, true);
+          const entry = pendingExports.get(id);
+          schedulePump();
+          return entry ? entry.promise : Promise.reject(new Error(`unknown pending task ${id}`));
+        }
+        if ((flags & FLAG_TASK_REJECTED) !== 0) {
+          const ptr = dv.getUint32(base + 8, true);
+          const len = dv.getInt32(base + 16, true);
+          const msg = readUtf16(ptr, len);
+          freeSlot(base);
+          return Promise.reject(new Error(msg || "Task faulted"));
+        }
+        if ((flags & FLAG_TASK_RESOLVED) !== 0) {
+          const len = dv.getInt32(base + 16, true);
+          const ptr = dv.getUint32(base + 8, true);
+          const val = (len > 0 && ptr !== 0) ? readSlot(ptr) : undefined;
+          freeSlot(base);
+          return Promise.resolve(val);
+        }
+        return undefined;
       }
       default: return undefined;
     }
@@ -101,16 +295,30 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
     if (tag === TAG_VOID || (flags & FLAG_NULL) !== 0) return undefined;
     if (tag === TAG_STR || tag === TAG_EX)
       return readUtf16(dv.getUint32(base + 8, true), dv.getInt32(base + 16, true));
+    if (tag === TAG_ARRAY || tag === TAG_ARRAY_SEGMENT) {
+      const ptr = dv.getUint32(base + 8, true);
+      const len = dv.getInt32(base + 16, true);
+      const elemTag = dv.getInt32(base + 20, true);
+      return elemTag === TAG_STR ? readStringArray(ptr, len) : readTypedArray(ptr, len, elemTag, true);
+    }
+    if (tag === TAG_SPAN) {
+      const ptr = dv.getUint32(base + 8, true);
+      const len = dv.getInt32(base + 16, true);
+      const elemTag = dv.getInt32(base + 20, true);
+      return readTypedArray(ptr, len, elemTag, false);
+    }
     return readSlot(base);
   };
 
-  const writeSlot = (base, tag, val) => {
+  const writeSlot = (base, sig, val) => {
+    const tag = typeof sig === "number" ? sig : sig.tag;
+    const elemTag = typeof sig === "number" ? 0 : sig.elem;
     const dv = view();
     dv.setInt32(base, tag, true);
     dv.setInt32(base + 4, 0, true);
     dv.setBigInt64(base + 8, 0n, true);
     dv.setInt32(base + 16, 0, true);
-    dv.setInt32(base + 20, 0, true);
+    dv.setInt32(base + 20, elemTag, true);
     if (tag === TAG_VOID) return;
     if (val === null || val === undefined) { dv.setInt32(base + 4, FLAG_NULL, true); return; }
     switch (tag) {
@@ -132,15 +340,38 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
       case TAG_F64: dv.setFloat64(base + 8, Number(val), true); break;
       case TAG_STR:
       case TAG_EX: {
-        const s = String(val);
-        const { ptr, len } = writeUtf16(s);
+        const { ptr, len } = writeUtf16(String(val));
         const dv2 = view();
         dv2.setInt32(base + 4, len > 0 ? FLAG_OWNED : 0, true);
         dv2.setBigUint64(base + 8, BigInt(ptr >>> 0), true);
         dv2.setInt32(base + 16, len, true);
         break;
       }
+      case TAG_ARRAY:
+      case TAG_ARRAY_SEGMENT:
+      case TAG_SPAN: {
+        const { ptr, len } = elemTag === TAG_STR ? writeStringArray(val) : writeTypedArray(val, elemTag);
+        const dv2 = view();
+        dv2.setInt32(base + 4, len > 0 ? FLAG_OWNED : 0, true);
+        dv2.setBigUint64(base + 8, BigInt(ptr >>> 0), true);
+        dv2.setInt32(base + 16, len, true);
+        dv2.setInt32(base + 20, elemTag, true);
+        break;
+      }
     }
+  };
+
+  const settleManagedTask = (managedId, isReject, sig, val) => {
+    const slot = allocOrThrow(SLOT_BYTES);
+    try {
+      if (!isReject && sig.tag === TAG_VOID) writeSlot(slot, TAG_VOID, undefined);
+      else writeSlot(slot, sig, val);
+      wasmExports.csharpc_js_settle_task(managedId, isReject ? 1 : 0, slot);
+    } finally {
+      freeSlot(slot);
+      wasmExports.csharpc_js_free(slot);
+    }
+    schedulePump();
   };
 
   const boundImports = [];
@@ -226,7 +457,19 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         return 0;
       },
       path_filestat_get: () => 44,
+      poll_oneoff: (inPtr, outPtr, nsubs, neventsPtr) => {
+        const dv = view();
+        for (let i = 0; i < nsubs; i++) {
+          const s = inPtr + i * 48, e = outPtr + i * 32;
+          dv.setBigUint64(e, dv.getBigUint64(s, true), true);
+          dv.setUint16(e + 8, 0, true);
+          dv.setUint8(e + 10, dv.getUint8(s + 8));
+        }
+        dv.setUint32(neventsPtr, nsubs, true);
+        return 0;
+      },
       proc_exit: (code) => { exitCode = code; throw { __wasiExit: true, code }; },
+      sched_yield: () => 0,
       random_get: (ptr, len) => {
         const buf = u8().subarray(ptr, ptr + len);
         for (let i = 0; i < len; i += 65536)
@@ -242,8 +485,8 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         if (!mod || fnName === "__proto__" || fnName === "constructor" || fnName === "prototype" || Object.hasOwn(Object.prototype, fnName)) return -1;
         const fn = mod[fnName];
         if (typeof fn !== "function") return -1;
-        const sig = Array.from(u8().subarray(sigPtr, sigPtr + sigLen));
-        boundImports.push({ fn, retTag: sig[0] ?? TAG_VOID });
+        const sig = decodeSig(sigPtr, sigLen);
+        boundImports.push({ fn, retSig: sig[0] ?? { tag: TAG_VOID, elem: 0, sub: 0 } });
         return boundImports.length - 1;
       },
       csharpc_js_invoke: (id, argsPtr, count) => {
@@ -252,10 +495,65 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
           const callArgs = [];
           for (let i = 2; i < count; i++) callArgs.push(readSlotBorrow(argsPtr + i * SLOT_BYTES));
           const res = entry.fn(...callArgs);
-          if (count > 1 && entry.retTag !== TAG_VOID) writeSlot(argsPtr + SLOT_BYTES, entry.retTag, res);
+          if (count > 1 && entry.retSig.tag !== TAG_VOID) {
+            if (entry.retSig.tag === TAG_TASK) {
+              const slot = argsPtr + SLOT_BYTES;
+              if (res === null || res === undefined) {
+                const dv = view();
+                dv.setInt32(slot, TAG_TASK, true);
+                dv.setInt32(slot + 4, FLAG_NULL, true);
+                dv.setBigInt64(slot + 8, 0n, true);
+                dv.setInt32(slot + 16, 0, true);
+                dv.setInt32(slot + 20, entry.retSig.elem, true);
+              } else {
+                const p = typeof res.then === "function" ? res : Promise.resolve(res);
+                const handle = nextImportTaskId++;
+                pendingImports.set(handle, { promise: p, resSig: { tag: entry.retSig.elem, elem: entry.retSig.sub, sub: 0 } });
+                const dv = view();
+                dv.setInt32(slot, TAG_TASK, true);
+                dv.setInt32(slot + 4, FLAG_TASK_PENDING, true);
+                dv.setBigInt64(slot + 8, BigInt(handle), true);
+                dv.setInt32(slot + 16, 0, true);
+                dv.setInt32(slot + 20, entry.retSig.elem, true);
+              }
+            } else {
+              writeSlot(argsPtr + SLOT_BYTES, entry.retSig, res);
+            }
+          }
         } catch (err) {
           if (count > 0) writeSlot(argsPtr, TAG_EX, err instanceof Error ? err.message : String(err));
         }
+      },
+      csharpc_js_create_promise: () => {
+        const id = nextPromiseId++;
+        let resolve, reject;
+        const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+        pendingExports.set(id, { promise, resolve, reject });
+        return id;
+      },
+      csharpc_js_resolve_promise: (id, isReject, slotPtr) => {
+        const entry = pendingExports.get(id);
+        if (!entry) return;
+        pendingExports.delete(id);
+        if (isReject !== 0) {
+          const msg = slotPtr ? readSlot(slotPtr) : undefined;
+          entry.reject(new Error(msg !== undefined ? String(msg) : "Task faulted"));
+        } else {
+          const val = slotPtr ? readSlot(slotPtr) : undefined;
+          entry.resolve(val);
+        }
+      },
+      csharpc_js_attach_task: (jsHandle, managedId) => {
+        const entry = pendingImports.get(jsHandle);
+        pendingImports.delete(jsHandle);
+        if (!entry) {
+          settleManagedTask(managedId, true, { tag: TAG_EX, elem: 0, sub: 0 }, `unknown JS promise handle ${jsHandle}`);
+          return;
+        }
+        entry.promise.then(
+          (val) => settleManagedTask(managedId, false, entry.resSig, val),
+          (err) => settleManagedTask(managedId, true, { tag: TAG_EX, elem: 0, sub: 0 }, err instanceof Error ? err.message : String(err))
+        );
       },
       csharpc_js_bind_export: (namePtr, nameLen, hash, sigPtr, sigLen) => {
         const fqn = readUtf16(namePtr, nameLen);
@@ -263,30 +561,30 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         if (exportId < 0) throw new Error(`JSExport '${fqn}' (hash ${hash}) not found in module`);
         const colon = fqn.lastIndexOf(":");
         const shortName = fqn.slice(colon + 1);
-        const sig = Array.from(u8().subarray(sigPtr, sigPtr + sigLen));
-        const retTag = sig[0] ?? TAG_VOID;
-        const argTags = sig.slice(1);
+        const sig = decodeSig(sigPtr, sigLen);
+        const retSig = sig[0] ?? { tag: TAG_VOID, elem: 0, sub: 0 };
+        const argSigs = sig.slice(1);
         const fn = (...callArgs) => {
-          const total = 2 + argTags.length;
+          const total = 2 + argSigs.length;
           const buf = allocOrThrow(total * SLOT_BYTES);
+          const spanCopies = [];
           try {
             writeSlot(buf, TAG_VOID, undefined);
             writeSlot(buf + SLOT_BYTES, TAG_VOID, undefined);
-            for (let i = 0; i < argTags.length; i++)
-              writeSlot(buf + (2 + i) * SLOT_BYTES, argTags[i], callArgs[i]);
-            wasmExports.csharpc_js_call_export(exportId, buf);
-            const ex = readSlot(buf);
-            if (ex !== undefined) throw new Error(String(ex));
-            return retTag === TAG_VOID ? undefined : readSlot(buf + SLOT_BYTES);
-          } finally {
-            for (let i = 0; i < total; i++) {
-              const slot = buf + i * SLOT_BYTES;
-              const dv = view();
-              if ((dv.getInt32(slot + 4, true) & FLAG_OWNED) !== 0) {
-                const p = dv.getUint32(slot + 8, true);
-                if (p !== 0) wasmExports.csharpc_js_free(p);
+            for (let i = 0; i < argSigs.length; i++) {
+              const slot = buf + (2 + i) * SLOT_BYTES;
+              writeSlot(slot, argSigs[i], callArgs[i]);
+              if (argSigs[i].tag === TAG_SPAN && ArrayBuffer.isView(callArgs[i]) && !(callArgs[i] instanceof DataView)) {
+                spanCopies.push({ slot, target: callArgs[i], elemTag: argSigs[i].elem });
               }
             }
+            wasmExports.csharpc_js_call_export(exportId, buf);
+            for (const sc of spanCopies) copySpanBack(sc.slot, sc.target, sc.elemTag);
+            const ex = readSlot(buf);
+            if (ex !== undefined) throw new Error(String(ex));
+            return retSig.tag === TAG_VOID ? undefined : readSlot(buf + SLOT_BYTES);
+          } finally {
+            for (let i = 0; i < total; i++) freeSlot(buf + i * SLOT_BYTES);
             wasmExports.csharpc_js_free(buf);
           }
         };

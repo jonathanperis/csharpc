@@ -2960,9 +2960,15 @@ typedef struct { csrt_GcThread* gt; void (*loop)(void); } LoopStart;
 static void* loop_thread_main(void* arg) {
     LoopStart start = *(LoopStart*)arg;
     free(arg);
+    csrt_Thread* t = start.gt->managed;
     csrt_gc_thread_attach(start.gt);
-    tl_current = start.gt->managed;
-    start.loop();  // never returns
+    tl_current = t;
+    start.loop();
+    if (tl_owned_mutexes) __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_ABANDON_ALL, NULL);
+    atomic_store(&t->state, THREAD_STOPPED);
+    tl_current = NULL;
+    csrt_tl_flow = NULL;
+    csrt_gc_thread_detach();
     return NULL;
 }
 #endif
