@@ -130,15 +130,23 @@ public sealed partial class ModuleCodeGen
         return matches.Count == 1 ? matches[0] : null;
     }
 
+    private static int EnclosingTypeParameterCount(INamedTypeSymbol owner)
+    {
+        var count = 0;
+        for (var outer = owner.ContainingType; outer is not null; outer = outer.ContainingType)
+            count += outer.TypeParameters.Length;
+        return count;
+    }
+
     /// <summary>The nullable attributes of the <paramref name="ordinal"/>th type parameter of a BCL type; null where unknown.</summary>
     internal List<AttributeInstance>? FrameworkGenericParameterNullable(INamedTypeSymbol owner, int ordinal)
     {
         if (!IsFrameworkReferenceType(owner) || FrameworkTypeDefinition(owner) is not var (assembly, handle)) return null;
         var reader = assembly.Reader;
         var parameters = reader.GetTypeDefinition(handle).GetGenericParameters();
-        // The CLR lists a nested type's parameters after its container's: ordinals count only this type's own.
-        var own = ordinal - (owner.ContainingType is { } outer ? outer.TypeParameters.Length : 0);
-        return own >= 0 && own < parameters.Count ? NullableAttributesOf(reader, reader.GetGenericParameter(parameters[own]).GetCustomAttributes()) : null;
+        // ECMA-335 lists enclosing types' parameters before this type's own, while Roslyn's Ordinal is 0-based within owner.
+        var idx = EnclosingTypeParameterCount(owner) + ordinal;
+        return idx >= 0 && idx < parameters.Count ? NullableAttributesOf(reader, reader.GetGenericParameter(parameters[idx]).GetCustomAttributes()) : null;
     }
 
     private (FrameworkAssembly Assembly, TypeDefinitionHandle Type)? FrameworkOwner(ISymbol member) =>

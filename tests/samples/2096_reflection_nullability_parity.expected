@@ -1,0 +1,5 @@
+attr BaseField isField=True val=42
+attr BaseProp isField=False val=hi
+iface_name=Nullable
+inner_val=Nullable
+unconstructed_name=UnconstructedOnly

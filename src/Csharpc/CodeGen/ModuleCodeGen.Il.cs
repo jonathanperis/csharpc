@@ -905,8 +905,8 @@ public sealed partial class ModuleCodeGen
                 if (exactEdges.TryGetValue(method, out var own)) { known = true; foreach (var (_, to, isVirtual) in own) Follow(method, to, isVirtual); }
                 if (definitionEdges.TryGetValue(method.OriginalDefinition, out var open)) { known = true; foreach (var (_, to, isVirtual) in open) Follow(method, to, isVirtual); }
                 // An instantiation that was never lowered by itself (so its references are unknown): the definition's merged
-                // references, as before, never fewer.
-                if (!known && edges.TryGetValue(method.OriginalDefinition, out var merged)) foreach (var (_, to, isVirtual) in merged) Follow(method, to, isVirtual);
+                // references, as before, never fewer. Lowered no-op leaves are recorded in _functions and must not inherit other instantiations' edges.
+                if (!known && !_functions.ContainsKey(method) && edges.TryGetValue(method.OriginalDefinition, out var merged)) foreach (var (_, to, isVirtual) in merged) Follow(method, to, isVirtual);
             }
 
         foreach (var (method, message) in _ilBoundaries)

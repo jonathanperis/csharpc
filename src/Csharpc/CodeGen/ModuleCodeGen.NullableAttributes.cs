@@ -81,9 +81,18 @@ public sealed partial class ModuleCodeGen
         if (type.ContainingType is { } outer && !NullableOf(outer).Exact)
         {
             // The container's attributes are not reproduced, so neither are this type's context bytes: its members' full bytes still are.
-            if (_nullableTypes.TryGetValue(type, out var nested)) return nested;
-            nested = new NullableType();
-            _nullableTypes[type] = nested;
+            if (_nullableTypes.TryGetValue(type, out var nested))
+            {
+                if (!nested.Exact) return nested;
+                nested.Exact = false;
+                nested.Slots.Clear();
+                nested.Methods.Clear();
+            }
+            else
+            {
+                nested = new NullableType();
+                _nullableTypes[type] = nested;
+            }
             try { AnalyzeExplicit(type, nested); nested.Explicit = true; }
             catch (NullableUnsupported) { nested.Slots.Clear(); nested.Methods.Clear(); }
             return nested;
@@ -202,7 +211,29 @@ public sealed partial class ModuleCodeGen
             if (!inherited.Contains(itf, SymbolEqualityComparer.Default))
             {
                 var flags = new List<byte>();
-                TypeFlags(itf, null, enabled, flags, topLevelOblivious: true);
+                if (IsGenericContext(itf))
+                {
+                    TypeSyntax? matchedInterface = null;
+                    foreach (var syntaxRef in type.DeclaringSyntaxReferences)
+                    {
+                        if (syntaxRef.GetSyntax() is not TypeDeclarationSyntax { BaseList: { } list }) continue;
+                        var model = Compilation.GetSemanticModel(syntaxRef.SyntaxTree);
+                        foreach (var entry in list.Types)
+                        {
+                            if (entry is SimpleBaseTypeSyntax simple
+                                && SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(simple.Type).Type, itf))
+                            {
+                                matchedInterface = simple.Type;
+                                break;
+                            }
+                        }
+                        if (matchedInterface is not null) break;
+                    }
+                    if (matchedInterface is null) throw new NullableUnsupported();
+                    TypeFlags(itf, matchedInterface, enabled, flags, topLevelOblivious: true);
+                }
+                else
+                    flags.Add(0);
                 Vote(votes, flags);
             }
         foreach (var tp in type.TypeParameters)

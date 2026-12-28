@@ -1330,6 +1330,27 @@ public sealed partial class ModuleCodeGen
                 Describe(type, kinds, null);
                 foreach (var (namedKinds, name) in _damNames.GetValueOrDefault(type) ?? []) Describe(type, namedKinds, name);
                 foreach (var sig in _damSignatures.GetValueOrDefault(type) ?? []) DescribeSignature(type, sig);
+                if (type is INamedTypeSymbol descriptorOwner && _descriptorExactMethods.TryGetValue(descriptorOwner, out var keptMethods))
+                {
+                    foreach (var m in keptMethods)
+                    {
+                        if (!entry.Listed.Add(m)) continue;
+                        try
+                        {
+                            if (m.MethodKind is MethodKind.Constructor or MethodKind.StaticConstructor)
+                            {
+                                entry.Constructors.Add(MethodRecord(m, invoker: !m.IsStatic));
+                                entry.Described |= m.DeclaredAccessibility == Accessibility.Public ? RiPublicConstructors : RiNonPublicConstructors;
+                            }
+                            else
+                            {
+                                entry.Methods.Add(MethodRecord(m, invoker: true, lazy: true));
+                                entry.Described |= m.DeclaredAccessibility == Accessibility.Public ? RiPublicMethods : RiNonPublicMethods;
+                            }
+                        }
+                        catch (CompileError) { }
+                    }
+                }
                 return;
             }
         }
@@ -1368,6 +1389,7 @@ public sealed partial class ModuleCodeGen
             List<AttributeInstance>? attributes;
             var synthesizedUnknown = false;
             var explicitNullable = false;
+            var nullableExplicit = false;
             switch (described)
             {
                 case INamedTypeSymbol named when DescribesOwnAttributes(named) && ((IsProgramType(named) && !CoreLib.IsCoreLib(named)) || IsIlLibraryType(named)):
@@ -1382,13 +1404,14 @@ public sealed partial class ModuleCodeGen
                         mt = MetadataMethodTable(def);
                     }
                     else key = named;
-                    attributes = Decoded(() => { var list = TypeAttributeInstances(named.OriginalDefinition, out var unknown); synthesizedUnknown = unknown; return list; });
+                    attributes = Decoded(() => { var list = TypeAttributeInstances(named.OriginalDefinition, out var unknown, out var hasNullable); synthesizedUnknown = unknown; nullableExplicit = hasNullable; return list; });
                     break;
                 case GenericParameter parameter:
                     key = parameter.Parameter;
                     attributes = Decoded(() => GenericParameterAttributeInstances(parameter.Parameter));
                     explicitNullable = attributes is not null && parameter.Parameter.ContainingSymbol is INamedTypeSymbol parameterOwner
                         && ((ExplicitInfoOfMember(parameter.Parameter) is not null && AnnotationsEnabled(parameterOwner)) || IsFrameworkReferenceType(parameterOwner));
+                    nullableExplicit = explicitNullable;
                     break;
                 default:
                     continue;
@@ -1400,7 +1423,7 @@ public sealed partial class ModuleCodeGen
                 _reflectionEntries[key] = entry;
                 _reflectionOrder.Add(entry);
             }
-            SetTypeAttributes(entry, attributes, synthesizedUnknown);
+            SetTypeAttributes(entry, attributes, synthesizedUnknown, nullableExplicit);
             if (explicitNullable) entry.Described |= RiAttributesUnknown | RiNullableExplicit; // a list only the nullability reader may use
             any = true;
         }
@@ -1414,7 +1437,7 @@ public sealed partial class ModuleCodeGen
                 // csc gives an anonymous type [CompilerGenerated] and [DebuggerDisplay]: csharpc lists only the first, so the program's own query is the
                 // explicit error and the framework's gets [CompilerGenerated] (System.Text.Json looks for its own attributes; TraceLogging's Write<T>
                 // takes a [CompilerGenerated] type as an anonymous payload).
-                SetTypeAttributes(entry, PseudoAttribute("System.Runtime.CompilerServices.CompilerGeneratedAttribute") is { } generated ? [generated] : [], synthesizedUnknown: true);
+                SetTypeAttributes(entry, PseudoAttribute("System.Runtime.CompilerServices.CompilerGeneratedAttribute") is { } generated ? [generated] : [], synthesizedUnknown: true, nullableExplicit: false);
                 any = true;
                 continue;
             }
@@ -1423,8 +1446,9 @@ public sealed partial class ModuleCodeGen
             var slice = IsInUpstreamSliceNamespace(named);
             if (!DescribesOwnAttributes(named) || CoreLib.IsCoreLib(named) && !slice) continue;
             var unknownSynthesized = false;
-            var list = Decoded(() => { var l = TypeAttributeInstances(named.OriginalDefinition, out var unknown); unknownSynthesized = unknown; return l; });
-            SetTypeAttributes(entry, list, unknownSynthesized || slice);
+            var hasNullable = false;
+            var list = Decoded(() => { var l = TypeAttributeInstances(named.OriginalDefinition, out var unknown, out var n); unknownSynthesized = unknown; hasNullable = n; return l; });
+            SetTypeAttributes(entry, list, unknownSynthesized || slice, nullableExplicit: hasNullable && !slice);
             any = true;
         }
         return any;
@@ -1441,7 +1465,7 @@ public sealed partial class ModuleCodeGen
     private static bool DescribesOwnAttributes(INamedTypeSymbol type) =>
         type.TypeKind is TypeKind.Class or TypeKind.Struct or TypeKind.Interface or TypeKind.Enum or TypeKind.Delegate && !type.IsAnonymousType && !type.IsTupleType;
 
-    private void SetTypeAttributes(ReflectionEntry entry, List<AttributeInstance>? attributes, bool synthesizedUnknown = false)
+    private void SetTypeAttributes(ReflectionEntry entry, List<AttributeInstance>? attributes, bool synthesizedUnknown = false, bool nullableExplicit = false)
     {
         if (attributes is null) entry.Described |= RiAttributesUnknown;
         else
@@ -1450,11 +1474,14 @@ public sealed partial class ModuleCodeGen
                 KeepDamAttributeArguments(attributes);
             // The declared attributes are exact; the list's count word says csc synthesizes more (Nullable, ...), which
             // makes the untyped queries and those for System attributes throw while a program's own attributes stay exact.
-            // NullabilityInfoContext keeps reading the list as it did before the bit was written (#199 is about the program's own
-            // untyped queries): the nullable part of a type list is csharpc's model of csc's [NullableContext]/[Nullable].
-            entry.Attributes = synthesizedUnknown ? Attributes(new AttributeSet(attributes, 0, true, NullableExplicit: true)) : Attributes(attributes);
+            // Only mark NullableExplicit when exact nullable attributes were actually produced.
+            entry.Attributes = synthesizedUnknown ? Attributes(new AttributeSet(attributes, 0, true, NullableExplicit: nullableExplicit)) : Attributes(attributes);
             entry.Described |= RiAttributes;
-            if (synthesizedUnknown && entry.Type is INamedTypeSymbol frameworkType && IsFrameworkReferenceType(frameworkType)) entry.Described |= RiAttributesUnknown | RiNullableExplicit;
+            if (synthesizedUnknown && entry.Type is INamedTypeSymbol frameworkType && IsFrameworkReferenceType(frameworkType))
+            {
+                entry.Described |= RiAttributesUnknown;
+                if (nullableExplicit) entry.Described |= RiNullableExplicit;
+            }
             entry.InheritedAttributes = !synthesizedUnknown && entry.Type is INamedTypeSymbol { TypeKind: TypeKind.Class } named ? InheritedTypeAttributes(named, attributes) : null;
         }
     }
@@ -1469,9 +1496,10 @@ public sealed partial class ModuleCodeGen
         var list = new List<AttributeInstance>(own);
         for (var b = type.BaseType; b is not null && b.SpecialType != SpecialType.System_Object; b = b.BaseType)
         {
-            if (!IsProgramType(b)) break; // a library base: csharpc keeps no attributes for it (the run-time query treats it as having none)
+            if (!IsProgramType(b) && (b.OriginalDefinition.MetadataToken == 0 || Il.OwnerOf(b.OriginalDefinition) is null))
+                return null; // unresolvable/reference-assembly base: inherited attributes are not known exactly
             var unknown = false;
-            var baseList = Decoded(() => { var l = TypeAttributeInstances(b.OriginalDefinition, out var u); unknown = u; return l; });
+            var baseList = Decoded(() => { var l = TypeAttributeInstances(b.OriginalDefinition, out var u, out _); unknown = u; return l; });
             if (baseList is null || unknown) return null;
             foreach (var a in baseList)
             {
@@ -1492,9 +1520,10 @@ public sealed partial class ModuleCodeGen
     }
 
     /// <summary>A type definition's attributes as RuntimeType reports them; null when csharpc can't know them exactly.</summary>
-    private List<AttributeInstance>? TypeAttributeInstances(INamedTypeSymbol definition, out bool synthesizedUnknown)
+    private List<AttributeInstance>? TypeAttributeInstances(INamedTypeSymbol definition, out bool synthesizedUnknown, out bool nullableExplicit)
     {
         synthesizedUnknown = false;
+        nullableExplicit = false;
         var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
         if (il is not null)
         {
@@ -1518,14 +1547,14 @@ public sealed partial class ModuleCodeGen
         if (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
         {
             // A BCL type: its nullable attributes come from the implementation assembly, the rest of its list is unknown.
-            if (FrameworkTypeNullable(definition) is { } frameworkList) { synthesizedUnknown = true; return frameworkList; }
+            if (FrameworkTypeNullable(definition) is { } frameworkList) { synthesizedUnknown = true; nullableExplicit = true; return frameworkList; }
             return null;
         }
         // Source types: Roslyn's symbols omit the attributes the compiler synthesizes into metadata.
         synthesizedUnknown = SynthesizesTypeAttributes(definition);
         // [StructLayout] is the type's layout flag, not a listed attribute. [NullableContext] and [Nullable] come first.
         var declared = definition.GetAttributes().Where(a => !IsUnlistedAttribute(a)).Select(FromAttributeData).OfType<AttributeInstance>().ToList();
-        if (NullableTypeAttributes(definition) is { } nullable) declared.InsertRange(0, nullable);
+        if (NullableTypeAttributes(definition) is { } nullable) { declared.InsertRange(0, nullable); nullableExplicit = true; }
         // A type that declares `required` members is marked [RequiredMember] (after the nullable ones).
         if (definition.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }) && RequiredMemberInstance() is { } required) declared.Add(required);
         return declared;
@@ -1550,7 +1579,9 @@ public sealed partial class ModuleCodeGen
         if (il is not null)
         {
             var handles = owner is INamedTypeSymbol type ? il.TypeDefinitionOf(type).GetGenericParameters() : il.MethodDefinitionOf((IMethodSymbol)owner).GetGenericParameters();
-            var row = il.Reader.GetGenericParameter(handles[parameter.Ordinal]);
+            var idx = owner is INamedTypeSymbol paramOwnerType ? EnclosingTypeParameterCount(paramOwnerType) + parameter.Ordinal : parameter.Ordinal;
+            if (idx < 0 || idx >= handles.Count) return null;
+            var row = il.Reader.GetGenericParameter(handles[idx]);
             return DecodeAttributes(il, row.GetCustomAttributes(), owner is INamedTypeSymbol t ? IlGenericContext.For(t) : IlGenericContext.For((IMethodSymbol)owner)).ToList();
         }
         if (owner.MetadataToken != 0 || !owner.Locations.Any(l => l.IsInSource))
@@ -1721,7 +1752,9 @@ public sealed partial class ModuleCodeGen
                 var il = definition.MetadataToken != 0 ? Il.OwnerOf(definition) : null;
                 var attributes = il is not null
                     ? new AttributeSet(DecodeAttributes(il, il.PropertyDefinitionOf(definition).GetCustomAttributes(), IlGenericContext.For(definition.ContainingType)).ToList(), 0, false)
-                    : SourcePropertyAttributes(definition);
+                    : (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
+                        ? new AttributeSet([], 0, true)
+                        : SourcePropertyAttributes(definition);
                 if (ShouldApplyAttributeDataflow(p)) KeepDamAttributeArguments(attributes.Instances);
                 MarkPropertyAccessors(p);
                 uint flags = (isPublic ? 1u : 0u) | (p.IsStatic ? 2u : 0u) | (p.RefKind != RefKind.None ? 4u /* CSRT_PROPERTY_BYREF */ : 0u)
@@ -1771,7 +1804,8 @@ public sealed partial class ModuleCodeGen
                 entry.Fields.Add(new FieldRecordData(CString("value__"), MetadataMethodTable(t), MetadataMethodTable(underlying), stub, setStub, [], 0x606));
             }
             // CoreCLR's order: instance fields, then static ones (its FieldDescs), then constants (metadata only).
-            foreach (var member in FieldMembersInOrder(t))
+            var members = FieldMembersInOrder(t, out var unknownEventBits);
+            foreach (var member in members)
             {
                 if (member is IEventSymbol fieldLike)
                 {
@@ -1810,6 +1844,8 @@ public sealed partial class ModuleCodeGen
                 entry.Listed.Add(f);
                 entry.Fields.Add(record);
             }
+            if ((unknownEventBits & RiPublicFields) != 0) Unknown(RiPublicFields);
+            if ((unknownEventBits & RiNonPublicFields) != 0) Unknown(RiNonPublicFields);
         }
 
         void Unknown(uint bit)
@@ -1825,10 +1861,11 @@ public sealed partial class ModuleCodeGen
     /// fields, static ones, constants, each in declaration order (metadata order for IL types, where an event's
     /// backing field is the FieldDef named like it).
     /// </summary>
-    private List<ISymbol> FieldMembersInOrder(INamedTypeSymbol type)
+    private List<ISymbol> FieldMembersInOrder(INamedTypeSymbol type, out uint unknownEventBits)
     {
         var il = type.OriginalDefinition.MetadataToken != 0 ? Il.OwnerOf(type.OriginalDefinition) : null;
         var items = new List<(ISymbol Member, int Class, int Order)>();
+        unknownEventBits = 0;
         int position = 0;
         foreach (var member in type.GetMembers())
         {
@@ -1839,10 +1876,20 @@ public sealed partial class ModuleCodeGen
                     ? MetadataTokens.GetRowNumber(MetadataTokens.EntityHandle(f.OriginalDefinition.MetadataToken)) : position;
                 items.Add((f, f.IsConst ? 2 : f.IsStatic ? 1 : 0, row));
             }
-            else if (member is IEventSymbol e && HasEventBackingField(e, il))
+            else if (member is IEventSymbol e)
             {
-                var row = il is not null ? MetadataTokens.GetRowNumber(il.BackingFieldOf(e)!.Value.Handle) : position;
-                items.Add((e, e.IsStatic ? 1 : 0, row));
+                try
+                {
+                    if (HasEventBackingField(e, il))
+                    {
+                        var row = il is not null ? MetadataTokens.GetRowNumber(il.BackingFieldOf(e)!.Value.Handle) : position;
+                        items.Add((e, e.IsStatic ? 1 : 0, row));
+                    }
+                }
+                catch (CompileError)
+                {
+                    unknownEventBits |= RiNonPublicFields;
+                }
             }
         }
         return items.OrderBy(i => i.Class).ThenBy(i => i.Order).Select(i => i.Member).ToList();
@@ -2044,7 +2091,9 @@ public sealed partial class ModuleCodeGen
             if (field.IsConst) attributes |= 0x40 | 0x8000; // Literal | HasDefault
             if (field.IsImplicitlyDeclared && field.AssociatedSymbol is not IPropertySymbol)
                 throw CompileError.Unsupported($"reflection over the compiler-generated field '{field}'", field);
-            set = SourceFieldAttributes(definition);
+            set = (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
+                ? new AttributeSet([], 0, true)
+                : SourceFieldAttributes(definition);
         }
         if (field.IsVolatile) attributes |= 1u << 29; // CSRT_FIELD_VOLATILE
         if (ShouldApplyAttributeDataflow(field)) KeepDamAttributeArguments(set.Instances);
@@ -2434,7 +2483,12 @@ public sealed partial class ModuleCodeGen
     private AttributeSet MethodAttributeSet(IMethodSymbol method, IlAssembly? il)
     {
         var definition = method.OriginalDefinition;
-        if (il is null) return SourceMethodAttributes(definition);
+        if (il is null)
+        {
+            if (definition.MetadataToken != 0 || !definition.Locations.Any(l => l.IsInSource))
+                return FrameworkMethodNullable(definition) is { } methodNullable ? FrameworkNullableSet(methodNullable) : new AttributeSet([], 0, true);
+            return SourceMethodAttributes(definition);
+        }
         var row = il.MethodDefinitionOf(definition);
         // [PreserveSig] is a pseudo-custom attribute taken from the method's flags ([DllImport] is another in CoreCLR; NativeAOT keeps none).
         var list = DecodeAttributes(il, row.GetCustomAttributes(), IlGenericContext.For(definition)).ToList();
@@ -2462,7 +2516,13 @@ public sealed partial class ModuleCodeGen
 
     private AttributeSet ParameterAttributeSet(IParameterSymbol p, (IlAssembly Assembly, Parameter Row)? row)
     {
-        if (row is not { } r) return SourceParameterAttributes(p);
+        if (row is not { } r)
+        {
+            var owner = p.ContainingSymbol.OriginalDefinition;
+            if (owner.MetadataToken != 0 || !owner.Locations.Any(l => l.IsInSource))
+                return owner is IMethodSymbol ms && FrameworkParameterNullable(ms, p.Ordinal + 1) is { } paramNullable ? FrameworkNullableSet(paramNullable) : new AttributeSet([], 0, true);
+            return SourceParameterAttributes(p);
+        }
         var list = DecodeAttributes(r.Assembly, r.Row.GetCustomAttributes(), IlGenericContext.For(p.ContainingSymbol.OriginalDefinition)).ToList();
         // Pseudo-custom attributes come last, as CoreCLR lists them: [In], [Out], [Optional].
         var pseudo = 0;
@@ -2530,7 +2590,9 @@ public sealed partial class ModuleCodeGen
         var fixedArgs = data.ConstructorArguments.Select((c, i) => Value(c, ctor.Parameters[Math.Min(i, ctor.Parameters.Length - 1)].Type)).ToImmutableArray();
         var named = data.NamedArguments.Select(n =>
         {
-            var member = data.AttributeClass!.GetMembers(n.Key).FirstOrDefault();
+            ISymbol? member = null;
+            for (var t = data.AttributeClass; t is not null && member is null; t = t.BaseType)
+                member = t.GetMembers(n.Key).FirstOrDefault(m => m is IFieldSymbol or IPropertySymbol);
             var type = member switch { IPropertySymbol prop => prop.Type, IFieldSymbol f => f.Type, _ => n.Value.Type! };
             return (n.Key, member is IFieldSymbol, Value(n.Value, type));
         }).ToImmutableArray();

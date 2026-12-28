@@ -25,6 +25,7 @@ public sealed partial class ModuleCodeGen
     public IReadOnlyList<string> RootAssemblies { get; init; } = [];
 
     private readonly HashSet<INamedTypeSymbol> _descriptorPartialTypes = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<INamedTypeSymbol, HashSet<IMethodSymbol>> _descriptorExactMethods = new(SymbolEqualityComparer.Default);
     private readonly List<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)> _descriptorNestedTypes = [];
     private readonly HashSet<(INamedTypeSymbol Owner, INamedTypeSymbol Nested)> _descriptorNestedTypeSet = new(NestedTypePairComparer.Instance);
 
@@ -452,6 +453,9 @@ public sealed partial class ModuleCodeGen
                     {
                         entry.Methods.Add(MethodRecord(m, invoker: true, lazy: true));
                         entry.Described |= m.DeclaredAccessibility == Accessibility.Public ? RiPublicMethods : RiNonPublicMethods;
+                        if (!_descriptorExactMethods.TryGetValue(type, out var kept))
+                            _descriptorExactMethods[type] = kept = new(SymbolEqualityComparer.Default);
+                        kept.Add(m);
                     }
                     catch (CompileError) { }
                 }
@@ -476,6 +480,9 @@ public sealed partial class ModuleCodeGen
                     {
                         ctorEntry.Constructors.Add(MethodRecord(c, invoker: !c.IsStatic));
                         ctorEntry.Described |= c.DeclaredAccessibility == Accessibility.Public ? RiPublicConstructors : RiNonPublicConstructors;
+                        if (!_descriptorExactMethods.TryGetValue(type, out var kept))
+                            _descriptorExactMethods[type] = kept = new(SymbolEqualityComparer.Default);
+                        kept.Add(c);
                     }
                     catch (CompileError) { }
                 }
