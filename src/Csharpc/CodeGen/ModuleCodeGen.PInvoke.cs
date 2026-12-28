@@ -1158,8 +1158,9 @@ public sealed partial class FunctionCodeGen
                     LLVMValueRef origBase = LlvmContext.Null(L.Ptr);
                     if (nl.StringSlotCount > 0)
                     {
-                        var callocFn = m.CoreLibHelperMethod("Libc", "calloc");
-                        origBase = _b.Call(callocFn.Type, callocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, origCount, L.ConstInt(L.I64, 0)), origCount, L.ConstInt(L.I64, 1)), L.ConstInt(L.I64, (long)T.PointerSize)]);
+                        var origBytes = CheckedByteCount(origCount, T.PointerSize);
+                        origBase = _b.Call(allocFn.Type, allocFn.Fn, [_b.Select(_b.ICmp(LLVMIntPredicate.SGT, origBytes, L.ConstInt(L.I64, 0)), origBytes, L.ConstInt(L.I64, 1))]);
+                        MemSet(origBase, origBytes);
                         _b.Store(origBase, origSlot);
                     }
                     if (p.HasIn)

@@ -609,7 +609,7 @@ public sealed partial class ModuleCodeGen
             : layout.RuntimeSlots.TryGetValue(i, out var runtimeSlot)
                 ? RuntimeSlotFunction(runtimeSlot)
             : i < ClassLayout.ObjectSlotCount
-                ? Runtime(s_objectSlotDefaults[i], Llvm.Ptr, Llvm.Ptr).Fn
+                ? RuntimeSlotFunction(s_objectSlotDefaults[i])
             : constructed && DictionaryForSlot(layout, i) is { } dictionary
                 ? dictionary
                 : LlvmContext.Null(Llvm.Ptr)).ToArray();

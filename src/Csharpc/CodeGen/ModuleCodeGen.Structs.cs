@@ -829,7 +829,13 @@ public sealed partial class ModuleCodeGen
         try { target = GetFunction(method); }
         finally { _slotReference = outerSlot; }
         if (_unboxingThunks.TryGetValue(target.Fn.Handle, out var existing)) return existing;
-        var fn = Module.AddFunction(Mangler.Method(method) + "$unbox", target.Type);
+        var mapped = CoreLib.Map(method);
+        var byValueShadow = mapped is not null && CoreLib.IsInstanceShadow(mapped) && mapped.Parameters[0].RefKind == RefKind.None;
+        var thunkType = byValueShadow
+            ? Llvm.FunctionType(method.ReturnsVoid ? Llvm.Void : Types.Value(method.ReturnType),
+                [Llvm.Ptr, .. method.Parameters.Select(p => p.RefKind == RefKind.None ? Types.Value(p.Type) : Llvm.Ptr)])
+            : target.Type;
+        var fn = Module.AddFunction(Mangler.Method(method) + "$unbox", thunkType);
         _unboxingThunks[target.Fn.Handle] = fn;
         Native.LLVMSetLinkage(fn, LLVMLinkage.Internal);
         using var b = new IrBuilder(Llvm);
@@ -838,8 +844,8 @@ public sealed partial class ModuleCodeGen
         args[0] = b.InBoundsGep(Llvm.I8, fn.Param(0), [Llvm.ConstInt(Llvm.I64, 8)], "payload");
         // A corelib [ShadowInstance] static standing for the method takes the receiver by value (a library struct's override with no shadow
         // of its own, ValueTask/CancellationToken's Equals and GetHashCode, #96): the value in the box, not its address.
-        if (CoreLib.Map(method) is { } mapped && CoreLib.IsInstanceShadow(mapped) && mapped.Parameters[0].RefKind == RefKind.None)
-            args[0] = b.Load(Types.Storage(mapped.Parameters[0].Type), args[0]);
+        if (byValueShadow)
+            args[0] = b.Load(Types.Storage(mapped!.Parameters[0].Type), args[0]);
         for (var i = 1; i < args.Length; i++) args[i] = fn.Param((uint)i);
         var result = b.Call(target.Type, target.Fn, args);
         if (method.ReturnsVoid) b.RetVoid(); else b.Ret(result);

@@ -55,8 +55,7 @@ public sealed partial class ModuleCodeGen
         var map = Module.AddGlobal($"csharpc.iterator{id}.imap", Native.LLVMTypeOf(mapInit), mapInit, constant: true, linkage: LLVMLinkage.Internal);
         Native.LLVMSetUnnamedAddress(map, 2);
 
-        string[] defaults = ["csrt_object_to_string_default", "csrt_object_equals_default", "csrt_object_get_hash_code_default"];
-        var vtable = defaults.Select(d => Runtime(d, Llvm.Ptr, Llvm.Ptr).Fn).ToArray();
+        var vtable = DefaultObjectSlots();
         var name = $"<{(isAsync ? "async " : "")}iterator of {element.ToDisplayString()}>";
         var (iterMtName, iterMtNameFlag) = MtNameField(name);
         var init = Llvm.ConstStruct(

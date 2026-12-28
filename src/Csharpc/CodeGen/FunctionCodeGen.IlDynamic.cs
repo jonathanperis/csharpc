@@ -244,6 +244,7 @@ public sealed partial class FunctionCodeGen
         : new IlEntry(carried.Kind, loaded, carried.Type)
         {
             Symbol = carried.Symbol, NonNull = carried.NonNull, Constant = carried.Constant,
+            FromLocal = carried.FromLocal,
             TypeArray = carried.TypeArray, MethodCandidates = carried.MethodCandidates, CandidateTypes = carried.CandidateTypes,
         };
 
@@ -265,6 +266,18 @@ public sealed partial class FunctionCodeGen
         var carried = new IlEntry?[values.Count];
         for (var i = 0; i < values.Count; i++)
             if (IlCarries(values[i])) carried[i] = values[i];
+        return carried;
+    }
+
+    private static IlEntry?[]? IlCarryDynamicOnly(List<IlEntry> values)
+    {
+        var any = false;
+        for (var i = 0; i < values.Count; i++)
+            if (values[i].Dynamic is not null) { any = true; break; }
+        if (!any) return null;
+        var carried = new IlEntry?[values.Count];
+        for (var i = 0; i < values.Count; i++)
+            if (values[i].Dynamic is not null) carried[i] = values[i];
         return carried;
     }
 
