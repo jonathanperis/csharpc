@@ -22,6 +22,8 @@ Use `--hardening` to control binary-level exploit mitigations. The default level
 | NativeAOT (.NET 11) | yes | full | yes | yes | no | no |
 | .NET JIT apphost (.NET 11) | yes | full | yes | yes | no | no |
 
+*(Note: `_FORTIFY_SOURCE=3` applies to `csrt`'s C runtime code, not LLVM-lowered managed codegen; `.NET JIT apphost` is the native launcher stub rather than the managed application. On Windows, NativeAOT enables CET shadow stacks by default on supported hardware.)*
+
 ### Cost
 
 The `default` profile sits within measurement noise on `tools/hardening-bench.py` (`shapes` -4%, `sieve` -4%, `binarytrees` +2%). Turning on `--hardening max` adds roughly **8–16 %** on call-heavy benchmarks due to CET, even while Linux user-space IBT enforcement is not yet universally active ([ADR 0009](adr/0009-hardening-by-default.md)).
@@ -47,6 +49,6 @@ Every managed safety check is lowered explicitly into LLVM IR and verified by di
 ## Sanitizers, fuzzing, and supply chain
 
 - **AddressSanitizer & UndefinedBehaviorSanitizer (`--sanitize=address,undefined`):** Also available via `CSHARPC_SANITIZE`, this compiles `csrt` with LLVM sanitizers and disables ASan fake stacks so the conservative GC continues to see every real stack slot.
-- **LibFuzzer (`tools/fuzz/run.sh`):** Fuzzes the C runtime's UTF-8/UTF-16 decoding, ordinal string routines, and `Enum.Parse` under ASan and UBSan using `tools/fuzz/fuzz_runtime.cpp`.
+- **LibFuzzer (`tools/fuzz/run.sh`):** Manually runnable harness fuzzing `csrt`'s UTF-8/UTF-16 decoding, ordinal string routines, and `Enum.Parse` under ASan and UBSan using `tools/fuzz/fuzz_runtime.cpp` (targeted parser surface, not continuous whole-runtime CI fuzzing).
 - **Differential corelib fuzzing (`tools/fuzz/corelib.sh`):** Diffs `CorelibFuzz.cs` formatting and parsing directly against `dotnet run`. It has caught UTF-8 out-of-bounds reads, integer `"R<n>"` formatting bugs, and edge cases that now live in `tests/samples/`.
-- **Reproducible builds & minimal dependencies:** Without `-g`, identical inputs and options produce bit-identical binaries across working directories — see [Reproducible builds](testing.md#reproducible-builds). Roslyn is the only external NuGet dependency of the compiler itself (`csrt` builds locally from C source), and GitHub Actions workflows use SHA-pinned actions with read-only tokens.
+- **Reproducible builds & minimal dependencies:** Without `-g`, identical inputs and options produce bit-identical binaries across working directories — see [Reproducible builds](testing.md#reproducible-builds). Roslyn is the only external NuGet dependency of the compiler itself (`csrt` builds locally from C source), and GitHub Actions workflows use SHA-pinned actions with least-privilege tokens (read-only by default, scoped write only on Pages, CodeQL, scheduled-health, and release workflows).

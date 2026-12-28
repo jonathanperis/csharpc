@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M9 harness (docs/06-roadmap.md, "M9"): TechEmpower's ASP.NET Core [Platform] entry
+"""TechEmpower harness (docs/benchmarks.md, docs/capabilities.md): TechEmpower's ASP.NET Core [Platform] entry
 (benchmarks/techempower/app) built with NativeAOT, with csharpc (via ordinary
 `dotnet publish -p:PublishAot=true` on the M8 zero-ILCompiler fork SDK) and on the JIT, verified with
 TechEmpower's own rules and loaded the way TechEmpower loads it; every metric side by side, with a

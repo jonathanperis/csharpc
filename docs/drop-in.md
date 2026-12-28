@@ -30,7 +30,7 @@ Add a package reference to your project:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Csharpc.Sdk" Version="0.1.0-alpha.*" PrivateAssets="all" />
+  <PackageReference Include="Csharpc.Sdk" Version="0.2.0-alpha.*" PrivateAssets="all" />
 </ItemGroup>
 ```
 

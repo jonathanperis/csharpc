@@ -6,7 +6,7 @@
 
 ## Rationale
 
-Re-parsing `src/Csharpc/corelib` (`204` `.cs` files, `~59.0k` lines, `3.1 MB`) and binding reached corelib bodies as C# source on every invocation adds significant front-end latency and memory overhead compared to lazy IL lowering.
+Re-parsing `src/Csharpc/corelib` (`204` `.cs` files, `~60.4k` lines, `3.1 MB`) and binding reached corelib bodies as C# source on every invocation adds significant front-end latency and memory overhead compared to lazy IL lowering.
 
 ## Current Design
 

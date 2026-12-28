@@ -2,7 +2,7 @@
 
 Welcome! Every program compiled by `csharpc` must match real `.NET` (`dotnet run`) byte for byte on stdout and exit code, so please never edit `.expected` files by hand.
 
-To keep the backlog focused, open issues are capped at **5** at a time. Every change follows the same flow: open an issue first, work on a branch from `main`, open a pull request with `Fixes #N`, wait for green CI, merge, and close the issue ([full workflow in AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report)).
+To keep the backlog focused, open issues are capped at **10** at a time (excluding standing infrastructure trackers such as `#633`). Every change follows the same flow: open an issue first, work on a branch from `main`, open a pull request with `Fixes #N`, wait for green CI, merge, and close the issue ([full workflow in AGENTS.md](../AGENTS.md#workflow-issue-branch-pr-report)).
 
 ## Set up your environment
 
@@ -26,7 +26,7 @@ Every bug fix should include a minimal sample under `tests/samples/`:
 ## Filing bugs and passing CI
 
 - **Great bug reports** include a minimal C# reproducer, the output from `dotnet run`, the output or diagnostic from `csharpc`, and whether the issue happens at `-O0`, `-O2`, or both.
-- **Merge bar:** Pull requests must pass all five `test (<platform>)` jobs (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, and `wasm32-wasi`). Any change touching `src/**` must also pass the three `Bootstrap` checks (`Roslyn hosted from IL`, and `csharpc compiles csharpc` at `-O0` and `-O2`). Docs-only commits skip compiler suites when an ancestor is already green. See [Testing & CI](testing.md) for details.
+- **Merge bar:** Pull requests must pass all five `test (<platform>)` jobs (`linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`, and `wasm32-wasi`). Any change touching `src/**` must also pass the `Bootstrap` checks (`Roslyn hosted from IL` and `csharpc compiles csharpc (-O2)`; `-O0` runs on pushes to `main` and nightly). Docs-only commits skip compiler suites when an ancestor is already green. See [Testing & CI](testing.md) for details.
 - **Targeted CI:** When investigating a specific flake on a `ci/<topic>` branch, add a `ci/targets` file or a commit trailer `CI-Only: filter=... platforms=... repeat=...`. Targeted runs are diagnostic only and do not gate merges (`gh workflow run` returns HTTP 403 from standard checkouts).
 
 ## Where things live and coding style

@@ -2,7 +2,7 @@
 
 - **State:** Active (`src/Csharpc/Csharpc.csproj`, `src/Csharpc/Driver/ParallelOptimize.cs`, `src/Csharpc/Driver/ParallelCodegen.cs`, `src/Csharpc/Driver/MemoryBudget.cs`, `src/Csharpc/CodeGen/ModuleCodeGen.Cfgs.cs`)
 - **Summary:** Release builds ship ReadyToRun-compiled, parallelize front-end work across `-j N`, free Roslyn and LLVM contexts immediately after bitcode serialization, and split large modules into memory-bounded parallel optimization and codegen partitions.
-- **Related:** [architecture.md](../architecture.md), [ADR 0015](0015-corelib-il.md), [capabilities.md](../capabilities.md#quality-bar)
+- **Related:** [architecture.md](../architecture.md), [ADR 0015](0015-corelib-il.md), [ADR 0028](0028-object-cache-and-compile-scaling.md), [capabilities.md](../capabilities.md#quality-bar)
 
 ## Rationale
 
@@ -35,3 +35,7 @@ Closed-world compilations (including self-hosting) concentrate cost in four plac
 | Per-method IR cache on disk | Rejected | IR depends on whole-program layouts, RTA vtables, and devirtualization |
 | Splitting `-O2` without callee imports | Rejected | Starves LLVM's CGSCC inliner across partition boundaries |
 | Multi-threaded `ModuleCodeGen` lowering | Rejected | Shared module state makes synchronization cost outweigh modest gains |
+
+## Addendum (2026-12-28)
+
+Live constants have moved beyond the initial design above: `ParallelOptimize.MaxPartitions` is now **`24`** (`src/Csharpc/Driver/ParallelOptimize.cs`), `MemoryBudget.BytesPerImageByte` is **`2.5`**, and `WorkerBytesPerImageFor(N)` scales dynamically as `min(3.5, 1.5 + 16.0 / N)` (`src/Csharpc/Driver/MemoryBudget.cs`), cutting self-host `-O2` compile time to `11:09.19` (`-40.4%` vs `18:42.74`). Incremental object caching lives in [ADR 0028](0028-object-cache-and-compile-scaling.md).

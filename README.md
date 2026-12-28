@@ -7,7 +7,7 @@ Turn C# source files, `.csproj` projects, and .NET IL assemblies into small, fas
 
 [![CI](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-jonathanperis.dev%2Fcsharpc-0f766e)](https://jonathanperis.dev/csharpc/)
-![.NET 11 / C# 14](https://img.shields.io/badge/.NET%2011%20%E2%80%A2%20C%23%2014-512BD4)
+![.NET 11 / C# 14 (C# 15 preview)](https://img.shields.io/badge/.NET%2011%20%E2%80%A2%20C%23%2014%20(15%20preview)-512BD4)
 ![license MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
 
 **[Website & Docs](https://jonathanperis.dev/csharpc/) · [Quick Start](docs/getting-started.md) · [CLI Reference](docs/cli-reference.md) · [Capabilities](docs/capabilities.md) · [Benchmarks](docs/benchmarks.md) · [Codebase Map](https://jonathanperis.dev/csharpc/codebase/)**
@@ -28,7 +28,7 @@ Every test program must match `dotnet run` byte for byte on stdout and exit code
 | **Hello World binary** *(stripped ELF)* | **28 KiB** | 1,302 KiB *(47×)* | SDK + runtime |
 | **Cold start** *(Hello World)* | **2.8 ms** | 10.5 ms *(3.8×)* | 145 ms *(52×)* |
 | **Peak RSS memory** *(Hello World)* | **1.6 MiB** | 3.6 MiB *(2.3×)* | 23.2 MiB *(14.5×)* |
-| **24 CI microbenchmarks** *(x86-64 CPU, `51881642354`)* | **Beats JIT 24/24** · Beats/ties NativeAOT **24/24** *(23 faster, 1 tie, 0 losses)* | Loses 24/24 *(0 wins)* | Loses 24/24 vs csharpc |
+| **24 CI microbenchmarks** *(x86-64 CPU, `51881642354`)* | **Beats JIT 24/24** · Beats/ties NativeAOT **24/24** *(23 faster, 1 tie, 0 losses)* | Loses 23/24 (1 tie) | Loses 24/24 vs csharpc |
 | **TechEmpower ASP.NET Core** *(CLI, 456 metrics)* | **95.6 %** *(212 better, 224 ties, 20 worse)* | Baseline *(1.0×)* | — |
 | **TechEmpower startup / binary / RAM** *(CLI)* | **631 ms** *(tie)* · **15.90 MiB · 1.1–5.9× less RAM** | 669 ms · 16.18 MiB | — |
 | **TechEmpower via `PublishAot=true`** *(`51881647095`, 456 metrics)* | **97.6 %** *(219 better, 226 ties, 11 worse)* · **PGO: 97.4 %** *(174/270/12)* | Baseline *(1.0×)* | — |
@@ -41,7 +41,7 @@ Numbers from [docs/benchmarks.md](docs/benchmarks.md), [benchmarks/RESULTS.md](b
 
 ## See what it compiles to (`-O2`)
 
-C# 14 pattern matching over sealed records lowers directly to inline method-table pointer comparisons with tail-call accumulation — zero runtime type-check helper calls (`239 KiB` stripped ELF):
+C# 14 (C# 15 preview supported via Roslyn `Preview`) pattern matching over sealed records lowers directly to inline method-table pointer comparisons with tail-call accumulation — zero runtime type-check helper calls (`239 KiB` stripped ELF):
 
 ```csharp
 abstract record Expr;
@@ -159,7 +159,7 @@ flowchart LR
 - **Supported targets:** Nine target triples across five CI-tested platforms (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, native WASI Preview 2 components via `wasm32-wasip2`, and `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), plus Android (`x86_64-linux-android` KVM emulator in CI and `aarch64-linux-android` NDK cross-compilation, including `JavaMarshal`).
 - **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/debugging.md](docs/debugging.md)).
 - **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/testing.md#reproducible-builds](docs/testing.md#reproducible-builds)).
-- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,146 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
+- **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,166 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).
 - **Closed-world boundaries:** Matches NativeAOT — no run-time code generation or dynamic assembly loading, `[DynamicallyAccessedMembers]`-scoped reflection ([ADR 0018](docs/adr/0018-reflection-metadata.md)), and compile-time `dynamic` ([ADR 0019](docs/adr/0019-dynamic.md)). See [docs/capabilities.md](docs/capabilities.md) and [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Documentation & contributing

@@ -28,3 +28,7 @@ Frameworks such as ASP.NET Core DI, routing, and `System.Text.Json` inspect cons
 | **Dataflow-rooted packed/compressed tables + lazy invokers** | **Chosen** | Zero cost when unused; matches NativeAOT trimming and runs ASP.NET Core / `System.Text.Json` |
 | Full IL metadata tables | Rejected | Multi-megabyte binary bloat that defeats closed-world dead-code stripping |
 | Empty/null answers for unkept members | Rejected | Silent behavioral divergence from .NET instead of explicit `NotSupportedException` |
+
+## Addendum (2026-12-28)
+
+Commit `39f21fce` further packs `TypeInfo` `names`/`lazy_names` with DEFLATE and moves metadata `MethodTable`s into `.rodata` with zero relocations, reducing RELRO pressure, startup fixups, and binary size on reflection-heavy programs.

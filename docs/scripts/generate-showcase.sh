@@ -22,8 +22,9 @@ if [[ ! -f "$CSHARPC_DLL" ]]; then
   echo "error: missing $CSHARPC_DLL (build src/Csharpc -c Release first)" >&2
   exit 1
 fi
-if ! command -v llvm-objdump-20 >/dev/null 2>&1; then
-  echo "error: llvm-objdump-20 not found on PATH" >&2
+OBJDUMP="$(command -v llvm-objdump-20 || command -v llvm-objdump || command -v objdump || true)"
+if [[ -z "$OBJDUMP" ]]; then
+  echo "error: llvm-objdump-20 (or objdump) not found on PATH" >&2
   exit 1
 fi
 
@@ -184,7 +185,7 @@ compile_and_verify() {
 
   dotnet "$CSHARPC_DLL" "$dir/$input_arg" -O2 --no-strip -o "$sym" >/dev/null
   dotnet "$CSHARPC_DLL" "$dir/$input_arg" -O2 --emit llvm-ir -o "$ll" >/dev/null
-  llvm-objdump-20 -d --no-show-raw-insn --demangle "$sym" > "$dir/objdump.txt"
+  "$OBJDUMP" -d --no-show-raw-insn --demangle "$sym" > "$dir/objdump.txt"
 }
 
 compile_and_verify "hello" "Hello" "hello" "Hello.cs"
@@ -272,31 +273,31 @@ hello_bytes = int(read_text(hello_dir / "bytes.txt").strip())
 hello_kib = round(hello_bytes / 1024)
 hello_ir_lines = extract_llvm_func(read_text(hello_dir / "hello.ll"), r"@main\(")
 hello_asm_fn = extract_asm_func(read_text(hello_dir / "objdump.txt"), r"main")
-w_idx = find_idx(hello_asm_fn, r"callq\s+.*<write_utf16(?:_mode)?>", "hello write_utf16")
+w_idx = find_idx(hello_asm_fn, r"callq?\s+.*<write_utf16(?:_mode)?>", "hello write_utf16")
 hello_asm_lines = hello_asm_fn[max(0, w_idx - 3) : min(len(hello_asm_fn), w_idx + 15)]
 
 # 2. sealed-switch
 sw_dir = work / "sealed-switch"
 sw_bytes = int(read_text(sw_dir / "bytes.txt").strip())
 sw_kib = round(sw_bytes / 1024)
-sw_ir_fn = extract_llvm_func(read_text(sw_dir / "expr-eval.ll"), r"Eval")
+sw_ir_fn = extract_llvm_func(read_text(sw_dir / "expr-eval.ll"), r"4Eval")
 sw_ir_start = find_idx(sw_ir_fn, r"^isinst\.check:", "Eval isinst.check")
 sw_ir_lines = sw_ir_fn[sw_ir_start : sw_ir_start + 24]
-sw_asm_fn = extract_asm_func(read_text(sw_dir / "objdump.txt"), r"__csp__CN7Program4Eval[^>]*")
-sw_asm_start = find_idx(sw_asm_fn, r"__csp__CN3Num2MTE", "Eval Num MT load")
+sw_asm_fn = extract_asm_func(read_text(sw_dir / "objdump.txt"), r"__csp__CN(?:A\d+ExprEval)?7Program4Eval[^>]*")
+sw_asm_start = find_idx(sw_asm_fn, r"__csp__CN(?:A\d+ExprEval)?3Num2MTE", "Eval Num MT load")
 sw_asm_lines = sw_asm_fn[sw_asm_start : sw_asm_start + 24]
 
 # 3. span-search
 sp_dir = work / "span-search"
 sp_bytes = int(read_text(sp_dir / "bytes.txt").strip())
 sp_kib = round(sp_bytes / 1024)
-sp_ir_fn = extract_llvm_func(read_text(sp_dir / "log-scan.ll"), r"CountTokens")
-sp_ir_pshuf = find_idx(sp_ir_fn, r"llvm\.x86\.ssse3\.pshuf\.b\.128", "LogScan SSSE3 pshufb")
-sp_ir_start = max(0, sp_ir_pshuf - 14)
+sp_ir_fn = extract_llvm_func(read_text(sp_dir / "log-scan.ll"), r"Any3SearchValues`2IwsE10IndexOfAny")
+sp_ir_simd = find_idx(sp_ir_fn, r"<8 x i16>", "Any3SearchValues <8 x i16> SIMD")
+sp_ir_start = max(0, sp_ir_simd - 2)
 sp_ir_lines = sp_ir_fn[sp_ir_start : sp_ir_start + 24]
-sp_asm_fn = extract_asm_func(read_text(sp_dir / "objdump.txt"), r"__csp__CN7LogScan11CountTokens[^>]*")
-sp_asm_start = find_idx(sp_asm_fn, r"\bvpcmpeqw\b", "LogScan SIMD vpcmpeqw")
-sp_asm_lines = sp_asm_fn[sp_asm_start : sp_asm_start + 23]
+sp_asm_fn = extract_asm_func(read_text(sp_dir / "objdump.txt"), r"__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAny[^>]*")
+sp_asm_start = find_idx(sp_asm_fn, r"\bvpcmpeqw\b", "Any3SearchValues SIMD vpcmpeqw")
+sp_asm_lines = sp_asm_fn[max(0, sp_asm_start - 3) : min(len(sp_asm_fn), sp_asm_start + 20)]
 
 # 4. json-csproj
 js_dir = work / "json-csproj"
@@ -304,7 +305,7 @@ js_bytes = int(read_text(js_dir / "bytes.txt").strip())
 js_kib = round(js_bytes / 1024)
 js_ir_fn = extract_llvm_func(read_text(js_dir / "order-api.ll"), r"FormatReceipt")
 js_ir_lines = js_ir_fn[:22]
-js_asm_fn = extract_asm_func(read_text(js_dir / "objdump.txt"), r"__csp__CN8OrderApi13FormatReceipt[^>]*")
+js_asm_fn = extract_asm_func(read_text(js_dir / "objdump.txt"), r"__csp__CN(?:A\d+OrderApi)?8OrderApi13FormatReceipt[^>]*")
 js_asm_start = find_idx(js_asm_fn, r"%fs:", "FormatReceipt TLS allocator")
 js_asm_lines = js_asm_fn[js_asm_start : js_asm_start + 22]
 
@@ -318,7 +319,8 @@ csproj_snippet = """<Project Sdk="Microsoft.NET.Sdk">
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Csharpc.Sdk" Version="0.1.0-alpha" PrivateAssets="all" />
+    <!-- Pure-IL package: requires host libLLVM 18-20 and clang -->
+    <PackageReference Include="Csharpc.Sdk" Version="0.2.0-alpha" PrivateAssets="all" />
   </ItemGroup>
 </Project>
 
@@ -406,29 +408,29 @@ data = {
             "id": "span-search",
             "label": "SIMD Span Search",
             "title": "Zero-allocation ReadOnlySpan<char> + SearchValues<char>",
-            "summary": "CoreLib's SearchValues<char> compiles from IL and lowers straight into 128-bit SSSE3/AVX2 nibble bitmaps.",
+            "summary": "Upstream CoreLib Any3SearchValues<char, short>.IndexOfAny compiles from IL straight into 128-bit <8 x i16> SIMD vector comparisons.",
             "fileName": "LogScan.cs",
             "command": "csharpc LogScan.cs -O2 -o log-scan && ./log-scan",
             "csharpCode": read_text(sp_dir / "LogScan.cs").strip(),
             "stdout": read_text(sp_dir / "csharpc.out"),
             "binaryBytes": sp_bytes,
             "binaryKiB": sp_kib,
-            "aotCompareLabel": "Zero heap allocs in loop · SSSE3 SIMD",
-            "highlightMetric": "128-bit SIMD nibble scan",
+            "aotCompareLabel": "Zero heap allocs in loop · 128-bit SIMD",
+            "highlightMetric": "128-bit SIMD vector scan",
             "views": [
                 {
                     "id": "ir",
                     "label": "LLVM IR (-O2)",
                     "lang": "llvm",
                     "code": check_len(sp_ir_lines, "span-search IR"),
-                    "caption": "SearchValues.IndexOfAny inlines into <16 x i8> / <8 x i16> vector operations and @llvm.x86.ssse3.pshuf.b.128 lookups.",
+                    "caption": "Any3SearchValues<char, short>.IndexOfAny compiles from CoreLib IL into <8 x i16> vector comparisons and bitmask extraction.",
                 },
                 {
                     "id": "asm",
                     "label": "x86-64 ASM",
                     "lang": "asm",
                     "code": check_len(sp_asm_lines, "span-search ASM"),
-                    "caption": "x86-64-v3 vector loop scanning 8 UTF-16 chars per iteration with vmovdqu, vpminuw, vpcmpeqw, vpshufb, and vpmovmskb.",
+                    "caption": "Vectorized loop scanning 8 UTF-16 chars per iteration using vpcmpeqw, vpor, and vpmovmskb.",
                 },
                 {
                     "id": "checksec",

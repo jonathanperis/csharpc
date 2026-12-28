@@ -8,12 +8,12 @@ This page summarizes how **csharpc** compares against .NET 11 NativeAOT (`Publis
 |---|---:|---:|---:|
 | **Hello World** (stripped ELF / start-up / peak RSS) | **28 KiB** (`17 KiB` unhardened) / **2.8 ms** / **1.6 MiB** | 1,302 KiB / 10.5 ms / 3.6 MiB | SDK / 145 ms / 23.2 MiB |
 | **Interpreter** (stripped ELF / start-up / peak RSS) | **190 KiB** / **13.3 ms** / **3.0 MiB** | 1,641 KiB / 34.6 ms / 9.4 MiB | SDK / 279 ms / 29.4 MiB |
-| **24 CI microbenchmarks, x86-64** | Beats JIT **24/24** · beats or ties AOT **24/24** (23 faster, 1 tie, **0 losses**) · `239–456 KiB` (`exprtree` `1,857 KiB`) | Loses 24/24 · `1.3–2.9 MiB` | Loses 24/24 |
+| **24 CI microbenchmarks, x86-64** | Beats JIT **24/24** · beats or ties AOT **24/24** (23 faster, 1 tie, **0 losses**) · `239–456 KiB` (`exprtree` `1,857 KiB`) | Loses 23/24 (1 tie) · `1.3–2.9 MiB` | Loses 24/24 |
 | **24 CI microbenchmarks, ARM64** | Beats JIT **23/24** · beats AOT **20/24** (4 losses: `asyncfanout`, `quicksort`, `spectralnorm`, `spectralnorm_parallel`; `matmul` won) · `226–426 KiB` (`exprtree` `1,691 KiB`) | Faster on 4 tests | Loses 23/24 |
 | **TechEmpower `Platform`, CLI** (456 metrics) | **212 better, 224 ties, 20 worse** (`95.6 %`) · `15.90 MiB` | Baseline · `16.18 MiB` | — |
 | **TechEmpower `Platform`, `PublishAot`** (fork SDK, `51881647095`) | **219 better, 226 ties, 11 worse** (`97.6 %`) · `16.24 MiB` · **`31.2 MiB` idle RSS** · `457 ms` start-up (tie) | Baseline · `16.17 MiB` · `38.6 MiB` idle RSS · `445 ms` start-up | — |
 | **TechEmpower `Platform`, PGO** (fork SDK, `51881652145`) | **174 better, 270 ties, 12 worse** (`97.4 %`) · **`15.74 MiB`** · **`30.8 MiB` idle RSS** · **`428 ms` start-up** · `Plaintext 19/30/0` | Baseline · `16.17 MiB` · `38.6 MiB` idle RSS · `445 ms` start-up | — |
-| **Binary size scaling** (Hello → 247-app median → TechEmpower) | **28 KiB** → **286 KiB** → **15.90 MiB** | 1,302 KiB → 1,338 KiB → 16.18 MiB | — |
+| **Binary size scaling** (Hello → 247-app median → TechEmpower) | **28 KiB** → **286 KiB** → **15.90 MiB** CLI / `16.24 MiB` `PublishAot` / **15.74 MiB** PGO | 1,302 KiB → 1,338 KiB → 16.18 MiB (CLI) / 16.17 MiB (`PublishAot`) | — |
 
 Default security hardening stays within measurement noise on `tools/hardening-bench.py`. Passing `--static` links a static-PIE glibc executable of about `740 KiB`.
 
@@ -46,7 +46,7 @@ Both modes below compile the unmodified ASP.NET Core `Platform` application (`be
 
 ### Additional benchmark suites
 
-TechEmpower `interim` achieves **70 better, 38 ties, 19 worse** of 127 metrics on default (`51881647095`) and **96 better, 15 ties, 16 worse** (`+26` wins, executable `9.16 vs 9.39 MiB`, build `117 s`) with 2-pass PGO (`51881652145`, `0` errors across `10/10` levels). Focused micro-suites live in `benchmarks/gc/` (x86-64 default STW `51881642354`: `churn` `2.14 vs 4.85 ms` pause / **`339 vs 6,724 µs`** max stall, `livebuild` `21 vs 50 ms` / `5,670 vs 35,928 µs`, `livemutate` `116 vs 316 ms` / **`33.12 vs 234.33 ms`** pause), `benchmarks/sockets/`, `benchmarks/tls/`, and `benchmarks/wasm/` ([WebAssembly](webassembly.md), [`benchmarks/wasm/RESULTS.md`](../benchmarks/wasm/RESULTS.md)).
+TechEmpower `interim` achieves **70 better, 38 ties, 19 worse** of 127 metrics on default (`51881647095`, executable `9.39 vs 8.96 MiB`, build `61 vs 16 s`) and **96 better, 15 ties, 16 worse** (`+26` wins, executable `9.16 vs 8.96 MiB`, `+0.20 MiB` vs NativeAOT, container `25.44 vs 25.24 MiB`, build `117 vs 12 s`) with 2-pass PGO (`51881652145`, `0` errors across `10/10` levels). Focused micro-suites live in `benchmarks/gc/` (x86-64 default STW `51881642354`: `churn` `2.14 vs 4.85 ms` pause / **`339 vs 6,724 µs`** max stall, `livebuild` `21 vs 50 ms` / `5,670 vs 35,928 µs`, `livemutate` `116 vs 316 ms` / **`33.12 vs 234.33 ms`** pause), `benchmarks/sockets/`, `benchmarks/tls/`, and `benchmarks/wasm/` ([WebAssembly](webassembly.md), [`benchmarks/wasm/RESULTS.md`](../benchmarks/wasm/RESULTS.md)).
 
 ## Upstream .NET 11 Parity and Self-Hosting
 
@@ -58,7 +58,7 @@ TechEmpower `interim` achieves **70 better, 38 ties, 19 worse** of 127 metrics o
 | `dotnet/runtime` `TrimmingTests` (`tools/m8-libs-aot-suite/`) | **59 / 59 (100 %)** across 25 libs | **58 / 59** smaller; median **1,485 vs 2,455 KiB**; publish time `43.3 vs 9.7 s` |
 | Zero-ILCompiler fork SDK (`tests/dotnet-fork.sh`) | **58 / 58 (100 %)** | Zero `ILCompiler` or NativeAOT pack downloads |
 | Self-hosting & Roslyn closure (`Bootstrap` CI) | Green at `-O0` and `-O2` | Self-compile at `-O2` runs `3.09×` faster than `-O0`; `IlRoslynHostApp` matches `dotnet run` |
-| Differential & conformance ([testing.md](testing.md)) | 100 % green on 5 CI platforms | **1,146** samples, **453** conformance (`195` + `258`), and **15** real programs |
+| Differential & conformance ([testing.md](testing.md)) | 100 % green on 5 CI platforms | **1,166** samples, **453** conformance (`195` + `258`), and **15** real programs |
 
 ## Running Benchmarks and Tuning
 

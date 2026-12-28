@@ -136,7 +136,7 @@ Measured with 2-pass LLVM IR instrumentation PGO (`CSHARPC_PGO=1`, [ADR 0027](..
 
 ## Size, start-up, memory and compile time
 
-**Binary size** (stripped `-O2`/`-Oz` vs NativeAOT publish; measured via `tools/startup.py` and `tools/maxrss.c`):
+**Binary size (historical pre-hardening / pre-CoreLib-IL baseline, 2026-10-22)** — do not compare directly against the 2026-12-26 hardened CI table above (`239–456 KiB`; measured via `tools/startup.py` and `tools/maxrss.c`):
 
 | program | csharpc -O2 | csharpc -Oz | NativeAOT |
 |---|---:|---:|---:|

@@ -4,7 +4,7 @@ Managed `Thread` objects map directly to OS threads across `src/runtime/threads.
 
 | Area | Surface & Lowering |
 |---|---|
-| **`Thread` & lifetime** | `Start`, `Join`, `Join(int)`, `IsAlive`, `Name`, `ManagedThreadId` (main = `1`), `IsBackground`, `CurrentThread`, `Sleep`, `Yield`, `SpinWait`, `MemoryBarrier`, and `Interrupt`. Process exit waits for foreground threads; unhandled exceptions abort with code `134`. |
+| **`Thread` & lifetime** | `Start`, `Join`, `Join(int)`, `Join(TimeSpan)` (skipped on WASI), `IsAlive`, `Name`, `ManagedThreadId` (main = `1`), `IsBackground`, `CurrentThread`, `Sleep`, `Yield`, `SpinWait`, `MemoryBarrier`, and `Interrupt`. Process exit waits for foreground threads; unhandled exceptions abort with code `134`. |
 | **`Monitor` & `Lock`** | Reentrant `Enter`, `TryEnter`, and `Exit` (`SynchronizationLockException` on mismatch), `IsEntered`, `Wait` (including `Wait(TimeSpan)`), `Pulse`, and `PulseAll`. `System.Threading.Lock` supports `Enter`, `Exit`, `TryEnter`, `EnterScope`, and `IsHeldByCurrentThread`. |
 | **Wait handles & sync** | `Mutex`, `Semaphore`, `ManualResetEvent`, `ManualResetEventSlim`, `AutoResetEvent`, `SemaphoreSlim`, `CountdownEvent`, `WaitHandle.WaitOne`, `WaitAny`, `WaitAll`, `ThreadLocal<T>`, `SpinLock`, `Barrier`, and `ReaderWriterLockSlim`. |
 | **Atomics & TLS** | `Interlocked` emits LLVM `atomicrmw`/`cmpxchg` (`seq_cst`). `Volatile` and `volatile` emit acquire/release ops. `[ThreadStatic]` lowers to `thread_local`. |
@@ -44,6 +44,6 @@ On POSIX, stop-the-world pauses send `SIGPWR` (Linux/Android) or `SIGUSR1` (macO
 
 - Plain `Parallel.For` and `ForEach` rethrow the first exception encountered. Overloads taking `ParallelOptions`, `ParallelLoopState`, or enumerables wrap exceptions in `AggregateException`. One-by-one chunking can also observe slightly different `Break` behavior.
 - `Task.Run` shares the async thread pool ([async.md](async.md)). Concurrent collections run from Framework IL ([corelib.md](corelib.md)).
-- Unsupported APIs: `Thread.Join(TimeSpan)`, `Thread.Abort`, named `EventWaitHandle`, and `Parallel.ForEachAsync` over `IAsyncEnumerable<T>` (`CSLLVM0002`).
+- Unsupported APIs: `Thread.Abort` and named `EventWaitHandle` (`Thread.Join(TimeSpan)` and `Parallel.ForEachAsync` over `IAsyncEnumerable<T>` are supported; `Thread.Join` is skipped on WASI).
 - Using `#nullable enable` around `lock (System.Threading.Lock)` inside a lambda hits a Roslyn CFG bug. The driver works around this by lowering with nullable off while `-W` continues to report warnings.
-- Opt-in GC features include parallel marking (`-DCSRT_GC_PARALLEL_MARK`), `--gc-nursery` ([ADR 0004](adr/0004-memory-management.md)), and `--gc-concurrent` ([ADR 0020](adr/0020-concurrent-marking.md)).
+- Native pthread targets enable the atomic-bitmap work-stealing parallel GC marker by default (auto-engaging on larger marks). Opt-in GC modes include `--gc-nursery` ([ADR 0004](adr/0004-memory-management.md)) and `--gc-concurrent` ([ADR 0020](adr/0020-concurrent-marking.md)).

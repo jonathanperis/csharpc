@@ -7,9 +7,9 @@
 #
 # gclatency.cs prints a checksum on stdout (must match gclatency.expected, recorded from
 # `dotnet run`) and one `gcbench` metrics line per phase on stderr. Peak RSS is GNU time's
-# maximum resident set when /usr/bin/time exists, otherwise blank. The csharpc binary is the
-# default serial marker. The ownership parallel marker is not in that binary; it is compiled
-# with -DCSRT_GC_PARALLEL_MARK and was slower on a 4-core machine (docs/adr/0004).
+# maximum resident set when /usr/bin/time exists, otherwise blank. On native pthread targets,
+# csharpc enables the atomic-bitmap work-stealing parallel marker by default (auto-engaging on
+# larger marks; docs/adr/0004-memory-management.md).
 #
 # The workload always uses 4 threads (GC_BENCH_THREADS) so the checksum does not depend on
 # the machine. Wall times are comparable within one machine; hosted runners are 4 vCPUs.

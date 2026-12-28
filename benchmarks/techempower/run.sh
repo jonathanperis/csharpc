@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M7 harness (docs/06-roadmap.md, "M7"), all phases on one machine: builds TechEmpower's ASP.NET Core
+# TechEmpower harness (docs/benchmarks.md, docs/capabilities.md), all phases on one machine: builds TechEmpower's ASP.NET Core
 # [Platform] entry (benchmarks/techempower/app) with NativeAOT, csharpc and the JIT, measures every test
 # type TechEmpower runs for it and writes the side-by-side report with a csharpc-vs-NativeAOT verdict per
 # metric (benchmarks/techempower/harness.py has the details). CI runs the same phases as matrix jobs

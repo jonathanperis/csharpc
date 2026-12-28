@@ -10,6 +10,7 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 const bench = ev.benchmarks;
 const tfb = ev.techempower;
 const pub = tfb.publishAot;
+const pubPgo = tfb.publishAotPgo;
 const compat = ev.compatibility;
 const secRows = ev.security.rows;
 const sizeScale = bench.sizeScale ?? [];
@@ -124,8 +125,9 @@ const payload = {
         <div class="perf-col">
           <h3 class="perf-col-title">ASP.NET Core TechEmpower</h3>
           <p class="perf-col-lead">
-            <strong class="tabular">{tfb.pct}</strong> standalone CLI and{' '}
-            <strong class="tabular">{pub.pct}</strong> drop-in <code>PublishAot</code> beating or tying NativeAOT
+            <strong class="tabular">{tfb.pct}</strong> standalone CLI,{' '}
+            <strong class="tabular">{pub.pct}</strong> drop-in <code>PublishAot</code>, and{' '}
+            <strong class="tabular">{pubPgo.pct}</strong> with 2-pass PGO beating or tying NativeAOT
             across <span class="tabular">{tfb.total}</span> metrics, with <span class="tabular">0</span> errors
             across <span class="tabular">37</span> load levels.
           </p>
@@ -135,8 +137,9 @@ const payload = {
               <thead>
                 <tr>
                   <th>Metric</th>
-                  <th class="num">Standalone CLI</th>
-                  <th class="num">Drop-in PublishAot</th>
+                  <th class="num">CLI</th>
+                  <th class="num">PublishAot</th>
+                  <th class="num">PGO</th>
                 </tr>
               </thead>
               <tbody>
@@ -144,26 +147,37 @@ const payload = {
                   <td>Better / tie / worse</td>
                   <td class="num tabular">{tfb.better} / {tfb.ties} / {tfb.worse}</td>
                   <td class="num tabular">{pub.better} / {pub.ties} / {pub.worse}</td>
+                  <td class="num tabular">{pubPgo.better} / {pubPgo.ties} / {pubPgo.worse}</td>
                 </tr>
                 <tr>
                   <td>Cold start</td>
                   <td class="num tabular">{tfb.startup}</td>
                   <td class="num tabular">{pub.startup}</td>
+                  <td class="num tabular">{pubPgo.startup}</td>
+                </tr>
+                <tr>
+                  <td>Idle RSS</td>
+                  <td class="num tabular">{tfb.idleRss}</td>
+                  <td class="num tabular">{pub.idleRss}</td>
+                  <td class="num tabular">{pubPgo.idleRss}</td>
                 </tr>
                 <tr>
                   <td>Executable</td>
                   <td class="num tabular">{tfb.exeSize}</td>
                   <td class="num tabular">{pub.exeSize}</td>
+                  <td class="num tabular">{pubPgo.exeSize}</td>
                 </tr>
                 <tr>
                   <td>Peak RSS</td>
-                  <td class="num tabular delta-win">1.1×–5.9× lower</td>
-                  <td class="num tabular delta-win">1.05×–7.23× lower</td>
+                  <td class="num tabular delta-win">{tfb.peakRss}</td>
+                  <td class="num tabular delta-win">{pub.peakRss}</td>
+                  <td class="num tabular delta-win">{pubPgo.peakRss}</td>
                 </tr>
                 <tr>
                   <td>Build time</td>
                   <td class="num tabular">{tfb.buildTime}</td>
                   <td class="num tabular">{pub.buildTime}</td>
+                  <td class="num tabular">{pubPgo.buildTime}</td>
                 </tr>
               </tbody>
             </table>

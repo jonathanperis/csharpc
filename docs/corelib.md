@@ -54,7 +54,7 @@ Run `tools/il-first/ownership.sh [--summary|--contract]` to inspect live file co
 | Area | Origin & Notes |
 |---|---|
 | **Collections & LINQ** | `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>`, `Collection<T>`, `ReadOnly*`, `ConcurrentDictionary`, and `ConcurrentQueue` come from CoreLib IL. `Stack<T>`, `LinkedList<T>`, sorted/priority/blocking collections, `ConcurrentBag`, `ConcurrentStack`, and `System.Linq` (with `Vector<T>`, `Vector128<T>`, and `Vector256<T>` SIMD in `Simd.cs`) come from framework IL. |
-| **Threading & `Parallel`** | `WaitHandle.WaitAny` and `WaitAll` use `EventMultiWaiter` ([threading.md](threading.md)). `Parallel.*` lives in `corelib/Tasks/Parallel*.cs`. |
+| **Threading & `Parallel`** | `WaitHandle.WaitAny` and `WaitAll` use `EventMultiWaiter` ([threading.md](threading.md)). `Parallel.*` (including `ForEachAsync` over `IAsyncEnumerable<T>` via `AsyncGate`) lives in `corelib/Tasks/Parallel*.cs`. |
 | **Math & Buffers** | `Guid`, `Convert`, `StringBuilder`, `System.Number`, `SearchValues<T>` (`upstream-types/System.Buffers.SearchValues.txt`), and most of `string`, `Math`, and `MathF` come from CoreLib IL. `ArraySegment<T>`, `DateOnly`, `TimeOnly`, `HashCode`, `ArrayPool<T>`, `MemoryExtensions`, and `MemoryMarshal.TryGetString` on constant strings (`UnsafeClass.cs`) live in corelib. `System.Memory` comes from framework IL. |
 | **Reflection, Resources, OS & Net** | `RuntimeTypeHandle`, `Type.GetMember(s)`, and `GetNestedType(s)` live in `corelib/Reflection/`. `ResourceManager` and `ResourceSet` live in `corelib/Resources*.cs`. `EventSource` pairs with `UpstreamTracing.cs`. `ObjectiveCMarshal` handles macOS tracking ([runtime.md](runtime.md#objective-c-reference-tracking)), and `JavaMarshal` (`corelib/JavaMarshal.cs`) handles Android cross-reference tracking ([runtime.md](runtime.md#java-reference-tracking-android)). `Uri`, `IO`, `Encoding`, `Sockets`, and `TypeConverter` come from IL ([interop-io.md](interop-io.md)). |
 
@@ -81,7 +81,6 @@ Calls annotated with `[RequiresUnreferencedCode]` root their type arguments and 
 Unused BCL types link zero bytes. Remaining gaps:
 
 - Non-generic `IEnumerator.Current` and `IComparer` on tuples throw `NotSupportedException`.
-- `Parallel.ForEachAsync` over `IAsyncEnumerable<T>` fails with `CSLLVM0002`.
 - Historical DST gaps in the `DateTimeOps` fallback use the current base offset.
 - `Array.Sort` requires an explicit `IComparer<T>` for non-comparable reference arrays.
 - BCL non-public fields and unset `Exception.Source` values remain partial.

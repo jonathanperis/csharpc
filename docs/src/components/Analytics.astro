@@ -181,22 +181,20 @@ const GA_ID = /^G-[A-Z0-9]+$/i.test(rawId) && !/^G-X+$/i.test(rawId) ? rawId : u
     text-decoration: underline;
     cursor: pointer;
   }
-  @media (prefers-color-scheme: dark) {
-    .analytics-consent {
-      border-color: #f4f1ea;
-      background: #16181f;
-      color: #f4f1ea;
-    }
-    .analytics-consent-actions button {
-      border-color: #f4f1ea;
-    }
-    .analytics-consent-accept {
-      background: #f5c542;
-      color: #16181f;
-    }
-    .analytics-consent-decline {
-      background: #16181f;
-      color: #f4f1ea;
-    }
+  [data-theme='dark'] .analytics-consent {
+    border-color: #f4f1ea;
+    background: #16181f;
+    color: #f4f1ea;
+  }
+  [data-theme='dark'] .analytics-consent-actions button {
+    border-color: #f4f1ea;
+  }
+  [data-theme='dark'] .analytics-consent-accept {
+    background: #f5c542;
+    color: #16181f;
+  }
+  [data-theme='dark'] .analytics-consent-decline {
+    background: #16181f;
+    color: #f4f1ea;
   }
 </style>
