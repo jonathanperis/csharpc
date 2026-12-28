@@ -1,0 +1,6 @@
+post-test <: IndexOutOfRange
+post-test !=: IndexOutOfRange
+post-test len <: IndexOutOfRange
+post-test len !=: IndexOutOfRange
+canonical for: 60
+reverse refs ok: obj=True holder=True

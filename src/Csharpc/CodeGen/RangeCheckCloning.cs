@@ -404,10 +404,11 @@ internal static unsafe class RangeCheckCloning
         }
 
         // Identify canonical +1 induction variable and invariant limit from the exiting edge.
-        if (!TryMatchCountedExit(loop, preheader, latch, exitingBlock, exitBlock, out var iv, out var start, out var limit, out var isSigned))
+        if (!TryMatchCountedExit(loop, preheader, latch, exitingBlock, exitBlock, out var iv, out var start, out var limit, out var isSigned, out var exitChecksIv, out var contSucc))
             return false;
         var ivWidth = LLVMGetIntTypeWidth(LLVMTypeOf(iv));
         if (ivWidth is not (32 or 64)) return false;
+        var contIdx = cfg.IndexOf[contSucc.Handle];
 
         // Collect guardable null checks first (dominating loop checks).
         var nullGuards = new List<NullGuard>();
@@ -463,7 +464,11 @@ internal static unsafe class RangeCheckCloning
             if ((expectUge && pred != LLVMIntPredicate.UGE) || (!expectUge && pred != LLVMIntPredicate.ULT)) continue;
             var idx = LLVMGetOperand(cond, 0);
             var lenVal = LLVMGetOperand(cond, 1);
-            if (!TryMatchIvPlusConst(idx, iv, out var offset)) continue;
+            if (!TryMatchIvPlusConst(idx, iv, isSigned, out var offset)) continue;
+            // When the loop exit tests `iv` (rather than `iv + 1`), `iv < limit` only holds on blocks
+            // strictly after the exit branch along its unique continue edge; post-tested loops
+            // (`do { _ = a[i]; } while (i++ < len)`) can execute the body/header with `iv == limit`.
+            if (exitChecksIv && (contSucc.Handle == loop.Header.Handle || cfg.Preds[contIdx].Count != 1 || !cfg.Dominates(contIdx, cfg.IndexOf[bb.Handle]))) continue;
 
             if (IsInvariant(lenVal, loop.BlockSet))
             {
@@ -482,7 +487,7 @@ internal static unsafe class RangeCheckCloning
 
         var startIsConst = !LLVMIsAConstantInt(start).IsNull;
         var limitIsConst = !LLVMIsAConstantInt(limit).IsNull;
-        if (startIsConst && isSigned && LLVMConstIntGetSExtValue(start) < 0) return false;
+        if (startIsConst && LLVMConstIntGetSExtValue(start) < 0) return false;
         if (startIsConst && limitIsConst)
         {
             var emptyOrInvalid = isSigned
@@ -704,16 +709,21 @@ internal static unsafe class RangeCheckCloning
         out LLVMValueRef iv,
         out LLVMValueRef start,
         out LLVMValueRef limit,
-        out bool isSigned)
+        out bool isSigned,
+        out bool exitChecksIv,
+        out LLVMBasicBlockRef contSucc)
     {
         iv = start = limit = default;
         isSigned = true;
+        exitChecksIv = false;
+        contSucc = default;
         var term = LLVMGetBasicBlockTerminator(exitingBlock);
         if (LLVMIsABranchInst(term).IsNull || LLVMIsConditional(term) == 0) return false;
         var tSucc = LLVMGetSuccessor(term, 0);
         var fSucc = LLVMGetSuccessor(term, 1);
         var exitOnTrue = tSucc.Handle == exitBlock.Handle;
         if (!exitOnTrue && fSucc.Handle != exitBlock.Handle) return false;
+        contSucc = exitOnTrue ? fSucc : tSucc;
         var cond = LLVMGetCondition(term);
         if (LLVMGetInstructionOpcode(cond) != LLVMOpcode.ICmp) return false;
         var pred = LLVMGetICmpPredicate(cond);
@@ -747,6 +757,7 @@ internal static unsafe class RangeCheckCloning
                 iv = inst;
                 start = initVal;
                 limit = rhs;
+                exitChecksIv = lhs.Handle == inst.Handle;
                 return true;
             }
         }
@@ -781,21 +792,25 @@ internal static unsafe class RangeCheckCloning
             || (op == LLVMOpcode.Sub && expectedConst < 0 && c == -expectedConst);
     }
 
-    private static bool TryMatchIvPlusConst(LLVMValueRef idx, LLVMValueRef iv, out ulong offset)
+    private static bool TryMatchIvPlusConst(LLVMValueRef idx, LLVMValueRef iv, bool isSigned, out ulong offset)
     {
         offset = 0;
         var cur = idx;
         while (LLVMGetInstructionOpcode(cur) is LLVMOpcode.ZExt or LLVMOpcode.SExt)
+        {
+            if (LLVMGetInstructionOpcode(cur) == LLVMOpcode.SExt && !isSigned) return false;
             cur = LLVMGetOperand(cur, 0);
+        }
         if (cur.Handle == iv.Handle) return true;
         if (LLVMGetInstructionOpcode(cur) == LLVMOpcode.Add)
         {
+            if (!HasNoWrapAddFlag(cur, isSigned)) return false;
             var a = LLVMGetOperand(cur, 0);
             var b = LLVMGetOperand(cur, 1);
             if (!LLVMIsAConstantInt(b).IsNull)
             {
                 var c = LLVMConstIntGetSExtValue(b);
-                if (c >= 0 && TryMatchIvPlusConst(a, iv, out var baseOff))
+                if (c >= 0 && TryMatchIvPlusConst(a, iv, isSigned, out var baseOff) && baseOff <= ulong.MaxValue - (ulong)c)
                 {
                     offset = baseOff + (ulong)c;
                     return true;
@@ -803,6 +818,20 @@ internal static unsafe class RangeCheckCloning
             }
         }
         return false;
+    }
+
+    // LLVM 18's C API lacks LLVMGetNUW/LLVMGetNSW; inspect the printed opcode prefix so wrapping
+    // integer adds cannot bypass the hoisted unsigned bounds check.
+    private static bool HasNoWrapAddFlag(LLVMValueRef addInst, bool isSigned)
+    {
+        var text = TakeMessage(LLVMPrintValueToString(addInst)) ?? "";
+        var idx = text.IndexOf(" = add ", StringComparison.Ordinal);
+        if (idx >= 0) text = text[(idx + 7)..];
+        else if (text.StartsWith("add ", StringComparison.Ordinal)) text = text[4..];
+        else return false;
+        var hasNuw = text.StartsWith("nuw ", StringComparison.Ordinal);
+        var hasNsw = isSigned && (text.StartsWith("nsw ", StringComparison.Ordinal) || text.StartsWith("nuw nsw ", StringComparison.Ordinal));
+        return hasNuw || hasNsw;
     }
 
     private static bool TryMatchArrayLengthLoad(

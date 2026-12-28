@@ -1930,6 +1930,17 @@ void csrt_span_reverse(void* data, int32_t length, int64_t element_size) {
     }
 }
 
+void csrt_span_reverse_refs(void* data, int32_t length, int64_t element_size) {
+    if (length < 2 || element_size <= 0) return;
+    if ((size_t)element_size > SIZE_MAX / (size_t)(uint32_t)length) return;
+    size_t bytes = (size_t)(uint32_t)length * (size_t)element_size;
+    // Multi-card old spans may move young/white references into clean cards/slots; dirty before
+    // the reverse under --gc-nursery and log after under --gc-concurrent (matching csrt_array_reverse).
+    CSRT_DIRTY_BEFORE(data, bytes);
+    csrt_span_reverse(data, length, element_size);
+    CSRT_DIRTY_AFTER(data, bytes);
+}
+
 static bool is_space(uint16_t c) { return csrt_char_is_whitespace(c); }
 
 typedef struct { const uint16_t* ptr; int32_t length; } CharSpan;

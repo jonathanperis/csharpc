@@ -132,6 +132,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAGetElementPtrInst(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsALoadInst(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsABasicBlock(LLVMValueRef value);
+    [LibraryImport(Lib)] public static partial nint LLVMPrintValueToString(LLVMValueRef value);
     // Emulated TLS lowering (Driver/EmulatedTlsLowering.cs)
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantExpr(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMOpcode LLVMGetConstOpcode(LLVMValueRef constantVal);
