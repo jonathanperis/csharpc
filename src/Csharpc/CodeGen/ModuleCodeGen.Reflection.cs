@@ -155,7 +155,12 @@ public sealed partial class ModuleCodeGen
     }
 
     internal sealed record ParameterRecordData(LLVMValueRef Name, LLVMValueRef Type, LLVMValueRef DefaultValue, List<AttributeRecordData> Attributes, uint Flags);
-    internal sealed record AttributeRecordData(LLVMValueRef Type, LLVMValueRef Create, LLVMValueRef Data);
+    internal sealed class AttributeRecordData(LLVMValueRef type, LLVMValueRef create, LLVMValueRef data)
+    {
+        public LLVMValueRef Type { get; } = type;
+        public LLVMValueRef Create { get; } = create;
+        public LLVMValueRef Data { get; set; } = data;
+    }
 
     /// <summary>A custom attribute as metadata stores it: the constructor, fixed and named arguments.</summary>
     internal sealed record AttributeInstance(IMethodSymbol Constructor, ImmutableArray<AttributeValue> Fixed, ImmutableArray<(string Name, bool IsField, AttributeValue Value)> Named);
@@ -1250,6 +1255,7 @@ public sealed partial class ModuleCodeGen
             | DescribeStandaloneMethodAttributes() | KeepReflectableDelegateTargets() | EmitDataflowMetadataRound();
         if (_reflectionTable.IsNull && _delegateMethodTable.IsNull && _virtualDelegateMethodTable.IsNull) return DescribeDelegateSignatures() | rooted;
         var any = rooted | CloseOpenGenericRegistrations() | DescribeDelegateMethods() | DescribeDelegateSignatures();
+        if (_attributeDataUsed) any |= FlushDeferredAttributeData();
         if (_reflectionTable.IsNull) return any;
         any |= DescribeTypeAttributes();
         if (_replayEvents)
@@ -2457,8 +2463,18 @@ public sealed partial class ModuleCodeGen
             ArrayMethodTable(type);
             var key = AttributeKey(instance);
             if (!_attributeFactories.TryGetValue(key, out var factories))
-                _attributeFactories[key] = factories = (AttributeFactory(instance), AttributeData(instance));
-            list.Add(new AttributeRecordData(MetadataMethodTable(type), factories.Create, factories.Data));
+            {
+                var data = _attributeDataUsed ? AttributeData(instance) : default;
+                _attributeFactories[key] = factories = (AttributeFactory(instance), data);
+                if (!_attributeDataUsed) _deferredAttributeData.Add((key, instance));
+            }
+            else if (_attributeDataUsed && factories.Data.IsNull)
+            {
+                _attributeFactories[key] = factories = (factories.Create, AttributeData(instance));
+            }
+            var record = new AttributeRecordData(MetadataMethodTable(type), factories.Create, factories.Data);
+            if (!_attributeDataUsed && factories.Data.IsNull) _deferredAttributeRecords.Add((record, key));
+            list.Add(record);
         }
         return list;
     }
@@ -2466,6 +2482,27 @@ public sealed partial class ModuleCodeGen
     // Identical applications (the compiler's [Nullable(1)] on hundreds of members) share their factories:
     // each call still creates a new attribute object, as GetCustomAttributes does.
     private readonly Dictionary<string, (LLVMValueRef Create, LLVMValueRef Data)> _attributeFactories = new(StringComparer.Ordinal);
+    private readonly List<(string Key, AttributeInstance Instance)> _deferredAttributeData = [];
+    private readonly List<(AttributeRecordData Record, string Key)> _deferredAttributeRecords = [];
+
+    private bool FlushDeferredAttributeData()
+    {
+        if (_deferredAttributeData.Count == 0 && _deferredAttributeRecords.Count == 0) return false;
+        for (var i = 0; i < _deferredAttributeData.Count; i++)
+        {
+            var (key, instance) = _deferredAttributeData[i];
+            if (_attributeFactories.TryGetValue(key, out var factories) && factories.Data.IsNull)
+                _attributeFactories[key] = (factories.Create, AttributeData(instance));
+        }
+        _deferredAttributeData.Clear();
+        for (var i = 0; i < _deferredAttributeRecords.Count; i++)
+        {
+            var (record, key) = _deferredAttributeRecords[i];
+            if (record.Data.IsNull) record.Data = _attributeFactories[key].Data;
+        }
+        _deferredAttributeRecords.Clear();
+        return true;
+    }
 
     private static string AttributeKey(AttributeInstance instance)
     {
