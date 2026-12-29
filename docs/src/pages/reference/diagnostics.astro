@@ -1,0 +1,112 @@
+---
+import ReferenceLayout from '../../layouts/ReferenceLayout.astro';
+import { ghBlob, loadDiagnosticsReference } from '../../lib/reference';
+
+const diags = loadDiagnosticsReference();
+const totalSites = diags.reduce((s, d) => s + d.sites, 0);
+const errors = diags.filter((d) => d.severity === 'error').length;
+const warnings = diags.filter((d) => d.severity === 'warning').length;
+const headings = diags.map((d) => ({ depth: 2, slug: d.code.toLowerCase(), text: `${d.code} · ${d.title}` }));
+---
+
+<ReferenceLayout
+  title="Diagnostics Catalog (CSLLVM)"
+  description="Complete CSLLVM0001–CSLLVM9999 compiler diagnostics reference extracted from src/Csharpc with severity, call-site counts, root causes, and concrete fixes."
+  activeId="ref:diagnostics"
+  sectionLabel="Diagnostics (CSLLVM)"
+  headings={headings}
+>
+  <header class="ref-hero">
+    <p class="ref-kicker">Diagnostics · Fail-closed policy</p>
+    <h1>CSLLVM Diagnostic Reference</h1>
+    <p class="ref-lead">
+      csharpc treats silent miscompilation as the worst possible bug. Whenever a feature is unsupported, invalid, or hits a toolchain limit,
+      the compiler stops with a specific <code>CSLLVM</code> code rather than guessing semantics.
+    </p>
+    <div class="ref-stat-row">
+      <div class="ref-stat"><strong>{diags.length}</strong><span>Diagnostic codes</span></div>
+      <div class="ref-stat"><strong>{errors}</strong><span>Errors</span></div>
+      <div class="ref-stat"><strong>{warnings}</strong><span>Warnings</span></div>
+      <div class="ref-stat"><strong>{totalSites}</strong><span>References in src/</span></div>
+    </div>
+  </header>
+
+  <div class="ref-controls">
+    <input type="search" id="diagSearch" class="ref-search" placeholder="Filter by CSLLVM code, message, or file…" aria-label="Filter diagnostics" />
+    <div class="ref-chips" role="group" aria-label="Filter by severity">
+      <button type="button" class="ref-chip active" data-sev="all">All ({diags.length})</button>
+      <button type="button" class="ref-chip" data-sev="error">Errors ({errors})</button>
+      <button type="button" class="ref-chip" data-sev="warning">Warnings ({warnings})</button>
+    </div>
+  </div>
+
+  <div class="diag-list" id="diagList">
+    {diags.map((d) => (
+      <article
+        class="diag-card"
+        id={d.code.toLowerCase()}
+        data-diag-card
+        data-sev={d.severity}
+        data-search={`${d.code} ${d.title} ${d.summary} ${d.cause} ${d.fix} ${d.files.join(' ')} ${d.samples.join(' ')}`.toLowerCase()}
+      >
+        <div class="diag-head">
+          <a class="diag-code" href={`#${d.code.toLowerCase()}`}>{d.code}</a>
+          <span class={`ref-badge ref-badge--${d.severity}`}>{d.severity}</span>
+          <span class="diag-title">{d.title}</span>
+          <span class="diag-sites">{d.sites} site{d.sites === 1 ? '' : 's'} in src/</span>
+        </div>
+        <p style="font-size:0.88rem;color:var(--text-main);line-height:1.5;">{d.summary}</p>
+        <dl class="diag-grid">
+          <div>
+            <dt>Why it fires</dt>
+            <dd>{d.cause}</dd>
+          </div>
+          <div>
+            <dt>How to resolve</dt>
+            <dd>{d.fix}</dd>
+          </div>
+        </dl>
+        {d.samples.length > 0 && (
+          <div class="diag-samples">
+            {d.samples.map((s) => <code>{s}</code>)}
+          </div>
+        )}
+        {d.files.length > 0 && (
+          <div style="margin-top:0.55rem;display:flex;flex-wrap:wrap;gap:0.4rem 0.9rem;">
+            {d.files.map((f) => (
+              <a class="ref-src-link" href={ghBlob(f)} target="_blank" rel="noopener noreferrer">
+                {f.replace(/^src\/Csharpc\//, '')} ↗
+              </a>
+            ))}
+          </div>
+        )}
+      </article>
+    ))}
+  </div>
+
+  <script is:inline>
+    (() => {
+      const search = document.getElementById('diagSearch');
+      const chips = [...document.querySelectorAll('[data-sev].ref-chip')];
+      const cards = [...document.querySelectorAll('[data-diag-card]')];
+      if (!search) return;
+      let sev = 'all';
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        for (const c of cards) {
+          const okSev = sev === 'all' || c.dataset.sev === sev;
+          const okQ = !q || (c.dataset.search || '').includes(q);
+          c.hidden = !(okSev && okQ);
+        }
+      }
+      search.addEventListener('input', apply);
+      chips.forEach((chip) => {
+        chip.addEventListener('click', () => {
+          sev = chip.dataset.sev || 'all';
+          chips.forEach((x) => x.classList.toggle('active', x === chip));
+          apply();
+        });
+      });
+    })();
+  </script>
+</ReferenceLayout>

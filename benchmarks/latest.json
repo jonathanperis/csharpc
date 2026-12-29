@@ -176,5 +176,37 @@
       { "binary": "NativeAOT (.NET 11)", "pie": "yes", "relro": "full", "nx": "yes", "canary": "yes", "fortify": "no", "cet": "no" },
       { "binary": ".NET JIT apphost (.NET 11)", "pie": "yes", "relro": "full", "nx": "yes", "canary": "yes", "fortify": "no", "cet": "no" }
     ]
+  },
+  "wasm": {
+    "date": "2026-12-24",
+    "commit": "ab6f01f9",
+    "baselineLabel": "NativeAOT-LLVM 10.0.0-rc.1.26357.1 (.NET 10.0.402)",
+    "toolchain": "WASI SDK 27.0 · Wasmtime 48.0.12 · median of 3 cold runs",
+    "simdRefreshDate": "2026-12-26",
+    "simdRefreshCommit": "87cca083",
+    "browserHelloRawBytes": 65310,
+    "browserHelloWasmBytes": 51068,
+    "browserHelloJsBytes": 14242,
+    "workloads": [
+      { "name": "hello", "csharpcBytes": 81836, "aotBytes": 2611618, "csharpcBuildSec": 3.52, "aotBuildSec": 16.53, "csharpcRunMs": 29.1, "aotRunMs": 95.2, "wasip1Bytes": 50888, "wasip2SimdMs": 10.5 },
+      { "name": "fib", "csharpcBytes": 227249, "aotBytes": 2615029, "csharpcBuildSec": 4.34, "aotBuildSec": 16.90, "csharpcRunMs": 98.8, "aotRunMs": 284.5, "wasip1Bytes": 194979, "wasip2SimdMs": 70.3 },
+      { "name": "nbody", "csharpcBytes": 250526, "aotBytes": 2663908, "csharpcBuildSec": 5.02, "aotBuildSec": 16.90, "csharpcRunMs": 495.1, "aotRunMs": 643.7, "wasip1Bytes": 221140, "wasip2SimdMs": 416.4 },
+      { "name": "binarytrees", "csharpcBytes": 230066, "aotBytes": 2615961, "csharpcBuildSec": 4.36, "aotBuildSec": 17.94, "csharpcRunMs": 235.0, "aotRunMs": 395.8, "wasip1Bytes": 198352, "wasip2SimdMs": 211.9 },
+      { "name": "sieve", "csharpcBytes": 227487, "aotBytes": 2614169, "csharpcBuildSec": 4.45, "aotBuildSec": 16.13, "csharpcRunMs": 123.9, "aotRunMs": 270.6, "wasip1Bytes": 195859, "wasip2SimdMs": 86.9 }
+    ]
+  },
+  "realWorldApps": {
+    "forkSdkSuites": [
+      { "suite": "dotnet/sdk v11.0.100 PublishAot", "passed": 34, "total": 34, "note": "Zero-ILCompiler .NET 11 fork SDK" },
+      { "suite": "dotnet/runtime v11.0.0 src/tests/nativeaot", "passed": 32, "total": 32, "note": "Median 361 vs 1,716 KiB NativeAOT" },
+      { "suite": "dotnet/runtime src/libraries TrimmingTests", "passed": 59, "total": 59, "note": "58/59 smaller; median 1,485 vs 2,455 KiB" }
+    ],
+    "apps": [
+      { "name": "CushtyUI Gallery", "stack": "UI / software rendering", "result": "50/50 exact PNG SHA-256", "perf": "11.27 s vs 14.69 s (1.30× faster)", "size": "14.0 MiB vs 10.7 MiB (FORTIFY=yes)", "note": "Unmodified Gallery (fe2047b), 315 MiB RSS tie" },
+      { "name": "Avalonia 12.2.2", "stack": "Cross-platform desktop UI", "result": "E2E -O2 PASS", "perf": "Matches .NET 11", "size": "29.2 MiB stripped ELF", "note": "Fixed #1141, #1142, #1152, #1154" },
+      { "name": "MimeKit 5.1.1", "stack": "MIME / mail parsing library", "result": "-O0 / -O2 byte-identical", "perf": "Matches .NET 11", "size": "Standard IL closure", "note": "Fixed #1143" },
+      { "name": "Douze", "stack": "Real-world app parity suite", "result": "Clean build & parity", "perf": "Self-host -O2 3.03× faster (#1284+#1291)", "size": "RELRO & thunk reductions (#1295)", "note": "Closed #1275 across Waves 1–3" },
+      { "name": "AndroidSmoke APK (API 34)", "stack": ".NET 11 Android workload + JavaMarshal", "result": "BOOT_OK in CI KVM emulator", "perf": "x86_64 emulator gate", "size": "1.51 MiB signed APK", "note": "Tarjan SCC GC bridge (#1205, #1260)" }
+    ]
   }
 }

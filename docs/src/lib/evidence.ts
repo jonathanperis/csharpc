@@ -38,6 +38,36 @@ export type ChecksecRow = {
   cet: string;
 };
 
+export type WasmWorkloadRow = {
+  name: string;
+  csharpcBytes: number;
+  aotBytes: number;
+  csharpcBuildSec: number;
+  aotBuildSec: number;
+  csharpcRunMs: number;
+  aotRunMs: number;
+  wasip1Bytes: number;
+  wasip2SimdMs: number;
+};
+
+export type WasmData = {
+  date: string;
+  commit: string;
+  baselineLabel: string;
+  toolchain: string;
+  simdRefreshDate: string;
+  simdRefreshCommit: string;
+  browserHelloRawBytes: number;
+  browserHelloWasmBytes: number;
+  browserHelloJsBytes: number;
+  workloads: WasmWorkloadRow[];
+};
+
+export type RealWorldAppsData = {
+  forkSdkSuites: Array<{ suite: string; passed: number; total: number; note: string }>;
+  apps: Array<{ name: string; stack: string; result: string; perf: string; size: string; note: string }>;
+};
+
 export type EvidenceData = {
   benchmarks: {
     date: string;
@@ -140,6 +170,8 @@ export type EvidenceData = {
       buildTime: string;
     };
   };
+  wasm: WasmData;
+  realWorldApps: RealWorldAppsData;
 };
 
 type RawBenchRow = {
@@ -172,6 +204,8 @@ type RawLatestJson = {
   };
   compatibility: EvidenceData['compatibility'];
   security: EvidenceData['security'];
+  wasm: WasmData;
+  realWorldApps: RealWorldAppsData;
 };
 
 function readRepoFile(rel: string): string {
@@ -329,6 +363,8 @@ export function loadEvidence(): EvidenceData {
       publishAot: raw.techempower.publishAot,
       publishAotPgo: raw.techempower.publishAotPgo,
     },
+    wasm: raw.wasm,
+    realWorldApps: raw.realWorldApps,
   };
   return cachedEvidence;
 }

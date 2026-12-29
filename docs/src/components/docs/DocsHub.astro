@@ -1,9 +1,75 @@
 ---
+import {
+  loadBclReference,
+  loadCliReference,
+  loadDiagnosticsReference,
+  loadMsbuildReference,
+  loadRuntimeAbiReference,
+} from '../../lib/reference';
+import { repoMeta } from '../../lib/codebase';
+
 interface Props {
   base: string;
 }
 
 const { base } = Astro.props;
+const bcl = loadBclReference();
+const diags = loadDiagnosticsReference();
+const cli = loadCliReference();
+const msbuild = loadMsbuildReference();
+const abi = loadRuntimeAbiReference();
+const meta = repoMeta();
+
+const referenceLinks = [
+  {
+    badge: 'API',
+    badgeClass: 'kind-api',
+    count: `${bcl.counts.total.toLocaleString('en-US')} entries`,
+    title: 'BCL & Intrinsics API',
+    desc: `${bcl.counts.upstream} upstream CoreLib IL types, ${bcl.counts.shadow} shadows, ${bcl.counts.intrinsic} intrinsics, and ${bcl.counts.framework} verified framework assemblies.`,
+    href: `${base}/reference/bcl/`,
+  },
+  {
+    badge: 'DIAG',
+    badgeClass: 'kind-diag',
+    count: `${diags.length} codes`,
+    title: 'Diagnostics (CSLLVM)',
+    desc: 'CSLLVM0001–CSLLVM9999 error and warning catalog with severity, call-site counts, causes, and fixes.',
+    href: `${base}/reference/diagnostics/`,
+  },
+  {
+    badge: 'CLI',
+    badgeClass: 'kind-cli',
+    count: `${cli.flags.length} flags · ${cli.envVars.length} env`,
+    title: 'CLI, --ilc & Env Vars',
+    desc: `Standalone flags, ${cli.ilcFlags.length} NativeAOT ilc compatibility switches, and CSHARPC_*/CSRT_* runtime variables.`,
+    href: `${base}/reference/cli/`,
+  },
+  {
+    badge: 'MSB',
+    badgeClass: 'kind-msb',
+    count: `${msbuild.entries.length} props/items`,
+    title: 'MSBuild & PublishAot',
+    desc: 'Csharpc.Sdk properties, trimming items, target files, and copyable .csproj recipes.',
+    href: `${base}/reference/msbuild/`,
+  },
+  {
+    badge: 'ABI',
+    badgeClass: 'kind-abi',
+    count: `${abi.targets.length} targets · ${abi.functions.length} fns`,
+    title: 'Targets & csrt.h ABI',
+    desc: '9-target triple matrix (EH, GC, crypto, linker), native hosting contracts, and C runtime declarations.',
+    href: `${base}/reference/runtime-abi/`,
+  },
+  {
+    badge: 'SRC',
+    badgeClass: 'kind-c',
+    count: `${meta.totalFiles.toLocaleString('en-US')} files`,
+    title: 'Codebase Map',
+    desc: `Interactive treemap of ${meta.totalLines.toLocaleString('en-US')} lines across compiler, runtime, corelib, tests, and tools.`,
+    href: `${base}/codebase/`,
+  },
+];
 
 const startLinks = [
   {
@@ -17,9 +83,9 @@ const startLinks = [
     href: `${base}/docs/drop-in/`,
   },
   {
-    title: 'CLI Reference',
-    desc: 'Flags, optimization levels, target triples, output formats, and environment variables.',
-    href: `${base}/docs/cli-reference/`,
+    title: 'Architecture & Lowering',
+    desc: 'How Roslyn CFGs and .NET IL lower through LLVM 20 and the csrt runtime.',
+    href: `${base}/docs/architecture/`,
   },
   {
     title: 'WebAssembly (WASI & Browser)',
@@ -30,20 +96,21 @@ const startLinks = [
 
 const exploreLinks = [
   { label: 'Capabilities & Platforms', href: `${base}/docs/capabilities/` },
-  { label: 'Debugging', href: `${base}/docs/debugging/` },
+  { label: 'Debugging (GDB & LLDB)', href: `${base}/docs/debugging/` },
   { label: 'Security & Hardening', href: `${base}/docs/security/` },
   { label: 'Benchmarks & Tuning', href: `${base}/docs/benchmarks/` },
   { label: 'Compatibility & Parity', href: `${base}/docs/compatibility/` },
   { label: 'Testing & Reproducible Builds', href: `${base}/docs/testing/` },
-  { label: 'Architecture', href: `${base}/docs/architecture/` },
   { label: 'Runtime (csrt)', href: `${base}/docs/runtime/` },
-  { label: 'Codebase Map', href: `${base}/codebase/` },
+  { label: 'CoreLib & Upstream IL', href: `${base}/docs/corelib/` },
+  { label: 'CLI Manual', href: `${base}/docs/cli-reference/` },
+  { label: 'Architecture Decision Records', href: `${base}/docs/adr/0001-roslyn-as-frontend/` },
 ];
 ---
 
 <section class="docs-hub" aria-labelledby="docs-hub-title">
   <header class="hub-intro">
-    <h1 id="docs-hub-title">Documentation</h1>
+    <h1 id="docs-hub-title">Documentation &amp; Reference</h1>
     <p class="hub-lead">
       Compile C# source, <code>.csproj</code> projects, and .NET IL assemblies straight to native executables or WebAssembly with Roslyn and LLVM 20.
       Use <code>csharpc</code> standalone like <code>rustc</code>, or run it behind <code>PublishAot</code> as a drop-in NativeAOT replacement.
@@ -58,10 +125,32 @@ const exploreLinks = [
     <pre><code><span class="hub-tok-comment"># Install csharpc</span>
 curl -fsSL https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.sh | bash
 
-<span class="hub-tok-comment"># Compile a single file or a .csproj project</span>
+<span class="hub-tok-comment"># Compile a single file, a .csproj project, or drop behind PublishAot</span>
 csharpc Hello.cs -O2 -o hello &amp;&amp; ./hello
-csharpc App.csproj -c Release -o app</code></pre>
+dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true</code></pre>
   </div>
+
+  <section class="hub-ref" aria-labelledby="hub-ref-heading">
+    <div class="hub-section-row">
+      <h2 id="hub-ref-heading">Engineering Reference</h2>
+      <a class="hub-section-all" href={`${base}/reference/`}>Reference portal →</a>
+    </div>
+    <div class="hub-ref-grid">
+      {referenceLinks.map((item) => (
+        <a class="hub-ref-cell" href={item.href}>
+          <div class="hub-ref-meta">
+            <span class={`palette-badge ${item.badgeClass}`}>{item.badge}</span>
+            <span class="tabular">{item.count}</span>
+          </div>
+          <span class="hub-cell-title">
+            {item.title}
+            <span class="hub-cell-arrow" aria-hidden="true">→</span>
+          </span>
+          <span class="hub-cell-desc">{item.desc}</span>
+        </a>
+      ))}
+    </div>
+  </section>
 
   <section class="hub-start" aria-labelledby="hub-start-heading">
     <h2 id="hub-start-heading">Where to start</h2>

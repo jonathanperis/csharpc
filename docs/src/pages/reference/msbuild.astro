@@ -1,0 +1,147 @@
+---
+import ReferenceLayout from '../../layouts/ReferenceLayout.astro';
+import { ghBlob, loadMsbuildReference } from '../../lib/reference';
+
+const msb = loadMsbuildReference();
+const props = msb.entries.filter((e) => e.kind === 'Property');
+const items = msb.entries.filter((e) => e.kind === 'Item');
+---
+
+<ReferenceLayout
+  title="MSBuild & PublishAot Reference"
+  description="Complete Csharpc.Sdk and NativeAOT MSBuild property, item, target file, and .csproj recipe reference."
+  activeId="ref:msbuild"
+  sectionLabel="MSBuild & SDK"
+  wide={true}
+>
+  <header class="ref-hero">
+    <p class="ref-kicker">MSBuild Integration · Csharpc.Sdk</p>
+    <h1>MSBuild, <code>Csharpc.Sdk</code> &amp; <code>PublishAot</code></h1>
+    <p class="ref-lead">
+      csharpc honors standard NativeAOT MSBuild property and item names (ADR 0016), plus <code>Csharpc*</code> controls for PGO, BOLT, caching, and porting audits.
+    </p>
+    <div class="ref-stat-row">
+      <div class="ref-stat"><strong>{props.length}</strong><span>Public properties</span></div>
+      <div class="ref-stat"><strong>{items.length}</strong><span>MSBuild items</span></div>
+      <div class="ref-stat"><strong>{msb.detectedFiles.length}</strong><span>.props / .targets files</span></div>
+      <div class="ref-stat"><strong>{msb.recipes.length}</strong><span>Project recipes</span></div>
+    </div>
+  </header>
+
+  <section class="ref-section" style="margin-top:0;">
+    <h2>Copyable project recipes</h2>
+    <div class="recipe-grid">
+      {msb.recipes.map((r) => (
+        <article class="recipe-card">
+          <div class="recipe-card-head">
+            <h3>{r.title}</h3>
+            <button type="button" class="ref-copy-btn" data-copy-recipe={r.code}>Copy</button>
+          </div>
+          <p class="recipe-desc">{r.description}</p>
+          <pre class="recipe-pre"><code>{r.code}</code></pre>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <div class="ref-controls">
+    <input type="search" id="msbSearch" class="ref-search" placeholder="Filter MSBuild property, item, or CLI flag…" aria-label="Filter MSBuild entries" />
+    <div class="ref-chips" role="group" aria-label="Filter by kind">
+      <button type="button" class="ref-chip active" data-kind="all">All ({msb.entries.length})</button>
+      <button type="button" class="ref-chip" data-kind="Property">Properties ({props.length})</button>
+      <button type="button" class="ref-chip" data-kind="Item">Items ({items.length})</button>
+    </div>
+  </div>
+
+  <div class="ref-table-wrap">
+    <table class="ref-table">
+      <thead>
+        <tr>
+          <th style="width: 24%;">Name</th>
+          <th style="width: 90px;">Kind</th>
+          <th style="width: 120px;">Default</th>
+          <th style="width: 200px;">CLI Equivalent</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+        {msb.entries.map((e) => (
+          <tr data-msb-row data-kind={e.kind} data-search={`${e.name} ${e.kind} ${e.category} ${e.cliEquivalent} ${e.description}`.toLowerCase()}>
+            <td><code>{e.name}</code></td>
+            <td><span class={`ref-badge ref-badge--${e.kind === 'Property' ? 'intrinsic' : 'shadow'}`}>{e.kind}</span></td>
+            <td><code>{e.defaultVal}</code></td>
+            <td><code>{e.cliEquivalent}</code></td>
+            <td>
+              {e.description}{' '}
+              <a class="ref-src-link" href={ghBlob(e.sourceFile)} target="_blank" rel="noopener noreferrer">
+                {e.sourceFile.split('/').pop()} ↗
+              </a>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  <section class="ref-section">
+    <h2>SDK target files</h2>
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead><tr><th>File</th><th>Lines</th><th>Source</th></tr></thead>
+        <tbody>
+          {msb.detectedFiles.map((f) => (
+            <tr>
+              <td><code>{f.name}</code></td>
+              <td class="tabular">{f.lines}</td>
+              <td><a class="ref-src-link" href={ghBlob(f.path)} target="_blank" rel="noopener noreferrer">{f.path} ↗</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script is:inline>
+    (() => {
+      const search = document.getElementById('msbSearch');
+      const chips = [...document.querySelectorAll('[data-kind].ref-chip')];
+      const rows = [...document.querySelectorAll('[data-msb-row]')];
+      if (!search) return;
+
+      let kind = 'all';
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('q')) search.value = params.get('q');
+
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        for (const r of rows) {
+          const okKind = kind === 'all' || r.dataset.kind === kind;
+          const okQ = !q || (r.dataset.search || '').includes(q);
+          r.hidden = !(okKind && okQ);
+        }
+      }
+
+      search.addEventListener('input', apply);
+      chips.forEach((c) => {
+        c.addEventListener('click', () => {
+          kind = c.dataset.kind || 'all';
+          chips.forEach((x) => x.classList.toggle('active', x === c));
+          apply();
+        });
+      });
+
+      document.querySelectorAll('[data-copy-recipe]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const text = btn.getAttribute('data-copy-recipe') || '';
+          try {
+            await navigator.clipboard.writeText(text);
+            const prev = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = prev; }, 1400);
+          } catch {}
+        });
+      });
+      apply();
+    })();
+  </script>
+</ReferenceLayout>

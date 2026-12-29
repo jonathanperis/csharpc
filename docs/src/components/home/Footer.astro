@@ -6,17 +6,29 @@ const href = (path: string) => `${base}${path}`;
 ---
 
 <footer class="site-footer">
-  <div class="footer-grid">
+  <div class="footer-grid footer-grid--four">
     <div class="footer-brand">
       <a class="logo footer-logo" href={href('/')}>
         <BrandMark size={20} class="brand-mark" />
         <span>csharpc</span>
       </a>
       <p>
-        Compile C# source, <code>.csproj</code> projects, and .NET libraries directly to hardened native executables
+        Compile C# source, <code>.csproj</code> projects, and .NET 11 IL straight to hardened native executables and WebAssembly
         through Roslyn and LLVM 20.
       </p>
-      <p class="footer-license">MIT OR Apache-2.0</p>
+      <p class="footer-license">MIT OR Apache-2.0 · Zero CoreCLR</p>
+    </div>
+
+    <div class="footer-col">
+      <h3>Reference</h3>
+      <ul>
+        <li><a href={href('/reference/')}>Overview</a></li>
+        <li><a href={href('/reference/bcl/')}>BCL &amp; Intrinsics API</a></li>
+        <li><a href={href('/reference/diagnostics/')}>Diagnostics (CSLLVM)</a></li>
+        <li><a href={href('/reference/cli/')}>CLI, --ilc &amp; Env Vars</a></li>
+        <li><a href={href('/reference/msbuild/')}>MSBuild &amp; PublishAot</a></li>
+        <li><a href={href('/reference/runtime-abi/')}>Targets &amp; csrt.h ABI</a></li>
+      </ul>
     </div>
 
     <div class="footer-col">
@@ -24,10 +36,8 @@ const href = (path: string) => `${base}${path}`;
       <ul>
         <li><a href={href('/docs/getting-started/')}>Quick Start</a></li>
         <li><a href={href('/docs/drop-in/')}>Drop-in .NET</a></li>
-        <li><a href={href('/docs/webassembly/')}>WebAssembly (WASI &amp; Browser)</a></li>
-        <li><a href={href('/docs/cli-reference/')}>CLI Reference</a></li>
-        <li><a href={href('/docs/capabilities/')}>Capabilities</a></li>
-        <li><a href={href('/docs/debugging/')}>Debugging</a></li>
+        <li><a href={href('/docs/webassembly/')}>WebAssembly</a></li>
+        <li><a href={href('/docs/architecture/')}>Architecture</a></li>
         <li><a href={href('/docs/security/')}>Security</a></li>
         <li><a href={href('/docs/benchmarks/')}>Benchmarks</a></li>
       </ul>
@@ -46,13 +56,7 @@ const href = (path: string) => `${base}${path}`;
             <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
           </a>
         </li>
-        <li>
-          <a href="https://buymeacoffee.com/jonathanperis" target="_blank" rel="noopener noreferrer">
-            Buy Me a Coffee
-            <svg class="ext-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10" /></svg>
-          </a>
-        </li>
-        <li><a href={href('/#support')}>Support via Pix</a></li>
+        <li><a href={href('/#support')}>Support</a></li>
         <li>
           <button type="button" class="analytics-settings-link" data-analytics-settings hidden>Analytics settings</button>
         </li>

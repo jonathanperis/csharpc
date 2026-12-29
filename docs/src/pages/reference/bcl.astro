@@ -1,0 +1,218 @@
+---
+import ReferenceLayout from '../../layouts/ReferenceLayout.astro';
+import { ghBlob, loadBclReference } from '../../lib/reference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const bcl = loadBclReference();
+---
+
+<ReferenceLayout
+  title="BCL & Intrinsics API Reference"
+  description="Searchable .NET 11 BCL coverage for csharpc: upstream CoreLib IL types, C# corelib shadows with public members, compiler intrinsics, and verified framework IL assemblies."
+  activeId="ref:bcl"
+  sectionLabel="BCL & Intrinsics"
+  wide={true}
+>
+  <header class="ref-hero">
+    <p class="ref-kicker">API Reference · ADR 0023 (Framework IL First)</p>
+    <h1>BCL, Shadows &amp; Compiler Intrinsics</h1>
+    <p class="ref-lead">
+      csharpc serves .NET 11 libraries from four layered sources: sliced upstream CoreLib IL (<code>CsharpcUpstream.dll</code>),
+      C# runtime shadows (<code>[Shadows(...)]</code>), direct LLVM/runtime intrinsics (<code>Intrinsics.cs</code>), and full framework IL assemblies compiled directly from the SDK packs.
+    </p>
+
+    <div class="ref-stat-row">
+      <div class="ref-stat"><strong>{bcl.counts.upstream}</strong><span>Upstream CoreLib IL types</span></div>
+      <div class="ref-stat"><strong>{bcl.counts.shadow}</strong><span>CoreLib [Shadows] types</span></div>
+      <div class="ref-stat"><strong>{bcl.counts.intrinsic}</strong><span>Intrinsics.cs lowerings</span></div>
+      <div class="ref-stat"><strong>{bcl.counts.framework}</strong><span>Framework IL packs</span></div>
+      <div class="ref-stat"><strong>{bcl.counts.isaFiles}</strong><span>SIMD / ISA codegen files</span></div>
+    </div>
+  </header>
+
+  <div class="ref-controls" id="bclControls">
+    <input
+      type="search"
+      id="bclSearch"
+      class="ref-search"
+      placeholder="Filter by type, member, namespace, or file (e.g. SearchValues, Span, SafeHandle)…"
+      aria-label="Filter BCL API entries"
+      autocomplete="off"
+    />
+    <select id="bclNamespace" class="ref-select" aria-label="Filter by namespace">
+      <option value="">All namespaces ({bcl.namespaces.length})</option>
+      {bcl.namespaces.map((ns) => (
+        <option value={ns}>{ns}</option>
+      ))}
+    </select>
+    <div class="ref-chips" role="group" aria-label="Filter by implementation layer">
+      <button type="button" class="ref-chip active" data-layer="all">All ({bcl.counts.total})</button>
+      <button type="button" class="ref-chip" data-layer="upstream">Upstream IL ({bcl.counts.upstream})</button>
+      <button type="button" class="ref-chip" data-layer="shadow">Shadow ({bcl.counts.shadow})</button>
+      <button type="button" class="ref-chip" data-layer="intrinsic">Intrinsic ({bcl.counts.intrinsic})</button>
+      <button type="button" class="ref-chip" data-layer="framework">Framework IL ({bcl.counts.framework})</button>
+    </div>
+  </div>
+
+  <div class="ref-result-bar">
+    <span id="bclCount">{bcl.counts.total} entries</span>
+    <span>Source: <code>src/Csharpc/upstream-types/</code> · <code>corelib/</code> · <code>Intrinsics.cs</code></span>
+  </div>
+
+  <div class="ref-table-wrap">
+    <table class="ref-table" id="bclTable">
+      <thead>
+        <tr>
+          <th style="width: 120px;">Layer</th>
+          <th style="width: 34%;">Type / Member</th>
+          <th>Implementation &amp; Surface</th>
+          <th style="width: 170px;">Source</th>
+        </tr>
+      </thead>
+      <tbody>
+        {bcl.entries.map((entry, idx) => (
+          <tr
+            data-bcl-row
+            data-layer={entry.layer}
+            data-ns={entry.namespace}
+            data-search={`${entry.fullName} ${entry.shortName} ${entry.namespace} ${entry.group} ${entry.detail} ${entry.members.map((m) => m.name).join(' ')}`.toLowerCase()}
+            hidden={idx >= 120}
+          >
+            <td>
+              <span class={`ref-badge ref-badge--${entry.layer}`}>{entry.layerLabel}</span>
+            </td>
+            <td>
+              <code>{entry.fullName}</code>
+              <div style="font-size:0.74rem;color:var(--text-subtle);margin-top:0.15rem;">
+                {entry.namespace}{entry.platform ? ` · #if ${entry.platform}` : ''}
+              </div>
+            </td>
+            <td>
+              <div>{entry.detail}</div>
+              {entry.members.length > 0 && (
+                <details class="ref-members">
+                  <summary>{entry.members.length} member{entry.members.length === 1 ? '' : 's'}</summary>
+                  <div class="ref-members-list">
+                    {entry.members.map((m) => (
+                      <code>{m.signature}</code>
+                    ))}
+                  </div>
+                </details>
+              )}
+            </td>
+            <td>
+              <a
+                class="ref-src-link"
+                href={ghBlob(entry.sourcePath, entry.sourceLine)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {entry.sourcePath.split('/').slice(-2).join('/')}{entry.sourceLine ? `:${entry.sourceLine}` : ''} ↗
+              </a>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+
+  <button type="button" class="ref-more-btn" id="bclShowAll" hidden>Show all matching entries</button>
+
+  <section class="ref-section">
+    <h2>AOT boundaries &amp; unsupported APIs</h2>
+    <p>When user code reaches an unsupported runtime-codegen API, csharpc emits an explicit compile-time diagnostic.</p>
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr><th>Area</th><th>Status</th><th>Detail</th></tr>
+        </thead>
+        <tbody>
+          {bcl.boundaries.map((b) => (
+            <tr>
+              <td><code>{b.area}</code></td>
+              <td><span class="ref-badge ref-badge--warning">{b.status}</span></td>
+              <td>{b.detail} <a class="ref-src-link" href={`${base}${b.docHref}`}>Docs →</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script is:inline>
+    (() => {
+      const search = document.getElementById('bclSearch');
+      const nsSel = document.getElementById('bclNamespace');
+      const chips = [...document.querySelectorAll('#bclControls [data-layer]')];
+      const rows = [...document.querySelectorAll('[data-bcl-row]')];
+      const countEl = document.getElementById('bclCount');
+      const showAllBtn = document.getElementById('bclShowAll');
+      if (!search || !nsSel || !countEl || !showAllBtn) return;
+
+      let activeLayer = 'all';
+      let showAll = false;
+      const INITIAL_CAP = 120;
+
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('q')) search.value = params.get('q');
+      if (params.get('ns')) nsSel.value = params.get('ns');
+      if (params.get('layer')) activeLayer = params.get('layer');
+
+      chips.forEach((c) => c.classList.toggle('active', c.dataset.layer === activeLayer));
+
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        const ns = nsSel.value;
+        const terms = q ? q.split(/\s+/) : [];
+        let matched = 0;
+        let shown = 0;
+        const isFiltered = Boolean(q || ns || activeLayer !== 'all');
+        const cap = showAll || isFiltered ? rows.length : INITIAL_CAP;
+
+        for (const row of rows) {
+          const okLayer = activeLayer === 'all' || row.dataset.layer === activeLayer;
+          const okNs = !ns || row.dataset.ns === ns;
+          const hay = row.dataset.search || '';
+          const okQ = terms.length === 0 || terms.every((t) => hay.includes(t));
+          const ok = okLayer && okNs && okQ;
+          if (ok) {
+            matched++;
+            if (shown < cap) {
+              row.hidden = false;
+              shown++;
+            } else {
+              row.hidden = true;
+            }
+          } else {
+            row.hidden = true;
+          }
+        }
+
+        countEl.textContent = matched === shown
+          ? `${matched} entr${matched === 1 ? 'y' : 'ies'}`
+          : `Showing ${shown} of ${matched} entries`;
+        showAllBtn.hidden = shown >= matched;
+        showAllBtn.textContent = `Show all ${matched} entries`;
+
+        const url = new URL(window.location.href);
+        if (q) url.searchParams.set('q', search.value.trim()); else url.searchParams.delete('q');
+        if (ns) url.searchParams.set('ns', ns); else url.searchParams.delete('ns');
+        if (activeLayer !== 'all') url.searchParams.set('layer', activeLayer); else url.searchParams.delete('layer');
+        window.history.replaceState(null, '', url);
+      }
+
+      search.addEventListener('input', () => { showAll = false; apply(); });
+      nsSel.addEventListener('change', () => { showAll = false; apply(); });
+      chips.forEach((c) => {
+        c.addEventListener('click', () => {
+          activeLayer = c.dataset.layer || 'all';
+          chips.forEach((x) => x.classList.toggle('active', x === c));
+          showAll = false;
+          apply();
+        });
+      });
+      showAllBtn.addEventListener('click', () => { showAll = true; apply(); });
+      apply();
+    })();
+  </script>
+</ReferenceLayout>

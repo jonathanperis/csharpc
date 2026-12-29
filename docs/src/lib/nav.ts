@@ -1,7 +1,7 @@
 import { getCollection, type CollectionEntry } from 'astro:content';
 
 export type Doc = CollectionEntry<'docs'>;
-export type NavKind = 'core' | 'adr';
+export type NavKind = 'core' | 'adr' | 'ref';
 
 export type NavItem = {
   id: string;
@@ -29,9 +29,16 @@ export type CorpusStats = {
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
-export const href = (id: string) => `${base}/docs/${id === 'index' ? '' : id + '/'}`;
+export const href = (id: string) => {
+  if (id.startsWith('ref:')) {
+    const slug = id.slice(4);
+    return `${base}/${slug === 'index' ? 'reference/' : slug === 'codebase' ? 'codebase/' : `reference/${slug}/`}`;
+  }
+  return `${base}/docs/${id === 'index' ? '' : id + '/'}`;
+};
 
 export function kindOf(id: string): NavKind {
+  if (id.startsWith('ref:')) return 'ref';
   return id.startsWith('adr/') ? 'adr' : 'core';
 }
 
@@ -122,6 +129,23 @@ export async function corpusStats(): Promise<CorpusStats> {
   };
 }
 
+const referenceGroup: NavGroup = {
+  id: 'reference',
+  label: 'Reference',
+  kind: 'ref',
+  description: 'Source-extracted .NET 11 BCL/CoreLib API coverage, CSLLVM diagnostics, CLI flags, MSBuild properties, target triples, and csrt.h C runtime ABI.',
+  defaultOpen: true,
+  items: [
+    { id: 'ref:index', title: 'Reference Hub', short: 'Overview', href: href('ref:index'), kind: 'ref', code: '' },
+    { id: 'ref:bcl', title: 'BCL & Intrinsics API', short: 'BCL & Intrinsics', href: href('ref:bcl'), kind: 'ref', code: '' },
+    { id: 'ref:diagnostics', title: 'Diagnostics (CSLLVM)', short: 'Diagnostics (CSLLVM)', href: href('ref:diagnostics'), kind: 'ref', code: '' },
+    { id: 'ref:cli', title: 'CLI, ILC & Env Vars', short: 'CLI & Env Vars', href: href('ref:cli'), kind: 'ref', code: '' },
+    { id: 'ref:msbuild', title: 'MSBuild & PublishAot', short: 'MSBuild & SDK', href: href('ref:msbuild'), kind: 'ref', code: '' },
+    { id: 'ref:runtime-abi', title: 'Targets & csrt ABI', short: 'Targets & csrt ABI', href: href('ref:runtime-abi'), kind: 'ref', code: '' },
+    { id: 'ref:codebase', title: 'Codebase Map', short: 'Codebase Map', href: href('ref:codebase'), kind: 'ref', code: '' },
+  ],
+};
+
 export async function navigation(): Promise<NavGroup[]> {
   const docs = await getCollection('docs');
   const byId = new Map(docs.map((d) => [d.id, d]));
@@ -139,19 +163,22 @@ export async function navigation(): Promise<NavGroup[]> {
   };
 
   const used = new Set<string>();
-  const result: NavGroup[] = coreGroups.map((g) => ({
-    id: g.id,
-    label: g.label,
-    kind: 'core' as NavKind,
-    description: g.description,
-    defaultOpen: g.defaultOpen,
-    items: g.entries
-      .filter((e) => byId.has(e.id))
-      .map((e) => {
-        used.add(e.id);
-        return makeItem(byId.get(e.id)!, e.label);
-      }),
-  }));
+  const result: NavGroup[] = [
+    referenceGroup,
+    ...coreGroups.map((g) => ({
+      id: g.id,
+      label: g.label,
+      kind: 'core' as NavKind,
+      description: g.description,
+      defaultOpen: g.defaultOpen,
+      items: g.entries
+        .filter((e) => byId.has(e.id))
+        .map((e) => {
+          used.add(e.id);
+          return makeItem(byId.get(e.id)!, e.label);
+        }),
+    })),
+  ];
 
   const standaloneExtra = docs
     .filter((d) => !d.id.includes('/') && !used.has(d.id))
@@ -180,5 +207,5 @@ export async function navigation(): Promise<NavGroup[]> {
 
 /** The documents in sidebar reading order, for previous/next links. */
 export async function readingOrder(): Promise<NavItem[]> {
-  return (await navigation()).flatMap((g) => g.items);
+  return (await navigation()).flatMap((g) => g.items).filter((i) => !i.id.startsWith('ref:'));
 }

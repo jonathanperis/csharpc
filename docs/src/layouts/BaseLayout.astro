@@ -151,8 +151,8 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafaf8" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0d0f12" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f6f2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0d10" />
     <script is:inline>
       (() => {
         const KEY = 'csharpc-theme';
@@ -171,7 +171,7 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
         root.dataset.theme = theme;
         root.style.colorScheme = theme;
         document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-          meta.setAttribute('content', theme === 'light' ? '#fafaf8' : '#0d0f12');
+          meta.setAttribute('content', theme === 'light' ? '#f7f6f2' : '#0b0d10');
         });
       })();
     </script>
@@ -245,7 +245,7 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
           root.dataset.theme = theme;
           root.style.colorScheme = theme;
           document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-            meta.setAttribute('content', theme === 'light' ? '#fafaf8' : '#0d0f12');
+            meta.setAttribute('content', theme === 'light' ? '#f7f6f2' : '#0b0d10');
           });
           if (persist) {
             try {

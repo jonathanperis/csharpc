@@ -1,0 +1,79 @@
+---
+import { loadEvidence } from '../../lib/evidence';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const ev = loadEvidence();
+const tfb = ev.techempower;
+const compat = ev.compatibility;
+
+const limits = [
+  {
+    area: 'Cold build time',
+    metric: `${tfb.publishAot.buildTime} (PublishAot) · ${compat.medianCompileSec} vs ${compat.aotMedianCompileSec} median`,
+    why: 'LLVM 20 full-IR optimization trades compile throughput for tighter codegen and LTO-linked runtime hardening.',
+    mitigation: 'Warm incremental builds use --cache-dir (ADR 0028) and tiered Hot/Cold parallel optimization; PGO adds a second instrumented pass.',
+    href: `${base}/docs/benchmarks/`,
+    linkLabel: 'Tuning & cache',
+  },
+  {
+    area: 'Multi-GiB STW GC pauses',
+    metric: 'Nursery + concurrent mark; STW fallback on Wasm',
+    why: 'Low-to-medium heaps run lean (1.23×–8.97× lower peak RSS on TechEmpower), but multi-GiB server GC tuning lags mature CoreCLR generations.',
+    mitigation: 'Use --gc / GCSettings telemetry and CSRT_GC_STATS=1; tracked on the runtime roadmap for further pause reduction.',
+    href: `${base}/docs/runtime/`,
+    linkLabel: 'GC internals',
+  },
+  {
+    area: 'ARM64 microbenchmark tail',
+    metric: `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} ahead/tied vs 0/24 losses on x86-64`,
+    why: `Four ARM64 workloads currently trail NativeAOT (${ev.benchmarks.arm64SlowerNames.join(', ')}), mainly scheduler and loop-layout sensitivity.`,
+    mitigation: 'Checked on every PR CI run across Linux ARM64 and macOS ARM64; regressions fail the quality bar.',
+    href: `${base}/docs/benchmarks/`,
+    linkLabel: 'ARM64 table',
+  },
+  {
+    area: 'Closed-world AOT boundary',
+    metric: 'No Reflection.Emit, Assembly.Load, wasm64, or COM',
+    why: 'Identical static compilation contract to .NET NativeAOT: all reachable IL must be known ahead of time.',
+    mitigation: 'Unsupported calls fail loudly with CSLLVM0001/CSLLVM0002 rather than guessing or emitting broken machine code.',
+    href: `${base}/reference/diagnostics/`,
+    linkLabel: 'CSLLVM catalog',
+  },
+];
+---
+
+<section class="section" id="tradeoffs" aria-labelledby="tradeoffs-title">
+  <div class="section-head">
+    <p class="section-eyebrow">Known Limits</p>
+    <h2 class="section-title" id="tradeoffs-title">Measured trade-offs, no fine print</h2>
+    <p class="section-sub">
+      Where csharpc currently trails NativeAOT or refuses dynamic .NET behaviors, we publish the exact numbers and mitigations alongside the wins.
+    </p>
+  </div>
+
+  <div class="table-wrap limits-wrap">
+    <table class="data-table limits-table">
+      <thead>
+        <tr>
+          <th>Constraint</th>
+          <th>Current reality</th>
+          <th>Root reason</th>
+          <th>Mitigation / status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {limits.map((l) => (
+          <tr>
+            <td class="limits-area">{l.area}</td>
+            <td class="limits-metric tabular">{l.metric}</td>
+            <td class="limits-text">{l.why}</td>
+            <td class="limits-text">
+              {l.mitigation}{' '}
+              <a class="limits-link" href={l.href}>{l.linkLabel} →</a>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+</section>

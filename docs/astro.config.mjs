@@ -65,6 +65,8 @@ export default defineConfig({
           priority = 1.0;
         } else if (
           url.endsWith('/docs/') ||
+          url.endsWith('/reference/') ||
+          url.includes('/reference/') ||
           url.endsWith('/docs/getting-started/') ||
           url.endsWith('/docs/cli-reference/') ||
           url.endsWith('/docs/drop-in/') ||

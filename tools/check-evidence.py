@@ -86,6 +86,15 @@ def main() -> int:
         fail(f"package version mismatch across csprojs: {versions}", errors)
     pkg_version = next(iter(versions.values()), "")
 
+    # 5b. Verify WebAssembly benchmark workloads.
+    wasm_rows = data.get("wasm", {}).get("workloads", [])
+    if len(wasm_rows) < 5:
+        fail(f"wasm.workloads: expected >= 5 rows, got {len(wasm_rows)}", errors)
+    else:
+        for row in wasm_rows:
+            if row["csharpcBytes"] <= 0 or row["aotBytes"] <= 0 or row["csharpcRunMs"] <= 0 or row["aotRunMs"] <= 0:
+                fail(f"wasm.workloads[{row.get('name')}]: non-positive metric", errors)
+
     # 6. Guard against known stale hardcoded claims re-entering docs/website.
     stale_checks = [
         ("docs/src/components/home/PerformanceSection.astro", "1.05×–7.23×"),
