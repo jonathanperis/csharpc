@@ -46,7 +46,7 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
   `32 vs 39 ms`, `spectralnorm` `59 vs 94 ms`, `spectralnorm_parallel` `395 vs 697 ms`); ARM64 `-O2` beats
   `.NET 11 JIT` `23/24` and NativeAOT `20/24` (`4` losses: `asyncfanout`, `quicksort`, `spectralnorm`,
   `spectralnorm_parallel`; `matmul` won `45 vs 46 ms`).
-- **Differential & real-world parity:** `1,166` differential samples (`tests/samples/*.cs`), `453`
+- **Differential & real-world parity:** `1,175` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
   corpus parity (remaining 2 resolved on `main` via #1171), and `-O0`/`-O2` self-hosting.
 
