@@ -1736,9 +1736,15 @@ CSRT_MINSIZE static void exclude_root_range(uintptr_t ex_lo, uintptr_t ex_hi) {
     }
 }
 
-static pthread_once_t s_gc_init_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t s_gc_init_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void gc_init_once_body(void) {
+__attribute__((noinline)) CSRT_MINSIZE void csrt_gc_init(void) {
+    if (__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&s_gc_init_lock);
+    if (__atomic_load_n(&g.initialized, __ATOMIC_RELAXED)) {
+        pthread_mutex_unlock(&s_gc_init_lock);
+        return;
+    }
 #if !defined(_WIN32) && !defined(__wasi__)
     long ps = sysconf(_SC_PAGESIZE);
     if (ps >= 4096 && ((size_t)ps & ((size_t)ps - 1)) == 0) s_page_size = (size_t)ps;
@@ -1827,11 +1833,7 @@ static void gc_init_once_body(void) {
     if (csrt_runtime_hosted) note_init_thread();
 #endif
     __atomic_store_n(&g.initialized, true, __ATOMIC_RELEASE);
-}
-
-CSRT_MINSIZE void csrt_gc_init(void) {
-    if (__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) return;
-    pthread_once(&s_gc_init_once, gc_init_once_body);
+    pthread_mutex_unlock(&s_gc_init_lock);
 }
 
 #if CSRT_HAS_LARGE_CACHE
