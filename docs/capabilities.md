@@ -28,7 +28,7 @@ For per-OS runtime ABI details, see [Runtime (`csrt`)](runtime.md#platforms). Fo
 
 ## Distribution & Integration
 
-All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, dual-licensed under **MIT OR Apache-2.0** ([`LICENSE-MIT`](../LICENSE-MIT), [`LICENSE-APACHE`](../LICENSE-APACHE)).
+All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, licensed under the **MIT License** ([`LICENSE`](../LICENSE)).
 
 | Mode | Where to get it | What is included |
 |---|---|---|
