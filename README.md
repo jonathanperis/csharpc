@@ -8,7 +8,7 @@ Turn C# source files, `.csproj` projects, and .NET IL assemblies into small, fas
 [![CI](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml/badge.svg)](https://github.com/jonathanperis/csharpc/actions/workflows/ci.yml)
 [![Docs](https://img.shields.io/badge/docs-jonathanperis.dev%2Fcsharpc-0f766e)](https://jonathanperis.dev/csharpc/)
 ![.NET 11 / C# 14 (C# 15 preview)](https://img.shields.io/badge/.NET%2011%20%E2%80%A2%20C%23%2014%20(15%20preview)-512BD4)
-![license MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)
+![license MIT](https://img.shields.io/badge/license-MIT-blue)
 
 **[Website & Docs](https://jonathanperis.dev/csharpc/) · [Quick Start](docs/getting-started.md) · [CLI Reference](docs/cli-reference.md) · [Capabilities](docs/capabilities.md) · [Benchmarks](docs/benchmarks.md) · [Codebase Map](https://jonathanperis.dev/csharpc/codebase/)**
 
@@ -175,6 +175,4 @@ Browse **[jonathanperis.dev/csharpc](https://jonathanperis.dev/csharpc/)** or op
 
 The most helpful bug reports include a minimal C# program and what `dotnet run` prints. Before sending a compiler patch, run `tests/run.sh --all-opts` and `tests/conformance.sh -j 4`; see [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
 
-Dual-licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT), at your option (see [LICENSE](LICENSE)).
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this repository, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+Licensed under the [MIT License](LICENSE). Third-party notices are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

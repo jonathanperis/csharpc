@@ -69,8 +69,6 @@ required = [
     "tools/csharpc/CsharpcUpstream.dll",
     "tools/csharpc/upstream32/CsharpcUpstream.dll",
     "licenses/LICENSE",
-    "licenses/LICENSE-MIT",
-    "licenses/LICENSE-APACHE",
     "licenses/THIRD-PARTY-NOTICES.md",
 ]
 with zipfile.ZipFile(path, "r") as zf:
@@ -89,7 +87,7 @@ with zipfile.ZipFile(path, "r") as zf:
             f"(>= {limit}); ReadyToRun machine code may have leaked into the package"
         )
     nuspec = zf.read("Csharpc.Sdk.nuspec").decode("utf-8")
-    want_license = '<license type="expression">MIT OR Apache-2.0</license>'
+    want_license = '<license type="expression">MIT</license>'
     if want_license not in nuspec:
         sys.exit(f"smoke-sdk: Csharpc.Sdk.nuspec missing {want_license}")
     print(f"smoke-sdk: [1/4] layout OK (Roslyn={roslyn_info.file_size} bytes, {len(names)} entries)")
@@ -110,8 +108,6 @@ else
     "tools/csharpc/CsharpcUpstream.dll" \
     "tools/csharpc/upstream32/CsharpcUpstream.dll" \
     "licenses/LICENSE" \
-    "licenses/LICENSE-MIT" \
-    "licenses/LICENSE-APACHE" \
     "licenses/THIRD-PARTY-NOTICES.md"; do
     grep -qxF "$req" "$WORK/entries.txt" || { echo "smoke-sdk: missing required entry '$req'" >&2; exit 1; }
   done
@@ -125,8 +121,8 @@ else
     echo "smoke-sdk: Microsoft.CodeAnalysis.CSharp.dll size '$roslyn_bytes' >= 10 MiB" >&2
     exit 1
   }
-  unzip -p "$NUPKG" "Csharpc.Sdk.nuspec" | grep -qF '<license type="expression">MIT OR Apache-2.0</license>' || {
-    echo "smoke-sdk: Csharpc.Sdk.nuspec missing MIT OR Apache-2.0 license expression" >&2
+  unzip -p "$NUPKG" "Csharpc.Sdk.nuspec" | grep -qF '<license type="expression">MIT</license>' || {
+    echo "smoke-sdk: Csharpc.Sdk.nuspec missing MIT license expression" >&2
     exit 1
   }
   echo "smoke-sdk: [1/4] layout OK (Roslyn=${roslyn_bytes} bytes)"

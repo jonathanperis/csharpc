@@ -15,7 +15,7 @@
     <Authors>csharpc contributors</Authors>
     <PackageProjectUrl>https://github.com/jonathanperis/csharpc</PackageProjectUrl>
     <RepositoryUrl>https://github.com/jonathanperis/csharpc</RepositoryUrl>
-    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <IncludeBuildOutput>false</IncludeBuildOutput>
     <IncludeSymbols>false</IncludeSymbols>
@@ -31,7 +31,7 @@
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="\" />
     <None Include="build/**" Pack="true" PackagePath="build/" />
-    <None Include="../../LICENSE;../../LICENSE-MIT;../../LICENSE-APACHE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="licenses/" />
+    <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="licenses/" />
     <None Include="../../licenses/roslyn-LICENSE.TXT;../../licenses/dotnet-runtime-LICENSE.TXT;../../licenses/dotnet-runtime-THIRD-PARTY-NOTICES.TXT" Pack="true" PackagePath="licenses/" />
   </ItemGroup>
 

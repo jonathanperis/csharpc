@@ -43,7 +43,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     'csharpc lowers Roslyn ControlFlowGraph (MIR) and .NET IL straight to LLVM 20 IR with whole-program LTO, a compact C runtime (`csrt` for GC, exceptions, threads, and OS boundaries), DWARF 4 (`-g`) debugging with bundled GDB/LLDB pretty-printers and a DAP adapter, reproducible builds, and `.NET` framework IL support, with zero JIT and zero CoreCLR at runtime.',
     '',
-    'License: `MIT OR Apache-2.0`.',
+    'License: `MIT`.',
     '',
     'Targets (9 target triples): Linux (`x86_64`, `aarch64`), macOS (`arm64`), Windows (`x86_64`), WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), and Android (`x86_64-linux-android` KVM emulator in CI running `tests/android-emulator.sh` and `tests/android-workload-apk.sh` with `JavaMarshal` GC bridge + `aarch64-linux-android` cross-compilation).',
     '',
