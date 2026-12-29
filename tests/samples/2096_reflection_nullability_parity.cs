@@ -19,6 +19,8 @@ class NullableIface : IEquatable<string?>
 {
     public string? Name;
     public bool Equals(string? other) => Name == other;
+    public override bool Equals(object? obj) => obj is string s ? Equals(s) : ReferenceEquals(this, obj);
+    public override int GetHashCode() => Name?.GetHashCode() ?? 0;
 }
 
 class OuterNonGeneric
