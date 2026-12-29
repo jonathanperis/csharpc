@@ -1,0 +1,99 @@
+---
+import {
+  loadBclReference,
+  loadCliReference,
+  loadDiagnosticsReference,
+  loadMsbuildReference,
+  loadRuntimeAbiReference,
+} from '../../lib/reference';
+import { repoMeta } from '../../lib/codebase';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const bcl = loadBclReference();
+const diags = loadDiagnosticsReference();
+const cli = loadCliReference();
+const msbuild = loadMsbuildReference();
+const abi = loadRuntimeAbiReference();
+const meta = repoMeta();
+
+const doorways = [
+  {
+    href: `${base}/reference/bcl/`,
+    badge: 'API',
+    badgeClass: 'kind-api',
+    count: `${bcl.counts.total.toLocaleString('en-US')} entries`,
+    title: 'BCL & Intrinsics API',
+    desc: `${bcl.counts.upstream} upstream .NET 11 CoreLib IL types, ${bcl.counts.shadow} C# shadows (${bcl.counts.shadowMembers.toLocaleString('en-US')}+ members), ${bcl.counts.intrinsic} LLVM/runtime intrinsics, and ${bcl.counts.framework} framework assemblies.`,
+  },
+  {
+    href: `${base}/reference/diagnostics/`,
+    badge: 'DIAG',
+    badgeClass: 'kind-diag',
+    count: `${diags.length} codes`,
+    title: 'Diagnostics (CSLLVM)',
+    desc: 'Every CSLLVM0001–CSLLVM9999 code with severity, source call-site counts, message templates, root causes, and concrete fixes.',
+  },
+  {
+    href: `${base}/reference/cli/`,
+    badge: 'CLI',
+    badgeClass: 'kind-cli',
+    count: `${cli.flags.length} flags · ${cli.envVars.length} env`,
+    title: 'CLI, --ilc & Env Vars',
+    desc: `Standalone csharpc flags, ${cli.ilcFlags.length} parsed NativeAOT ilc compatibility switches, CSHARPC_* compiler variables, and CSRT_* runtime knobs.`,
+  },
+  {
+    href: `${base}/reference/msbuild/`,
+    badge: 'MSB',
+    badgeClass: 'kind-msb',
+    count: `${msbuild.entries.length} props & items`,
+    title: 'MSBuild & PublishAot',
+    desc: `Csharpc.Sdk properties, trimming items, ${msbuild.detectedFiles.length} .props/.targets files, and copyable .csproj recipes for apps, libraries, and Wasm.`,
+  },
+  {
+    href: `${base}/reference/runtime-abi/`,
+    badge: 'ABI',
+    badgeClass: 'kind-abi',
+    count: `${abi.targets.length} targets · ${abi.functions.length} fns`,
+    title: 'Targets & csrt.h ABI',
+    desc: '9-target triple matrix (EH, GC, crypto, linker, CI gate status), native/JS/Java hosting contracts, and searchable csrt.h C declarations.',
+  },
+  {
+    href: `${base}/codebase/`,
+    badge: 'SRC',
+    badgeClass: 'kind-c',
+    count: `${meta.totalLines.toLocaleString('en-US')} lines`,
+    title: 'Codebase Map',
+    desc: `Interactive squarified treemap of ${meta.totalFiles.toLocaleString('en-US')} files across compiler front-end, LLVM codegen, corelib, C runtime, tests, and tooling.`,
+  },
+];
+---
+
+<section class="section" id="reference" aria-labelledby="reference-title">
+  <div class="section-head section-head--row">
+    <div>
+      <p class="section-eyebrow">Reference</p>
+      <h2 class="section-title" id="reference-title">Source-generated engineering reference</h2>
+      <p class="section-sub">
+        Every symbol, flag, diagnostic, property, and C declaration below is parsed straight from repository source at build time.
+        Press <kbd class="kbd">⌘K</kbd> from any page to search across the entire catalog.
+      </p>
+    </div>
+    <a class="btn-secondary section-head-cta" href={`${base}/reference/`}>Open portal →</a>
+  </div>
+
+  <div class="ref-doorway-grid">
+    {doorways.map((d) => (
+      <a class="ref-doorway-cell" href={d.href}>
+        <div class="ref-doorway-top">
+          <span class={`palette-badge ${d.badgeClass}`}>{d.badge}</span>
+          <span class="ref-doorway-count tabular">{d.count}</span>
+        </div>
+        <h3 class="ref-doorway-title">
+          <span>{d.title}</span>
+          <span class="ref-doorway-arrow" aria-hidden="true">→</span>
+        </h3>
+        <p class="ref-doorway-desc">{d.desc}</p>
+      </a>
+    ))}
+  </div>
+</section>

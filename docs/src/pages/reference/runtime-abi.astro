@@ -1,0 +1,157 @@
+---
+import ReferenceLayout from '../../layouts/ReferenceLayout.astro';
+import { ghBlob, loadRuntimeAbiReference } from '../../lib/reference';
+
+const abi = loadRuntimeAbiReference();
+---
+
+<ReferenceLayout
+  title="Targets & csrt Runtime ABI"
+  description="All 9 csharpc target triples, native hosting/interop contracts, and the searchable csrt.h C runtime ABI extracted straight from source."
+  activeId="ref:runtime-abi"
+  sectionLabel="Targets & csrt ABI"
+  wide={true}
+>
+  <header class="ref-hero">
+    <p class="ref-kicker">Runtime &amp; Platform ABI · src/runtime/csrt.h</p>
+    <h1>9-Target Matrix &amp; <code>csrt</code> Runtime ABI</h1>
+    <p class="ref-lead">
+      Platform matrix across Linux, macOS, Windows, Android, WASI Preview 1/2, and <code>browser-wasm</code> — paired with native hosting contracts and every public declaration parsed from <code>src/runtime/csrt.h</code>.
+    </p>
+    <div class="ref-stat-row">
+      <div class="ref-stat"><strong>{abi.targets.length}</strong><span>Target triples</span></div>
+      <div class="ref-stat"><strong>{abi.functions.length}</strong><span>csrt_* declarations</span></div>
+      <div class="ref-stat"><strong>{abi.subsystems.length}</strong><span>ABI subsystems</span></div>
+      <div class="ref-stat"><strong>{abi.hostingContracts.length}</strong><span>Hosting contracts</span></div>
+    </div>
+  </header>
+
+  <section class="ref-section" id="targets" style="margin-top:0;">
+    <h2>Target matrix</h2>
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th>Target triple</th>
+            <th>OS / Arch</th>
+            <th>Ptr</th>
+            <th>Exceptions</th>
+            <th>GC</th>
+            <th>Crypto / TLS</th>
+            <th>Toolchain</th>
+            <th>CI</th>
+          </tr>
+        </thead>
+        <tbody>
+          {abi.targets.map((t) => (
+            <tr>
+              <td><code>{t.triple}</code></td>
+              <td>{t.os} · {t.arch}</td>
+              <td class="ref-nowrap">{t.ptrWidth}</td>
+              <td>{t.eh}</td>
+              <td>{t.gc}</td>
+              <td>{t.crypto}</td>
+              <td>{t.linker}</td>
+              <td>
+                <span class={`ref-badge ${t.ciStatus === 'PR gate' ? 'ref-badge--upstream' : t.ciStatus === 'Nightly / Emulator' ? 'ref-badge--shadow' : 'ref-badge--neutral'}`}>
+                  {t.ciStatus}
+                </span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="ref-section" id="hosting">
+    <h2>Native hosting &amp; interop contracts</h2>
+    <div class="recipe-grid">
+      {abi.hostingContracts.map((h) => (
+        <article class="recipe-card">
+          <div class="recipe-card-head">
+            <h3>{h.title}</h3>
+          </div>
+          <p class="recipe-desc">{h.description}</p>
+          <pre class="recipe-pre"><code>{h.syntax}</code></pre>
+        </article>
+      ))}
+    </div>
+  </section>
+
+  <section class="ref-section" id="csrt-abi">
+    <h2><code>csrt.h</code> C runtime ABI</h2>
+    <p>Every public C runtime symbol declared in <a class="ref-src-link" href={ghBlob('src/runtime/csrt.h')} target="_blank" rel="noopener noreferrer">src/runtime/csrt.h ↗</a>, grouped by subsystem.</p>
+
+    <div class="ref-controls">
+      <input type="search" id="abiSearch" class="ref-search" placeholder="Filter csrt_* symbol, return type, or parameter…" aria-label="Filter csrt runtime functions" />
+      <select id="abiSub" class="ref-select" aria-label="Filter by subsystem">
+        <option value="">All subsystems ({abi.subsystems.length})</option>
+        {abi.subsystems.map((s) => (
+          <option value={s}>{s}</option>
+        ))}
+      </select>
+    </div>
+
+    <div class="ref-result-bar">
+      <span id="abiCount">{abi.functions.length} functions</span>
+      <span>Header: <code>src/runtime/csrt.h</code></span>
+    </div>
+
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th style="width: 170px;">Subsystem</th>
+            <th>C Signature</th>
+            <th style="width: 110px;">Line</th>
+          </tr>
+        </thead>
+        <tbody>
+          {abi.functions.map((fn) => (
+            <tr data-abi-row data-sub={fn.subsystem} data-search={`${fn.name} ${fn.subsystem} ${fn.signature}`.toLowerCase()}>
+              <td><span class="ref-badge ref-badge--neutral">{fn.subsystem}</span></td>
+              <td><code>{fn.signature}</code></td>
+              <td>
+                <a class="ref-src-link" href={ghBlob('src/runtime/csrt.h', fn.line)} target="_blank" rel="noopener noreferrer">
+                  csrt.h:{fn.line} ↗
+                </a>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script is:inline>
+    (() => {
+      const search = document.getElementById('abiSearch');
+      const subSel = document.getElementById('abiSub');
+      const rows = [...document.querySelectorAll('[data-abi-row]')];
+      const countEl = document.getElementById('abiCount');
+      if (!search || !subSel || !countEl) return;
+
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('q')) search.value = params.get('q');
+
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        const sub = subSel.value;
+        let shown = 0;
+        for (const r of rows) {
+          const okSub = !sub || r.dataset.sub === sub;
+          const okQ = !q || (r.dataset.search || '').includes(q);
+          const ok = okSub && okQ;
+          r.hidden = !ok;
+          if (ok) shown++;
+        }
+        countEl.textContent = `${shown} function${shown === 1 ? '' : 's'}`;
+      }
+
+      search.addEventListener('input', apply);
+      subSel.addEventListener('change', apply);
+      apply();
+    })();
+  </script>
+</ReferenceLayout>

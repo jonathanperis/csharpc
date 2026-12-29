@@ -1,0 +1,158 @@
+---
+import ReferenceLayout from '../../layouts/ReferenceLayout.astro';
+import {
+  loadBclReference,
+  loadCliReference,
+  loadDiagnosticsReference,
+  loadMsbuildReference,
+  loadRuntimeAbiReference,
+} from '../../lib/reference';
+import { repoMeta } from '../../lib/codebase';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const bcl = loadBclReference();
+const diags = loadDiagnosticsReference();
+const cli = loadCliReference();
+const msbuild = loadMsbuildReference();
+const abi = loadRuntimeAbiReference();
+const meta = repoMeta();
+
+const cards = [
+  {
+    href: `${base}/reference/bcl/`,
+    badge: 'API',
+    badgeClass: 'kind-api',
+    meta: `${bcl.counts.total.toLocaleString('en-US')} entries`,
+    title: 'BCL & Intrinsics API',
+    desc: `Explore ${bcl.counts.upstream} upstream .NET 11 CoreLib IL types, ${bcl.counts.shadow} corelib shadows (${bcl.counts.shadowMembers.toLocaleString('en-US')}+ public members), ${bcl.counts.intrinsic} compiler intrinsics, and ${bcl.counts.framework} verified framework IL assemblies.`,
+  },
+  {
+    href: `${base}/reference/diagnostics/`,
+    badge: 'DIAG',
+    badgeClass: 'kind-diag',
+    meta: `${diags.length} codes`,
+    title: 'Diagnostics (CSLLVM)',
+    desc: 'Complete CSLLVM0001–CSLLVM9999 error and warning catalog with severity, call-site counts in src/Csharpc, message templates, root causes, and concrete fixes.',
+  },
+  {
+    href: `${base}/reference/cli/`,
+    badge: 'CLI',
+    badgeClass: 'kind-cli',
+    meta: `${cli.flags.length} flags · ${cli.envVars.length} env`,
+    title: 'CLI, ILC & Env Vars',
+    desc: `Every standalone csharpc flag, ${cli.ilcFlags.length} parsed --ilc compatibility switches, CSHARPC_* compiler variables, and CSRT_* runtime tuning knobs.`,
+  },
+  {
+    href: `${base}/reference/msbuild/`,
+    badge: 'MSBUILD',
+    badgeClass: 'kind-msb',
+    meta: `${msbuild.entries.length} properties/items`,
+    title: 'MSBuild & PublishAot',
+    desc: `Csharpc.Sdk and NativeAOT compatibility properties, items, target files (${msbuild.detectedFiles.length} .props/.targets), and copyable .csproj recipes.`,
+  },
+  {
+    href: `${base}/reference/runtime-abi/`,
+    badge: 'ABI',
+    badgeClass: 'kind-abi',
+    meta: `${abi.targets.length} targets · ${abi.functions.length} fns`,
+    title: 'Targets & csrt ABI',
+    desc: 'All 9 target triples with EH/GC/crypto/linker specs, native hosting & JS/Java interop contracts, and the searchable csrt.h C runtime API.',
+  },
+  {
+    href: `${base}/codebase/`,
+    badge: 'SRC',
+    badgeClass: 'kind-c',
+    meta: `${meta.totalLines.toLocaleString('en-US')} lines`,
+    title: 'Codebase Map',
+    desc: `Interactive squarified treemap of ${meta.totalFiles.toLocaleString('en-US')} repository files across compiler, runtime, corelib, tests, and tooling.`,
+  },
+];
+---
+
+<ReferenceLayout
+  title="Reference"
+  description="Source-generated engineering reference for csharpc: .NET 11 BCL & intrinsics, CSLLVM diagnostics, CLI/ilc flags, MSBuild properties, 9-target matrix, and csrt.h C runtime ABI."
+  activeId="ref:index"
+  sectionLabel="Overview"
+  wide={true}
+>
+  <header class="ref-hero">
+    <p class="ref-kicker">Reference Portal · HEAD {meta.gitSha}</p>
+    <h1>Engineering Reference</h1>
+    <p class="ref-lead">
+      Every API entry, diagnostic code, flag, MSBuild target, and C runtime declaration below is parsed straight from the
+      repository at build time — zero hand-maintained spreadsheets, zero silent drift. Press <kbd>⌘K</kbd> anywhere to jump directly to a symbol.
+    </p>
+
+    <div class="ref-stat-row">
+      <div class="ref-stat">
+        <strong>{bcl.counts.total.toLocaleString('en-US')}</strong>
+        <span>BCL &amp; intrinsic entries</span>
+      </div>
+      <div class="ref-stat">
+        <strong>{diags.length}</strong>
+        <span>CSLLVM diagnostics</span>
+      </div>
+      <div class="ref-stat">
+        <strong>{cli.flags.length + cli.ilcFlags.length}</strong>
+        <span>CLI &amp; --ilc flags</span>
+      </div>
+      <div class="ref-stat">
+        <strong>{msbuild.entries.length}</strong>
+        <span>MSBuild props &amp; items</span>
+      </div>
+      <div class="ref-stat">
+        <strong>{abi.functions.length}</strong>
+        <span>csrt.h C functions</span>
+      </div>
+      <div class="ref-stat">
+        <strong>{abi.targets.length}</strong>
+        <span>Target triples</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="ref-hub-grid">
+    {cards.map((c) => (
+      <a class="ref-hub-card" href={c.href}>
+        <div class="ref-hub-meta">
+          <span class={`palette-badge ${c.badgeClass}`}>{c.badge}</span>
+          <span>{c.meta}</span>
+        </div>
+        <h2>
+          <span>{c.title}</span>
+          <span aria-hidden="true">→</span>
+        </h2>
+        <p>{c.desc}</p>
+      </a>
+    ))}
+  </div>
+
+  <section class="ref-section">
+    <h2>Explicit AOT boundaries</h2>
+    <p>csharpc fails loudly at compile time whenever a program depends on runtime behaviors incompatible with static closed-world compilation.</p>
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th>Capability</th>
+            <th>Status</th>
+            <th>Behavior</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bcl.boundaries.map((b) => (
+            <tr>
+              <td><code>{b.area}</code></td>
+              <td><span class="ref-badge ref-badge--warning">{b.status}</span></td>
+              <td>
+                {b.detail}{' '}
+                <a class="ref-src-link" href={`${base}${b.docHref}`}>Docs →</a>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</ReferenceLayout>

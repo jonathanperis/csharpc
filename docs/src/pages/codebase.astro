@@ -3,9 +3,12 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import '../styles/site.css';
 import Navbar from '../components/home/Navbar.astro';
 import Footer from '../components/home/Footer.astro';
+import SearchPalette from '../components/docs/SearchPalette.astro';
+import { corpusStats } from '../lib/nav';
 import { measure, repoMeta, squarify } from '../lib/codebase';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const stats = await corpusStats();
 const doc = (id: string) => `${base}/docs/${id}/`;
 const ghTree = (rel: string) => `https://github.com/jonathanperis/csharpc/tree/main/${rel}`;
 
@@ -297,6 +300,7 @@ const defaultHudText = `All areas · ${fmt(total)} lines · ${fmt(meta.totalFile
     </section>
   </main>
   <Footer />
+  <SearchPalette base={base} totalDocs={stats.totalDocs} />
 </BaseLayout>
 
 <script>

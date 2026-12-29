@@ -3,20 +3,17 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import '../styles/site.css';
 import Navbar from '../components/home/Navbar.astro';
 import HeroWorkbench from '../components/home/HeroWorkbench.astro';
+import PipelineDiagram from '../components/home/PipelineDiagram.astro';
+import ReferenceDoorways from '../components/home/ReferenceDoorways.astro';
 import PerformanceSection from '../components/home/PerformanceSection.astro';
-import QuickStart from '../components/home/QuickStart.astro';
+import HonestLimits from '../components/home/HonestLimits.astro';
 import SupportBlock from '../components/SupportBlock.astro';
+import SearchPalette from '../components/docs/SearchPalette.astro';
 import Footer from '../components/home/Footer.astro';
-import { loadEvidence } from '../lib/evidence';
-import { loadShowcase } from '../lib/showcase';
+import { corpusStats } from '../lib/nav';
 
-const ev = loadEvidence();
-const showcase = await loadShowcase();
-const hw = ev.helloWorld;
-const tfb = ev.techempower;
-const helloEx = showcase.examples.find((e) => e.id === 'hello') ?? showcase.examples[0];
-const helloKiB = helloEx?.binaryKiB ?? hw.sizeKiB;
-const fmt = (n: number) => n.toLocaleString('en-US');
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const stats = await corpusStats();
 
 const cliCommands = [
   'csharpc Hello.cs -O2 -o hello',
@@ -39,7 +36,7 @@ const guarantees = [
   {
     index: '02',
     title: 'Hardened by default',
-    text: 'Full RELRO, NX, stack canaries, _FORTIFY_SOURCE=3, and reproducible builds on every release binary.',
+    text: 'Full RELRO, NX, stack canaries, stack-clash probes, _FORTIFY_SOURCE=3, and reproducible builds on every release binary.',
   },
   {
     index: '03',
@@ -49,7 +46,7 @@ const guarantees = [
   {
     index: '04',
     title: 'Byte-identical semantics',
-    text: 'Every test matches dotnet run byte for byte on stdout and exit code; unsupported features emit compile-time diagnostics.',
+    text: 'Every differential test matches dotnet run byte for byte on stdout and exit code; unsupported paths emit CSLLVM diagnostics.',
   },
 ];
 ---
@@ -58,27 +55,7 @@ const guarantees = [
   <Navbar />
   <main id="main-content">
     <HeroWorkbench />
-
-    <section class="ledger-strip" aria-label="Measured highlights">
-      <dl class="ledger-grid">
-        <div class="ledger-cell">
-          <dt class="tabular">~{helloKiB} KiB</dt>
-          <dd>Hello World ELF · vs {fmt(hw.aotSizeKiB)} KiB NativeAOT</dd>
-        </div>
-        <div class="ledger-cell">
-          <dt class="tabular">{hw.startupMs}</dt>
-          <dd>Cold start · vs {hw.aotStartupMs} NativeAOT</dd>
-        </div>
-        <div class="ledger-cell">
-          <dt class="tabular">{tfb.pct}</dt>
-          <dd>TechEmpower ASP.NET Core · vs NativeAOT</dd>
-        </div>
-        <div class="ledger-cell">
-          <dt>9 targets</dt>
-          <dd>Linux, macOS, Windows, Android, WASI, browser-wasm</dd>
-        </div>
-      </dl>
-    </section>
+    <PipelineDiagram />
 
     <section class="section" id="workflows" aria-labelledby="workflows-title">
       <div class="section-head">
@@ -147,6 +124,10 @@ const guarantees = [
       </div>
     </section>
 
+    <ReferenceDoorways />
+    <PerformanceSection />
+    <HonestLimits />
+
     <section class="section" id="guarantees" aria-labelledby="guarantees-title">
       <div class="section-head">
         <p class="section-eyebrow">Guarantees</p>
@@ -164,9 +145,6 @@ const guarantees = [
       </div>
     </section>
 
-    <PerformanceSection />
-    <QuickStart />
-
     <section class="section" id="support" aria-labelledby="support-title">
       <div class="section-head">
         <p class="section-eyebrow">Support</p>
@@ -176,6 +154,7 @@ const guarantees = [
     </section>
   </main>
   <Footer />
+  <SearchPalette base={base} totalDocs={stats.totalDocs} />
 </BaseLayout>
 
 <script>
@@ -238,6 +217,27 @@ const guarantees = [
     };
 
     wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.heroInstallTab ?? '', focus));
+  });
+
+  // Compiler pipeline interactive stages
+  document.querySelectorAll<HTMLElement>('[data-pipeline]').forEach((root) => {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-pipeline-tab]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-pipeline-panel]')];
+
+    const activate = (id: string, focusTab: boolean) => {
+      tabs.forEach((t) => {
+        const on = t.dataset.pipelineTab === id;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (on && focusTab) t.focus();
+      });
+      panels.forEach((p) => {
+        p.hidden = p.dataset.pipelinePanel !== id;
+      });
+    };
+
+    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.pipelineTab ?? '', focus));
   });
 
   // Compiler workbench program tabs & output view tabs
@@ -361,14 +361,33 @@ const guarantees = [
       });
 
       if (summaryEl) {
+        const losses = current.total - current.beatsAot - current.tiesAot;
         summaryEl.textContent =
-          `${current.label} · ${current.beatsJit}/${current.total} faster than .NET JIT · ${current.beatsAot + current.tiesAot}/${current.total} ahead or tied vs NativeAOT`;
+          `${current.label} · ${current.beatsJit}/${current.total} faster than .NET JIT · ${current.beatsAot + current.tiesAot}/${current.total} ahead or tied vs NativeAOT (${losses} loss${losses === 1 ? '' : 'es'})`;
       }
       if (noteEl) noteEl.textContent = current.note;
 
       tbody.replaceChildren();
       for (const r of current.rows) {
         const tr = document.createElement('tr');
+        const maxCpu = Math.max(r.csharpcO2Cpu, r.aotCpu, r.jitCpu, 1);
+
+        const barTd = document.createElement('td');
+        barTd.className = 'bar-col';
+        const stack = document.createElement('div');
+        stack.className = 'mini-stack';
+        const addBar = (cls: string, val: number, title: string) => {
+          const span = document.createElement('span');
+          span.className = `mini-bar ${cls}`;
+          span.style.width = `${Math.max((val / maxCpu) * 100, 4).toFixed(1)}%`;
+          span.title = title;
+          stack.append(span);
+        };
+        addBar('mini-bar--brand', r.csharpcO2Cpu, `csharpc: ${r.csharpcO2Cpu} ms`);
+        addBar('mini-bar--base', r.aotCpu, `NativeAOT: ${r.aotCpu} ms`);
+        addBar('mini-bar--jit', r.jitCpu, `JIT: ${r.jitCpu} ms`);
+        barTd.append(stack);
+
         let deltaLabel = 'tie';
         let deltaCls = 'delta-tie';
         if (r.vsAot === 'faster') {
@@ -378,14 +397,22 @@ const guarantees = [
           deltaLabel = `${(r.csharpcO2Cpu / Math.max(r.aotCpu, 1)).toFixed(2)}× slower`;
           deltaCls = 'delta-loss';
         }
+
+        const sizeTd = document.createElement('td');
+        sizeTd.className = 'num tabular size-pair';
+        sizeTd.textContent = `${fmt(r.csharpcSizeKiB)} `;
+        const sm = document.createElement('small');
+        sm.textContent = `(${fmt(r.aotSizeKiB)})`;
+        sizeTd.append(sm);
+
         tr.append(
           mkCell(r.name, 'bench-cell-name'),
+          barTd,
           mkCell(`${fmt(r.csharpcO2Cpu)} ms`, 'num tabular'),
           mkCell(`${fmt(r.aotCpu)} ms`, 'num tabular'),
           mkCell(`${fmt(r.jitCpu)} ms`, 'num tabular'),
           mkCell(deltaLabel, `num tabular ${deltaCls}`),
-          mkCell(`${fmt(r.csharpcSizeKiB)} KiB`, 'num tabular'),
-          mkCell(`${fmt(r.aotSizeKiB)} KiB`, 'num tabular'),
+          sizeTd,
         );
         tbody.append(tr);
       }
@@ -397,27 +424,6 @@ const guarantees = [
         if (next === 'x64' || next === 'arm64') renderArch(next);
       });
     });
-  });
-
-  // Quick start platform tabs
-  document.querySelectorAll<HTMLElement>('[data-tabs]').forEach((root) => {
-    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    const panels = [...root.querySelectorAll<HTMLElement>('[role="tabpanel"]')];
-
-    const activate = (id: string, focusTab: boolean) => {
-      tabs.forEach((t) => {
-        const on = t.dataset.tab === id;
-        t.classList.toggle('active', on);
-        t.setAttribute('aria-selected', on ? 'true' : 'false');
-        t.tabIndex = on ? 0 : -1;
-        if (on && focusTab) t.focus();
-      });
-      panels.forEach((p) => {
-        p.hidden = p.dataset.panel !== id;
-      });
-    };
-
-    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.tab ?? '', focus));
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-copy-text]').forEach((btn) => {

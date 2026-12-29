@@ -1,0 +1,81 @@
+---
+import BaseLayout from './BaseLayout.astro';
+import DocsHeader from '../components/docs/DocsHeader.astro';
+import Sidebar from '../components/docs/Sidebar.astro';
+import TableOfContents from '../components/docs/TableOfContents.astro';
+import SearchPalette from '../components/docs/SearchPalette.astro';
+import SupportBlock from '../components/SupportBlock.astro';
+import '../styles/docs.css';
+import '../styles/reference.css';
+import { navigation } from '../lib/nav';
+
+interface Heading {
+  depth: number;
+  slug: string;
+  text: string;
+}
+
+interface Props {
+  title: string;
+  description: string;
+  activeId: string;
+  sectionLabel: string;
+  headings?: Heading[];
+  wide?: boolean;
+}
+
+const { title, description, activeId, sectionLabel, headings = [], wide = false } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const groups = await navigation();
+const totalDocs = groups.reduce((acc, g) => acc + g.items.length, 0);
+const hasToc = !wide && headings.filter((h) => h.depth === 2 || h.depth === 3).length >= 2;
+const breadcrumbs = [
+  { name: 'csharpc', href: `${base}/` },
+  { name: 'Reference', href: `${base}/reference/` },
+  ...(activeId !== 'ref:index' ? [{ name: sectionLabel, href: Astro.url.pathname }] : []),
+];
+---
+
+<BaseLayout
+  title={`${title} | csharpc`}
+  description={description}
+  ogType="article"
+  pageKind="article"
+  section="Reference"
+  breadcrumbs={breadcrumbs}
+  bodyClass="docs-page reference-page"
+>
+  <DocsHeader base={base} totalDocs={totalDocs} activeId={activeId} />
+
+  <div class="docs-shell" data-has-toc={hasToc ? 'true' : 'false'} data-wide={wide ? 'true' : 'false'} data-doc-kind="ref">
+    <div class="overlay" id="overlay" aria-hidden="true"></div>
+
+    <Sidebar groups={groups} activeId={activeId} base={base} />
+
+    <div class="doc-main-wrap" id="docMainWrap">
+      <main class:list={['doc-article', { 'ref-article-wide': wide }]} id="main-content">
+        <nav class="doc-breadcrumb" aria-label="Breadcrumb">
+          <a href={`${base}/reference/`}>Reference</a>
+          {activeId !== 'ref:index' && (
+            <>
+              <span class="crumb-sep" aria-hidden="true">/</span>
+              <span>{sectionLabel}</span>
+            </>
+          )}
+        </nav>
+
+        <slot />
+
+        <div class="ref-footer-note">
+          <span>Extracted at build time directly from repository source files — zero manual drift.</span>
+        </div>
+
+        <SupportBlock variant="compact" idPrefix="ref-support" />
+      </main>
+    </div>
+
+    {hasToc && <TableOfContents headings={headings} variant="rail" />}
+  </div>
+
+  <SearchPalette base={base} totalDocs={totalDocs} />
+</BaseLayout>

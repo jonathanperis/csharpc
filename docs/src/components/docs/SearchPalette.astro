@@ -27,7 +27,7 @@ const { base, totalDocs } = Astro.props;
         type="search"
         id="paletteInput"
         class="palette-input"
-        placeholder="Search guides, CLI flags & ADRs…"
+        placeholder="Search API, CSLLVM codes, CLI flags, MSBuild & docs…"
         aria-label="Search documentation"
         autocomplete="off"
         spellcheck="false"
@@ -59,16 +59,16 @@ const { base, totalDocs } = Astro.props;
 
     const indexUrl = dialog.dataset.indexUrl || '/docs/search-index.json';
     const base = dialog.dataset.base || '';
-    const KIND_LABELS = { c: 'Guide', a: 'ADR' };
+    const KIND_LABELS = { c: 'Guide', a: 'ADR', api: 'API', cli: 'CLI', msb: 'MSBuild', diag: 'Diag', abi: 'ABI' };
 
     const QUICK_JUMPS = [
+      { title: 'BCL & Intrinsics API', sub: 'Searchable .NET 11 CoreLib IL, shadows, intrinsics & framework IL', kind: 'api', href: `${base}/reference/bcl/` },
+      { title: 'Diagnostics (CSLLVM)', sub: 'CSLLVM0001–CSLLVM9999 causes, severity & concrete fixes', kind: 'diag', href: `${base}/reference/diagnostics/` },
+      { title: 'CLI, ILC & Env Vars', sub: 'Flags, --ilc compatibility options & CSHARPC_*/CSRT_* variables', kind: 'cli', href: `${base}/reference/cli/` },
+      { title: 'MSBuild & PublishAot', sub: 'Csharpc.Sdk properties, items & copyable .csproj recipes', kind: 'msb', href: `${base}/reference/msbuild/` },
+      { title: 'Targets & csrt ABI', sub: '9-target matrix, hosting contracts & csrt.h C runtime declarations', kind: 'abi', href: `${base}/reference/runtime-abi/` },
       { title: 'Quick Start', sub: 'Install and compile your first native binary', kind: 'c', href: `${base}/docs/getting-started/` },
-      { title: 'CLI Reference', sub: 'Flags, targets, output modes, and env vars', kind: 'c', href: `${base}/docs/cli-reference/` },
-      { title: 'Drop-in .NET & PublishAot', sub: 'Csharpc.Sdk, UseCsharpc, and PublishAot parity', kind: 'c', href: `${base}/docs/drop-in/` },
-      { title: 'WebAssembly (WASI & Browser)', sub: 'WASI Preview 1/2, reactors, browser-wasm, and exnref EH', kind: 'c', href: `${base}/docs/webassembly/` },
-      { title: 'Capabilities & Platforms', sub: 'Language support, 9 targets, and boundaries', kind: 'c', href: `${base}/docs/capabilities/` },
-      { title: 'Debugging', sub: 'DWARF 4, pretty-printers, and DAP adapter', kind: 'c', href: `${base}/docs/debugging/` },
-      { title: 'Security & Hardening', sub: 'Exploit mitigations, bounds checks, and checksec', kind: 'c', href: `${base}/docs/security/` },
+      { title: 'Benchmarks & Tuning', sub: 'TechEmpower, 24 microbenchmarks, Wasm & PGO methodology', kind: 'c', href: `${base}/docs/benchmarks/` },
     ];
 
     let indexData = null;

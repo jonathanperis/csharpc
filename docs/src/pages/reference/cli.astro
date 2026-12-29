@@ -1,0 +1,153 @@
+---
+import ReferenceLayout from '../../layouts/ReferenceLayout.astro';
+import { ghBlob, loadCliReference } from '../../lib/reference';
+
+const cli = loadCliReference();
+const compilerEnv = cli.envVars.filter((e) => e.scope === 'Compiler');
+const runtimeEnv = cli.envVars.filter((e) => e.scope === 'Runtime');
+---
+
+<ReferenceLayout
+  title="CLI, ILC & Environment Reference"
+  description="Complete searchable reference for csharpc CLI flags, NativeAOT --ilc compatibility switches, CSHARPC_* compiler variables, and CSRT_* runtime controls."
+  activeId="ref:cli"
+  sectionLabel="CLI & Env Vars"
+  wide={true}
+>
+  <header class="ref-hero">
+    <p class="ref-kicker">Command-Line Interface · CompilerOptions &amp; IlcCompat</p>
+    <h1>CLI, <code>--ilc</code> Compat &amp; Environment Variables</h1>
+    <p class="ref-lead">
+      Drive <code>csharpc</code> standalone on <code>.cs</code>, <code>.csproj</code>, or <code>.dll</code> inputs, or invoke it in <code>--ilc</code> response-file mode directly behind <code>PublishAot</code>.
+    </p>
+    <div class="ref-stat-row">
+      <div class="ref-stat"><strong>{cli.flags.length}</strong><span>Primary CLI flags</span></div>
+      <div class="ref-stat"><strong>{cli.ilcFlags.length}</strong><span>Parsed --ilc switches</span></div>
+      <div class="ref-stat"><strong>{compilerEnv.length}</strong><span>Compiler env vars</span></div>
+      <div class="ref-stat"><strong>{runtimeEnv.length}</strong><span>Runtime env vars</span></div>
+    </div>
+  </header>
+
+  <div class="ref-tabs" role="tablist" aria-label="CLI reference sections">
+    <button type="button" class="ref-tab active" data-cli-tab="flags" role="tab" aria-selected="true">Flags ({cli.flags.length})</button>
+    <button type="button" class="ref-tab" data-cli-tab="ilc" role="tab" aria-selected="false">--ilc Mode ({cli.ilcFlags.length})</button>
+    <button type="button" class="ref-tab" data-cli-tab="env" role="tab" aria-selected="false">Environment ({cli.envVars.length})</button>
+  </div>
+
+  <div class="ref-controls">
+    <input type="search" id="cliSearch" class="ref-search" placeholder="Filter flags, defaults, MSBuild equivalents, or env vars…" aria-label="Filter CLI reference" />
+  </div>
+
+  <section data-cli-panel="flags">
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th style="width: 24%;">Flag</th>
+            <th style="width: 14%;">Category</th>
+            <th style="width: 14%;">Default</th>
+            <th style="width: 16%;">Env / MSBuild</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cli.flags.map((f) => (
+            <tr data-cli-row="flags" data-search={`${f.flag} ${f.category} ${f.defaultVal} ${f.envOrMsbuild} ${f.description}`.toLowerCase()}>
+              <td><code>{f.flag}</code></td>
+              <td><span class="ref-badge ref-badge--neutral">{f.category.split(' ')[0]}</span></td>
+              <td><code>{f.defaultVal}</code></td>
+              <td><code>{f.envOrMsbuild}</code></td>
+              <td>{f.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section data-cli-panel="ilc" hidden>
+    <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:0.85rem;">
+      Parsed automatically when invoked with <code>--ilc</code>, <code>CSHARPC_ILC_MODE=1</code>, or an executable named <code>ilc*</code>. Supports recursive <code>@file.rsp</code> response files.
+    </p>
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th>Switch aliases</th>
+            <th style="width: 220px;">Parser definition</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cli.ilcFlags.map((f) => (
+            <tr data-cli-row="ilc" data-search={f.flag.toLowerCase()}>
+              <td><code>{f.flag}</code></td>
+              <td>
+                <a class="ref-src-link" href={ghBlob(f.sourcePath, f.line)} target="_blank" rel="noopener noreferrer">
+                  IlcCompat.cs:{f.line} ↗
+                </a>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section data-cli-panel="env" hidden>
+    <div class="ref-table-wrap">
+      <table class="ref-table">
+        <thead>
+          <tr>
+            <th style="width: 26%;">Variable</th>
+            <th style="width: 110px;">Scope</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {cli.envVars.map((e) => (
+            <tr data-cli-row="env" data-search={`${e.name} ${e.scope} ${e.description}`.toLowerCase()}>
+              <td><code>{e.name}</code></td>
+              <td><span class={`ref-badge ref-badge--${e.scope === 'Compiler' ? 'intrinsic' : 'shadow'}`}>{e.scope}</span></td>
+              <td>{e.description}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script is:inline>
+    (() => {
+      const tabs = [...document.querySelectorAll('[data-cli-tab]')];
+      const panels = [...document.querySelectorAll('[data-cli-panel]')];
+      const search = document.getElementById('cliSearch');
+      if (!search) return;
+
+      const params = new URLSearchParams(window.location.search);
+      let activeTab = params.get('tab') || 'flags';
+      if (params.get('q')) search.value = params.get('q');
+
+      function showTab(id) {
+        activeTab = id;
+        tabs.forEach((t) => {
+          const on = t.dataset.cliTab === id;
+          t.classList.toggle('active', on);
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        panels.forEach((p) => { p.hidden = p.dataset.cliPanel !== id; });
+        apply();
+      }
+
+      function apply() {
+        const q = search.value.trim().toLowerCase();
+        document.querySelectorAll(`[data-cli-row="${activeTab}"]`).forEach((row) => {
+          row.hidden = Boolean(q && !(row.dataset.search || '').includes(q));
+        });
+      }
+
+      tabs.forEach((t) => t.addEventListener('click', () => showTab(t.dataset.cliTab || 'flags')));
+      search.addEventListener('input', apply);
+      showTab(activeTab);
+    })();
+  </script>
+</ReferenceLayout>

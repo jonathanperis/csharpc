@@ -1,0 +1,150 @@
+---
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+
+const stages = [
+  {
+    id: 'frontend',
+    step: '01',
+    label: 'Roslyn / IL',
+    sub: 'Source + .dll',
+    title: 'Dual Front-End: Roslyn CFG & ECMA-335 IL',
+    summary: 'Program source compiles through Roslyn control-flow graphs; NuGet packages, framework assemblies, and corelib itself lower directly from ECMA-335 IL.',
+    paths: ['src/Csharpc/Frontend/', 'src/Csharpc/CodeGen/IlReader.cs'],
+    docHref: `${base}/docs/architecture/`,
+    docLabel: 'Architecture guide',
+    refHref: `${base}/reference/cli/`,
+    refLabel: 'CLI & --ilc flags',
+  },
+  {
+    id: 'lowering',
+    step: '02',
+    label: 'IR Lowering',
+    sub: 'CHA + Generics',
+    title: 'Closed-World Reachability & Shared Generics',
+    summary: 'Class hierarchy analysis devirtualizes reachable calls, prunes dead branches (stubbing unreachable IL paths as CSLLVM0007), and shares canonical reference-type generic instantiations.',
+    paths: ['src/Csharpc/CodeGen/ModuleCodeGen.cs', 'src/Csharpc/CodeGen/FunctionCodeGen.cs'],
+    docHref: `${base}/docs/adr/0026-shared-generics/`,
+    docLabel: 'ADR 0026 (shared generics)',
+    refHref: `${base}/reference/diagnostics/`,
+    refLabel: 'CSLLVM diagnostics',
+  },
+  {
+    id: 'corelib',
+    step: '03',
+    label: 'CoreLib + IL',
+    sub: 'Upstream slice',
+    title: 'Framework IL-First CoreLib & Compiler Intrinsics',
+    summary: 'Most BCL types execute straight from sliced .NET 11 System.Private.CoreLib IL (CsharpcUpstream.dll). C# shadows cover OS/runtime contracts; hot primitives map directly to LLVM intrinsics.',
+    paths: ['src/Csharpc/upstream-types/', 'src/Csharpc/corelib/', 'src/Csharpc/CodeGen/Intrinsics.cs'],
+    docHref: `${base}/docs/adr/0023-framework-il-first/`,
+    docLabel: 'ADR 0023 (IL-first)',
+    refHref: `${base}/reference/bcl/`,
+    refLabel: 'BCL & Intrinsics API',
+  },
+  {
+    id: 'llvm',
+    step: '04',
+    label: 'LLVM 20',
+    sub: 'Tiered Opt / PGO',
+    title: 'LLVM 20 Optimization, Wasm Passes & Object Emit',
+    summary: 'Hot/cold partitioned modules run parallel LLVM optimization (with optional 2-pass IR PGO and ThinLTO). WebAssembly targets add exnref exception lowering and GC root spilling.',
+    paths: ['src/Csharpc/Driver/', 'src/Csharpc/Llvm/', 'src/Csharpc/Wasm/'],
+    docHref: `${base}/docs/webassembly/`,
+    docLabel: 'WebAssembly guide',
+    refHref: `${base}/reference/msbuild/`,
+    refLabel: 'MSBuild & PGO props',
+  },
+  {
+    id: 'runtime',
+    step: '05',
+    label: 'csrt (C)',
+    sub: 'GC + EH + OS',
+    title: 'Compact C Runtime (csrt)',
+    summary: 'Low-level GC (nursery + concurrent mark + Tarjan SCC JavaMarshal bridge), exception unwinding, thread pool, and OS boundaries live in LTO-linked C (~100s KiB baseline).',
+    paths: ['src/runtime/csrt.h', 'src/runtime/gc.c', 'src/runtime/eh.c'],
+    docHref: `${base}/docs/runtime/`,
+    docLabel: 'Runtime internals',
+    refHref: `${base}/reference/runtime-abi/`,
+    refLabel: 'csrt.h ABI catalog',
+  },
+  {
+    id: 'output',
+    step: '06',
+    label: 'Native / Wasm',
+    sub: 'Hardened ELF',
+    title: 'Hardened Native Binary or Wasm Component',
+    summary: 'Final link via clang/lld emits PIE, full RELRO, NX, stack canaries, stack-clash probes, _FORTIFY_SOURCE=3, and optional CET/BTI+PAC across 9 target triples.',
+    paths: ['src/Csharpc/Driver/Toolchain.cs', 'tools/checksec/'],
+    docHref: `${base}/docs/security/`,
+    docLabel: 'Security & hardening',
+    refHref: `${base}/docs/capabilities/`,
+    refLabel: 'Platform capabilities',
+  },
+];
+---
+
+<section class="section" id="pipeline" aria-labelledby="pipeline-title">
+  <div class="section-head">
+    <p class="section-eyebrow">Architecture</p>
+    <h2 class="section-title" id="pipeline-title">Six stages from C# source to hardened machine code</h2>
+    <p class="section-sub">
+      No CoreCLR, no JIT, no Emscripten. Select any stage to inspect the responsible compiler subsystem, repository paths, and reference docs.
+    </p>
+  </div>
+
+  <div class="pipeline-shell" data-pipeline>
+    <div class="pipeline-diagram-wrap">
+      <div class="pipeline-nodes" role="tablist" aria-label="Compiler pipeline stages">
+        {stages.map((s, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`pipe-tab-${s.id}`}
+            class:list={['pipeline-node', { active: idx === 0 }]}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`pipe-panel-${s.id}`}
+            tabindex={idx === 0 ? 0 : -1}
+            data-pipeline-tab={s.id}
+          >
+            <span class="pipeline-step tabular">{s.step}</span>
+            <span class="pipeline-label">{s.label}</span>
+            <span class="pipeline-sub">{s.sub}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+
+    {stages.map((s, idx) => (
+      <div
+        role="tabpanel"
+        id={`pipe-panel-${s.id}`}
+        aria-labelledby={`pipe-tab-${s.id}`}
+        class="pipeline-detail"
+        data-pipeline-panel={s.id}
+        hidden={idx !== 0}
+      >
+        <div class="pipeline-detail-main">
+          <p class="pipeline-detail-kicker tabular">Stage {s.step} of 06</p>
+          <h3>{s.title}</h3>
+          <p>{s.summary}</p>
+        </div>
+        <div class="pipeline-detail-meta">
+          <div class="pipeline-paths">
+            <span class="pipeline-meta-label">Source paths</span>
+            <div class="pipeline-path-list">
+              {s.paths.map((p) => (
+                <a href={`https://github.com/jonathanperis/csharpc/blob/main/${p}`} target="_blank" rel="noopener noreferrer">
+                  <code>{p}</code>
+                </a>
+              ))}
+            </div>
+          </div>
+          <div class="pipeline-links">
+            <a href={s.docHref}>{s.docLabel} →</a>
+            <a href={s.refHref}>{s.refLabel} →</a>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+</section>
