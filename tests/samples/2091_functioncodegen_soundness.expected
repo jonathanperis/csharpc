@@ -1,7 +1,7 @@
-ptr-int=OverflowException
-ptr-uint=OverflowException
+ptr-int=True
+ptr-uint=True
 neg-int=OverflowException
-neg-ulong=18446744073709551615
+neg-ulong=True
 dcache-same-type=True
 dcache-res=String,Object
 myscope=107

@@ -7,16 +7,20 @@ using System.Threading.Tasks;
 
 unsafe
 {
-    // CF-02: checked pointer -> integer conversions
+    // CF-02: checked pointer -> integer conversions (portable across 32-bit and 64-bit targets)
     void* hiPtr = (void*)0x1_0000_0000L;
-    try { _ = checked((int)hiPtr); Console.WriteLine("ptr-int=ok"); }
-    catch (OverflowException) { Console.WriteLine("ptr-int=OverflowException"); }
-    try { _ = checked((uint)hiPtr); Console.WriteLine("ptr-uint=ok"); }
-    catch (OverflowException) { Console.WriteLine("ptr-uint=OverflowException"); }
+    bool hiIntOk;
+    try { int v = checked((int)hiPtr); hiIntOk = IntPtr.Size == 4 && v == 0; }
+    catch (OverflowException) { hiIntOk = IntPtr.Size == 8; }
+    Console.WriteLine($"ptr-int={hiIntOk}");
+    bool hiUintOk;
+    try { uint v = checked((uint)hiPtr); hiUintOk = IntPtr.Size == 4 && v == 0; }
+    catch (OverflowException) { hiUintOk = IntPtr.Size == 8; }
+    Console.WriteLine($"ptr-uint={hiUintOk}");
     void* negPtr = (void*)(-1L);
     try { _ = checked((int)negPtr); Console.WriteLine("neg-int=ok"); }
     catch (OverflowException) { Console.WriteLine("neg-int=OverflowException"); }
-    Console.WriteLine($"neg-ulong={checked((ulong)negPtr)}");
+    Console.WriteLine($"neg-ulong={checked((ulong)negPtr) == (IntPtr.Size == 8 ? ulong.MaxValue : uint.MaxValue)}");
 
     // CF-03: shared-generic static method-group delegate cache
     var dStr = GenericBox<string>.Make();
