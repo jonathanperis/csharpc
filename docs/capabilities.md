@@ -4,7 +4,7 @@
 
 ## Quality Bar
 
-Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,166** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
+Priorities, in order, are **Security, Speed, and Size**. Every test program must produce byte-identical stdout and the same exit code as real `.NET 11`. That guarantee is checked at both `-O0` and `-O2` across **1,175** differential samples, **195** conformance 1 programs, and **258** conformance 2 programs on five CI platforms.
 
 Whenever a language or library construct is outside what `csharpc` supports, the compiler emits an explicit diagnostic (`CSLLVM0001`) instead of guessing or silently miscompiling.
 
