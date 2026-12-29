@@ -32,9 +32,10 @@ public static class Program
     private sealed class EventDerived : EventBase { }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void DropHandle(bool ownsHandle)
+    private static void DropHandles(int count, bool ownsHandle)
     {
-        _ = new TrackedHandle(new IntPtr(42), ownsHandle);
+        for (int i = 0; i < count; i++)
+            _ = new TrackedHandle(new IntPtr(42), ownsHandle);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -158,19 +159,23 @@ public static class Program
             finally { AnsiStringMarshaller.Free(p); }
         }
 
-        // 9. RB-10: SafeHandle finalizer releases dropped owned handle, skips non-owning handle
-        // Allocate on a short-lived thread and join it so conservative GC sees zero stack residue.
-        var nonOwningThread = new Thread(() => DropHandle(ownsHandle: false));
-        nonOwningThread.Start();
-        nonOwningThread.Join();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
+        // 9. RB-10: SafeHandle finalizer releases dropped owned handles, skips non-owning handles
+        // Allocate in bulk in a non-inlined helper and drain repeatedly (matching 973_finalizers / 1922)
+        // so conservative stack scanning never pins the lone handle and there is no thread-detach race.
+        const int HandleBatch = 40;
+        DropHandles(HandleBatch, ownsHandle: false);
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
         Console.WriteLine($"safehandle_nonowning_released={Volatile.Read(ref TrackedHandle.ReleasedCount) > 0}");
-        var owningThread = new Thread(() => DropHandle(ownsHandle: true));
-        owningThread.Start();
-        owningThread.Join();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        Console.WriteLine($"safehandle_finalized={Volatile.Read(ref TrackedHandle.ReleasedCount) > 0}");
+        DropHandles(HandleBatch, ownsHandle: true);
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Console.WriteLine($"safehandle_finalized={Volatile.Read(ref TrackedHandle.ReleasedCount) >= HandleBatch * 3 / 4}");
     }
 }
