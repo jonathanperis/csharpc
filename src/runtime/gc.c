@@ -317,8 +317,6 @@ static struct {
     bool large_dirty;      // any large-object card dirty (scanned wholesale on minor)
     bool large_remembered; // a large coroutine frame may exist (csrt_gc_remember)
 #endif
-    pthread_mutex_t lock;  // allocation slow paths, collections, thread registry
-
     csrt_GcThread main_thread;
     csrt_GcThread* threads;           // registry (includes main_thread)
     atomic_int stop_epoch, world_stopped;
@@ -434,6 +432,7 @@ static size_t s_page_size = 4096;  // cached OS page size (csrt_gc_init); used f
 static LargeCacheEntry s_large_cache[LARGE_CACHE_SLOTS];
 static size_t s_large_cache_count, s_large_cache_bytes;
 #endif
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;  // allocation slow paths, collections, thread registry
 #if !defined(__wasi__)
 static pthread_cond_t s_collect_cv = PTHREAD_COND_INITIALIZER;  // csrt_gc_collect yields here when non-collector waiters are queued (#616)
 static _Atomic uint32_t s_non_gc_waiters;                       // non-collector threads currently waiting to acquire g.lock
@@ -1223,17 +1222,17 @@ __attribute__((noinline)) void csrt_gc_collect_now(void);
 // Kept noinline so slow-path call sites (notably alloc_small_slow) stay compact.
 __attribute__((noinline)) static void gc_lock_non_gc(void) {
     atomic_fetch_add_explicit(&s_non_gc_waiters, 1, memory_order_acq_rel);
-    pthread_mutex_lock(&g.lock);
+    pthread_mutex_lock(&g_lock);
     atomic_fetch_sub_explicit(&s_non_gc_waiters, 1, memory_order_acq_rel);
     s_non_gc_served++;
     if (__builtin_expect(s_collect_waiters > 0, 0)) pthread_cond_broadcast(&s_collect_cv);
 }
 static inline __attribute__((always_inline)) void gc_lock(void) { if (s_multithreaded) gc_lock_non_gc(); }
-static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
+static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g_lock); }
 #else
-static inline void gc_lock_non_gc(void) { pthread_mutex_lock(&g.lock); }
-static inline __attribute__((always_inline)) void gc_lock(void) { if (s_multithreaded) pthread_mutex_lock(&g.lock); }
-static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g.lock); }
+static inline void gc_lock_non_gc(void) { pthread_mutex_lock(&g_lock); }
+static inline __attribute__((always_inline)) void gc_lock(void) { if (s_multithreaded) pthread_mutex_lock(&g_lock); }
+static inline __attribute__((always_inline)) void gc_unlock(void) { if (s_multithreaded) pthread_mutex_unlock(&g_lock); }
 #endif
 
 #if defined(_WIN32)
@@ -1736,15 +1735,9 @@ CSRT_MINSIZE static void exclude_root_range(uintptr_t ex_lo, uintptr_t ex_hi) {
     }
 }
 
-static pthread_mutex_t s_gc_init_lock = PTHREAD_MUTEX_INITIALIZER;
-
 __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_init(void) {
-    if (__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE)) return;
-    pthread_mutex_lock(&s_gc_init_lock);
-    if (__atomic_load_n(&g.initialized, __ATOMIC_RELAXED)) {
-        pthread_mutex_unlock(&s_gc_init_lock);
-        return;
-    }
+    pthread_mutex_lock(&g_lock);
+    if (!__atomic_load_n(&g.initialized, __ATOMIC_RELAXED)) {
 #if !defined(_WIN32) && !defined(__wasi__)
     long ps = sysconf(_SC_PAGESIZE);
     if (ps >= 4096 && ((size_t)ps & ((size_t)ps - 1)) == 0) s_page_size = (size_t)ps;
@@ -1806,7 +1799,6 @@ __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_init(void) {
 #else
     g.stack_bottom = __builtin_frame_address(0);
 #endif
-    pthread_mutex_init(&g.lock, NULL);
 #if defined(_WIN32)
     cache_segments();
     thread_handles(&g.main_thread);
@@ -1833,7 +1825,8 @@ __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_init(void) {
     if (csrt_runtime_hosted) note_init_thread();
 #endif
     __atomic_store_n(&g.initialized, true, __ATOMIC_RELEASE);
-    pthread_mutex_unlock(&s_gc_init_lock);
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 #if CSRT_HAS_LARGE_CACHE
@@ -3467,7 +3460,7 @@ CSRT_MINSIZE csrt_GcThread* csrt_gc_thread_prepare(void* managed) {
     if (!s_multithreaded) { install_signal_handlers(); s_multithreaded = true; }
     t->next = g.threads;
     g.threads = t;
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     return t;
 }
 
@@ -3499,7 +3492,7 @@ CSRT_MINSIZE void csrt_gc_thread_attach(csrt_GcThread* t) {
 #if CSRT_HAS_PARALLEL_MARK
     if (!g_parallel_prepare_fn) register_parallel_mark();
 #endif
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
 }
 
 CSRT_MINSIZE static void gc_thread_detach_entry(csrt_GcThread* t, bool clear_tl) {
@@ -3512,7 +3505,7 @@ CSRT_MINSIZE static void gc_thread_detach_entry(csrt_GcThread* t, bool clear_tl)
     bool emutls_deferred = false;
     void* detached_emutls = NULL;
 #endif
-    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
+    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g_lock);
     release_cache(t);
     unlink_thread(t);
     if (clear_tl) tl_self = NULL;
@@ -3522,7 +3515,7 @@ CSRT_MINSIZE static void gc_thread_detach_entry(csrt_GcThread* t, bool clear_tl)
 #ifdef __ANDROID__
     detached_emutls = emutls_detach_thread_locked(t, &emutls_deferred);
 #endif
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
 #if CSRT_HAS_CONCURRENT
     free(detached_running);
     free(detached_buf);
@@ -3552,7 +3545,7 @@ CSRT_MINSIZE static void detach_main_foreign_thread(csrt_GcThread* t, bool clear
     bool emutls_deferred = false;
     void* detached_emutls = NULL;
 #endif
-    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g.lock);
+    if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g_lock);
     release_cache(t);
     unlink_thread(t);
     if (clear_tl) tl_self = NULL;
@@ -3562,7 +3555,7 @@ CSRT_MINSIZE static void detach_main_foreign_thread(csrt_GcThread* t, bool clear
 #ifdef __ANDROID__
     detached_emutls = emutls_detach_thread_locked(t, &emutls_deferred);
 #endif
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
 #if CSRT_HAS_CONCURRENT
     free(detached_running);
     free(detached_buf);
@@ -3656,7 +3649,7 @@ void csrt_gc_attach_native_thread(void) {
 CSRT_MINSIZE void csrt_gc_thread_abandon(csrt_GcThread* t) {
     gc_lock_non_gc();
     unlink_thread(t);
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     free(t);
 }
 
@@ -4723,7 +4716,7 @@ bool csrt_java_initialize(void (*mark_cross_references)(csrt_JavaMarkCrossRefArg
         java.initialized = true;
         java_active = true;
     }
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     return first;
 }
 
@@ -4758,7 +4751,7 @@ intptr_t csrt_java_alloc_handle(void* obj, void* context) {
     java.live_count++;
     java_active = true;
     uint64_t encoded = ((uint64_t)gen << JAVA_GEN_SHIFT) | (((uint64_t)idx + 1ULL) << 3) | JAVA_HANDLE_TAG;
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     return (intptr_t)(uintptr_t)encoded;
 }
 
@@ -4766,7 +4759,7 @@ void* csrt_java_handle_target(intptr_t handle) {
     gc_lock_non_gc();
     JavaHandleSlot* s = java_decode_slot(handle, NULL);
     void* target = s ? (void*)s->obj : NULL;
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     return target;
 }
 
@@ -4774,14 +4767,14 @@ void csrt_java_handle_set(intptr_t handle, void* obj) {
     gc_lock_non_gc();
     JavaHandleSlot* s = java_decode_slot(handle, NULL);
     if (s) s->obj = (uintptr_t)obj;
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
 }
 
 void csrt_java_handle_free(intptr_t handle) {
     gc_lock_non_gc();
     size_t idx = 0;
     if (java_decode_slot(handle, &idx)) java_release_slot_locked(idx);
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
 }
 
 bool csrt_java_get_context(intptr_t handle, void** out_context) {
@@ -4789,7 +4782,7 @@ bool csrt_java_get_context(intptr_t handle, void** out_context) {
     JavaHandleSlot* s = java_decode_slot(handle, NULL);
     bool ok = s != NULL;
     if (ok && out_context) *out_context = s->context;
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     return ok;
 }
 
@@ -4800,11 +4793,11 @@ void* csrt_weak_target_bridge_wait(intptr_t handle) {
     void* target = s ? (void*)s->target : NULL;
     if (__builtin_expect(java_active, 0) && target && java.bridge_active && java_pending_contains((uintptr_t)target)) {
         if (!locked) { gc_lock_non_gc(); locked = true; }
-        while (java.bridge_active) pthread_cond_wait(&java_bridge_cv, &g.lock);
+        while (java.bridge_active) pthread_cond_wait(&java_bridge_cv, &g_lock);
         s = weak_decode_slot(handle, NULL);
         target = s ? (void*)s->target : NULL;
     }
-    if (locked) pthread_mutex_unlock(&g.lock);
+    if (locked) pthread_mutex_unlock(&g_lock);
     return target;
 }
 
@@ -4850,7 +4843,7 @@ void csrt_java_finish_cross_references(csrt_JavaMarkCrossRefArgs* args, size_t c
     }
     java.bridge_active = false;
     pthread_cond_broadcast(&java_bridge_cv);
-    pthread_mutex_unlock(&g.lock);
+    pthread_mutex_unlock(&g_lock);
     if (free_args) mmap_free(free_args, free_args_bytes);
 }
 
@@ -5729,7 +5722,7 @@ static void finalizer_loop(void) {
 #endif
             if (ran) { ran = false; fin_scrub_frame(); }
             pthread_cond_broadcast(&fin.idle);
-            pthread_cond_wait(&fin.work, &g.lock);
+            pthread_cond_wait(&fin.work, &g_lock);
         }
 #if CSRT_HAS_RUNTIME_EVENTS
         if (!in_pass) {
@@ -5759,10 +5752,10 @@ void csrt_gc_wait_for_pending_finalizers(void) {
     if (!__atomic_load_n(&g.initialized, __ATOMIC_ACQUIRE) || !fin_active) return;
     gc_lock();
 #ifndef __wasi__
-    while (fin.thread == -1) pthread_cond_wait(&fin.idle, &g.lock);
+    while (fin.thread == -1) pthread_cond_wait(&fin.idle, &g_lock);
 #endif
     if (fin.thread == 1) {
-        while (fin.q_len || fin.running) pthread_cond_wait(&fin.idle, &g.lock);
+        while (fin.q_len || fin.running) pthread_cond_wait(&fin.idle, &g_lock);
         gc_unlock();
         return;
     }
@@ -6812,7 +6805,7 @@ static bool concurrent_trigger(void) {
         struct timespec a, b;
         clock_gettime(CLOCK_MONOTONIC, &a);
         __atomic_fetch_add(&cm_waiters, 1, __ATOMIC_RELAXED);
-        while (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) pthread_cond_wait(&cm_done, &g.lock);
+        while (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) pthread_cond_wait(&cm_done, &g_lock);
         __atomic_fetch_sub(&cm_waiters, 1, __ATOMIC_RELAXED);
         clock_gettime(CLOCK_MONOTONIC, &b);
         cm_waits++;
@@ -6827,7 +6820,7 @@ static bool concurrent_trigger(void) {
 static void concurrent_wait(void) {
     if (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) {
         __atomic_fetch_add(&cm_waiters, 1, __ATOMIC_RELAXED);
-        while (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) pthread_cond_wait(&cm_done, &g.lock);
+        while (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE)) pthread_cond_wait(&cm_done, &g_lock);
         __atomic_fetch_sub(&cm_waiters, 1, __ATOMIC_RELAXED);
     }
     sweep_all();
@@ -7163,12 +7156,12 @@ CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only
 #if !defined(__wasi__)
     bool locked = s_multithreaded;
     if (locked) {
-        pthread_mutex_lock(&g.lock);
+        pthread_mutex_lock(&g_lock);
         if (atomic_load_explicit(&s_non_gc_waiters, memory_order_acquire) > 0) {
             uint64_t seen = s_non_gc_served;
             s_collect_waiters++;
             while (s_non_gc_served == seen && atomic_load_explicit(&s_non_gc_waiters, memory_order_acquire) > 0)
-                pthread_cond_wait(&s_collect_cv, &g.lock);
+                pthread_cond_wait(&s_collect_cv, &g_lock);
             s_collect_waiters--;
         }
     }
@@ -7177,7 +7170,7 @@ CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only
 #endif
     if (only_if_first && (g.collections != 0 || g.no_gc_region == 1)) {
 #if !defined(__wasi__)
-        if (locked) pthread_mutex_unlock(&g.lock);
+        if (locked) pthread_mutex_unlock(&g_lock);
 #else
         gc_unlock();
 #endif
@@ -7198,7 +7191,7 @@ CSRT_MINSIZE static void gc_collect_ex(bool force_major, bool induced, bool only
     collect();
     g.no_gc_induced = false;
 #if !defined(__wasi__)
-    if (locked) pthread_mutex_unlock(&g.lock);
+    if (locked) pthread_mutex_unlock(&g_lock);
 #else
     gc_unlock();
 #endif
