@@ -1436,8 +1436,9 @@ public sealed partial class ModuleCodeGen
             {
                 // csc gives an anonymous type [CompilerGenerated] and [DebuggerDisplay]: csharpc lists only the first, so the program's own query is the
                 // explicit error and the framework's gets [CompilerGenerated] (System.Text.Json looks for its own attributes; TraceLogging's Write<T>
-                // takes a [CompilerGenerated] type as an anonymous payload).
-                SetTypeAttributes(entry, PseudoAttribute("System.Runtime.CompilerServices.CompilerGeneratedAttribute") is { } generated ? [generated] : [], synthesizedUnknown: true, nullableExplicit: false);
+                // takes a [CompilerGenerated] type as an anonymous payload). csc never emits [Nullable]/[NullableContext] on anonymous types
+                // (even under #nullable enable), so NullableExplicit matches AnonymousTypeSet() on their members.
+                SetTypeAttributes(entry, PseudoAttribute("System.Runtime.CompilerServices.CompilerGeneratedAttribute") is { } generated ? [generated] : [], synthesizedUnknown: true, nullableExplicit: true);
                 any = true;
                 continue;
             }
