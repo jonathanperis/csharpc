@@ -53,7 +53,7 @@ case "$HOST_OS:$TARGET_ARCH" in
   linux:arm64)    RID=linux-arm64 ;;
   macos:arm64)    RID=osx-arm64 ;;
   macos:x86-64)   RID=osx-x64 ;;
-  windows:x86-64) RID=win-x64 ;;
+  windows:*) RID=$WINDOWS_RID ;;
   *) echo "unsupported host $HOST_OS:$TARGET_ARCH"; exit 1 ;;
 esac
 

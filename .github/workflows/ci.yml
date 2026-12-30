@@ -1,11 +1,11 @@
 name: CI
 
-# Merge bar: the five jobs named `test (<platform>)`. A full run shards the differential suite
+# Merge bar: the six jobs named `test (<platform>)`. A full run shards the differential suite
 # and those jobs fail unless every shard passed and the shards cover every sample for the planned
 # opt levels exactly once (-O2 on PRs; -O0 and -O2 on pushes to main, dispatch, and nightly).
 # Pull requests run in two stages: `x86-64` builds and runs first; `arm64`, `macos-arm64`,
-# `windows-x64`, and `wasm32-wasi` start only after `x86-64` passes.
-# A docs-only push reports the same five names as success without rerunning the compiler when an
+# `windows-x64`, `windows-arm64`, and `wasm32-wasi` start only after `x86-64` passes.
+# A docs-only push reports the same six names as success without rerunning the compiler when an
 # ancestor already has them green (tools/ci-plan.sh). So does a push to main whose tree matches
 # a commit that already has them green (the merged PR's head).
 on:
@@ -327,7 +327,7 @@ jobs:
           overwrite: true
 
   # Stage 2 build: on pull requests, starts once x86-64 diff passes (overlapping Stage 2 with
-  # suites (x86-64)) so broken PRs never burn arm64, macos-arm64, or windows-x64 runners.
+  # suites (x86-64)) so broken PRs never burn arm64, macos-arm64, or Windows runners.
   build-cross:
     name: build (${{ matrix.platform }})
     needs: [plan, diff]
@@ -572,7 +572,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [x86-64, arm64, macos-arm64, windows-x64, wasm32-wasi]
+        platform: [x86-64, arm64, macos-arm64, windows-x64, windows-arm64, wasm32-wasi]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

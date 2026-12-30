@@ -703,6 +703,8 @@ int32_t csrt_x86_isa(void) {
 #if defined(__aarch64__)
 #if defined(__linux__)
 #include <sys/auxv.h>
+#elif defined(_WIN32)
+#include <windows.h>
 #elif defined(__APPLE__)
 int sysctlbyname(const char* name, void* old, size_t* old_size, void* new_value, size_t new_size); // <sys/sysctl.h>, without its BSD types
 
@@ -729,6 +731,11 @@ int32_t csrt_arm64_isa(void) {
     if (caps & (1ul << 6)) isa |= 32;         // HWCAP_SHA2
     if (caps & (1ul << 17)) isa |= 64;        // HWCAP_SHA3
     if (caps & (1ul << 19)) isa |= 128;       // HWCAP_SM4
+#elif defined(_WIN32)
+    if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)) isa |= 1 | 16 | 32;
+    if (IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE)) isa |= 2;
+    // Windows has no separate RDM flag. NativeAOT infers it from DotProd (Armv8.1 or later).
+    if (IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE)) isa |= 4 | 8;
 #elif defined(__APPLE__)
     if (sysctl_flag("hw.optional.arm.FEAT_AES")) isa |= 1;
     if (sysctl_flag("hw.optional.armv8_crc32")) isa |= 2;

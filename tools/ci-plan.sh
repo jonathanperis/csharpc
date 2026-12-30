@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Plans csharpc's CI run: a full sharded gate, a targeted (partial) run, or a docs-only skip.
-# The five merge-bar check names (test (<platform>)) are produced only by a full or docs-only
+# The six merge-bar check names (test (<platform>)) are produced only by a full or docs-only
 # run of .github/workflows/ci.yml. A partial run never reports those names as success.
 # See docs/05-testing.md.
 set -euo pipefail
@@ -15,7 +15,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # per-OS compiler reuse, and -O2-only PR diffs cut per-shard work dramatically.
 shard_count() {
   case "$1" in
-    x86-64|windows-x64) echo 4 ;;
+    x86-64|windows-x64|windows-arm64) echo 4 ;;
     arm64|wasm32-wasi|macos-arm64) echo 3 ;;
     *) echo "unknown platform: $1" >&2; return 1 ;;
   esac
@@ -28,7 +28,7 @@ shard_count() {
 # reflection-JSON samples to 1 active at a time under CSHARPC_HEAVY_MEMORY_MB (#671).
 jobs_for_platform() {
   case "$1" in
-    x86-64|arm64|windows-x64|wasm32-wasi) echo 4 ;;
+    x86-64|arm64|windows-x64|windows-arm64|wasm32-wasi) echo 4 ;;
     macos-arm64) echo 3 ;;
     *) echo 1 ;;
   esac
@@ -38,7 +38,7 @@ platform_os() {
   case "$1" in
     x86-64|arm64) echo linux ;;
     macos-arm64) echo macos ;;
-    windows-x64) echo windows ;;
+    windows-x64|windows-arm64) echo windows ;;
     wasm32-wasi) echo wasm ;;
     *) return 1 ;;
   esac
@@ -50,16 +50,17 @@ platform_runner() {
     arm64) echo ubuntu-24.04-arm ;;
     macos-arm64) echo macos-15 ;;
     windows-x64) echo windows-2025 ;;
+    windows-arm64) echo windows-11-arm ;;
     *) return 1 ;;
   esac
 }
 
-ALL_PLATFORMS="x86-64 arm64 macos-arm64 windows-x64 wasm32-wasi"
+ALL_PLATFORMS="x86-64 arm64 macos-arm64 windows-x64 windows-arm64 wasm32-wasi"
 
 # On pull requests, every platform runs the differential suite at -O2 only in 2 batched shards;
 # nightly runs (schedule), pushes to main, and workflow_dispatch run both -O0 and -O2.
 # The gate's coverage check expects exactly the opts that ran (reduced_platforms).
-REDUCED_PR_PLATFORMS="x86-64 arm64 macos-arm64 windows-x64 wasm32-wasi"
+REDUCED_PR_PLATFORMS="$ALL_PLATFORMS"
 
 is_reduced_platform() {
   [[ "${CI_EVENT:-}" == pull_request ]] || return 1
@@ -227,7 +228,7 @@ platform_bin_artifact() {
     x86-64|wasm32-wasi) echo csharpc-bin-linux-x64 ;;
     arm64) echo csharpc-bin-arm64 ;;
     macos-arm64) echo csharpc-bin-macos-arm64 ;;
-    windows-x64) echo csharpc-bin-windows-x64 ;;
+    windows-x64|windows-arm64) echo "csharpc-bin-$1" ;;
     *) return 1 ;;
   esac
 }
@@ -284,6 +285,7 @@ write_matrix_lines() {
 rows_to_json() {
   python3 -c '
 import json, sys
+sys.stdout.reconfigure(newline="\n")  # Bash compares empty matrices literally, including under Git Bash.
 diff, suites = [], []
 p_diff, p_suites, c_diff, c_suites = [], [], [], []
 two_stage = sys.argv[1] == "true"
@@ -291,6 +293,7 @@ cross_defs = {
     "arm64": {"platform": "arm64", "os": "linux", "runner": "ubuntu-24.04-arm", "bin_artifact": "csharpc-bin-arm64"},
     "macos-arm64": {"platform": "macos-arm64", "os": "macos", "runner": "macos-15", "bin_artifact": "csharpc-bin-macos-arm64"},
     "windows-x64": {"platform": "windows-x64", "os": "windows", "runner": "windows-2025", "bin_artifact": "csharpc-bin-windows-x64"},
+    "windows-arm64": {"platform": "windows-arm64", "os": "windows", "runner": "windows-11-arm", "bin_artifact": "csharpc-bin-windows-arm64"},
 }
 seen_platforms = set()
 for line in sys.stdin:
@@ -336,7 +339,7 @@ for line in sys.stdin:
             (p_suites if platform in ("x86-64", "wasm32-wasi") else c_suites).append(item)
     else:
         raise SystemExit(f"bad matrix row {line!r}")
-build_cross = [cross_defs[p] for p in ("arm64", "macos-arm64", "windows-x64") if p in seen_platforms]
+build_cross = [cross_defs[p] for p in cross_defs if p in seen_platforms]
 for group in (diff, suites, p_diff, p_suites, c_diff, c_suites, build_cross):
     print(json.dumps({"include": group}, separators=(",", ":")))
 ' "${TWO_STAGE:-false}"
@@ -367,6 +370,7 @@ want = (
     "test (arm64)",
     "test (macos-arm64)",
     "test (windows-x64)",
+    "test (windows-arm64)",
     "test (wasm32-wasi)",
 )
 latest = {}
@@ -405,7 +409,7 @@ find_green_ancestor() {
   return 1
 }
 
-# A push to main whose tree equals the tree of a commit that already has the five green `test (*)`
+# A push to main whose tree equals the tree of a commit that already has the six green `test (*)`
 # checks: the merged PR's head (second parent of a merge commit), a parent, the pushed commit itself
 # (fast-forward) or a head GitHub lists for the pushed commit. Sets TREE_TWIN to that commit.
 #
@@ -682,7 +686,7 @@ cmd_emit() {
       if find_green_ancestor "$anchor"; then
         MODE=docs
         RUN_SUITES=false
-        REASON="docs-only change; parent $DOCS_PARENT already has a green test (*) gate. Compiler suite skipped; the five merge-bar checks report success."
+        REASON="docs-only change; parent $DOCS_PARENT already has a green test (*) gate. Compiler suite skipped; the six merge-bar checks report success."
       else
         REASON="docs-only paths, but no ancestor has a green test (*) gate (in progress, failed, or cancelled). Running the full suite."
       fi
@@ -695,7 +699,7 @@ cmd_emit() {
         MODE=tree
         RUN_SUITES=false
         DOCS_PARENT="$TREE_TWIN"
-        REASON="identical tree: commit $TREE_TWIN has the same files as this push and already has a green test (*) gate on a tree that contains main's previous tip. Compiler suite skipped; the five merge-bar checks report success."
+        REASON="identical tree: commit $TREE_TWIN has the same files as this push and already has a green test (*) gate on a tree that contains main's previous tip. Compiler suite skipped; the six merge-bar checks report success."
       fi
     fi
   fi
@@ -888,7 +892,7 @@ cmd_self_check() {
   is_docs_path "src/Csharpc/Driver/Program.cs" && fail=1
   is_docs_path ".github/workflows/ci.yml" && fail=1
   is_docs_path ".github/workflows/pages.yml" || fail=1
-  (CI_EVENT=pull_request; is_reduced_platform macos-arm64 && is_reduced_platform x86-64 && is_reduced_platform windows-x64 && is_reduced_platform arm64 && is_reduced_platform wasm32-wasi) || { echo "reduced platform check failed"; fail=1; }
+  (CI_EVENT=pull_request; is_reduced_platform macos-arm64 && is_reduced_platform x86-64 && is_reduced_platform windows-x64 && is_reduced_platform windows-arm64 && is_reduced_platform arm64 && is_reduced_platform wasm32-wasi) || { echo "reduced platform check failed"; fail=1; }
   (CI_EVENT=push; ! is_reduced_platform macos-arm64 && ! is_reduced_platform x86-64) || { echo "push must run every platform fully"; fail=1; }
   (CI_EVENT=schedule; [[ -z "$(reduced_platforms)" ]]) || { echo "the nightly run must be full"; fail=1; }
   is_docs_path "ci/targets" && fail=1
@@ -952,6 +956,10 @@ diff (windows-x64 0/4)	success
 diff (windows-x64 1/4)	success
 diff (windows-x64 2/4)	success
 diff (windows-x64 3/4)	success
+diff (windows-arm64 0/4)	success
+diff (windows-arm64 1/4)	success
+diff (windows-arm64 2/4)	success
+diff (windows-arm64 3/4)	success
 diff (wasm32-wasi 0/2)	success
 diff (wasm32-wasi 1/2)	success
 suites (x86-64)	success
@@ -959,6 +967,7 @@ test (x86-64)	success
 test (arm64)	success
 test (macos-arm64)	success
 test (windows-x64)	success
+test (windows-arm64)	success
 test (wasm32-wasi)	success
 EOF
   if ! cmd_release_gate "$tmp/jobs" >/dev/null; then
@@ -970,16 +979,16 @@ EOF
     echo "partial fixture should not pass the release gate"
     fail=1
   fi
-  printf '%s\n' "plan	success" "test (x86-64)	success" "test (arm64)	success" "test (macos-arm64)	success" "test (windows-x64)	success" "test (wasm32-wasi)	success" 'diff (${{ matrix.job_name }})	skipped' >"$tmp/docs"
+  printf '%s\n' "plan	success" "test (x86-64)	success" "test (arm64)	success" "test (macos-arm64)	success" "test (windows-x64)	success" "test (windows-arm64)	success" "test (wasm32-wasi)	success" 'diff (${{ matrix.job_name }})	skipped' >"$tmp/docs"
   if cmd_release_gate "$tmp/docs" >/dev/null; then
     echo "docs fixture should not pass the release gate"
     fail=1
   fi
 
-  # An identical-tree skip: the five checks plus the tree job, no diff shards. Any failing check, a skipped or
+  # An identical-tree skip: the six checks plus the tree job, no diff shards. Any failing check, a skipped or
   # missing tree job (a docs skip), or a partial run next to it is not a gate.
   printf '%s\n' "plan	success" "tree (identical tested tree)	success" 'diff (${{ matrix.job_name }})	skipped' \
-    "test (x86-64)	success" "test (arm64)	success" "test (macos-arm64)	success" "test (windows-x64)	success" "test (wasm32-wasi)	success" >"$tmp/tree"
+    "test (x86-64)	success" "test (arm64)	success" "test (macos-arm64)	success" "test (windows-x64)	success" "test (windows-arm64)	success" "test (wasm32-wasi)	success" >"$tmp/tree"
   if ! cmd_release_gate "$tmp/tree" >/dev/null; then
     echo "tree-skip fixture should pass the release gate"
     fail=1
@@ -1025,9 +1034,9 @@ lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.st
 _, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
 assert {r["platform"] for r in p_diff} == {"x86-64"}, (sys.argv[1], p_diff)
 assert {r["platform"] for r in p_suites} == {"x86-64"}, (sys.argv[1], p_suites)
-assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], c_diff)
-assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64", "wasm32-wasi"}, (sys.argv[1], c_suites)
-assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
+assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64", "windows-arm64", "wasm32-wasi"}, (sys.argv[1], c_diff)
+assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64", "windows-arm64", "wasm32-wasi"}, (sys.argv[1], c_suites)
+assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64", "windows-arm64"], (sys.argv[1], bcross)
 '
   check_matrix_split "parallel full" false full all false '
 import json, sys
@@ -1035,9 +1044,9 @@ lines = [json.loads(l)["include"] for l in sys.stdin.read().splitlines() if l.st
 _, _, p_diff, p_suites, c_diff, c_suites, bcross = lines
 assert {r["platform"] for r in p_diff} == {"x86-64", "wasm32-wasi"}, (sys.argv[1], p_diff)
 assert {r["platform"] for r in p_suites} == {"x86-64", "wasm32-wasi"}, (sys.argv[1], p_suites)
-assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64"}, (sys.argv[1], c_diff)
-assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64"}, (sys.argv[1], c_suites)
-assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64"], (sys.argv[1], bcross)
+assert {r["platform"] for r in c_diff} == {"arm64", "macos-arm64", "windows-x64", "windows-arm64"}, (sys.argv[1], c_diff)
+assert {r["platform"] for r in c_suites} == {"arm64", "macos-arm64", "windows-x64", "windows-arm64"}, (sys.argv[1], c_suites)
+assert [r["platform"] for r in bcross] == ["arm64", "macos-arm64", "windows-x64", "windows-arm64"], (sys.argv[1], bcross)
 '
   check_matrix_split "partial macos-arm64" false partial macos-arm64 true '
 import json, sys

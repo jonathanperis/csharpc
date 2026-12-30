@@ -61,10 +61,13 @@ public sealed class Compiler(CompilerOptions options)
             return Fail($"--sanitize is not supported on WebAssembly (there is no sanitizer runtime for {triple})");
         if (wasm && options.Hardening == HardeningLevel.Max)
             return Fail("--hardening max is not supported on WebAssembly: the engine already enforces control-flow integrity (structured control flow, typed indirect calls, return addresses outside linear memory); use the default level");
-        if (windows && !triple.StartsWith("x86_64", StringComparison.Ordinal))
-            return Fail($"target '{triple}': Windows on this architecture is not supported by csharpc yet (x86-64 only)");
+        var windowsArm64 = windows && (triple.StartsWith("aarch64-", StringComparison.Ordinal) || triple.StartsWith("arm64-", StringComparison.Ordinal));
+        if (windows && !windowsArm64 && !triple.StartsWith("x86_64-", StringComparison.Ordinal))
+            return Fail($"target '{triple}': Windows on this architecture is not supported by csharpc yet (x86-64 and ARM64 only)");
         if (windows && (triple.EndsWith("-msvc", StringComparison.Ordinal) || triple.EndsWith("-windows", StringComparison.Ordinal)))
-            return Fail($"target '{triple}': csharpc targets Windows through MinGW-w64 (x86_64-w64-windows-gnu); the MSVC environment is not supported yet");
+            return Fail($"target '{triple}': csharpc targets Windows through MinGW-w64 (x86_64-w64-windows-gnu or aarch64-w64-windows-gnu); the MSVC environment is not supported yet");
+        if (windowsArm64 && options.Hardening == HardeningLevel.Max)
+            return Fail("--hardening max is not supported on Windows ARM64: LLVM's speculative load hardening is incompatible with ARM64 SEH unwind directives");
         if (darwin && !(triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal)))
             return Fail($"target '{triple}': macOS on x86-64 is not supported by csharpc yet (Apple silicon / arm64 only)");
         if (darwin && options.Static)

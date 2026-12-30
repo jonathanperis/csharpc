@@ -10,6 +10,7 @@
 # 363 520 B; still 4.4x smaller than NativeAOT's 1 570 KiB): budget 363 520 -> 367 616 (+4 KiB).
 linux-x86_64 rsa 367616
 windows-x86_64 rsa 403456
+windows-arm64 rsa 343040
 macos-arm64 rsa 480256
 linux-aarch64 rsa 347136
 wasi-wasm32 rsa 264192

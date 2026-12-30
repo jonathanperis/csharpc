@@ -8,7 +8,7 @@
 #
 # Usage:
 #   tools/pack-release.sh <rid> [output-dir]
-#   rid: linux-x64 | linux-arm64 | osx-arm64 | win-x64
+#   rid: linux-x64 | linux-arm64 | osx-arm64 | win-x64 | win-arm64
 #
 # Env: CSHARPC_VERSION (default: Version from the csproj), CSHARPC_LIBLLVM (required if
 # not discoverable on this host).
@@ -50,7 +50,7 @@ write_sha256() {
 }
 
 case "$RID" in
-  linux-x64|linux-arm64|osx-arm64|win-x64) ;;
+  linux-x64|linux-arm64|osx-arm64|win-x64|win-arm64) ;;
   *) echo "unsupported rid: $RID" >&2; exit 2 ;;
 esac
 
@@ -77,7 +77,7 @@ resolve_libllvm() {
         return
       fi
       ;;
-    win-x64)
+    win-*)
       local clang_bin bin_dir
       clang_bin="$(command -v clang || true)"
       if [[ -n $clang_bin ]]; then
@@ -211,7 +211,7 @@ case "$RID" in
       cp -L "$LIBLLVM" "$PUBLISH/lib/libLLVM.dylib"
     fi
     ;;
-  win-x64)
+  win-*)
     if [[ ! -e $PUBLISH/lib/libLLVM-20.dll ]]; then
       cp -L "$LIBLLVM" "$PUBLISH/lib/libLLVM-20.dll"
     fi
@@ -237,7 +237,7 @@ test -f "$PUBLISH/tools/lldb/csharpc.py" || { echo "pack-release: missing tools/
 # The framework IL that Linq, Json, Regex ... are compiled from (#375): without it the bundle can't compile them where .NET isn't installed.
 compgen -G "$PUBLISH/shared/Microsoft.NETCore.App/11.*/System.Private.CoreLib.dll" > /dev/null \
   || { echo "pack-release: missing shared/Microsoft.NETCore.App/<version>/ in publish output" >&2; exit 1; }
-if [[ $RID == win-x64 ]]; then
+if [[ $RID == win-* ]]; then
   test -f "$PUBLISH/csharpc.exe" || { echo "pack-release: missing csharpc.exe" >&2; exit 1; }
 else
   test -f "$PUBLISH/csharpc" || { echo "pack-release: missing csharpc" >&2; exit 1; }
@@ -249,7 +249,7 @@ rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE"
 cp -a "$PUBLISH"/. "$BUNDLE"/
 
-if [[ $RID == win-x64 ]]; then
+if [[ $RID == win-* ]]; then
   ARCHIVE="$ARCHIVE_DIR/${NAME}.zip"
   rm -f "$ARCHIVE"
   # Prefer Info-ZIP or Python: Compress-Archive stores backslash separators, which Info-ZIP
@@ -320,7 +320,7 @@ update_sha256sums
   echo "archive_bytes=$(bytes_of "$ARCHIVE")"
   echo "nupkg=$(basename "$NUPKG")"
   echo "nupkg_bytes=$(bytes_of "$NUPKG")"
-  if [[ $RID == win-x64 ]]; then
+  if [[ $RID == win-* ]]; then
     echo "binary_bytes=$(bytes_of "$BUNDLE/csharpc.exe")"
   else
     echo "binary_bytes=$(bytes_of "$BUNDLE/csharpc")"

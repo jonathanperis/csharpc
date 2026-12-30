@@ -37,7 +37,9 @@ case "$uname_s/$uname_m" in
   Linux/x86_64)  RID=linux-x64; EXE_SUFFIX=""; LIB_PREFIX="lib"; LIB_EXT=".so" ;;
   Linux/aarch64) RID=linux-arm64; EXE_SUFFIX=""; LIB_PREFIX="lib"; LIB_EXT=".so" ;;
   Darwin/arm64)  RID=osx-arm64; EXE_SUFFIX=""; LIB_PREFIX="lib"; LIB_EXT=".dylib" ;;
-  MINGW*|MSYS*|CYGWIN*) RID=win-x64; EXE_SUFFIX=".exe"; LIB_PREFIX=""; LIB_EXT=".dll" ;;
+  MINGW*|MSYS*|CYGWIN*)
+    case "$(dotnet --info)" in *win-arm64*) RID=win-arm64 ;; *) RID=win-x64 ;; esac
+    EXE_SUFFIX=".exe"; LIB_PREFIX=""; LIB_EXT=".dll" ;;
   *) echo "smoke-sdk: unsupported host $uname_s/$uname_m" >&2; exit 2 ;;
 esac
 

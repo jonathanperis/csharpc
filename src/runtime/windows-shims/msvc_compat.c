@@ -1,6 +1,6 @@
-// The MSVC runtime symbols .NET's Windows shim archives need (Windows x64 only).
+// The MSVC runtime symbols .NET's Windows shim archives need (x64 and ARM64).
 //
-// The NativeAOT runtime pack for win-x64 ships System.IO.Compression.Native.Aot.lib, brotli*.lib,
+// The Windows NativeAOT runtime pack ships System.IO.Compression.Native.Aot.lib, brotli*.lib,
 // zlibstatic.lib and zstd_static.lib built with cl (/GS, /guard:cf, /MT). Linked into a MinGW (UCRT,
 // lld) executable they still reference a handful of symbols that only MSVC's vcruntime defines;
 // this file supplies them. It is not part of the runtime proper: Toolchain compiles it on demand and
@@ -11,21 +11,25 @@
 // gs_support.c defines the stack cookie, for one) wins without a duplicate-symbol error. No headers:
 // the file is compiled freestanding.
 
-#if defined(_WIN64) && defined(__x86_64__)
+#if defined(_WIN64) && (defined(__x86_64__) || defined(__aarch64__))
 
 typedef unsigned long long csrt_uptr;
 
-// /GS: a function with a stack buffer stores __security_cookie ^ rsp in its frame and, before it
+// /GS: a function with a stack buffer stores __security_cookie ^ SP in its frame and, before it
 // returns, compares the copy against the cookie. MSVC's startup code randomizes the cookie; the
 // default value is what the check compares against if nothing does, which still catches a smashed
 // frame (the frame copy changes, the cookie does not).
 __attribute__((weak)) csrt_uptr __security_cookie = 0x00002B992DDFA232ull;
 
-// __fastfail(code): INT 0x29 with the code in ECX, which is how Windows (and the MSVC runtime) ends a
+// __fastfail(code): INT 0x29 with ECX or BRK 0xF003 with W0, how Windows ends a
 // process on a failed security check (exit code 0xC0000409, STATUS_STACK_BUFFER_OVERRUN).
 static __attribute__((noreturn)) void csrt_fastfail(unsigned code)
 {
+#if defined(__aarch64__)
+    __asm__ volatile("mov w0, %w0\n\tbrk #0xf003" : : "r"(code) : "w0", "memory");
+#else
     __asm__ volatile("int $0x29" : : "c"(code) : "memory");
+#endif
     __builtin_unreachable();
 }
 
@@ -67,6 +71,39 @@ __attribute__((weak)) int __GSHandlerCheck(void *record, void *frame, void *cont
     return 1;
 }
 
+#if defined(__aarch64__)
+// MSVC's ARM64 /GS helpers allocate and release a 16-byte slot between the
+// saved registers and the locals. The caller may use its low eight bytes.
+// Preserve argument and result registers.
+__attribute__((naked, weak)) void __security_push_cookie(void)
+{
+    __asm__ volatile(
+        "adrp x16, __security_cookie\n\t"
+        "ldr x16, [x16, :lo12:__security_cookie]\n\t"
+        "mov x17, sp\n\t"
+        "eor x16, x16, x17\n\t"
+        "sub sp, sp, #16\n\t"
+        "str x16, [sp, #8]\n\t"
+        "ret");
+}
+
+__attribute__((naked, weak)) void __security_pop_cookie(void)
+{
+    __asm__ volatile(
+        "ldr x16, [sp, #8]\n\t"
+        "add sp, sp, #16\n\t"
+        "mov x17, sp\n\t"
+        "eor x16, x16, x17\n\t"
+        "adrp x17, __security_cookie\n\t"
+        "ldr x17, [x17, :lo12:__security_cookie]\n\t"
+        "cmp x16, x17\n\t"
+        "b.ne 1f\n\t"
+        "ret\n"
+        "1:\n\t"
+        "mov w0, #2\n\t"
+        "brk #0xf003");
+}
+#else
 // /guard:cf: indirect calls go through a pointer to the loader's validation routine with the target
 // in RAX. Without a Control Flow Guard image there is nothing to validate: jump to the target.
 __attribute__((naked)) static void csrt_guard_dispatch_icall(void)
@@ -103,6 +140,7 @@ __attribute__((naked, weak)) void __chkstk(void)
 // The instruction-set level the vcruntime's startup stores for code compiled with /arch: 1 is SSE2,
 // the x86-64 baseline (zstd and brotli check it before using a wider path of their own).
 __attribute__((weak)) int __isa_available = 1;
+#endif
 
 // The compiler marks objects that use floating point with this symbol; a flag, never read.
 __attribute__((weak)) int _fltused = 0x9875;

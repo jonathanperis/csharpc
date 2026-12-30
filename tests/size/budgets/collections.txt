@@ -27,6 +27,7 @@ linux-x86_64 collections 309248
 linux-aarch64 collections 297984
 macos-arm64 collections 311296
 windows-x86_64 collections 315392
+windows-arm64 collections 269312
 # #424 CI round 7 (head f66f4324, with the number flip) measured wasi-wasm32 298 890 B (budget 289792 -> 308224, measured + 3 %): the number flip's
 # other-platform budgets had moved by linux-x86_64's growth, which wasm32's code exceeds.
 wasi-wasm32 collections 328704

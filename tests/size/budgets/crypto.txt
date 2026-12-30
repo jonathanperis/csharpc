@@ -5,5 +5,6 @@
 linux-x86_64 crypto 390144
 linux-aarch64 crypto 373760
 windows-x86_64 crypto 408576
+windows-arm64 crypto 362496
 wasi-wasm32 crypto 413696
 macos-arm64 crypto 460800

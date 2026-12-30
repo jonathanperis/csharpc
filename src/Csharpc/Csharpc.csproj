@@ -36,8 +36,8 @@
       (-p:CsharpcPackRidTools=true -p:PublishAot=true). Plain `dotnet pack` stays the classic
       framework-dependent tool. See tools/pack-release.sh and docs/08-drop-in.md.
     -->
-    <ToolPackageRuntimeIdentifiers Condition="'$(CsharpcPackRidTools)' == 'true'">linux-x64;linux-arm64;osx-arm64;win-x64</ToolPackageRuntimeIdentifiers>
-    <RuntimeIdentifiers Condition="'$(CsharpcPackRidTools)' == 'true'">linux-x64;linux-arm64;osx-arm64;win-x64</RuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers Condition="'$(CsharpcPackRidTools)' == 'true'">linux-x64;linux-arm64;osx-arm64;win-x64;win-arm64</ToolPackageRuntimeIdentifiers>
+    <RuntimeIdentifiers Condition="'$(CsharpcPackRidTools)' == 'true'">linux-x64;linux-arm64;osx-arm64;win-x64;win-arm64</RuntimeIdentifiers>
     <!-- Drop the large .dbg next to the AOT binary from the tool package and release archive. -->
     <StripSymbols Condition="'$(PublishAot)' == 'true'">true</StripSymbols>
 

@@ -9,5 +9,6 @@
 linux-x86_64 uri 462848
 linux-aarch64 uri 430080
 windows-x86_64 uri 464896
+windows-arm64 uri 424960
 macos-arm64 uri 448512
 wasi-wasm32 uri 501760

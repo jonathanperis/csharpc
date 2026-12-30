@@ -53,7 +53,7 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64) AOT_RID=linux-arm64 ;;
   Darwin-arm64) AOT_RID=osx-arm64 ;;
   Darwin-x86_64) AOT_RID=osx-x64 ;;
-  *) AOT_RID=win-x64 ;;
+  *) case "$("${DOTNET:-dotnet}" --info)" in *win-arm64*) AOT_RID=win-arm64 ;; *) AOT_RID=win-x64 ;; esac ;;
 esac
 export AOT_RID
 

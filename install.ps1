@@ -1,4 +1,4 @@
-# Install a csharpc win-x64 release from GitHub Releases.
+# Install a csharpc win-x64 or win-arm64 release from GitHub Releases.
 # Downloads the zip + SHA256SUMS, verifies, extracts to %LOCALAPPDATA%\csharpc and
 # adds that directory to the user PATH.
 #
@@ -38,7 +38,11 @@ if (-not $InstallDir) {
     $InstallDir = Join-Path $env:LOCALAPPDATA "csharpc"
 }
 
-$rid = "win-x64"
+$rid = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
+    "X64" { "win-x64" }
+    "Arm64" { "win-arm64" }
+    default { throw "csharpc requires x64 or ARM64 Windows" }
+}
 $api = "https://api.github.com/repos/$Repo/releases"
 if (-not $Version) {
     $releases = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "csharpc-install" }

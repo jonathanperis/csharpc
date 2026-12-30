@@ -91,11 +91,11 @@ public static class NativeAotPack
     private static readonly Lock s_lock = new();
     private static readonly Dictionary<string, string?> s_directories = new(StringComparer.Ordinal);
 
-    /// <summary>The runtime identifier NativeAOT publishes for on this target, or null where there is no pack whose archives csharpc can link (Windows on Arm; WebAssembly).</summary>
+    /// <summary>The runtime identifier NativeAOT publishes for on this target, or null where there is no pack whose archives csharpc can link.</summary>
     public static string? Rid(string triple) => triple switch
     {
         _ when triple.Contains("-apple-", StringComparison.Ordinal) => triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal) ? "osx-arm64" : null,
-        _ when triple.Contains("windows", StringComparison.Ordinal) => triple.StartsWith("x86_64", StringComparison.Ordinal) ? "win-x64" : null,
+        _ when Llvm.TargetMachine.IsWindowsTriple(triple) => Driver.RuntimeIdentifiers.FromTriple(triple),
         _ when triple.Contains("wasm", StringComparison.Ordinal) || triple.Contains("musl", StringComparison.Ordinal) || triple.Contains("-android", StringComparison.OrdinalIgnoreCase) => null,
         _ when triple.Contains("-linux", StringComparison.Ordinal) => triple.StartsWith("x86_64", StringComparison.Ordinal) ? "linux-x64"
             : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "linux-arm64" : null,
