@@ -237,15 +237,18 @@ public static class ClassInitElision
             }
         }
 
+        var rewrittenFns = new HashSet<LLVMValueRef>();
         foreach (var check in toRewrite)
         {
+            var parentFn = LLVMGetBasicBlockParent(check.CheckBlock);
+            if (!parentFn.IsNull) rewrittenFns.Add(parentFn);
             LLVMSetCondition(check.BranchInst, LLVMConstInt(i1, check.ContIsTrueBranch ? 1UL : 0UL, 0));
             if (LLVMGetFirstUse(check.CmpInst) == 0) LLVMInstructionEraseFromParent(check.CmpInst);
             if (LLVMGetFirstUse(check.LoadInst) == 0) LLVMInstructionEraseFromParent(check.LoadInst);
             eliminated++;
         }
 
-        if (eliminated > 0) LlvmModule.RunPasses(module, "simplifycfg", target);
+        if (eliminated > 0) LlvmModule.RunPassesOnFunctions(module, rewrittenFns, "simplifycfg", target);
         return eliminated;
     }
 

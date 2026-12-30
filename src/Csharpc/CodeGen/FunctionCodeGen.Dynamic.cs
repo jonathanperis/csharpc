@@ -656,13 +656,13 @@ public sealed partial class FunctionCodeGen
             switch (operand.Kind)
             {
                 case DynamicOperandKind.Static or DynamicOperandKind.This when operand.RefKind != RefKind.None:
-                    _slots[local] = values[i]; // the caller's variable (a struct's `this`)
+                    Slots[local] = values[i]; // the caller's variable (a struct's `this`)
                     break;
                 case DynamicOperandKind.Static:
                 {
                     var slot = NewTemp(T.Storage(localType), local.Name);
                     _b.Store(ToStorage(values[i], localType), slot);
-                    _slots[local] = slot;
+                    Slots[local] = slot;
                     break;
                 }
                 default:
@@ -671,19 +671,19 @@ public sealed partial class FunctionCodeGen
                     {
                         var payload = BoxPayload(values[i]);
                         // A boxed struct receiver is used in place: the binder's call mutates the box (as on .NET).
-                        if (operand.Role is DynamicRole.Receiver or DynamicRole.IndexReceiver) _slots[local] = payload;
+                        if (operand.Role is DynamicRole.Receiver or DynamicRole.IndexReceiver) Slots[local] = payload;
                         else
                         {
                             var copy = NewTemp(T.Storage(localType), local.Name);
                             _b.Store(_b.Load(T.Storage(localType), payload), copy);
-                            _slots[local] = copy;
+                            Slots[local] = copy;
                         }
                     }
                     else
                     {
                         var slot = NewTemp(L.Ptr, local.Name);
                         _b.Store(values[i], slot);
-                        _slots[local] = slot;
+                        Slots[local] = slot;
                     }
                     break;
                 }

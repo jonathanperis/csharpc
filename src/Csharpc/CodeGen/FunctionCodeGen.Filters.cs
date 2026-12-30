@@ -363,10 +363,10 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>The parent's storage of a local the filter reads or writes (never a captured one: those live in environments).</summary>
     private LLVMValueRef? FilterLocal(ILocalSymbol local) =>
-        _filterParent is { } parent ? (LLVMValueRef?)(_slots[local] = ParentValue(parent.LocalStorage(local))) : null;
+        _filterParent is { } parent ? (LLVMValueRef?)(Slots[local] = ParentValue(parent.LocalStorage(local))) : null;
 
     private LLVMValueRef? FilterParameter(IParameterSymbol parameter) =>
-        _filterParent is { } parent && parent._slots.TryGetValue(parameter, out var slot) ? (LLVMValueRef?)(_slots[parameter] = ParentValue(slot)) : null;
+        _filterParent is { } parent && parent._slots is not null && parent._slots.TryGetValue(parameter, out var slot) ? (LLVMValueRef?)(Slots[parameter] = ParentValue(slot)) : null;
 
     /// <summary>Lowers the filter of <paramref name="handler"/> (a FilterAndHandler region) as this function's body.</summary>
     private void EmitFilter(ControlFlowGraph graph, ControlFlowRegion handler, CfgState parentState)
@@ -512,13 +512,15 @@ public sealed partial class FunctionCodeGen
     {
         var parent = _filterParent!;
         var (syntax, baseSyntax) = _m.IlSyntax(body.Assembly);
-        var il = _il = new IlState(body, syntax, baseSyntax);
+        var il = _il = _m.RentIlState(body, syntax, baseSyntax);
         try
         {
-            BuildIlBlocks(il);
-            BuildIlRegions(il);
-        }
-        catch (IlException e) { throw IlError(e.Message); }
+            try
+            {
+                BuildIlBlocks(il);
+                BuildIlRegions(il);
+            }
+            catch (IlException e) { throw IlError(e.Message); }
         il.Locals = body.Locals.Length > 0 ? new LLVMValueRef[body.Locals.Length] : []; // the parent's, on first use (IlLocalSlot)
         il.LocalErrors = parent._il!.LocalErrors;
         if (parent._this.Handle != 0) _this = ParentValue(parent._this);
@@ -543,5 +545,11 @@ public sealed partial class FunctionCodeGen
         }
         (_b.UnwindDest, _b.UnwindHook) = (default, null);
         FinishFilter();
+        }
+        finally
+        {
+            _il = null;
+            _m.ReturnIlState(il);
+        }
     }
 }

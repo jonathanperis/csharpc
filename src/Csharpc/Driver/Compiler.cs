@@ -109,16 +109,20 @@ public sealed class Compiler(CompilerOptions options)
         }
         lowered = null;
 
-        if (!module.Verify(out var verifyError))
+        var deferVerify = options.OptLevel > 0 && options.Emit == EmitKind.Exe && !wasm && !ParallelOptimize.Disabled;
+        if (!deferVerify)
         {
-            // The verifier's message first: dumping a whole program's IR can take gigabytes.
-            var dump = Path.ChangeExtension(options.OutputPath, ".invalid.ll");
-            var shown = verifyError is { Length: > 8000 } ? verifyError[..8000] + "\n(...)" : verifyError;
-            Console.Error.WriteLine($"internal compiler error: csharpc produced invalid LLVM IR:\n{shown}");
-            if (module.PrintToFile(dump)) Console.Error.WriteLine($"(the module is written to {dump})");
-            return 70;
+            if (!module.Verify(out var verifyError))
+            {
+                // The verifier's message first: dumping a whole program's IR can take gigabytes.
+                var dump = Path.ChangeExtension(options.OutputPath, ".invalid.ll");
+                var shown = verifyError is { Length: > 8000 } ? verifyError[..8000] + "\n(...)" : verifyError;
+                Console.Error.WriteLine($"internal compiler error: csharpc produced invalid LLVM IR:\n{shown}");
+                if (module.PrintToFile(dump)) Console.Error.WriteLine($"(the module is written to {dump})");
+                return 70;
+            }
+            Phase("verify");
         }
-        Phase("verify");
         // A float read back from a local filled with integer bits: decided here, on the managed code alone (before the runtime's C
         // is linked in) and at every optimization level, not by what LLVM folds on this target (#551).
         var forwarded = NanFolding.ForwardLocalStores(module.Ref, target.DataLayout, forwardParameters: options.OptLevel > 0, candidateFunctions: llvm.FloatLoadFunctions);
@@ -277,14 +281,36 @@ public sealed class Compiler(CompilerOptions options)
                 {
                     prebuiltWeakImports = WeakImports(module);
                     var prebuiltObjectBase = Path.Combine(tempDir!, "program");
-                    prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
-                        options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery,
-                        options.CacheDir, options.OptLevel, options.SizeLevel, options.Sanitize,
-                        pgoGenerate: options.PgoGenerate, pgoUse: options.PgoUseProfile is not null, sampleProfile: options.SampleProfile is not null, pgoProfile: pgoProfile,
-                        extraFingerprint: pgoCacheFingerprint);
+                    try
+                    {
+                        prebuiltObjects = ParallelOptimize.TryRun(module, detached, pipeline, target, prebuiltObjectBase,
+                            options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null, heapToStack, gcConcurrent, gcNursery,
+                            options.CacheDir, options.OptLevel, options.SizeLevel, options.Sanitize,
+                            pgoGenerate: options.PgoGenerate, pgoUse: options.PgoUseProfile is not null, sampleProfile: options.SampleProfile is not null, pgoProfile: pgoProfile,
+                            extraFingerprint: pgoCacheFingerprint, outputPath: options.OutputPath);
+                    }
+                    catch (ParallelOptimize.IrVerificationException ex)
+                    {
+                        var shown = ex.Error is { Length: > 8000 } ? ex.Error[..8000] + "\n(...)" : ex.Error;
+                        Console.Error.WriteLine($"internal compiler error: csharpc produced invalid LLVM IR:\n{shown}");
+                        if (ex.DumpPath is not null) Console.Error.WriteLine($"(the module is written to {ex.DumpPath})");
+                        return 70;
+                    }
                 }
                 if (prebuiltObjects is null)
                 {
+                    if (deferVerify)
+                    {
+                        if (!module.Verify(out var verifyError))
+                        {
+                            var dump = Path.ChangeExtension(options.OutputPath, ".invalid.ll");
+                            var shown = verifyError is { Length: > 8000 } ? verifyError[..8000] + "\n(...)" : verifyError;
+                            Console.Error.WriteLine($"internal compiler error: csharpc produced invalid LLVM IR:\n{shown}");
+                            if (module.PrintToFile(dump)) Console.Error.WriteLine($"(the module is written to {dump})");
+                            return 70;
+                        }
+                        Phase("verify");
+                    }
                     if (canSingleModuleCache)
                     {
                         prebuiltWeakImports ??= WeakImports(module);

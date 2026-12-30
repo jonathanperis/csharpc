@@ -32,7 +32,8 @@ public sealed partial class FunctionCodeGen
     /// <summary>Set when this is a lambda / local function: its closure-tree node and incoming env.</summary>
     private readonly ClosureFunction? _nested;
     private LLVMValueRef _incomingEnv; // a filter function (FunctionCodeGen.Filters.cs) loads its parent's
-    private readonly Dictionary<ISymbol, LLVMValueRef> _slots = new(SymbolEqualityComparer.Default);
+    private Dictionary<ISymbol, LLVMValueRef>? _slots;
+    private Dictionary<ISymbol, LLVMValueRef> Slots => _slots ??= new(SymbolEqualityComparer.Default);
     private HashSet<IParameterSymbol>? _byRefParams;
     /// <summary>By-ref arguments an IL method reassigns: their slot holds the address (IlStoreArg).</summary>
     private HashSet<IParameterSymbol>? _byRefArgumentSlots;
@@ -97,7 +98,8 @@ public sealed partial class FunctionCodeGen
         _traceFrame = filterParent is null ? TraceFrameOf(module, method) : -1;
         _b = module.RentBuilder();
         _allocas = module.RentBuilder();
-        _entry = _b.AppendBlock(fn.Fn, "entry");
+        var discardNames = L.DiscardValueNames;
+        _entry = _b.AppendBlock(fn.Fn, discardNames ? "" : "entry");
         _allocas.PositionAtEnd(_entry);
         // -g: describe the function and give every instruction a location (starting at its declaration).
         _dbg = module.Debug?.BeginFunction(fn.Fn, method);
@@ -110,7 +112,7 @@ public sealed partial class FunctionCodeGen
         if (filterParent is not null)
         {
             // (frame, exception): the parent's variables come through the frame record.
-            _start = _b.AppendBlock(fn.Fn, "start");
+            _start = _b.AppendBlock(fn.Fn, discardNames ? "" : "start");
             _b.PositionAtEnd(_start);
             return;
         }
@@ -119,33 +121,34 @@ public sealed partial class FunctionCodeGen
         if (method is not null && ModuleCodeGen.IsNestedFunction(method))
         {
             _incomingEnv = fn.Fn.Param(index++);
-            _incomingEnv.SetName("env");
+            if (!discardNames) _incomingEnv.SetName("env");
         }
         else if (method is not null && ModuleCodeGen.HasThis(method))
         {
             _this = fn.Fn.Param(index++);
-            _this.SetName("this");
+            if (!discardNames) _this.SetName("this");
             if (_dbg is not null) _dbg.Owner.DeclareThis(_dbg, _this, S(method.ContainingType), _entry);
         }
         if (method is not null && ModuleCodeGen.HasExtensionReceiver(method) && method.ContainingType.ExtensionParameter is { } receiver)
         {
             var value = fn.Fn.Param(index++);
-            value.SetName(receiver.Name);
+            if (!discardNames) value.SetName(receiver.Name);
             LLVMValueRef slot;
             if (receiver.RefKind != RefKind.None) slot = value; // `extension(ref T x)`: already an address
             else
             {
                 var receiverType = S(receiver.Type);
-                slot = _allocas.Alloca(T.Storage(receiverType), receiver.Name + ".addr");
+                slot = _allocas.Alloca(T.Storage(receiverType), discardNames ? "" : receiver.Name + ".addr");
                 _allocas.Store(receiverType.SpecialType == SpecialType.System_Boolean ? _allocas.Cast(LLVMOpcode.ZExt, value, L.I8) : value, slot);
             }
-            _slots[receiver] = slot;
-            _slots[receiver.OriginalDefinition] = slot;
+            var slots = Slots;
+            slots[receiver] = slot;
+            slots[receiver.OriginalDefinition] = slot;
         }
         foreach (var p in method?.Parameters ?? [])
         {
             var value = fn.Fn.Param(index++);
-            value.SetName(p.Name);
+            if (!discardNames) value.SetName(p.Name);
             // CFG operations reference the *definition's* parameter symbols, so key by those.
             if (p.RefKind != RefKind.None)
             {
@@ -153,38 +156,38 @@ public sealed partial class FunctionCodeGen
                 if (method is not null && _m.IlStoresArgument(method, p, ilBody))
                 {
                     // IL may reassign a by-ref argument (`starg`: `data = ref Unsafe.Add(ref data, 4)`): a slot holds the address.
-                    var addressSlot = _allocas.Alloca(L.Ptr, p.Name + ".addr");
+                    var addressSlot = _allocas.Alloca(L.Ptr, discardNames ? "" : p.Name + ".addr");
                     _allocas.Store(value, addressSlot);
-                    _slots[p.OriginalDefinition] = addressSlot;
+                    Slots[p.OriginalDefinition] = addressSlot;
                     (_byRefArgumentSlots ??= new(SymbolEqualityComparer.Default)).Add(p.OriginalDefinition);
                     continue;
                 }
-                _slots[p.OriginalDefinition] = value; // already an address
+                Slots[p.OriginalDefinition] = value; // already an address
                 continue;
             }
             var pType = S(p.Type);
-            var slot = _allocas.Alloca(T.Storage(pType), p.Name + ".addr");
+            var slot = _allocas.Alloca(T.Storage(pType), discardNames ? "" : p.Name + ".addr");
             if (pType.SpecialType == SpecialType.System_Boolean) value = _allocas.Cast(LLVMOpcode.ZExt, value, L.I8);
             _allocas.Store(value, slot);
-            _slots[p.OriginalDefinition] = slot;
+            Slots[p.OriginalDefinition] = slot;
             _dbg?.Owner.DeclareVariable(_dbg, slot, p.Name, pType, p.Locations.FirstOrDefault(), index, _entry);
         }
 
         if (method is not null && _m.NeedsInstantiatingArgument(method))
         {
             _instantiatingArgument = fn.Fn.Param(index++);
-            _instantiatingArgument.SetName("generic.dictionary");
+            if (!discardNames) _instantiatingArgument.SetName("generic.dictionary");
         }
 
         // Partial members: the implementation part's parameters are distinct symbols — alias them.
-        if (method?.PartialImplementationPart is { } impl)
+        if (method?.PartialImplementationPart is { } impl && _slots is not null)
             for (var i = 0; i < impl.Parameters.Length; i++)
                 if (_slots.TryGetValue(method.Parameters[i], out var shared)) _slots[impl.Parameters[i]] = shared;
         if (method?.AssociatedSymbol is IPropertySymbol { PartialImplementationPart: { } implProperty } && method.MethodKind == MethodKind.PropertySet
-            && implProperty.SetMethod is { } implSetter)
+            && implProperty.SetMethod is { } implSetter && _slots is not null)
             for (var i = 0; i < implSetter.Parameters.Length; i++)
                 if (_slots.TryGetValue(method.Parameters[i], out var shared)) _slots[implSetter.Parameters[i]] = shared;
-        _start = _b.AppendBlock(fn.Fn, "start");
+        _start = _b.AppendBlock(fn.Fn, discardNames ? "" : "start");
         _b.PositionAtEnd(_start);
         // Types with a static constructor run it on entry to their static methods and constructors.
         if (method is not null && _m.TriggersClassInitOnEntry(method)) EnsureClassInitialized(method.ContainingType, onEntry: true);
@@ -345,7 +348,7 @@ public sealed partial class FunctionCodeGen
         // Parameters used outside initializers live in compiler-synthesized "<name>P" fields.
         foreach (var p in _method!.Parameters)
             if (CapturedParameterField(p) is { } field)
-                StoreValue(ToStorage(LoadValue(_slots[p.OriginalDefinition], p.Type), p.Type), FieldAddressOn(_this, S(field)));
+                StoreValue(ToStorage(LoadValue(Slots[p.OriginalDefinition], p.Type), p.Type), FieldAddressOn(_this, S(field)));
         InitializePositionalProperties();
         if (baseCall is null)
         {
@@ -1021,8 +1024,8 @@ public sealed partial class FunctionCodeGen
     internal LLVMValueRef LocalSlot(ILocalSymbol local)
     {
         if (CapturedAddress(local) is { } captured) return captured;
-        if (_slots.TryGetValue(local, out var slot)) return slot;
-        if (local.IsRef) return _b.Load(L.Ptr, RefLocalPointer(local), local.Name); // ref locals hold an address
+        if (_slots is not null && _slots.TryGetValue(local, out var slot)) return slot;
+        if (local.IsRef) return _b.Load(L.Ptr, RefLocalPointer(local), L.DiscardValueNames ? "" : local.Name); // ref locals hold an address
         if (FilterLocal(local) is { } parentLocal) return parentLocal;
         return LocalStorage(local);
     }
@@ -1030,10 +1033,10 @@ public sealed partial class FunctionCodeGen
     /// <summary>A (not captured, not ref) local's alloca, created on first use.</summary>
     private LLVMValueRef LocalStorage(ILocalSymbol local)
     {
-        if (_slots.TryGetValue(local, out var slot)) return slot;
+        if (_slots is not null && _slots.TryGetValue(local, out var slot)) return slot;
         if (_ownLocals is null || !_ownLocals.Contains(local))
             throw CompileError.Unsupported($"closure: local function or lambda capturing '{local.Name}'", local);
-        var localSlot = _slots[local] = _allocas.Alloca(T.Storage(S(local.Type)), local.Name);
+        var localSlot = Slots[local] = _allocas.Alloca(T.Storage(S(local.Type)), L.DiscardValueNames ? "" : local.Name);
         _dbg?.Owner.DeclareVariable(_dbg, localSlot, local.Name, S(local.Type), local.Locations.FirstOrDefault(), 0, _entry);
         return localSlot;
     }
@@ -1053,12 +1056,12 @@ public sealed partial class FunctionCodeGen
     /// <summary>The slot holding a ref local's target address.</summary>
     internal LLVMValueRef RefLocalPointer(ILocalSymbol local) =>
         (_refLocals ??= new(SymbolEqualityComparer.Default)).TryGetValue(local, out var slot) ? slot
-        : _refLocals[local] = _filterParent is { } parent ? ParentValue(parent.RefLocalPointer(local)) : _allocas.Alloca(L.Ptr, local.Name + ".ref");
+        : _refLocals[local] = _filterParent is { } parent ? ParentValue(parent.RefLocalPointer(local)) : _allocas.Alloca(L.Ptr, L.DiscardValueNames ? "" : local.Name + ".ref");
 
     internal LLVMValueRef ParameterSlot(IParameterSymbol parameter, IOperation at)
     {
         if (CapturedAddress(parameter) is { } captured) return captured;
-        if (_slots.TryGetValue(parameter, out var slot)) return slot;
+        if (_slots is not null && _slots.TryGetValue(parameter, out var slot)) return slot;
         if (FilterParameter(parameter) is { } parentSlot) return parentSlot;
         // A primary-constructor parameter referenced from a member: read its captured field.
         if (CapturedParameterField(parameter) is { } field)

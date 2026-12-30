@@ -656,6 +656,9 @@ public sealed partial class ModuleCodeGen
     private INamedTypeSymbol? TypeByMetadataName(string fullName) =>
         _metadataTypeByName.TryGetValue(fullName, out var known) ? known : _metadataTypeByName[fullName] = Compilation.GetTypeByMetadataName(fullName);
 
+    private readonly HashSet<object> _clrOrderSeen = new(64, InterfaceIdentity.Instance);
+    private int _clrOrderDepth;
+
     private IReadOnlyList<object> ClrInterfaceOrder(object type, out bool exact)
     {
         if (_clrInterfaceOrder.TryGetValue(type, out var cached))
@@ -664,26 +667,37 @@ public sealed partial class ModuleCodeGen
             return cached.Order;
         }
         var order = new List<object>();
-        var seen = new HashSet<object>(InterfaceIdentity.Instance);
+        var reuseSeen = _clrOrderDepth++ == 0;
+        var seen = reuseSeen ? _clrOrderSeen : new HashSet<object>(16, InterfaceIdentity.Instance);
         var ok = true;
-        void Expand(object itf)
+        try
         {
-            if (!seen.Add(itf)) return;
-            order.Add(itf);
-            foreach (var inherited in DeclaredInterfaces(itf, ref ok)) Expand(inherited);
+            void Expand(object itf)
+            {
+                if (!seen.Add(itf)) return;
+                order.Add(itf);
+                foreach (var inherited in DeclaredInterfaces(itf, ref ok)) Expand(inherited);
+            }
+            if (type is INamedTypeSymbol { TypeKind: not TypeKind.Interface } named)
+            {
+                var chain = new List<object>();
+                for (var t = named; t is not null; t = t.BaseType) chain.Add(t);
+                for (var i = chain.Count - 1; i >= 0; i--)
+                    foreach (var itf in DeclaredInterfaces(chain[i], ref ok)) Expand(itf);
+            }
+            else
+            {
+                foreach (var itf in DeclaredInterfaces(type, ref ok)) Expand(itf);
+            }
+            // Anything Roslyn reports that the walk missed (it shouldn't) still belongs to the set.
+            if (type is INamedTypeSymbol symbol)
+                foreach (var itf in symbol.AllInterfaces) Expand(itf);
         }
-        var chain = new List<object>();
-        if (type is INamedTypeSymbol { TypeKind: not TypeKind.Interface } named)
+        finally
         {
-            for (var t = named; t is not null; t = t.BaseType) chain.Add(t);
-            chain.Reverse();
+            if (reuseSeen) seen.Clear();
+            _clrOrderDepth--;
         }
-        else chain.Add(type);
-        foreach (var t in chain)
-            foreach (var itf in DeclaredInterfaces(t, ref ok)) Expand(itf);
-        // Anything Roslyn reports that the walk missed (it shouldn't) still belongs to the set.
-        if (type is INamedTypeSymbol symbol)
-            foreach (var itf in symbol.AllInterfaces) Expand(itf);
         exact = ok;
         _clrInterfaceOrder[type] = (order, ok);
         return order;

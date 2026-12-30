@@ -119,10 +119,29 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     public sealed record TupleShape(LLVMTypeRef Type, uint[] Slots, LLVMTypeRef[] Elements, ulong[] Offsets, ulong Size, ulong Align);
 
     private readonly Dictionary<string, TupleShape> _tuples = [];
+    private readonly Dictionary<ITypeSymbol, string> _tupleTypeKeys = new(SymbolEqualityComparer.Default);
+
+    private string TupleTypeKey(ITypeSymbol type) =>
+        _tupleTypeKeys.TryGetValue(type, out var key) ? key
+        : _tupleTypeKeys[type] = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+
+    private string BuildTupleKey(IReadOnlyList<ITypeSymbol> types)
+    {
+        if (types.Count == 0) return "";
+        if (types.Count == 1) return TupleTypeKey(types[0]);
+        if (types.Count == 2) return string.Concat(TupleTypeKey(types[0]), "|", TupleTypeKey(types[1]));
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < types.Count; i++)
+        {
+            if (i > 0) sb.Append('|');
+            sb.Append(TupleTypeKey(types[i]));
+        }
+        return sb.ToString();
+    }
 
     public TupleShape TupleLayout(IReadOnlyList<ITypeSymbol> types)
     {
-        var key = string.Join("|", types.Select(t => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)));
+        var key = BuildTupleKey(types);
         if (_tuples.TryGetValue(key, out var known)) return known;
         // Holding a reference caps a nested struct's alignment at 8 (below); a tuple without one keeps natural alignments.
         var holdsReferences = types.Any(Optimizations.IsReferenceOrContainsReferences);

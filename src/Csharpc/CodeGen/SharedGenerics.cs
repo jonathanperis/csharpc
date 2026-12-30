@@ -879,6 +879,7 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
                 "CastOrThrow" or "IsExactClass" or "ArrayAcceptsValueType" => callee.TypeArguments is [var ct]
                     && (!ct.IsValueType ? (ct is ITypeParameterSymbol || IsPlainReference(ct)) : CanShareValueTypeBox(ct)),
                 "NewPrimitiveArrayNoClear" => callee.TypeArguments is [var nt] && CanCanonicalizeArrayElement(nt),
+                "NewTypedTask" => callee.TypeArguments is [var tt] && (tt is ITypeParameterSymbol || IsPlainReference(tt) || CanShareValueTypeBox(tt)),
                 "EmptyArray" => callee.TypeArguments is [var et] && CanCanonicalizeArrayElement(et),
                 _ => false,
             },

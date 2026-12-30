@@ -196,7 +196,7 @@ public sealed partial class FunctionCodeGen
 
     private IlState? _il;
 
-    private sealed class IlBlock(int start, int end, int first, int last)
+    internal sealed class IlBlock(int start, int end, int first, int last)
     {
         public int Start { get; } = start;
         public int End { get; } = end;
@@ -218,7 +218,7 @@ public sealed partial class FunctionCodeGen
         public IlClause? Handler { get; set; }
     }
 
-    private sealed class IlTry(int start, int end)
+    internal sealed class IlTry(int start, int end)
     {
         public int Start { get; } = start;
         public int End { get; } = end;
@@ -230,7 +230,7 @@ public sealed partial class FunctionCodeGen
         public bool Contains(int offset) => offset >= Start && offset < End;
     }
 
-    private sealed class IlClause(ExceptionRegion region, IlTry owner)
+    internal sealed class IlClause(ExceptionRegion region, IlTry owner)
     {
         public ExceptionRegion Region { get; } = region;
         public IlTry Try { get; } = owner;
@@ -246,11 +246,11 @@ public sealed partial class FunctionCodeGen
             || (Kind == ExceptionRegionKind.Filter && offset >= Region.FilterOffset && offset < HandlerStart);
     }
 
-    private sealed class IlState(IlMethodBody body, SyntaxNode syntax, SyntaxNode baseSyntax)
+    internal sealed class IlState
     {
-        public IlMethodBody Body { get; } = body;
-        public SyntaxNode Syntax { get; } = syntax;
-        public SyntaxNode BaseSyntax { get; } = baseSyntax;
+        public IlMethodBody Body { get; private set; } = null!;
+        public SyntaxNode Syntax { get; private set; } = null!;
+        public SyntaxNode BaseSyntax { get; private set; } = null!;
         public List<IlBlock> Blocks { get; } = [];
         public Dictionary<int, IlBlock> BlockAt { get; } = [];
         public List<IlTry>? Trys { get; set; }
@@ -274,6 +274,53 @@ public sealed partial class FunctionCodeGen
         public bool Readonly { get; set; } // `readonly. ldelema`: no array covariance check
         public bool Tail { get; set; }
         public bool WarnedTail { get; set; }
+
+        public void Reset(IlMethodBody body, SyntaxNode syntax, SyntaxNode baseSyntax)
+        {
+            Body = body;
+            Syntax = syntax;
+            BaseSyntax = baseSyntax;
+            Blocks.Clear();
+            BlockAt.Clear();
+            Trys?.Clear();
+            TrysByStart?.Clear();
+            CurrentBlock = null;
+            Clauses?.Clear();
+            Locals = [];
+            FoldedBranches?.Clear();
+            LocalErrors = [];
+            FinallyEnds?.Clear();
+            EvalStack.Clear();
+            TransferValues.Clear();
+            Current = default;
+            Constrained = null;
+            Volatile = false;
+            Unaligned = null;
+            Readonly = false;
+            Tail = false;
+            WarnedTail = false;
+        }
+
+        public void Clear()
+        {
+            Body = null!;
+            Syntax = null!;
+            BaseSyntax = null!;
+            Blocks.Clear();
+            BlockAt.Clear();
+            Trys?.Clear();
+            TrysByStart?.Clear();
+            CurrentBlock = null;
+            Clauses?.Clear();
+            Locals = [];
+            FoldedBranches?.Clear();
+            LocalErrors = [];
+            FinallyEnds?.Clear();
+            EvalStack.Clear();
+            TransferValues.Clear();
+            Current = default;
+            Constrained = null;
+        }
     }
 
     private IlMethodBody IlBody => _il!.Body;
@@ -283,13 +330,15 @@ public sealed partial class FunctionCodeGen
     public void EmitIl(IlMethodBody body)
     {
         var (syntax, baseSyntax) = _m.IlSyntax(body.Assembly);
-        var il = _il = new IlState(body, syntax, baseSyntax);
+        var il = _il = _m.RentIlState(body, syntax, baseSyntax);
         try
         {
-            BuildIlBlocks(il);
-            BuildIlRegions(il);
-        }
-        catch (IlException e) { throw IlError(e.Message); }
+            try
+            {
+                BuildIlBlocks(il);
+                BuildIlRegions(il);
+            }
+            catch (IlException e) { throw IlError(e.Message); }
 
         // Locals: zero-initialized (also without `localsinit`: the conservative GC scans them).
         if (body.Locals.Length > 0)
@@ -365,6 +414,12 @@ public sealed partial class FunctionCodeGen
         }
         IlFinishEhTrys(body);
         Finish();
+        }
+        finally
+        {
+            _il = null;
+            _m.ReturnIlState(il);
+        }
     }
 
     // ======================================================================================
