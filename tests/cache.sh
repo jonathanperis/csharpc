@@ -41,16 +41,18 @@ fi
 mkdir -p "$WORK/cache_sm"
 "${CSHARPC[@]}" -O2 --cpu "$CPU" --no-cache "$ROOT/tests/samples/101_dictionary.cs" -o "$WORK/dict_uncached"
 "${CSHARPC[@]}" -O2 --cpu "$CPU" --cache-dir "$WORK/cache_sm" -v "$ROOT/tests/samples/101_dictionary.cs" -o "$WORK/dict_cold" > /dev/null 2> "$WORK/dict_cold.log"
+find "$WORK/cache_sm/build" -type f -exec touch -t 202001010000 {} +
+touch "$WORK/mtime_ref"
 "${CSHARPC[@]}" -O2 --cpu "$CPU" --cache-dir "$WORK/cache_sm" -v "$ROOT/tests/samples/101_dictionary.cs" -o "$WORK/dict_warm" > /dev/null 2> "$WORK/dict_warm.log"
 
 if grep -q "build cache hit" "$WORK/dict_warm.log"; then
   h_unc="$(sha256sum "$WORK/dict_uncached" | awk '{print $1}')"
   h_cold="$(sha256sum "$WORK/dict_cold" | awk '{print $1}')"
   h_warm="$(sha256sum "$WORK/dict_warm" | awk '{print $1}')"
-  if [[ "$h_unc" == "$h_cold" && "$h_cold" == "$h_warm" ]] && diff -u "$ROOT/tests/samples/101_dictionary.expected" <("$WORK/dict_warm") > /dev/null; then
+  if [[ "$h_unc" == "$h_cold" && "$h_cold" == "$h_warm" && ! "$WORK/dict_warm" -ot "$WORK/mtime_ref" ]] && diff -u "$ROOT/tests/samples/101_dictionary.expected" <("$WORK/dict_warm") > /dev/null; then
     ok "single-module-exact"
   else
-    bad "single-module-exact" "hash or stdout mismatch (unc=$h_unc cold=$h_cold warm=$h_warm)"
+    bad "single-module-exact" "hash, mtime, or stdout mismatch (unc=$h_unc cold=$h_cold warm=$h_warm)"
   fi
 else
   bad "single-module-exact" "warm build did not report build cache hit: $(cat "$WORK/dict_warm.log")"

@@ -510,6 +510,9 @@ internal static class BuildCache
         try
         {
             File.Copy(src, tmp, overwrite: true);
+            // Windows CopyFileEx preserves source timestamps; stamp current UTC time so MSBuild/Make
+            // incremental checks see restored outputs as newer than inputs.
+            File.SetLastWriteTimeUtc(tmp, DateTime.UtcNow);
             if (unixMode is { } mode && !OperatingSystem.IsWindows())
                 File.SetUnixFileMode(tmp, (UnixFileMode)mode);
             File.Move(tmp, fullDst, overwrite: true);

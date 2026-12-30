@@ -671,7 +671,6 @@ public sealed class Compiler(CompilerOptions options)
         List<string> Descriptors,
         List<string> RdXmlFiles,
         IReadOnlyList<string> OrderEntries,
-        bool Windows,
         bool Wasm);
 
     /// <summary>
@@ -988,7 +987,7 @@ public sealed class Compiler(CompilerOptions options)
         return new PreparedInputs(
             settings, mainProgram, ilPaths, linkedShims, directPInvokeEntries, directPInvokeLists,
             nativeLibraries, nativeSystemLibraries, linkerArgs, directPInvokes, nativeLinkArguments,
-            descriptors, rdXmlFiles, orderEntries, windows, wasm);
+            descriptors, rdXmlFiles, orderEntries, wasm);
     }
 
     /// <summary>
@@ -1009,7 +1008,6 @@ public sealed class Compiler(CompilerOptions options)
         var descriptors = prepared.Descriptors;
         var rdXmlFiles = prepared.RdXmlFiles;
         var orderEntries = prepared.OrderEntries;
-        var windows = prepared.Windows;
         var wasm = prepared.Wasm;
         IlAssemblySet il;
         try { il = IlAssemblySet.Load(ilPaths); }
