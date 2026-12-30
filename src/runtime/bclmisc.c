@@ -732,10 +732,14 @@ int32_t csrt_arm64_isa(void) {
     if (caps & (1ul << 17)) isa |= 64;        // HWCAP_SHA3
     if (caps & (1ul << 19)) isa |= 128;       // HWCAP_SM4
 #elif defined(_WIN32)
+#ifndef PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE
+#define PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE 64
+#endif
     if (IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE)) isa |= 1 | 16 | 32;
     if (IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE)) isa |= 2;
     // Windows has no separate RDM flag. NativeAOT infers it from DotProd (Armv8.1 or later).
     if (IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE)) isa |= 4 | 8;
+    if (IsProcessorFeaturePresent(PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE)) isa |= 64;
 #elif defined(__APPLE__)
     if (sysctl_flag("hw.optional.arm.FEAT_AES")) isa |= 1;
     if (sysctl_flag("hw.optional.armv8_crc32")) isa |= 2;
