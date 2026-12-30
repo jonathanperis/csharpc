@@ -3224,13 +3224,7 @@ static int stop_world(void) {
         if (SuspendThread(t->handle) == (DWORD)-1) goto fail;
         CONTEXT* context = t->context;
         memset(context, 0, sizeof *context);
-#if defined(_M_ARM64) || defined(__aarch64__)
-        // X0-X28, Fp, Lr, Sp, Pc and NEON. Windows gives the platform register
-        // X18 its own flag, separate from CONTEXT_ARM64_INTEGER.
-        context->ContextFlags = CONTEXT_ARM64_FULL | CONTEXT_ARM64_X18;
-#else
         context->ContextFlags = CONTEXT_FULL | CONTEXT_FLOATING_POINT;
-#endif
         if (!GetThreadContext(t->handle, context)) goto fail;
 #if defined(_M_ARM64) || defined(__aarch64__)
         t->stack_top = (void*)(uintptr_t)context->Sp;

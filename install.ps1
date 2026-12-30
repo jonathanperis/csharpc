@@ -59,20 +59,29 @@ if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$') {
     throw "invalid release tag '$tag'"
 }
 $ver = $tag.TrimStart("v")
-$asset = "csharpc-$ver-$rid.zip"
 $base = "https://github.com/$Repo/releases/download/$tag"
 $tmpdir = Join-Path ([System.IO.Path]::GetTempPath()) ("csharpc-install-" + [guid]::NewGuid().ToString("n"))
 New-Item -ItemType Directory -Path $tmpdir | Out-Null
 try {
+    $sums = Join-Path $tmpdir "SHA256SUMS"
+    Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sums -UseBasicParsing
+    $sumsLines = Get-Content $sums
+
+    $asset = "csharpc-$ver-$rid.zip"
+    $pattern = '^\s*([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($asset) + '\s*$'
+    $matchLine = ($sumsLines | Where-Object { $_ -match $pattern } | Select-Object -First 1)
+    if (-not $matchLine -and $rid -eq "win-arm64") {
+        Write-Warning "install.ps1: $tag has no win-arm64 archive in SHA256SUMS; falling back to win-x64"
+        $rid = "win-x64"
+        $asset = "csharpc-$ver-$rid.zip"
+        $pattern = '^\s*([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($asset) + '\s*$'
+        $matchLine = ($sumsLines | Where-Object { $_ -match $pattern } | Select-Object -First 1)
+    }
+    if (-not $matchLine) { throw "SHA256SUMS has no entry for $asset" }
+
     Write-Host "install.ps1: downloading $asset ($tag)"
     $zip = Join-Path $tmpdir $asset
-    $sums = Join-Path $tmpdir "SHA256SUMS"
     Invoke-WebRequest -Uri "$base/$asset" -OutFile $zip -UseBasicParsing
-    Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sums -UseBasicParsing
-
-    $pattern = '^\s*([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($asset) + '\s*$'
-    $matchLine = (Get-Content $sums | Where-Object { $_ -match $pattern } | Select-Object -First 1)
-    if (-not $matchLine) { throw "SHA256SUMS has no entry for $asset" }
     $null = $matchLine -match $pattern
     $expectedHash = $Matches[1].ToLowerInvariant()
     $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()
