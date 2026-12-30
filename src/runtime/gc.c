@@ -896,7 +896,7 @@ CSRT_MINSIZE static void arena_init(void) {
         uintptr_t base = ((uintptr_t)raw + align - 1) & ~(align - 1);
         size_t head = base - (uintptr_t)raw;
         if (head) munmap(raw, head);
-        size_t tail = (sz + align) - head - sz;
+        size_t tail = align - head;
         if (tail) munmap((uint8_t*)base + sz, tail);
         g.arena_base = base;
         g.arena_size = sz;
@@ -3900,24 +3900,13 @@ static inline void empty_push(Chunk* c, bool newly_empty) {
     }
 }
 
-/// Caps burst growth_pct on large live heaps (200% up to 64 MiB, tapering linearly to 100% at
-/// 256 MiB, holding 100% to 1 GiB, and tapering linearly to 50% at 4+ GiB) so peak heap stays
-/// compact on multi-GiB workloads without affecting <= 1 GiB latency or throughput.
+/// Caps burst growth_pct on large live heaps (< 128 MiB: 200%, 128–255 MiB: 150%,
+/// 256 MiB–2 GiB: 100%, 2–4 GiB: 75%, >= 4 GiB: 50%) using a branchless packed table
+/// so hello stays inside the 32 KiB size budget on both x86-64 and aarch64.
 static inline size_t effective_growth_pct(size_t live_bytes, size_t growth_pct) {
-    const size_t small_cap = (size_t)64 * 1024 * 1024;
-    const size_t mid_cap = (size_t)256 * 1024 * 1024;
-    size_t max_growth;
-    if (live_bytes <= small_cap) max_growth = 200;
-    else if (live_bytes < mid_cap) max_growth = 200 - (size_t)(((uint64_t)(live_bytes - small_cap) * 100u) / (uint64_t)(mid_cap - small_cap));
-#if UINTPTR_MAX > 0xFFFFFFFFu
-    else if (live_bytes > (size_t)1024 * 1024 * 1024) {
-        const size_t gib_cap = (size_t)1024 * 1024 * 1024;
-        const size_t huge_cap = (size_t)4 * 1024 * 1024 * 1024;
-        max_growth = live_bytes >= huge_cap ? 50
-            : 100 - (size_t)(((uint64_t)(live_bytes - gib_cap) * 50u) / (uint64_t)(huge_cap - gib_cap));
-    }
-#endif
-    else max_growth = 100;
+    unsigned idx = 63u - (unsigned)__builtin_clzll(((unsigned long long)(live_bytes >> 26)) | 1ull);
+    if (idx > 6u) idx = 6u;
+    size_t max_growth = (size_t)((0x324B64646496C8ull >> (idx * 8u)) & 0xFFu);
     return growth_pct < max_growth ? growth_pct : max_growth;
 }
 

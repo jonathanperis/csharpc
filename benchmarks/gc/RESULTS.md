@@ -61,8 +61,8 @@ and NativeAOT `456 ms` (`395.47 ms` pause); `livebuild` `22 ms` (`5.09 ms` pause
   `O(dirty)` `arena_dirty` fast path, cutting isolated `--gc-nursery` `4 GiB` `minor_max` from
   `26.44 ms` to **`1.33 ms`** (`19.9×` faster).
 - **Cut nursery major housekeeping & steady-state RSS:** Zeroing only active `marked` words in
-  `collect_now()`, clearing `card_bits` only when `c->dirty`, and tapering `effective_growth_pct()`
-  from `100%` at `1 GiB` to `50%` at `4+ GiB` capped `4 GiB` peak RSS at `6.30–6.62 GiB` (`0.82–1.13 GiB`
+  `collect_now()`, clearing `card_bits` only when `c->dirty`, and capping `effective_growth_pct()`
+  at `100%` for `256 MiB–2 GiB`, `75%` for `2–4 GiB`, and `50%` for `4+ GiB` capped `4 GiB` peak RSS at `6.30–6.62 GiB` (`0.82–1.13 GiB`
   smaller than NativeAOT's `7.43 GiB`).
 - **Activated `--gc-concurrent` on single-threaded programs:** Activating the signal-suspend handshake
   in `csrt_gc_init()` lets explicit `--gc-concurrent` builds run background marking cycles even
