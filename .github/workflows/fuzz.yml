@@ -1,0 +1,119 @@
+name: Fuzz & sanitizers
+
+# Continuous adversarial fuzzing and sanitizer + GC stress on Linux x86-64:
+#   - libfuzzer-runtime: ASan + UBSan + libFuzzer across csrt's C surfaces (tools/fuzz/run.sh).
+#   - corelib-diff-fuzz: ASan + UBSan differential corelib fuzzing against dotnet run (tools/fuzz/corelib.sh).
+#   - sanitizer-gc-stress: targeted high-risk runtime/GC/async/threading/reflection/crypto/interop
+#     samples compiled with --sanitize=address,undefined and run with CSRT_GC_STRESS=25.
+#
+# Runs weekly (Sundays 06:00 UTC, staggered away from Monday GC workflows), on ci/fuzz* pushes,
+# and on demand.
+on:
+  schedule:
+    - cron: "0 6 * * 0"
+  push:
+    branches: ["ci/fuzz*"]
+    paths: ['src/**', 'tools/fuzz/**', '.github/workflows/fuzz.yml', '.github/actions/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  libfuzzer-runtime:
+    name: libFuzzer csrt (ASan+UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: linux
+
+      - name: Run csrt libFuzzer harness
+        run: tools/fuzz/run.sh 180 2
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-runtime-artifacts
+          path: tools/fuzz/artifacts/
+          if-no-files-found: ignore
+
+  corelib-diff-fuzz:
+    name: Differential corelib fuzz (ASan+UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: linux
+
+      - name: Build csharpc (Release)
+        run: dotnet build src/Csharpc -c Release -v quiet -nologo
+
+      - name: Run differential corelib fuzzer
+        run: tools/fuzz/corelib.sh 5 5000 1
+
+      - name: Upload diff fuzz artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corelib-artifacts
+          path: tools/fuzz/artifacts/
+          if-no-files-found: ignore
+
+  sanitizer-gc-stress:
+    name: Sanitizer + GC stress samples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          os: linux
+
+      - name: Build csharpc (Release)
+        run: dotnet build src/Csharpc -c Release -v quiet -nologo
+
+      - name: Run high-risk samples under ASan+UBSan and CSRT_GC_STRESS=25
+        env:
+          CSHARPC_SANITIZE: address,undefined
+          CSRT_GC_STRESS: 25
+          CSHARPC_TEST_TIMEOUT: 300
+        run: |
+          failed=0
+          for filter in 2090_ 2091_ 2092_ 2093_ 2094_ 2095_ 2096_ 2097_ 2098_ 2099_ \
+                        310_gc_roots 973_finalizers 120_threads weak conditional \
+                        threadpool cancellation crypto pinvoke; do
+            tests/run.sh --all-opts "$filter" || failed=1
+          done
+          exit $failed
