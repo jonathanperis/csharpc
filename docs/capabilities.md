@@ -73,7 +73,7 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 | `CSLLVM0006` | A stack-trace frame inside corelib internals was omitted. |
 | `CSLLVM0011` | Invalid `[UnmanagedCallersOnly(EntryPoint)]` declaration (must be `static` and non-generic). |
 | `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, or cross-process named `Mutex`. |
-| `PlatformNotSupportedException` | OS-unavailable APIs such as `JavaMarshal` off Android, `FileSystemWatcher` on macOS/Windows, `PosixSignalRegistration` on Windows, and threads, sockets, TLS, OS crypto, or processes on WASI (`tests/platform-skips.txt`). |
+| `PlatformNotSupportedException` | OS-unavailable APIs such as `JavaMarshal` off Android, and threads, sockets, TLS, OS crypto, `FileSystemWatcher`, signals, or processes on WASI (`tests/platform-skips.txt`). |
 
 ## How csharpc Compares
 

@@ -130,8 +130,7 @@ public static class Program
         core.OnCompleted(s => ((ManualResetEventSlim)s).Set(), mres, tok, ValueTaskSourceOnCompletedFlags.None);
         Console.WriteLine($"vts_post={mres.Wait(5000)} val={core.GetResult(tok)}");
 
-        // 7. SB-01: Named Mutex(initiallyOwned: true) contention check (named mutexes are not implemented on Windows yet; see 1241)
-        if (!OperatingSystem.IsWindows())
+        // 7. SB-01: Named Mutex(initiallyOwned: true) contention check
         {
             string mutexName = "csharpc_w3e_" + Environment.ProcessId;
             using (var m1 = new Mutex(initiallyOwned: true, mutexName, out bool created1))

@@ -14,6 +14,23 @@ if [[ "${CSHARPC_NO_BUILD:-0}" != 1 || ! -f "$ROOT/src/Csharpc/bin/Release/net11
 fi
 CSHARPC=("$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll")
 
+HOST_OS="linux"
+EXE_SUFFIX=""
+case "$(uname -s)" in
+  Darwin*) HOST_OS="macos" ;;
+  MINGW*|MSYS*|CYGWIN*) HOST_OS="windows"; EXE_SUFFIX=".exe" ;;
+esac
+host_path() {
+  if [[ $HOST_OS == windows ]]; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+}
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
 case "$(uname -m)" in
   x86_64|amd64) CPU="x86-64-v2" ;;
   aarch64|arm64) CPU="generic" ;;
@@ -31,8 +48,8 @@ fail=0
 compare_hash() {
   local label="$1" a="$2" b="$3"
   local h1 h2
-  h1="$(sha256sum "$a" | awk '{print $1}')"
-  h2="$(sha256sum "$b" | awk '{print $1}')"
+  h1="$(hash_file "$a")"
+  h2="$(hash_file "$b")"
   if [[ "$h1" == "$h2" ]]; then
     echo "PASS reproducible: $label ($h1)"
     pass=$((pass + 1))
@@ -42,15 +59,18 @@ compare_hash() {
   fi
 }
 
-echo "reproducible: cpu=$CPU SOURCE_DATE_EPOCH=$EPOCH CSHARPC_OPT_UNITS=1"
+echo "reproducible: os=$HOST_OS cpu=$CPU SOURCE_DATE_EPOCH=$EPOCH CSHARPC_OPT_UNITS=1"
+
+CACHE1="$(host_path "$WORK/cache1")"
+CACHE2="$(host_path "$WORK/cache2")"
 
 for sample in 01_hello 101_dictionary 104_linq 311_json_escaping; do
   src="$ROOT/tests/samples/${sample}.cs"
-  XDG_CACHE_HOME="$WORK/cache1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-    "${CSHARPC[@]}" -O2 --cpu "$CPU" "$src" -o "$WORK/out1/${sample}"
-  XDG_CACHE_HOME="$WORK/cache2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-    "${CSHARPC[@]}" -O2 --cpu "$CPU" "$src" -o "$WORK/out2/${sample}"
-  compare_hash "$sample (-O2, isolated caches)" "$WORK/out1/${sample}" "$WORK/out2/${sample}"
+  XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+    "${CSHARPC[@]}" -O2 --cpu "$CPU" "$src" -o "$WORK/out1/${sample}${EXE_SUFFIX}"
+  XDG_CACHE_HOME="$CACHE2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+    "${CSHARPC[@]}" -O2 --cpu "$CPU" "$src" -o "$WORK/out2/${sample}${EXE_SUFFIX}"
+  compare_hash "$sample (-O2, isolated caches)" "$WORK/out1/${sample}${EXE_SUFFIX}" "$WORK/out2/${sample}${EXE_SUFFIX}"
 done
 
 # Cross-directory .csproj reproducibility with <PathMap> normalizing stack-trace source paths.
@@ -72,20 +92,22 @@ if (args.Length > 99) throw new InvalidOperationException("unreachable");
 Console.WriteLine(items["a"] + items["b"]);
 CS
 done
-XDG_CACHE_HOME="$WORK/cache1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$WORK/dirA=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp"
-XDG_CACHE_HOME="$WORK/cache2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$WORK/dirB=/src" "$WORK/dirB/proj/ReproApp.csproj" -o "$WORK/out2/ReproApp"
-compare_hash "ReproApp.csproj (-O2, different dirs + PathMap)" "$WORK/out1/ReproApp" "$WORK/out2/ReproApp"
+DIR_A="$(host_path "$WORK/dirA")"
+DIR_B="$(host_path "$WORK/dirB")"
+XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_A=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp${EXE_SUFFIX}"
+XDG_CACHE_HOME="$CACHE2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_B=/src" "$WORK/dirB/proj/ReproApp.csproj" -o "$WORK/out2/ReproApp${EXE_SUFFIX}"
+compare_hash "ReproApp.csproj (-O2, different dirs + PathMap)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out2/ReproApp${EXE_SUFFIX}"
 
 # Verify default project-local obj/ cache (cold, warm hit, and --no-cache) produces identical bytes.
-XDG_CACHE_HOME="$WORK/cache1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$WORK/dirA=/src" -v "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_warm" > /dev/null 2> "$WORK/repro_warm.log"
-XDG_CACHE_HOME="$WORK/cache1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" --no-cache -p:PathMap="$WORK/dirA=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_nocache"
+XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_A=/src" -v "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_warm${EXE_SUFFIX}" > /dev/null 2> "$WORK/repro_warm.log"
+XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" --no-cache -p:PathMap="$DIR_A=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_nocache${EXE_SUFFIX}"
 if grep -q "build cache hit" "$WORK/repro_warm.log"; then
-  compare_hash "ReproApp.csproj (cold cached vs warm hit)" "$WORK/out1/ReproApp" "$WORK/out1/ReproApp_warm"
-  compare_hash "ReproApp.csproj (cold cached vs --no-cache)" "$WORK/out1/ReproApp" "$WORK/out1/ReproApp_nocache"
+  compare_hash "ReproApp.csproj (cold cached vs warm hit)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out1/ReproApp_warm${EXE_SUFFIX}"
+  compare_hash "ReproApp.csproj (cold cached vs --no-cache)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out1/ReproApp_nocache${EXE_SUFFIX}"
 else
   echo "FAIL reproducible: expected build cache hit on warm ReproApp.csproj rebuild" >&2
   cat "$WORK/repro_warm.log" >&2

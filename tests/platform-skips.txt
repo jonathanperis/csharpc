@@ -20,7 +20,7 @@ windows 318_json_options                live: indented JSON uses the writer's Ne
 macos 970_objectivec_marshal_platform  live: real .NET on macOS runs ObjectiveCMarshal (argument and state errors included); samples 977 and 978 cover its behaviour
 macos 977_objectivec_tracking  live: real .NET runs ObjectiveCMarshal only on macOS (elsewhere it prints "not macOS"); recorded there
 macos 978_objectivec_msgsend  live: real .NET runs ObjectiveCMarshal only on macOS (elsewhere it prints "not macOS"); recorded there
-windows 199_debug_assert_failfast       known gap: a failed Debug.Assert's fail-fast exit status on Windows isn't matched yet (.NET 35, csharpc 127); stdout matches
+windows 199_debug_assert_failfast       live: .NET ends a failed Debug.Assert with COR_E_FAILFAST (0x80131623) on Windows, SIGABRT (134) elsewhere
 windows 07_arrays                       live: writes a bare "\n" itself, next to WriteLine's "\r\n"
 windows 163_number_parse                live: writes a bare "\n" itself, next to WriteLine's "\r\n"
 windows 166_biginteger_ops              live: writes a bare "\n" itself, next to WriteLine's "\r\n"
@@ -181,12 +181,12 @@ windows 547_bcl_members_for_xml        live: .NET's Uri takes "/dir/x" for an im
 windows 605_file_attributes_links  live: Windows reports its own file attributes (Archive) and has no Unix modes or (unprivileged) symbolic links
 wasi 605_file_attributes_links     WASI has no permission bits: .NET throws PlatformNotSupportedException from SetUnixFileMode
 wasi 608_asynclocal_threadpool      needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
-macos 609_filesystemwatcher        known gap: FileSystemWatcher is only ported for Linux (inotify); csharpc throws NotSupportedException on macOS (FSEvents)
-windows 609_filesystemwatcher      known gap: FileSystemWatcher is only ported for Linux (inotify); csharpc throws NotSupportedException on Windows
+macos 609_filesystemwatcher        live: FSEvents coalescing and event ordering are macOS's, recorded from real .NET there
+windows 609_filesystemwatcher      live: FileSystemEventArgs.Name uses '\\' separators on Windows, recorded from real .NET there
 wasi 609_filesystemwatcher         WASI has no file watching: .NET throws PlatformNotSupportedException
 wasi 613_socket_async_operations   opens loopback sockets: WASI preview 1 has none (PlatformNotSupportedException)
 macos 614_posix_signal_registration  sends raw signal 10, which is SIGUSR1 on Linux but SIGBUS on macOS
-windows 614_posix_signal_registration known gap: PosixSignalRegistration on Windows (console control events) is not supported by csharpc yet; the sample also calls libc kill()
+windows 614_posix_signal_registration calls POSIX libc kill() (2106_windows_parity_signals_and_variant_bool covers PosixSignalRegistration on Windows)
 wasi 614_posix_signal_registration    WASI has no signals: .NET throws PlatformNotSupportedException
 wasi 618_execution_context_memory_members  creates a UnixDomainSocketEndPoint: WASI has no sockets (PlatformNotSupportedException)
 wasi 619_semaphore_slim              needs threads: a synchronous Wait is woken by work on another thread
@@ -241,7 +241,7 @@ wasi 1103_httpclient_https  opens loopback sockets: WASI preview 1 has none (Pla
 wasi 1231_x509_system_trust  known gap: no OpenSSL on WebAssembly (WASI): certificates throw NotSupportedException
 wasi 1053_binary_primitives_native_int  nint/nuint are 4 bytes on wasm32: the bytes written and reversed differ from the 64-bit recording
 windows 1057_marshal_memory_copy_strings  live: Marshal's ANSI conversions use the Windows ANSI code page (1252, where é survives), UTF-8 on Linux and macOS
-windows 1058_marshal_variant_bool  known gap: .NET on Windows marshals VARIANT_BOOL fields with its built-in COM support and gives their size; csharpc reports them as unmarshalable there as elsewhere
+windows 1058_marshal_variant_bool  live: .NET on Windows marshals VARIANT_BOOL fields (2 bytes), whereas non-Windows throws ArgumentException
 windows 1001_httpclient_post            live: the request text it echoes is built with bare "\n"s, next to WriteLine's "\r\n"
 windows 1010_httpclient_base_address    live: drive-less file paths ("/absolute/path") follow .NET's Windows rules; Uri is .NET's own parser from IL (#442), compared with real .NET on the runner
 wasi 1141_network_interface_addresses   WASI preview 1 has no network interfaces to enumerate (NotSupportedException)
@@ -260,7 +260,7 @@ wasi 1207_socket_close_unread_data  opens loopback sockets: WASI preview 1 has n
 windows 1207_socket_close_unread_data  live: what a close with unread received data sends, and what the peer then reads, is the OS's TCP stack (Winsock)
 windows 1100_x509_certificates  live: X.509 is CryptoAPI's on Windows (chain status texts and some messages), recorded from real .NET there
 windows 553_rsa  live: RSA is CNG's on Windows (legal key sizes and some messages), recorded from real .NET there
-wasi 1230_file_set_last_write_time  known gap: File/Directory.SetLastWriteTime[Utc] have no WASI implementation yet (wasi-libc utimensat / path_filestat_set_times is not bound)
+wasi 1230_file_set_last_write_time  tests pre-1970 timestamp 1969-07-20, which WASI preview 1 unsigned u64 path_filestat_set_times rejects with EINVAL (2105_file_set_last_write_time_post_epoch covers post-1970 SetLastWriteTime on WASI)
 windows 1237_file_attributes   Unix permission bits: real .NET on Windows throws PlatformNotSupportedException from File.SetUnixFileMode and reports no Unix modes
 wasi 1237_file_attributes      known gap: WASI has no permission bits to change (File.SetAttributes and the Unix modes are a PlatformNotSupportedException there)
 windows 1261_process_wait_for_exit_async  runs a POSIX /bin/sh (1884_process_start_cross_platform covers WaitForExitAsync on Windows)
@@ -272,7 +272,7 @@ windows 1250_json_culture_real         live: culture data comes from the OS's IC
 wasi 1240_mutex_unnamed         needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1241_mutex_named           needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 1242_semaphore             needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
-windows 1241_mutex_named        known gap: named mutexes are not implemented on Windows yet (csharpc stops with NotSupportedException; real .NET uses kernel mutexes, whose release error and multi-handle waits differ from the Unix ones recorded here)
+windows 1241_mutex_named        live: Windows named mutexes use Local\/Global\ kernel semantics (ApplicationException on unowned release, multi-handle waits allowed, '/' valid in names), recorded from real .NET there
 windows 1242_semaphore  live: named semaphores exist on Windows and throw PlatformNotSupportedException on Unix in .NET; the sample leaves them out on Windows, so its expectation there is recorded from real .NET on the Windows runner
 windows 1251_json_culture_synthetic  live: the indented JSON writer ends its lines with Environment.NewLine, which is "\r\n" on Windows and "\n" elsewhere, so the Linux recording cannot be derived for it there; recorded from real .NET on the Windows runner
 wasi 1262_x509_create_from_encrypted_pem  known gap: no OpenSSL on WebAssembly (WASI): certificates throw NotSupportedException
@@ -317,7 +317,7 @@ wasi 1559_driveinfo               WASI has no statfs/statvfs: DriveFormat and th
 wasi 1346_nfloat_from_framework    NFloat is a float on 32-bit targets (wasm32), a double on 64-bit: its size and range differ from the 64-bit recording
 windows 1563_timezoneinfo_from_il  live: Windows takes the local zone from the system settings, not TZ; recorded there
 macos 1562_special_folders        live: macOS takes the user folders from NSFileManager (the real home, not $HOME), Linux from $HOME and XDG; recorded on each
-windows 1562_special_folders      known gap: Environment.GetFolderPath on Windows (the known folders) is not supported by csharpc yet; an explicit NotSupportedException
+windows 1562_special_folders      live: Windows takes known folders from SHGetKnownFolderPath (independent of $HOME), recorded from real .NET there
 wasi 1567_named_pipes             WASI has no Unix domain sockets or pipes: System.IO.Pipes does not work there
 wasi 1570_process_lookups         WASI has no processes to look up or start: Process.GetProcesses and Process.Start are explicit NotSupportedExceptions
 windows 1570_process_lookups      runs a POSIX /bin/sleep and Unix kill(0, 0) (1651_process_current_properties and 1884_process_start_cross_platform cover lookups on Windows)
@@ -424,8 +424,8 @@ wasi 2079_semaphoreslim_waitasync_cancellation  needs threads: waits on ManualRe
 wasi 2095_gc_allocated_bytes_current_thread  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2084_thread_join_timespan               needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
 wasi 2094_corelib_concurrency_and_parity  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
-windows 2094_corelib_concurrency_and_parity  live: named mutexes are not implemented on Windows yet (see 1241); section 7 is omitted on Windows so sections 1-6 and 8-9 still verify live against real .NET there
 wasi 2093_runtime_concurrency_and_signals  needs threads and ICU: Thread.Start throws PlatformNotSupportedException and named cultures throw CultureNotFoundException on WebAssembly
 wasi 2099_threadpool_burst_and_retire  needs concurrent pool threads (workers meet at a CountdownEvent barrier); WebAssembly runs a single thread
 wasi 2102_cryptostream_readbyte_and_flush  known gap: no OS cipher on WebAssembly (WASI)
 wasi 2104_arm64_div2_async_tls_parallel  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly
+wasi 2106_windows_parity_signals_and_variant_bool  WASI has no signals: PosixSignalRegistration throws PlatformNotSupportedException

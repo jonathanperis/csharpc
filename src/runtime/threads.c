@@ -1435,6 +1435,7 @@ typedef struct EventSync {
     int32_t handle_refs;       // atomic: live csrt_Event instances owning this EventSync (1, or >1 if MemberwiseClone'd)
 #ifdef _WIN32
     void* os_event;            // Win32 manual/auto-reset event attached when SafeWaitHandle is materialized
+    void* win_claim;           // Win32 kernel mutex handle marking a process-local named mutex as claimed
 #endif
 } EventSync;
 
@@ -1476,6 +1477,7 @@ static EventSync* event_sync_alloc(void) {
     __atomic_store_n(&sync->handle_refs, 1, __ATOMIC_RELEASE);
 #ifdef _WIN32
     sync->os_event = NULL;
+    sync->win_claim = NULL;
 #endif
     return sync;
 }
@@ -1499,6 +1501,12 @@ static void event_sync_destroy(csrt_Event* e) {
     EventSync* sync = e->sync;
     e->sync = NULL;
     if (sync && __atomic_sub_fetch(&sync->handle_refs, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef _WIN32
+        if (sync->win_claim) {
+            CloseHandle((HANDLE)sync->win_claim);
+            sync->win_claim = NULL;
+        }
+#endif
         pthread_cond_destroy(&sync->cond);
         pthread_mutex_destroy(&sync->mutex);
         free(sync);
@@ -2410,6 +2418,35 @@ static void named_unclaim(csrt_Event* s) {
     close(s->lock_fd);
     s->lock_fd = -1;
 }
+#elif defined(_WIN32)
+static bool named_claim(csrt_Event* s) {
+    if (!s || !s->name || !s->sync) return true;
+    const wchar_t* prefix = (s->scope & 2) ? L"Local\\" : L"Global\\";
+    size_t plen = (s->scope & 2) ? 6 : 7;
+    size_t nlen = (size_t)s->name->length;
+    wchar_t stack_buf[256];
+    wchar_t* wide = (plen + nlen + 1 <= 256) ? stack_buf : malloc((plen + nlen + 1) * sizeof(wchar_t));
+    if (!wide) return true;
+    memcpy(wide, prefix, plen * sizeof(wchar_t));
+    for (size_t i = 0; i < nlen; i++) wide[plen + i] = (wchar_t)s->name->chars[i];
+    wide[plen + nlen] = 0;
+    HANDLE h = CreateMutexW(NULL, FALSE, wide);
+    DWORD err = GetLastError();
+    if (wide != stack_buf) free(wide);
+    if (!h) return true;
+    if (err == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        return false;
+    }
+    s->sync->win_claim = (void*)h;
+    return true;
+}
+
+static void named_unclaim(csrt_Event* s) {
+    if (!s || !s->sync || !s->sync->win_claim) return;
+    CloseHandle((HANDLE)s->sync->win_claim);
+    s->sync->win_claim = NULL;
+}
 #else
 static bool named_claim(csrt_Event* s) { (void)s; return true; }
 static void named_unclaim(csrt_Event* s) { (void)s; }
@@ -2444,9 +2481,13 @@ static intptr_t mutex_op(int op, csrt_Event* e) {
             bool named = e->name != NULL;
             pthread_mutex_unlock(&sync->mutex);
             event_sync_release(e);
+#ifndef _WIN32
             // Unix .NET releases named and unnamed mutexes differently: an unnamed one is the managed wait
             // subsystem's (ApplicationException), a named one the shared-memory implementation's.
             if (named) { throw_msg(&mt_invalid_operation, "Cannot release a lock that is not owned by the current thread."); return 0; }
+#else
+            (void)named;
+#endif
             csrt_throw_sync(0, csrt_string_from_utf8(k_unsynchronized));
             return 0;
         }

@@ -3,7 +3,7 @@
 // inotify instance read by a dedicated thread, events raised on the thread pool in order, as in .NET.
 // Differences: the watcher is no System.ComponentModel.Component (no Site, Container or
 // SynchronizingObject: those members are compile errors), and the locks are plain monitors. macOS
-// (FSEvents) and Windows (ReadDirectoryChangesW) are not ported yet: EnableRaisingEvents throws there.
+// (FSEvents) and Windows (ReadDirectoryChangesW) are native ports below; WASI throws PlatformNotSupportedException.
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 #nullable disable
@@ -195,7 +195,10 @@ namespace CsharpcCoreLib
             set
             {
                 if (_internalBufferSize != value)
+                {
                     _internalBufferSize = value < 4096 ? 4096 : (uint)value;
+                    Restart();
+                }
             }
         }
 
@@ -462,11 +465,11 @@ namespace CsharpcCoreLib
             }
         }
 
-#if !CSHARPC_TARGET_LINUX
+#if !CSHARPC_TARGET_LINUX && !CSHARPC_TARGET_MACOS && !CSHARPC_TARGET_WINDOWS
         private void StartRaisingEvents()
         {
             if (IsSuspended()) { _enabled = true; return; }
-            throw new NotSupportedException("FileSystemWatcher on this platform is not supported by csharpc yet (only Linux's inotify is).");
+            throw new PlatformNotSupportedException("FileSystemWatcher is not supported on this platform.");
         }
 
         private void StopRaisingEvents() { _enabled = false; }

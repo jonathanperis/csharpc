@@ -2,8 +2,8 @@
 // ConsoleLifetime stops the host on SIGINT/SIGTERM/SIGQUIT), after .NET's PosixSignalRegistration.Unix.cs:
 // src/runtime/signals.c routes registered signals to a pipe; a background thread reads it and runs the
 // signal's handlers, newest first, with one context (on a thread of their own for SIGINT/SIGQUIT/SIGTERM); unless a handler sets
-// Cancel, the signal then gets its default action. Windows (console control events) is not supported
-// by csharpc yet; WASI has no signals (PlatformNotSupportedException, as in .NET).
+// Cancel, the signal then gets its default action. Windows uses SetConsoleCtrlHandler; WASI has no
+// signals (PlatformNotSupportedException, as in .NET).
 #nullable disable
 using System;
 using System.Collections.Generic;
@@ -40,7 +40,38 @@ namespace CsharpcCoreLib
 #if CSHARPC_TARGET_WASI
             throw new PlatformNotSupportedException();
 #elif CSHARPC_TARGET_WINDOWS
-            throw new NotSupportedException("PosixSignalRegistration on Windows is not supported by csharpc yet.");
+            int signo = signal switch
+            {
+                PosixSignal.SIGINT => CTRL_C_EVENT,
+                PosixSignal.SIGQUIT => CTRL_BREAK_EVENT,
+                PosixSignal.SIGTERM => CTRL_SHUTDOWN_EVENT,
+                PosixSignal.SIGHUP => CTRL_CLOSE_EVENT,
+                _ => throw new PlatformNotSupportedException(),
+            };
+            var registration = new PosixSignalRegistrationImpl(signo, signal, handler);
+            lock (s_registerLock)
+            {
+                bool registerCtrlHandler;
+                lock (s_registrations) registerCtrlHandler = s_registrations.Count == 0;
+                if (registerCtrlHandler)
+                {
+                    if (SetConsoleCtrlHandler(s_handlerRoutineAddr, 0) == 0)
+                    {
+                        int error = Marshal.GetLastPInvokeError();
+                        if (error != ERROR_INVALID_PARAMETER)
+                            throw new System.ComponentModel.Win32Exception(error);
+                    }
+                    if (SetConsoleCtrlHandler(s_handlerRoutineAddr, 1) == 0)
+                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+                }
+                lock (s_registrations)
+                {
+                    if (!s_registrations.TryGetValue(signo, out var list))
+                        s_registrations[signo] = list = new List<PosixSignalRegistrationImpl>();
+                    list.Add(registration);
+                }
+            }
+            return registration;
 #else
             int signo = SignalNumber(signal);
             if (signo <= 0) throw new PlatformNotSupportedException();
@@ -52,6 +83,7 @@ namespace CsharpcCoreLib
                 if (!s_registrations.TryGetValue(signo, out var list))
                 {
                     error = signo == SigChld && s_sigChldCallback != null ? 0 : Enable(signo);
+                    if (error == 22 /* EINVAL */) throw new PlatformNotSupportedException();
                     if (error != 0) throw new System.ComponentModel.Win32Exception(error);
                     s_registrations[signo] = list = new List<PosixSignalRegistrationImpl>();
                 }
@@ -63,7 +95,18 @@ namespace CsharpcCoreLib
 
         public void Dispose()
         {
-#if !CSHARPC_TARGET_WASI && !CSHARPC_TARGET_WINDOWS
+#if CSHARPC_TARGET_WINDOWS
+            lock (s_registrations)
+            {
+                if (_handler == null) return;
+                _handler = null;
+                if (s_registrations.TryGetValue(_signo, out var list))
+                {
+                    list.Remove(this);
+                    if (list.Count == 0) s_registrations.Remove(_signo);
+                }
+            }
+#elif !CSHARPC_TARGET_WASI
             lock (s_lock)
             {
                 if (_handler == null) return;
@@ -81,6 +124,43 @@ namespace CsharpcCoreLib
             }
 #endif
         }
+
+#if CSHARPC_TARGET_WINDOWS
+        private const int CTRL_C_EVENT = 0;
+        private const int CTRL_BREAK_EVENT = 1;
+        private const int CTRL_CLOSE_EVENT = 2;
+        private const int CTRL_SHUTDOWN_EVENT = 6;
+        private const int ERROR_INVALID_PARAMETER = 87;
+
+        [DllImport("kernel32", SetLastError = true)]
+        private static extern int SetConsoleCtrlHandler(delegate* unmanaged<int, int> handlerRoutine, int add);
+
+        private static readonly object s_registerLock = new object();
+        private static readonly Dictionary<int, List<PosixSignalRegistrationImpl>> s_registrations = new Dictionary<int, List<PosixSignalRegistrationImpl>>();
+        private static readonly delegate* unmanaged<int, int> s_handlerRoutineAddr = &HandlerRoutine;
+
+        [UnmanagedCallersOnly]
+        private static int HandlerRoutine(int dwCtrlType)
+        {
+            PosixSignalRegistrationImpl[] handlers = null;
+            lock (s_registrations)
+            {
+                if (s_registrations.TryGetValue(dwCtrlType, out var list) && list.Count > 0)
+                    handlers = list.ToArray();
+            }
+            if (handlers == null) return 0;
+            var context = new PosixSignalContextImpl(0);
+            for (int i = handlers.Length - 1; i >= 0; i--)
+            {
+                var registration = handlers[i];
+                Action<PosixSignalContext> handler = registration._handler;
+                if (handler == null) continue;
+                context.Signal = registration._signal;
+                handler((PosixSignalContext)(object)context);
+            }
+            return context.Cancel ? 1 : 0;
+        }
+#endif
 
 #if !CSHARPC_TARGET_WASI && !CSHARPC_TARGET_WINDOWS
         [DllImport("__Internal", EntryPoint = "csrt_signal_pipe")] private static extern int SignalPipe();

@@ -34,7 +34,7 @@ On POSIX, stop-the-world pauses send `SIGPWR` (Linux/Android) or `SIGUSR1` (macO
 
 `Mutex` and `Semaphore` wrap `csrt_Event` (`EVENT_MUTEX` and `EVENT_SEMAPHORE`) with `csrt_Event.refs` and `SafeWaitHandle` reference counting. Ownership is tracked in `tl_owned` so abandoned mutexes throw `AbandonedMutexException`.
 
-`Local\` and `Global\` names are process-local scopes and throw `PlatformNotSupportedException` in multi-handle waits. Cross-process and Windows named mutexes, Unix `Mutex.SafeWaitHandle`, `GetAccessControl`, and named `Semaphore`/`OpenExisting` fail explicitly.
+`Local\` and `Global\` names are process-local scopes on Linux, macOS, and Windows (throwing `PlatformNotSupportedException` in multi-handle waits on Unix; allowed on Windows). Cross-process named mutexes, Unix `Mutex.SafeWaitHandle`, `GetAccessControl`, and named `Semaphore`/`OpenExisting` fail explicitly.
 
 ### `Parallel` (`eh.c`)
 

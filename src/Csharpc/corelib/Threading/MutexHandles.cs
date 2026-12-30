@@ -10,7 +10,8 @@
 //  * the legacy overloads are the scope (user only, session only) for "x"/"Local\x" and (user only) for "Global\x";
 //  * named Semaphores (and EventWaitHandles) are PlatformNotSupportedException on Unix, which is what we do everywhere.
 // Mutexes shared between processes are not supported (the runtime stops with NotSupportedException when another
-// process holds the name), and named mutexes are not supported on Windows yet.
+// process holds the name). On Windows, Local\ / Global\ map to kernel-namespace claims with ApplicationException on
+// unowned release, '\\' rejected in names ('/' allowed), and multi-handle waits allowed.
 #nullable disable
 using System;
 using System.IO;
@@ -38,7 +39,11 @@ namespace CsharpcCoreLib
         {
             if (string.IsNullOrEmpty(name)) return CreateUnnamed(initiallyOwned);
             bool global = name.StartsWith(GlobalPrefix, StringComparison.Ordinal);
+#if CSHARPC_TARGET_WINDOWS
+            return CreateNamed(initiallyOwned, StripPrefix(name), global ? 0 : SessionOnly);
+#else
             return CreateNamed(initiallyOwned, StripPrefix(name), UserOnly | (global ? 0 : SessionOnly));
+#endif
         }
 
         public static object CreateWithOptions(bool initiallyOwned, string name, NamedWaitHandleOptions options)
@@ -77,7 +82,12 @@ namespace CsharpcCoreLib
             string stripped;
             if (legacy)
             {
-                scope = UserOnly | (name.StartsWith(GlobalPrefix, StringComparison.Ordinal) ? 0 : SessionOnly);
+                bool global = name.StartsWith(GlobalPrefix, StringComparison.Ordinal);
+#if CSHARPC_TARGET_WINDOWS
+                scope = global ? 0 : SessionOnly;
+#else
+                scope = UserOnly | (global ? 0 : SessionOnly);
+#endif
                 stripped = StripPrefix(name);
             }
             else stripped = StripCheckingOptions(name, options, out scope);
@@ -95,7 +105,11 @@ namespace CsharpcCoreLib
         private static string StripCheckingOptions(string name, NamedWaitHandleOptions options, out int scope)
         {
             bool session = options.CurrentSessionOnly;
+#if CSHARPC_TARGET_WINDOWS
+            scope = session ? SessionOnly : 0;
+#else
             scope = (options.CurrentUserOnly ? UserOnly : 0) | (session ? SessionOnly : 0);
+#endif
             bool global = name.StartsWith(GlobalPrefix, StringComparison.Ordinal);
             bool local = name.StartsWith(LocalPrefix, StringComparison.Ordinal);
             if ((global && session) || (local && !session))
@@ -106,7 +120,7 @@ namespace CsharpcCoreLib
         private static void ValidateName(string name)
         {
 #if CSHARPC_TARGET_WINDOWS
-            throw new NotSupportedException("csharpc: named mutexes are not supported on Windows yet.");
+            if (name.IndexOf('\\') >= 0) throw Posix.IOError(Posix.ENOTDIR, name, true);
 #else
             if (name.IndexOf('/') >= 0) throw new IOException("The value may not contain directory separator characters.");
 #endif

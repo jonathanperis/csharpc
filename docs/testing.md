@@ -67,7 +67,7 @@ CI-Only: filter=544_blocking_collection platforms=macos-arm64 repeat=20
 
 ## Reproducible builds
 
-`tests/reproducible.sh` runs in Linux CI on both `x86-64` and `arm64`. It compiles representative programs twice using separate fresh `XDG_CACHE_HOME` directories and distinct output paths, then asserts identical `sha256sum` hashes:
+`tests/reproducible.sh` runs in CI on Linux (`x86-64` and `arm64`), macOS (`arm64`), and Windows (`x64`). It compiles representative programs twice using separate fresh `XDG_CACHE_HOME` directories and distinct output paths, then asserts identical `sha256sum` / `shasum -a 256` hashes:
 
 ```bash
 CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \

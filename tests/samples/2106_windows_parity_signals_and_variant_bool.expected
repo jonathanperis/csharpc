@@ -1,0 +1,4 @@
+null=handler
+sigint_dispose=ok
+unsupported=PlatformNotSupportedException
+variant_bool=ok
