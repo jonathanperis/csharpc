@@ -2610,7 +2610,21 @@ csrt_Event* csrt_mutex_open(csrt_String* name, int32_t scope, bool create, bool 
     for (;;) {
         pthread_mutex_lock(&s_named_lock);
         s = s_named_head;
+#ifdef _WIN32
+        while (s && !((s->scope & 2) == (scope & 2) && csrt_string_equals(s->name, name))) s = s->next_named;
+        if (s && (scope & 1) && !(s->scope & 1)) {
+            pthread_mutex_unlock(&s_named_lock);
+            if (fresh) {
+                event_close_sync(fresh);
+                csrt_gc_suppress_finalize(fresh);
+            }
+            csrt_gc_suppress_finalize(handle);
+            tl_created_new = -1;
+            return NULL;
+        }
+#else
         while (s && !(s->scope == scope && csrt_string_equals(s->name, name))) s = s->next_named;
+#endif
         if (s) {
             s->refs++;
             pthread_mutex_unlock(&s_named_lock);
@@ -2619,6 +2633,7 @@ csrt_Event* csrt_mutex_open(csrt_String* name, int32_t scope, bool create, bool 
         if (!create) {
             pthread_mutex_unlock(&s_named_lock);
             csrt_gc_suppress_finalize(handle);
+            tl_created_new = 0;
             return NULL;
         }
         if (!fresh) {
