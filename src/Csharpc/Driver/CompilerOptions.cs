@@ -56,6 +56,11 @@ public sealed record CompilerOptions
     /// </summary>
     public string? FrameworkNativePath { get; set; }
     /// <summary>
+    /// --openssl-path (env CSHARPC_OPENSSL_PATH, MSBuild CsharpcOpenSslPath): directory of bundled OpenSSL 3
+    /// static (libssl.a, libcrypto.a) or shared (libssl.so.3, libcrypto.so.3) libraries for Linux/Android targets.
+    /// </summary>
+    public string? OpenSslPath { get; set; }
+    /// <summary>
     /// --nativelib (MSBuild NativeLib=Shared|Static): a library entered through its [UnmanagedCallersOnly(EntryPoint)] exports.
     /// The command line gives a shared library, or a static archive when the output is named *.a / *.lib.
     /// </summary>
@@ -247,6 +252,8 @@ public sealed record CompilerOptions
           --framework-native-path <dir>  Link .NET's native shims (libSystem.IO.Compression.Native.a, ...) from this directory
                                  instead of the NativeAOT runtime pack ($(IlcFrameworkNativePath)); needed on WebAssembly,
                                  which has no pack: archives built for wasm32-wasip1 with the WASI SDK
+          --openssl-path <dir>   Use bundled OpenSSL 3 static (libssl.a, libcrypto.a) or shared (libssl.so.3, libcrypto.so.3)
+                                 libraries on Linux and Android targets (also $CSHARPC_OPENSSL_PATH)
           --nativelib            Build a native library, as NativeAOT's <NativeLib>: a shared library, or a static archive
                                  when -o names a .a/.lib; entered through [UnmanagedCallersOnly(EntryPoint = "...")] exports
           --generateunmanagedentrypoints:<assembly>[,HIDDEN]
@@ -442,6 +449,27 @@ public sealed record CompilerOptions
                 case "--native-system-library": o.NativeSystemLibraries.Add(Next()); break;
                 case "--linker-arg": o.LinkerArgs.Add(Next()); break;
                 case "--framework-native-path": o.FrameworkNativePath = Path.GetFullPath(Next()); break;
+                case "--openssl-path":
+                {
+                    var openSsl = Next();
+                    if (string.IsNullOrWhiteSpace(openSsl)) throw new ArgumentException("missing value for '--openssl-path'");
+                    o.OpenSslPath = Path.GetFullPath(openSsl);
+                    break;
+                }
+                case var _ when a.StartsWith("--openssl-path=", StringComparison.Ordinal):
+                {
+                    var openSsl = a["--openssl-path=".Length..];
+                    if (string.IsNullOrWhiteSpace(openSsl)) throw new ArgumentException("missing value for '--openssl-path'");
+                    o.OpenSslPath = Path.GetFullPath(openSsl);
+                    break;
+                }
+                case var _ when a.StartsWith("--openssl-path:", StringComparison.Ordinal):
+                {
+                    var openSsl = a["--openssl-path:".Length..];
+                    if (string.IsNullOrWhiteSpace(openSsl)) throw new ArgumentException("missing value for '--openssl-path'");
+                    o.OpenSslPath = Path.GetFullPath(openSsl);
+                    break;
+                }
                 case "--framework-il":
                     foreach (var name in Next().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         if (name.Equals("none", StringComparison.OrdinalIgnoreCase)) o.FrameworkIlAutomatic = false;

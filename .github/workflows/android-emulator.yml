@@ -6,11 +6,13 @@ on:
     paths:
       - "src/**"
       - "tests/android*"
+      - "tools/android-openssl/**"
       - ".github/workflows/android-emulator.yml"
   pull_request:
     paths:
       - "src/**"
       - "tests/android*"
+      - "tools/android-openssl/**"
       - ".github/workflows/android-emulator.yml"
   workflow_dispatch:
 
@@ -109,6 +111,17 @@ jobs:
         if: steps.skip.outputs.skip != 'true'
         run: CSHARPC_NO_BUILD=1 bash tests/android-workload-apk.sh --rid android-arm64 --build-only "$RUNNER_TEMP/android-apk-arm64"
 
+      - name: Cache standalone Android OpenSSL 3 static pack
+        if: steps.skip.outputs.skip != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/csharpc/android-openssl/3.5.10
+          key: android-openssl-3.5.10-x64-${{ hashFiles('tools/android-openssl/build.sh') }}
+
+      - name: Build standalone Android OpenSSL 3 static pack (android-x64)
+        if: steps.skip.outputs.skip != 'true'
+        run: bash tools/android-openssl/build.sh --rid android-x64
+
       - name: Enable KVM
         if: steps.skip.outputs.skip != 'true'
         run: |
@@ -125,4 +138,4 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: CSHARPC_NO_BUILD=1 bash tests/android-emulator.sh && bash tests/android-workload-apk.sh --run-only "$RUNNER_TEMP/android-apk"
+          script: CSHARPC_NO_BUILD=1 CSHARPC_ANDROID_OPENSSL_PATH="$HOME/.cache/csharpc/android-openssl/3.5.10" bash tests/android-emulator.sh && bash tests/android-workload-apk.sh --run-only "$RUNNER_TEMP/android-apk"

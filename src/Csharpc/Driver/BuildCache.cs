@@ -180,6 +180,7 @@ internal static class BuildCache
         AppendStringList(hash, o.IlFirst);
         AppendString(hash, IlFirst.On ? IlFirst.Key : "");
         AppendBool(hash, NativeTls.On);
+        AppendString(hash, o.OpenSslPath ?? "");
         AppendBool(hash, ExnRefLowering.IsEnabled);
         AppendInt32(hash, (int)o.NativeLib);
         AppendBool(hash, o.SplitInit);

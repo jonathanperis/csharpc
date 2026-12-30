@@ -100,12 +100,23 @@ namespace CsharpcCoreLib
 
         // Functions of later OpenSSL 3.x releases, looked up once (the shim's API_EXISTS): null when this libcrypto lacks them.
         private static nint s_libCrypto;
+        // Probe the executable directory before system paths without pulling typeof(CryptoNative).Assembly reflection metadata.
+        private static bool TryLoadOpenSslLibrary(ReadOnlySpan<byte> utf8NullTerminatedName, out IntPtr handle)
+        {
+            fixed (byte* name = utf8NullTerminatedName)
+                handle = (IntPtr)Libc.csrt_pinvoke_load_library_from(name, 0, 1);
+            return handle != IntPtr.Zero;
+        }
+
         internal static IntPtr OptionalExport(string name)
         {
+#if CSHARPC_STATIC_OPENSSL
+            return IntPtr.Zero;
+#else
             nint handle = Volatile.Read(ref s_libCrypto);
             if (handle == 0)
             {
-                if (!NativeLibrary.TryLoad(LibCrypto, out IntPtr loaded)) return IntPtr.Zero;
+                if (!TryLoadOpenSslLibrary("libcrypto.so.3\0"u8, out IntPtr loaded)) return IntPtr.Zero;
                 nint prev = Interlocked.CompareExchange(ref s_libCrypto, (nint)loaded, 0);
                 if (prev != 0)
                 {
@@ -115,23 +126,24 @@ namespace CsharpcCoreLib
                 else handle = (nint)loaded;
             }
             return NativeLibrary.TryGetExport((IntPtr)handle, name, out IntPtr address) ? address : IntPtr.Zero;
+#endif
         }
 
         // ---- initialization (openssl.c) --------------------------------------------------------------------------------
         private static readonly object s_initLock = new object();
         private static volatile int s_initState; // 0: not run; 1: done
         private static int s_initStatus = 1;
-#if CSHARPC_TARGET_ANDROID
+#if CSHARPC_TARGET_ANDROID && !CSHARPC_STATIC_OPENSSL
         private static volatile bool s_androidHasOpenSsl;
 #endif
         internal static int g_x509_ocsp_index = -1, g_ssl_sess_cert_index = -1, g_x509_store_ctx_leaf_index = -1;
 
         internal static void RequireOpenSsl()
         {
-#if CSHARPC_TARGET_ANDROID
+#if CSHARPC_TARGET_ANDROID && !CSHARPC_STATIC_OPENSSL
             if (!s_androidHasOpenSsl)
                 throw new PlatformNotSupportedException(
-                    "OpenSSL 3 (libcrypto.so.3 / libssl.so.3) is not available on Android; use the .NET Android workload (net11.0-android) for native Android TLS/crypto, or bundle OpenSSL 3 libraries with the application.");
+                    "OpenSSL 3 (libcrypto.so.3 / libssl.so.3) is not available on Android; use the .NET Android workload (net11.0-android, PublishAot=true) for native Android TLS/crypto, or pass --openssl-path <dir> (CSHARPC_OPENSSL_PATH) with bundled OpenSSL 3 libraries (see tools/android-openssl/build.sh).");
 #endif
         }
 
@@ -151,22 +163,26 @@ namespace CsharpcCoreLib
 
         private static int EnsureOpenSslInitializedCore()
         {
+#if !CSHARPC_STATIC_OPENSSL
+            // Preload libcrypto.so.3 from the executable directory before libssl.so.3 is opened:
+            // glibc ignores the executable's DT_RUNPATH when resolving a dlopen'd libssl.so.3's
+            // DT_NEEDED: libcrypto.so.3, so loading libssl first pulls the system libcrypto and
+            // splits OpenSSL global state. Handles are cached by pinvoke.c for process lifetime.
+            bool hasCrypto = TryLoadOpenSslLibrary("libcrypto.so.3\0"u8, out IntPtr cryptoHandle);
+            if (hasCrypto)
+                Interlocked.CompareExchange(ref s_libCrypto, (nint)cryptoHandle, 0);
 #if CSHARPC_TARGET_ANDROID
             // Allow Interop.Crypto.cctor to succeed so bionic-backed RandomNumberGenerator works on stock Android;
             // OpenSSL-backed entry points call RequireOpenSsl() and throw PlatformNotSupportedException lazily.
-            if (!NativeLibrary.TryLoad(LibCrypto, out IntPtr cryptoHandle))
+            if (!hasCrypto)
             {
                 s_androidHasOpenSsl = false;
                 return 0;
             }
-            NativeLibrary.Free(cryptoHandle);
-            if (!NativeLibrary.TryLoad(LibSsl, out IntPtr sslHandle))
-            {
-                s_androidHasOpenSsl = false;
-                return 0;
-            }
-            NativeLibrary.Free(sslHandle);
-            s_androidHasOpenSsl = true;
+            bool hasSsl = TryLoadOpenSslLibrary("libssl.so.3\0"u8, out _);
+            s_androidHasOpenSsl = hasSsl;
+            if (!hasSsl) return 0;
+#endif
 #endif
             const ulong common = 0x4 /* ADD_ALL_CIPHERS */ | 0x8 /* ADD_ALL_DIGESTS */ | 0x80000 /* NO_ATEXIT */
                 | 0x2 /* LOAD_CRYPTO_STRINGS */ | 0x200000 /* LOAD_SSL_STRINGS */;
@@ -210,12 +226,18 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_OpenSslAvailable", Trigger + "CryptoNative_OpenSslAvailable")]
         public static int OpenSslAvailable()
         {
+#if CSHARPC_STATIC_OPENSSL
+            return 1;
+#else
             int state = Volatile.Read(ref s_openSslAvailable);
             if (state != 0) return state == 2 ? 1 : 0;
-            bool loaded = NativeLibrary.TryLoad(LibSsl, out IntPtr handle);
-            if (loaded) NativeLibrary.Free(handle);
+            bool hasCrypto = TryLoadOpenSslLibrary("libcrypto.so.3\0"u8, out IntPtr cryptoHandle);
+            if (hasCrypto)
+                Interlocked.CompareExchange(ref s_libCrypto, (nint)cryptoHandle, 0);
+            bool loaded = hasCrypto && TryLoadOpenSslLibrary("libssl.so.3\0"u8, out _);
             Volatile.Write(ref s_openSslAvailable, loaded ? 2 : 1);
             return loaded ? 1 : 0;
+#endif
         }
 
         [RuntimeExport("CryptoNative_OpenSslVersionNumber", Trigger + "CryptoNative_OpenSslVersionNumber")]

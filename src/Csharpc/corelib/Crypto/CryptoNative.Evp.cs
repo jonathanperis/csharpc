@@ -946,8 +946,14 @@ namespace CsharpcCoreLib
         public static IntPtr EvpRC2Ecb() => CallCachedEvpCipher(ref s_evpRc2Ecb, "EVP_rc2_ecb");
         [RuntimeExport("CryptoNative_EvpRC2Cbc", Trigger + "CryptoNative_EvpRC2Cbc")]
         public static IntPtr EvpRC2Cbc() => CallCachedEvpCipher(ref s_evpRc2Cbc, "EVP_rc2_cbc");
+#if CSHARPC_STATIC_OPENSSL
+        [DllImport(LibCrypto)] private static extern IntPtr EVP_chacha20_poly1305();
+        [RuntimeExport("CryptoNative_EvpChaCha20Poly1305", Trigger + "CryptoNative_EvpChaCha20Poly1305")]
+        public static IntPtr EvpChaCha20Poly1305() => EVP_chacha20_poly1305();
+#else
         [RuntimeExport("CryptoNative_EvpChaCha20Poly1305", Trigger + "CryptoNative_EvpChaCha20Poly1305")]
         public static IntPtr EvpChaCha20Poly1305() => CallCachedEvpCipher(ref s_evpChaCha20Poly1305, "EVP_chacha20_poly1305");
+#endif
 
         // ---- EVP_KDF: HKDF and SP 800-108 (pal_evp_kdf.c) --------------------------------------------------------------
         [RuntimeExport("CryptoNative_EvpKdfFree", Trigger + "CryptoNative_EvpKdfFree")]

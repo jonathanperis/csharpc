@@ -181,7 +181,7 @@ CS
 if "$DOTNET" "$CSHARPC_DLL" "$WORK/rng_android.cs" --target aarch64-linux-android --emit llvm-ir -O2 -o "$WORK/rng_arm64.ll" > "$WORK/log" 2>&1 \
    && grep -q 'call void @arc4random_buf' "$WORK/rng_arm64.ll" \
    && ! grep -q 'RAND_bytes' "$WORK/rng_arm64.ll" \
-   && awk '/define.*CryptoInitializer5cctorEv/{f=1} f && /NativeLibraryImpl7TryLoad/{hit=1} f && /PlatformNotSupportedException/{bad=1} f && /^}/{f=0} END{exit (hit && !bad) ? 0 : 1}' "$WORK/rng_arm64.ll"; then
+   && awk '/define.*CryptoInitializer5cctorEv/{f=1} f && /(TryLoadOpenSslLibrary|NativeLibraryImpl7TryLoad|csrt_pinvoke_load_library_from)/{hit=1} f && /PlatformNotSupportedException/{bad=1} f && /^}/{f=0} END{exit (hit && !bad) ? 0 : 1}' "$WORK/rng_arm64.ll"; then
   ok "aarch64-linux-android RandomNumberGenerator.Fill uses arc4random_buf with lazy OpenSSL 3 check"
 else
   bad "aarch64-linux-android RandomNumberGenerator.Fill IR (arc4random_buf / lazy OpenSSL 3)" "$WORK/log"
@@ -199,6 +199,58 @@ if "$DOTNET" "$CSHARPC_DLL" "$WORK/sha_android.cs" --target aarch64-linux-androi
   ok "aarch64-linux-android SHA256.HashData emits PlatformNotSupportedException guard when OpenSSL 3 is absent"
 else
   bad "aarch64-linux-android SHA256.HashData IR (RequireOpenSsl PlatformNotSupportedException)" "$WORK/log"
+fi
+
+# ---- 2e. --openssl-path diagnostics and static OpenSSL 3 pack IR lowering (no NDK required) ----
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/sha_android.cs" --target aarch64-linux-android --openssl-path "$WORK/missing-openssl" --emit llvm-ir -o "$WORK/o.ll" > "$WORK/log" 2>&1; then
+  bad "--openssl-path missing directory should fail" "$WORK/log"
+elif grep -q "not found" "$WORK/log" && grep -q -- "--openssl-path" "$WORK/log"; then
+  ok "--openssl-path reports missing directory cleanly"
+else
+  bad "--openssl-path missing directory diagnostic" "$WORK/log"
+fi
+
+mkdir -p "$WORK/empty-openssl"
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/sha_android.cs" --target aarch64-linux-android --openssl-path "$WORK/empty-openssl" --emit llvm-ir -o "$WORK/o.ll" > "$WORK/log" 2>&1; then
+  bad "--openssl-path empty directory should fail" "$WORK/log"
+elif grep -q "libssl.a" "$WORK/log" && grep -q "libssl.so.3" "$WORK/log"; then
+  ok "--openssl-path reports missing static/shared OpenSSL 3 archives cleanly"
+else
+  bad "--openssl-path empty directory diagnostic" "$WORK/log"
+fi
+
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/sha_android.cs" --target wasm32-wasip1 --openssl-path "$WORK/empty-openssl" --emit llvm-ir -o "$WORK/o.ll" > "$WORK/log" 2>&1; then
+  bad "--openssl-path on WASI should fail" "$WORK/log"
+elif grep -q "only supported on Linux and Android" "$WORK/log"; then
+  ok "--openssl-path rejects unsupported WASI target"
+else
+  bad "--openssl-path WASI target diagnostic" "$WORK/log"
+fi
+
+mkdir -p "$WORK/static-openssl"
+: > "$WORK/static-openssl/libssl.a"
+: > "$WORK/static-openssl/libcrypto.a"
+cat > "$WORK/x509_root_android.cs" <<'CS'
+using System;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+Console.WriteLine(SHA256.HashData(new byte[] { 1, 2, 3 }).Length);
+using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+store.Open(OpenFlags.ReadOnly);
+Console.WriteLine(store.Certificates.Count);
+CS
+if "$DOTNET" "$CSHARPC_DLL" "$WORK/x509_root_android.cs" --target aarch64-linux-android --openssl-path "$WORK/static-openssl" --emit llvm-ir -O2 -o "$WORK/static_ssl_arm64.ll" > "$WORK/log" 2>&1 \
+   && grep -q 'declare.*@EVP_sha256' "$WORK/static_ssl_arm64.ll" \
+   && grep -q 'declare.*@OPENSSL_init_ssl' "$WORK/static_ssl_arm64.ll" \
+   && grep -q '/apex/com.android.conscrypt/cacerts' "$WORK/static_ssl_arm64.ll" \
+   && grep -q '/system/etc/security/cacerts' "$WORK/static_ssl_arm64.ll" \
+   && ! grep -q 'OpenSSL 3 (libcrypto.so.3' "$WORK/static_ssl_arm64.ll" \
+   && awk '/define.*CryptoInitializer5cctorEv/{f=1} f && /(TryLoadOpenSslLibrary|NativeLibraryImpl7TryLoad)/{bad=1} f && /^}/{f=0} END{exit bad ? 1 : 0}' "$WORK/static_ssl_arm64.ll" \
+   && awk '/define.*CryptoNative.*OpenSslAvailable/{f=1} f && /(TryLoadOpenSslLibrary|NativeLibraryImpl7TryLoad)/{bad=1} f && /^}/{f=0} END{exit bad ? 1 : 0}' "$WORK/static_ssl_arm64.ll"; then
+  ok "aarch64-linux-android --openssl-path static pack links EVP directly, skips TryLoad, and embeds Android CA paths"
+else
+  bad "aarch64-linux-android --openssl-path static pack IR" "$WORK/log"
 fi
 
 # ---- 3. Clear error when no NDK is configured ----

@@ -5,6 +5,7 @@
 #if CSHARPC_TARGET_LINUX
 #nullable disable
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace CsharpcCoreLib
@@ -936,7 +937,7 @@ namespace CsharpcCoreLib
             byte* rnd = stackalloc byte[8];
             bool ok = false;
             int fd = -1;
-            if (RAND_bytes(rnd, 8) == 1)
+            if (GetRandomBytes(rnd, 8) == 1)
             {
                 Buffer.MemoryCopy(fullPath, tmpPath, (long)tmpSize, (long)fullLen);
                 byte* p = tmpPath + fullLen;
@@ -1016,6 +1017,23 @@ namespace CsharpcCoreLib
             *defaultPath = 0;
             if (dir == null)
             {
+#if CSHARPC_TARGET_ANDROID
+                // Android 14+ stores Mainline Conscrypt roots in /apex/com.android.conscrypt/cacerts; Android 7-13 uses /system/etc/security/cacerts.
+                ReadOnlySpan<byte> apex = "/apex/com.android.conscrypt/cacerts\0"u8;
+                byte* apexPtr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(apex));
+                if (SystemNative.access(apexPtr, 5 /* R_OK | X_OK */) == 0)
+                {
+                    *defaultPath = 1;
+                    return apexPtr;
+                }
+                ReadOnlySpan<byte> system = "/system/etc/security/cacerts\0"u8;
+                byte* systemPtr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(system));
+                if (SystemNative.access(systemPtr, 5 /* R_OK | X_OK */) == 0)
+                {
+                    *defaultPath = 1;
+                    return systemPtr;
+                }
+#endif
                 dir = (byte*)X509_get_default_cert_dir();
                 *defaultPath = 1;
             }

@@ -1450,6 +1450,59 @@ else
   fail=$((fail + 1))
 fi
 
+# Verify --directpinvoke:System.Security.Cryptography.Native.Android and Android crypto ModuleRef retention
+mkdir -p "$WORK/and-crypto/System.Security.Cryptography" "$WORK/and-crypto/App"
+cat > "$WORK/and-crypto/System.Security.Cryptography/System.Security.Cryptography.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>System.Security.Cryptography</AssemblyName>
+    <Version>99.0.0.0</Version>
+  </PropertyGroup>
+</Project>
+PROJ
+cat > "$WORK/and-crypto/System.Security.Cryptography/Probe.cs" <<'CS'
+using System.Runtime.InteropServices;
+
+namespace AndroidCryptoProbe;
+
+public static class Native
+{
+    [DllImport("libSystem.Security.Cryptography.Native.Android")]
+    public static extern int AndroidCryptoNative_FakeProbe();
+}
+CS
+cat > "$WORK/and-crypto/App/App.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../System.Security.Cryptography/System.Security.Cryptography.csproj" />
+  </ItemGroup>
+</Project>
+PROJ
+cat > "$WORK/and-crypto/App/Program.cs" <<'CS'
+using System;
+Console.WriteLine(AndroidCryptoProbe.Native.AndroidCryptoNative_FakeProbe());
+CS
+if "$DOTNET" build "$WORK/and-crypto/App/App.csproj" -c Release -v quiet -nologo > "$WORK/and-crypto.log" 2>&1 \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/and-crypto/App/bin/Release/net11.0/App.dll" \
+        -r:"$WORK/and-crypto/App/bin/Release/net11.0/System.Security.Cryptography.dll" \
+        --directpinvoke:System.Security.Cryptography.Native.Android \
+        --targetos:android --targetarch:x64 \
+        --emit:llvm-ir -O2 -o:"$WORK/and-crypto/out.ll" > "$WORK/and-crypto-ilc.log" 2>&1 \
+   && grep -qE '^declare.*@AndroidCryptoNative_FakeProbe\(' "$WORK/and-crypto/out.ll" \
+   && ! grep -q 'libSystem.Security.Cryptography.Native.Android' "$WORK/and-crypto/out.ll"; then
+  echo "PASS ilc preserves Android System.Security.Cryptography ModuleRef and binds unprefixed --directpinvoke directly"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc Android System.Security.Cryptography DirectPInvoke binding"
+  sed 's/^/     /' "$WORK/and-crypto.log" "$WORK/and-crypto-ilc.log" 2>/dev/null | head -30
+  fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

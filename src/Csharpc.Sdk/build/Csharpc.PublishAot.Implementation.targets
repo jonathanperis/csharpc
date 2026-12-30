@@ -73,6 +73,7 @@
       <_CsharpcResolvedLinkOutput Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true' and '$(_CsharpcResolvedNativeObject)' != ''">$(_CsharpcResolvedNativeObject)</_CsharpcResolvedLinkOutput>
       <_CsharpcResolvedLinkOutput Condition="'$(_CsharpcResolvedLinkOutput)' == ''">$(_CsharpcResolvedNativeBinary)</_CsharpcResolvedLinkOutput>
       <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath($(IlcFrameworkNativePath)))</_CsharpcResolvedFrameworkNativePath>
+      <_CsharpcResolvedOpenSslPath Condition="'$(CsharpcOpenSslPath)' != ''">$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcOpenSslPath)))</_CsharpcResolvedOpenSslPath>
       <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcSdkPath)))</_CsharpcNormalizedSdkPath>
       <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcFrameworkNativePath)))</_CsharpcNormalizedFrameworkNativePath>
       <_CsharpcDefaultCacheBase Condition="'$(NativeIntermediateOutputPath)' != ''">$(NativeIntermediateOutputPath)</_CsharpcDefaultCacheBase>
@@ -109,6 +110,7 @@
       <_CsharpcPublishAotArg Condition="'$(_targetOS)' != ''" Include="--targetos:$(_targetOS)" />
       <_CsharpcPublishAotArg Condition="'$(_targetArchitectureWithAbi)' != ''" Include="--targetarch:$(_targetArchitectureWithAbi)" />
       <_CsharpcPublishAotArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
+      <_CsharpcPublishAotArg Condition="'$(_CsharpcResolvedOpenSslPath)' != ''" Include="--openssl-path:$(_CsharpcResolvedOpenSslPath)" />
       <_CsharpcPublishAotArg Condition="'$(CsharpcUseCache)' == 'false'" Include="--no-cache" />
       <_CsharpcPublishAotArg Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" Include="--cache-dir:$(_CsharpcEffectiveCacheDir)" />
       <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $([MSBuild]::Escape($(CsharpcArgs.Replace(&quot;&#xD;&quot;, &quot; &quot;).Replace(&quot;&#xA;&quot;, &quot; &quot;))))" />

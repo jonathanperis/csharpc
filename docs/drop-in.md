@@ -115,6 +115,7 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 | `StackTraceSupport` | `false` suppresses stack-trace recording unless `--stack-traces` is passed explicitly. `true` or omitted uses automatic recording. |
 | `StripSymbols` | `true` enables `--strip`; `false` enables `--no-strip`. Explicit CLI flags take precedence. |
 | `IlcFrameworkNativePath` | Points to a directory of .NET native shim archives (equivalent to `--framework-native-path`). |
+| `CsharpcOpenSslPath` | Points to a directory of bundled OpenSSL 3 static or shared libraries on Linux and Android targets (equivalent to `--openssl-path`). |
 | `EventSourceSupport` | Forwarded as a `RuntimeHostConfigurationOption` feature switch. |
 | `UseSizeOptimizedLinq` | Forwarded as a `RuntimeHostConfigurationOption` feature switch (enabled by default in AOT mode). |
 | `AutoreleasePoolSupport` | Forwarded as `EnableAutoreleasePool` when set. |
