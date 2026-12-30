@@ -70,8 +70,10 @@ jobs:
             echo '```'
             lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
             free -h | head -2
+            grep -m5 -E '^(CPU implementer|CPU architecture|CPU variant|CPU part|Features)' /proc/cpuinfo || true
+            python3 -c 'import ctypes; r = ctypes.CDLL(None).prctl(51, 0, 0, 0, 0); print("PR_SVE_GET_VL:", r if r < 0 else (r & 0xffff))' || true
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Throughput, size and compile time (best of 5)
         run: |
@@ -123,6 +125,8 @@ jobs:
 
       - name: Executed instructions (deterministic)
         run: |
+          grep -m5 -E '^(CPU implementer|CPU architecture|CPU variant|CPU part|Features)' /proc/cpuinfo || true
+          python3 -c 'import ctypes; r = ctypes.CDLL(None).prctl(51, 0, 0, 0, 0); print("PR_SVE_GET_VL:", r if r < 0 else (r & 0xffff))' || true
           benchmarks/instructions.sh | tee instructions.md
           { echo "## Executed instructions, csharpc -O2 (${{ matrix.arch }})"; cat instructions.md; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -176,8 +180,10 @@ jobs:
             echo '```'
             lscpu | grep -E 'Model name|^CPU\(s\)|Thread|MHz' || true
             free -h | head -2
+            grep -m5 -E '^(CPU implementer|CPU architecture|CPU variant|CPU part|Features)' /proc/cpuinfo || true
+            python3 -c 'import ctypes; r = ctypes.CDLL(None).prctl(51, 0, 0, 0, 0); print("PR_SVE_GET_VL:", r if r < 0 else (r & 0xffff))' || true
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Throughput and GC latency with concurrent marking (--gc-concurrent, docs/adr/0020)
         run: |

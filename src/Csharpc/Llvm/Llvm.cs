@@ -856,10 +856,35 @@ public sealed class TargetMachine : IDisposable
     /// <summary>Known 128-bit SVE Armv9 CPUs where LLVM's VLA SVE lowering adds predication overhead vs NEON 2D (and breaks Valgrind in instructions.sh).</summary>
     private static readonly HashSet<string> s_arm64Sve128Cpus = new(StringComparer.Ordinal)
     {
-        "neoverse-n2", "neoverse-v2", "cobalt-100", "grace",
+        "neoverse-n2", "neoverse-n3", "neoverse-v2", "neoverse-v3", "cobalt-100", "grace",
         "cortex-a510", "cortex-a710", "cortex-a715", "cortex-a720",
         "cortex-x2", "cortex-x3", "cortex-x4",
     };
+
+    private static bool? s_hostSve128Bit;
+
+    /// <summary>
+    /// Queries Linux PR_SVE_GET_VL (51) so virtualized Armv9 hosts where LLVMGetHostCPUName()
+    /// falls back to "generic" (e.g. Cobalt 100 on LLVM 20) still detect 128-bit SVE accurately.
+    /// </summary>
+    private static bool IsHostSve128Bit()
+    {
+        if (s_hostSve128Bit is { } cached) return cached;
+        var result = false;
+        if (OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+        {
+            try
+            {
+                const int PrSveGetVl = 51;
+                const int PrSveVlLenMask = 0xffff;
+                var vl = LinuxPrctl(PrSveGetVl, 0, 0, 0, 0);
+                result = vl > 0 && (vl & PrSveVlLenMask) == 16;
+            }
+            catch { }
+        }
+        s_hostSve128Bit = result;
+        return result;
+    }
 
     private static bool IsAArch64Triple(string triple) =>
         triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal);
@@ -887,7 +912,8 @@ public sealed class TargetMachine : IDisposable
         {
             var hostFeatures = TakeMessage(LLVMGetHostCPUFeatures())!;
             features = string.IsNullOrEmpty(features) ? hostFeatures : hostFeatures + "," + features;
-            if (explicitCpu is null && explicitFeatures is null && IsAArch64Triple(triple) && s_arm64Sve128Cpus.Contains(cpu))
+            if (explicitCpu is null && explicitFeatures is null && IsAArch64Triple(triple)
+                && (IsHostSve128Bit() || s_arm64Sve128Cpus.Contains(cpu)))
                 features += ",-sve,-sve2";
         }
         else

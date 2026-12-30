@@ -15,6 +15,11 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 echo "| benchmark | csharpc -O2 instructions |"
 echo "|---|---:|"
+EXTRA_FLAGS=()
+if [[ "$(uname -m)" == "aarch64" ]]; then
+  # Valgrind 3.22 on Ubuntu 24.04 arm64 does not decode Armv8.3+ RCPC (ldapr) or SVE/MOPS/CSSC/FLAGM.
+  EXTRA_FLAGS=(--features "-sve,-sve2,-rcpc,-rcpc-immo,-mops,-cssc,-flagm")
+fi
 failed=0
 for src in "$PROGRAMS"/*.cs; do
   name="$(basename "$src" .cs)"
@@ -26,7 +31,7 @@ for src in "$PROGRAMS"/*.cs; do
       || { echo "| $name | csc build error |"; failed=1; continue; }
     input="$WORK/$name-il/$name.dll"
   fi
-  if ! "$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" -c Release -O2 "$input" -o "$WORK/$name" 2> "$WORK/$name.log"; then
+  if ! "$DOTNET" "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" -c Release -O2 "${EXTRA_FLAGS[@]}" "$input" -o "$WORK/$name" 2> "$WORK/$name.log"; then
     echo "| $name | compile error |"; failed=1; continue
   fi
   stdin="$PROGRAMS/$name.stdin"; [[ -f "$stdin" ]] || stdin=/dev/null
