@@ -94,7 +94,8 @@ Most flags in this section also have an environment-variable override, which is 
 | `--pgo-use <profdata>` | off | — | Optimizes using an indexed `.profdata` or text `:ir` LLVM IR profile (`PgoDataFile` / `CsharpcPgoUse`). |
 | `--sample-profile <prof>` | off | — | Optimizes using an LLVM SamplePGO profile (`CsharpcSampleProfile`). |
 | `--bolt <profile>` | off | — | Runs post-link `llvm-bolt` layout optimization on ELF executables/shared libraries (`CsharpcBoltProfile`). |
-| `--cache-dir <dir>` | off | `CSHARPC_CACHE_DIR` | Content-addressed object cache for incremental builds (`CsharpcCacheDir`, [ADR 0028](adr/0028-object-cache-and-compile-scaling.md)). |
+| `--cache-dir <dir>` | `obj/.../csharpc-cache` (`.csproj`) / off (`.cs`) | `CSHARPC_CACHE_DIR` | Content-addressed whole-build (`BuildCache`) and object (`ObjectCache`) cache for incremental builds (`CsharpcCacheDir`, [ADR 0028](adr/0028-object-cache-and-compile-scaling.md)). |
+| `--no-cache` | off | `CSHARPC_NO_CACHE=1` | Disables both whole-build and object caching (`CsharpcUseCache=false`). Explicit `--cache-dir` overrides `CSHARPC_NO_CACHE=1`. |
 | `--hardening <level>` | `default` | — | Sets exploit mitigations: `none` (or `off`), `default` (or `on`), or `max` (adds CET on x86-64, BTI+PAC on AArch64, and Spectre v1 SLH). Also accepted as `--hardening=<level>`. |
 | `--sanitize <list>` | off | `CSHARPC_SANITIZE` | Compiles `csrt` with LLVM sanitizers, for example `--sanitize=address,undefined`. Also accepted as `--sanitize=<list>`. |
 
@@ -150,7 +151,8 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_SANITIZE` | Same as `--sanitize=<list>`. |
 | `CSHARPC_WASM_EH=polling` | Forces explicit pending-exception polling on WebAssembly instead of finalized `exnref` Wasm EH on LLVM 20+. |
 | `CSHARPC_ORDERED_REDUCTIONS=0` | Disables default LLVM `-force-ordered-reductions` vectorization for ordered floating-point reductions. |
-| `CSHARPC_CACHE_DIR` | Default directory for `--cache-dir`. |
+| `CSHARPC_CACHE_DIR` | Default directory for `--cache-dir` (overrides the default project-local `obj/` cache). |
+| `CSHARPC_NO_CACHE=1` | Same as `--no-cache`. |
 | `CSHARPC_LLVM_PROFDATA` | Overrides the `llvm-profdata` binary path used by `--pgo-use` when indexing text `:ir` profiles. |
 | `CSHARPC_BOLT` | Overrides the `llvm-bolt` binary path used by `--bolt`. |
 

@@ -75,6 +75,11 @@
       <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath($(IlcFrameworkNativePath)))</_CsharpcResolvedFrameworkNativePath>
       <_CsharpcNormalizedSdkPath Condition="'$(IlcSdkPath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcSdkPath)))</_CsharpcNormalizedSdkPath>
       <_CsharpcNormalizedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([MSBuild]::NormalizeDirectory($(IlcFrameworkNativePath)))</_CsharpcNormalizedFrameworkNativePath>
+      <_CsharpcDefaultCacheBase Condition="'$(NativeIntermediateOutputPath)' != ''">$(NativeIntermediateOutputPath)</_CsharpcDefaultCacheBase>
+      <_CsharpcDefaultCacheBase Condition="'$(_CsharpcDefaultCacheBase)' == ''">$(IntermediateOutputPath)</_CsharpcDefaultCacheBase>
+      <_CsharpcDefaultCacheDir Condition="'$(_CsharpcDefaultCacheBase)' != ''">$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(_CsharpcDefaultCacheBase)csharpc-cache))</_CsharpcDefaultCacheDir>
+      <_CsharpcEffectiveCacheDir Condition="'$(CsharpcUseCache)' != 'false' and '$(CsharpcCacheDir)' != ''">$(CsharpcCacheDir)</_CsharpcEffectiveCacheDir>
+      <_CsharpcEffectiveCacheDir Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' == '' and '$(CSHARPC_CACHE_DIR)' == '' and '$(CSHARPC_NO_CACHE)' != '1'">$(_CsharpcDefaultCacheDir)</_CsharpcEffectiveCacheDir>
     </PropertyGroup>
     <ItemGroup>
       <_CsharpcSdkExcludePrefix Remove="@(_CsharpcSdkExcludePrefix)" />
@@ -104,6 +109,8 @@
       <_CsharpcPublishAotArg Condition="'$(_targetOS)' != ''" Include="--targetos:$(_targetOS)" />
       <_CsharpcPublishAotArg Condition="'$(_targetArchitectureWithAbi)' != ''" Include="--targetarch:$(_targetArchitectureWithAbi)" />
       <_CsharpcPublishAotArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
+      <_CsharpcPublishAotArg Condition="'$(CsharpcUseCache)' == 'false'" Include="--no-cache" />
+      <_CsharpcPublishAotArg Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" Include="--cache-dir:$(_CsharpcEffectiveCacheDir)" />
       <_CsharpcPublishAotArg Condition="'$(CsharpcArgs)' != ''" Include="# CsharpcArgs: $([MSBuild]::Escape($(CsharpcArgs.Replace(&quot;&#xD;&quot;, &quot; &quot;).Replace(&quot;&#xA;&quot;, &quot; &quot;))))" />
 
       <!-- Extra guard against any ILCompiler SDK/runtime libraries added outside SetupOSSpecificProps. -->

@@ -190,8 +190,12 @@ public sealed record CompilerOptions
     /// </summary>
     public bool GcConcurrent { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_GC_CONCURRENT") == "1";
     public List<string> Defines { get; } = [];
-    /// <summary>--cache-dir &lt;dir&gt; (or $CSHARPC_CACHE_DIR): content-addressed object file cache for incremental builds.</summary>
-    public string? CacheDir { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_CACHE_DIR") is { Length: > 0 } cd ? cd : null;
+    /// <summary>--no-cache (or $CSHARPC_NO_CACHE=1): disable both whole-build and object caching.</summary>
+    public bool NoCache { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_NO_CACHE") == "1";
+    /// <summary>--cache-dir &lt;dir&gt; (or $CSHARPC_CACHE_DIR): content-addressed build and object cache for incremental builds (default: &lt;IntermediateOutputPath&gt;/csharpc-cache for .csproj builds).</summary>
+    public string? CacheDir { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_NO_CACHE") == "1"
+        ? null
+        : Environment.GetEnvironmentVariable("CSHARPC_CACHE_DIR") is { Length: > 0 } cd ? Path.GetFullPath(cd) : null;
     public string CC { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_CC") ?? "clang";
     /// <summary>A .csproj to evaluate instead of loose files (drop-in mode).</summary>
     public string? Project { get; set; }
@@ -287,7 +291,8 @@ public sealed record CompilerOptions
           --hardening <level>    none | default (full RELRO, NX, stack probes, hardened runtime) | max (+ CET IBT/SHSTK or BTI/PAC, SLH)
           --sanitize <list>      Build the runtime with sanitizers, e.g. address,undefined (testing; $CSHARPC_SANITIZE)
           --cc <path>            C compiler used as linker driver (default: $CSHARPC_CC or clang)
-          --cache-dir <dir>      Content-addressed object cache for incremental builds (also $CSHARPC_CACHE_DIR)
+          --cache-dir <dir>      Content-addressed build and object cache (default: <IntermediateOutputPath>/csharpc-cache for .csproj; opt-in for loose .cs; also $CSHARPC_CACHE_DIR)
+          --no-cache             Disable both build and object caching (also $CSHARPC_NO_CACHE=1)
           --dump-cfg             Print Roslyn's control-flow graphs (csharpc's "MIR")
           --dump-il              Print the IL blocks of methods compiled from IL
           --il-survey            Also lower every non-generic method of the referenced IL assemblies (tools/il-survey)
@@ -473,10 +478,15 @@ public sealed record CompilerOptions
                 case var _ when a.StartsWith("--sanitize="): o.Sanitize = ValidateSanitize(a["--sanitize=".Length..]); break;
                 case var _ when a.StartsWith("--hardening="): o.Hardening = Driver.Hardening.Parse(a["--hardening=".Length..]); break;
                 case "--cc": o.CC = Next(); break;
+                case "--no-cache":
+                    o.NoCache = true;
+                    o.CacheDir = null;
+                    break;
                 case "--cache-dir":
                 {
                     var dir = Next();
                     if (string.IsNullOrWhiteSpace(dir)) throw new ArgumentException("missing value for '--cache-dir'");
+                    o.NoCache = false;
                     o.CacheDir = Path.GetFullPath(dir);
                     break;
                 }
@@ -484,6 +494,7 @@ public sealed record CompilerOptions
                 {
                     var dir = a["--cache-dir=".Length..];
                     if (string.IsNullOrWhiteSpace(dir)) throw new ArgumentException("missing value for '--cache-dir'");
+                    o.NoCache = false;
                     o.CacheDir = Path.GetFullPath(dir);
                     break;
                 }

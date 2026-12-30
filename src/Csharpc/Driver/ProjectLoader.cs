@@ -75,6 +75,7 @@ public sealed record ProjectInfo
     public string? AutoreleasePoolSupport { get; init; }
     public string? ExportUnmanagedEntrypoints { get; init; }
     public string? OrderFile { get; init; }
+    public string? IntermediateOutputPath { get; init; }
     public List<string> TrimmerRootDescriptors { get; } = [];
     public List<string> RdXmlFiles { get; } = [];
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
@@ -100,7 +101,7 @@ public static class ProjectLoader
         "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
         "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
         "ServerGarbageCollection", "DebuggerSupport",
-        "MSBuildProjectExtensionsPath", "MSBuildAllProjects",
+        "MSBuildProjectExtensionsPath", "MSBuildAllProjects", "IntermediateOutputPath", "BaseIntermediateOutputPath",
     ];
 
     /// <summary>
@@ -583,6 +584,11 @@ public static class ProjectLoader
             OrderFile = Prop("IlcOrderFile")?.Trim() is { Length: > 0 } orderFile
                 ? Path.GetFullPath(orderFile, Path.GetDirectoryName(projectPath)!)
                 : null,
+            IntermediateOutputPath = Prop("IntermediateOutputPath") is { } iop
+                ? Path.GetFullPath(iop, Path.GetDirectoryName(projectPath)!)
+                : Prop("BaseIntermediateOutputPath") is { } biop
+                    ? Path.GetFullPath(biop, Path.GetDirectoryName(projectPath)!)
+                    : Path.Combine(Path.GetDirectoryName(projectPath)!, "obj"),
             // csc gets /optimize from Optimize, and writes a PDB (which gives stack traces their
             // " in file:line N") for any DebugType but none; DebugSymbols (false in Release) only
             // matters without a DebugType.
@@ -725,7 +731,7 @@ public static class ProjectLoader
                 var extDir = Path.GetFullPath(extensionsPath!, directory);
                 var extPrefix = extDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 stampPath = Path.Combine(extDir, RestoreStampFileName);
-                restoreFingerprint = RestoreInputFingerprint(projectPath, directory, configuration, runtimeIdentifier, allProjects, extPrefix, out _);
+                restoreFingerprint = RestoreInputFingerprint(projectPath, directory, configuration, runtimeIdentifier, globalProperties, allProjects, extPrefix, out _);
             }
         }
         args.AddRange([$"-p:Configuration={configuration}",
@@ -797,15 +803,15 @@ public static class ProjectLoader
         IReadOnlyDictionary<string, string>? globalProperties,
         IReadOnlyList<string> projectReferences,
         string? extensionsPath) =>
-        // Global properties can alter conditional PackageReference/TFM/RID evaluation;
-        // projects with ProjectReferences can inherit PackageReference changes from transitive graphs.
-        globalProperties is not { Count: > 0 } && projectReferences.Count == 0 && !string.IsNullOrEmpty(extensionsPath);
+        // Projects with ProjectReferences can inherit PackageReference changes from transitive graphs.
+        projectReferences.Count == 0 && !string.IsNullOrEmpty(extensionsPath);
 
     private static string? RestoreInputFingerprint(
         string projectPath,
         string directory,
         string configuration,
         string? runtimeIdentifier,
+        IReadOnlyDictionary<string, string>? globalProperties,
         string? allProjects,
         string extPrefix,
         out bool hasDirectoryPackagesProps)
@@ -853,9 +859,14 @@ public static class ProjectLoader
             return null;
         }
         var sb = new StringBuilder();
-        sb.Append("csharpc-restore-v1\n");
+        sb.Append("csharpc-restore-v2\n");
         sb.Append("cfg=").Append(configuration).Append('\n');
         sb.Append("rid=").Append(runtimeIdentifier ?? "").Append('\n');
+        if (globalProperties is { Count: > 0 })
+        {
+            foreach (var (key, value) in globalProperties.OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+                sb.Append("prop:").Append(key).Append('=').Append(value).Append('\n');
+        }
         foreach (var (path, stat) in tracked)
             sb.Append(path).Append('\t').Append(stat).Append('\n');
         return sb.ToString();
@@ -887,7 +898,7 @@ public static class ProjectLoader
                 return false;
             if (stampInfo.LastWriteTimeUtc < assetsInfo.LastWriteTimeUtc || stampInfo.LastWriteTimeUtc < cacheInfo.LastWriteTimeUtc)
                 return false;
-            var currentFingerprint = RestoreInputFingerprint(projectPath, directory, configuration, runtimeIdentifier, allProjects, extPrefix, out var hasDirectoryPackagesProps);
+            var currentFingerprint = RestoreInputFingerprint(projectPath, directory, configuration, runtimeIdentifier, globalProperties, allProjects, extPrefix, out var hasDirectoryPackagesProps);
             if (currentFingerprint is null || !string.Equals(File.ReadAllText(stampPath, Encoding.UTF8), currentFingerprint, StringComparison.Ordinal))
                 return false;
 

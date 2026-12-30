@@ -16,6 +16,7 @@ internal static class ObjectCache
 {
     private const string FormatTag = "csharpc-objcache-v1";
     private static readonly byte[] s_compilerFingerprint = ComputeCompilerFingerprint();
+    internal static ReadOnlySpan<byte> CompilerFingerprint => s_compilerFingerprint;
 
     private static byte[] ComputeCompilerFingerprint()
     {

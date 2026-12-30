@@ -74,10 +74,6 @@ public sealed class Compiler(CompilerOptions options)
         if (Pgo.Validate(options, triple, wasm) is { } pgoError) return Fail(pgoError);
         using var pgoUseScope = Pgo.PrepareUseProfile(options, out var effectivePgoUsePath, out var pgoPrepError);
         if (pgoPrepError is not null) return Fail(pgoPrepError);
-        Pgo.ConfigureLlvmOptions(effectivePgoUsePath, options.SampleProfile);
-        var pgoProfile = Pgo.LoadProfile(options, options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null);
-        if (pgoProfile is not null)
-            Phase($"load PGO profile ({pgoProfile.Format}, {pgoProfile.CountsBySymbol.Count} function(s))");
         string[] coreLibDefines =
         [
             wasm ? "CSHARPC_TARGET_WASI" : windows ? "CSHARPC_TARGET_WINDOWS" : darwin ? "CSHARPC_TARGET_MACOS" : "CSHARPC_TARGET_LINUX",
@@ -85,7 +81,55 @@ public sealed class Compiler(CompilerOptions options)
             // The architecture (RuntimeInformation.ProcessArchitecture, the runtime identifier).
             wasm ? "CSHARPC_TARGET_WASM32" : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "CSHARPC_TARGET_ARM64" : "CSHARPC_TARGET_X64",
         ];
-        var lowered = Lower(triple, darwin, windows, wasm, coreLibDefines, pgoProfile, out var exitCode);
+        var prepared = PrepareInputs(triple, windows, wasm, coreLibDefines, out var exitCode);
+        if (prepared is null) return exitCode;
+
+        var actualOutput = ResolveActualOutputPath(options, windows, wasm);
+        var capturedDiagnostics = new List<BuildCache.CachedDiagnostic>();
+        string? buildCacheKey = null;
+        if (BuildCache.IsEligible(options, darwin, wasm))
+        {
+            using var probeTarget = TargetMachine.Create(options.Target, options.OptLevel switch
+            {
+                0 => LLVMCodeGenOptLevel.None,
+                1 => LLVMCodeGenOptLevel.Less,
+                3 => LLVMCodeGenOptLevel.Aggressive,
+                _ => LLVMCodeGenOptLevel.Default,
+            }, options.Cpu, options.Features, options.OptimisticIsa);
+            var probeToolchain = new Toolchain(options, probeTarget);
+            var shimArchives = ShimArchives(prepared.LinkedShims, probeTarget.Triple);
+            buildCacheKey = BuildCache.ComputeKey(new BuildCache.Inputs(
+                options, probeTarget, probeToolchain, prepared.Settings, prepared.MainProgram, prepared.IlPaths,
+                prepared.DirectPInvokeEntries, prepared.DirectPInvokeLists, prepared.NativeLibraries,
+                prepared.NativeSystemLibraries, prepared.LinkerArgs, prepared.NativeLinkArguments,
+                prepared.Descriptors, prepared.RdXmlFiles, prepared.LinkedShims, shimArchives,
+                effectivePgoUsePath, actualOutput, darwin, windows, browserWasm));
+            if (BuildCache.TryRestore(options.CacheDir!, buildCacheKey, actualOutput, options, windows, out var replayed))
+            {
+                foreach (var diag in replayed)
+                {
+                    if (diag.UseDiagnosticFormat) WriteDiagnostic(diag.Text, isError: false);
+                    else Console.Error.WriteLine(diag.Text);
+                }
+                if (browserWasm && options.Emit == EmitKind.Exe)
+                {
+                    var mjsPath = Path.ChangeExtension(actualOutput, ".mjs");
+                    BrowserWasmHost.WriteModule(mjsPath, Path.GetFileName(actualOutput));
+                    if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {mjsPath}");
+                }
+                CopyNativeAssets(prepared.Settings.NativeAssets, actualOutput);
+                Phase($"build cache hit ({buildCacheKey[..12]})");
+                if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {actualOutput}");
+                return 0;
+            }
+            Phase($"build cache miss ({buildCacheKey[..12]})");
+        }
+
+        Pgo.ConfigureLlvmOptions(effectivePgoUsePath, options.SampleProfile);
+        var pgoProfile = Pgo.LoadProfile(options, options.Verbose ? m => Console.Error.WriteLine($"             {m}") : null);
+        if (pgoProfile is not null)
+            Phase($"load PGO profile ({pgoProfile.Format}, {pgoProfile.CountsBySymbol.Count} function(s))");
+        var lowered = Lower(prepared, pgoProfile, capturedDiagnostics, out exitCode);
         if (lowered is null) return exitCode;
         using var llvm = lowered.Llvm;
         using var target = lowered.Target;
@@ -421,7 +465,11 @@ public sealed class Compiler(CompilerOptions options)
                     }
                     var objLinkInputs = toolchain.ObjectLinkRequirements(target.Triple, ShimArchives(linkedShims, target.Triple), nativeLinkArguments, runtimeEmbedded: runtimeLto || combineRuntimeObjects);
                     if (objLinkInputs.Count > 0)
-                        Console.Error.WriteLine($"csharpc: note: native link also requires: {string.Join(' ', objLinkInputs)}");
+                    {
+                        var note = $"csharpc: note: native link also requires: {string.Join(' ', objLinkInputs)}";
+                        capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(note, UseDiagnosticFormat: false));
+                        Console.Error.WriteLine(note);
+                    }
                     break;
                 case EmitKind.Exe:
                     var obj = Path.Combine(tempDir!, "program.o");
@@ -431,7 +479,9 @@ public sealed class Compiler(CompilerOptions options)
                         if (prebuiltObjects is not null)
                         {
                             objects = prebuiltObjects;
-                            if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
+                            if (options.NativeLib == NativeLibKind.Static)
+                                toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments],
+                                    note => { capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(note, UseDiagnosticFormat: false)); Console.Error.WriteLine(note); });
                             else if (options.BoltProfile is { } boltProf1)
                             {
                                 var preBolt = Path.Combine(tempDir!, "program.prebolt");
@@ -483,7 +533,9 @@ public sealed class Compiler(CompilerOptions options)
                                 ObjectCache.StoreSet(options.CacheDir!, singleModuleCacheKey, objects);
                             Phase(objects.Count > 1 ? $"codegen (LLVM backend, {objects.Count} partitions)" : "codegen (LLVM backend)");
                         }
-                        if (options.NativeLib == NativeLibKind.Static) toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments]);
+                        if (options.NativeLib == NativeLibKind.Static)
+                            toolchain.Archive(target.Triple, objects, output, runtimeLto, [.. ShimArchives(linkedShims, target.Triple), .. nativeLinkArguments],
+                                note => { capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(note, UseDiagnosticFormat: false)); Console.Error.WriteLine(note); });
                         else if (options.BoltProfile is { } boltProf2)
                         {
                             var preBolt = Path.Combine(tempDir!, "program.prebolt");
@@ -522,20 +574,37 @@ public sealed class Compiler(CompilerOptions options)
         if (options.Emit != EmitKind.Exe) Phase("emit");
         // The packages' native libraries for the target (NuGet's runtimes/<rid>/native) go next to the executable, where
         // P/Invoke probing looks first (csrt_pinvoke_load_library), as `dotnet publish` places them for the host.
-        if (options.Emit == EmitKind.Exe && nativeAssets.Length > 0 && Path.GetDirectoryName(Path.GetFullPath(output)) is { } assetDirectory)
-            foreach (var asset in nativeAssets.Where(a => !IsStaticArchive(a)))
-            {
-                var destination = Path.Combine(assetDirectory, Path.GetFileName(asset));
-                if (!string.Equals(Path.GetFullPath(asset), destination, StringComparison.Ordinal)) File.Copy(asset, destination, overwrite: true);
-                if (options.Verbose) Console.Error.WriteLine($"csharpc: native asset {destination}");
-            }
+        CopyNativeAssets(nativeAssets, actualOutput);
         foreach (var dgmlPath in new[] { options.DgmlLogPath, options.ScanDgmlLogPath }.OfType<string>().Distinct(StringComparer.Ordinal))
         {
             WriteDgmlLog(dgmlPath, dgmlTypes);
             if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {dgmlPath}");
         }
-        if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {output}");
+        if (buildCacheKey is not null)
+            BuildCache.Store(options.CacheDir!, buildCacheKey, actualOutput, options, windows, capturedDiagnostics);
+        if (options.Verbose) Console.Error.WriteLine($"csharpc: wrote {actualOutput}");
         return 0;
+    }
+
+    private static string ResolveActualOutputPath(CompilerOptions options, bool windows, bool wasm)
+    {
+        var output = options.OutputPath;
+        if (options.Emit == EmitKind.Exe && wasm && Path.GetExtension(output).Length == 0) return output + ".wasm";
+        if (options.Emit == EmitKind.Exe && windows && options.NativeLib != NativeLibKind.Shared && Path.GetExtension(output).Length == 0) return output + ".exe";
+        return output;
+    }
+
+    private void CopyNativeAssets(IReadOnlyList<string> nativeAssets, string output)
+    {
+        if (options.Emit != EmitKind.Exe || nativeAssets.Count == 0 || Path.GetDirectoryName(Path.GetFullPath(output)) is not { } assetDirectory)
+            return;
+        foreach (var asset in nativeAssets.Where(a => !IsStaticArchive(a)))
+        {
+            Directory.CreateDirectory(assetDirectory);
+            var destination = Path.Combine(assetDirectory, Path.GetFileName(asset));
+            if (!string.Equals(Path.GetFullPath(asset), destination, StringComparison.Ordinal)) File.Copy(asset, destination, overwrite: true);
+            if (options.Verbose) Console.Error.WriteLine($"csharpc: native asset {destination}");
+        }
     }
 
     private static void WriteDgmlLog(string path, IReadOnlyList<(string Assembly, string TypeName)> types)
@@ -587,13 +656,29 @@ public sealed class Compiler(CompilerOptions options)
         string[] AssemblyNames,
         IReadOnlyList<(string Assembly, string TypeName)> DgmlTypeMetadata);
 
+    private sealed record PreparedInputs(
+        FrontendSettings Settings,
+        IlProgram? MainProgram,
+        List<string> IlPaths,
+        SortedSet<string> LinkedShims,
+        List<string> DirectPInvokeEntries,
+        List<string> DirectPInvokeLists,
+        List<string> NativeLibraries,
+        List<string> NativeSystemLibraries,
+        List<string> LinkerArgs,
+        HashSet<string> DirectPInvokes,
+        string[] NativeLinkArguments,
+        List<string> Descriptors,
+        List<string> RdXmlFiles,
+        IReadOnlyList<string> OrderEntries,
+        bool Windows,
+        bool Wasm);
+
     /// <summary>
-    /// Runs the front-end (project evaluation, IL loading, Roslyn binding) and CFG/IL -> LLVM IR lowering
-    /// in its own frame so every front-end and codegen object becomes unreachable before LLVM optimizes
-    /// or code-generates the module (#667).
+    /// Evaluates project/IL/source inputs, resolves framework IL, corelib IL, descriptors, native link inputs,
+    /// and default project-local cache path before consulting <see cref="BuildCache"/> or loading IL/Roslyn state.
     /// </summary>
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private LoweredProgram? Lower(string triple, bool darwin, bool windows, bool wasm, string[] coreLibDefines, PgoProfile? pgoProfile, out int exitCode)
+    private PreparedInputs? PrepareInputs(string triple, bool windows, bool wasm, string[] coreLibDefines, out int exitCode)
     {
         exitCode = 0;
         FrontendSettings settings;
@@ -609,6 +694,11 @@ public sealed class Compiler(CompilerOptions options)
             var (projectSettings, root, all) = ProjectLoader.Load(project, options.Configuration, options.Verbose ? Console.Error : null, options.Properties,
                 RuntimeIdentifiers.FromTriple(triple) ?? (wasm ? null : RuntimeIdentifiers.Host));
             Phase($"evaluate project ({all.Count} project(s), {projectSettings.Files.Count} file(s))");
+            if (!options.NoCache && options.CacheDir is null)
+            {
+                var intermediateDir = root.IntermediateOutputPath ?? Path.Combine(root.ProjectDirectory, "obj");
+                options.CacheDir = Path.Combine(intermediateDir, "csharpc-cache");
+            }
             // NativeAOT's hosting properties (NativeLib, ExportsFile, UnmanagedEntryPointsAssembly items); the command line's win.
             if (root.NativeLib is { } nativeLib)
             {
@@ -873,6 +963,54 @@ public sealed class Compiler(CompilerOptions options)
             }
             Phase("corelib assembly");
         }
+        // DirectPInvoke entries, and the files that satisfy them (NativeLibrary items, and static archives among the packages'
+        // native assets named like a DirectPInvoke library: lib<name>.a, <name>.a, <name>.lib).
+        HashSet<string> directPInvokes = new(StringComparer.Ordinal);
+        foreach (var entry in directPInvokeEntries) if (entry.Trim() is { Length: > 0 } trimmed) directPInvokes.Add(trimmed);
+        foreach (var list in directPInvokeLists)
+        {
+            if (!File.Exists(list)) { exitCode = Fail($"DirectPInvokeList: file '{list}' not found"); return null; }
+            foreach (var line in File.ReadLines(list))
+                if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) directPInvokes.Add(entry);
+        }
+        var nativeAssetArchives = settings.NativeAssets.Where(IsStaticArchive).ToList();
+        foreach (var archive in nativeAssetArchives)
+            if (NativeArchiveNames(Path.GetFileName(archive)).Any(name => directPInvokes.Contains(name) || directPInvokes.Any(d => d.StartsWith(name + "!", StringComparison.Ordinal)))
+                && !nativeLibraries.Contains(archive))
+                nativeLibraries.Add(archive);
+        foreach (var library in nativeLibraries)
+            if ((IsNativeLibraryFile(library) || library.Contains(Path.DirectorySeparatorChar) || library.Contains('/')) && !File.Exists(library))
+            {
+                exitCode = Fail($"NativeLibrary: file '{library}' not found");
+                return null;
+            }
+        string[] nativeLinkArguments = [.. nativeLibraries, .. nativeSystemLibraries.Select(n => "-l" + n), .. linkerArgs];
+        return new PreparedInputs(
+            settings, mainProgram, ilPaths, linkedShims, directPInvokeEntries, directPInvokeLists,
+            nativeLibraries, nativeSystemLibraries, linkerArgs, directPInvokes, nativeLinkArguments,
+            descriptors, rdXmlFiles, orderEntries, windows, wasm);
+    }
+
+    /// <summary>
+    /// Runs IL loading, Roslyn binding, and CFG/IL -> LLVM IR lowering
+    /// in its own frame so every front-end and codegen object becomes unreachable before LLVM optimizes
+    /// or code-generates the module (#667).
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private LoweredProgram? Lower(PreparedInputs prepared, PgoProfile? pgoProfile, List<BuildCache.CachedDiagnostic> capturedDiagnostics, out int exitCode)
+    {
+        exitCode = 0;
+        var settings = prepared.Settings;
+        var mainProgram = prepared.MainProgram;
+        var ilPaths = prepared.IlPaths;
+        var linkedShims = prepared.LinkedShims;
+        var directPInvokes = prepared.DirectPInvokes;
+        var nativeLinkArguments = prepared.NativeLinkArguments;
+        var descriptors = prepared.Descriptors;
+        var rdXmlFiles = prepared.RdXmlFiles;
+        var orderEntries = prepared.OrderEntries;
+        var windows = prepared.Windows;
+        var wasm = prepared.Wasm;
         IlAssemblySet il;
         try { il = IlAssemblySet.Load(ilPaths); }
         catch (Exception e) when (e is InvalidOperationException or IOException or BadImageFormatException) { exitCode = Fail(e.Message); return null; }
@@ -912,8 +1050,10 @@ public sealed class Compiler(CompilerOptions options)
         var errors = 0;
         foreach (var d in diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error || (options.ShowWarnings && d.Severity == DiagnosticSeverity.Warning)))
         {
-            WriteDiagnostic(d.ToString(), d.Severity == DiagnosticSeverity.Error);
+            var text = d.ToString();
+            WriteDiagnostic(text, d.Severity == DiagnosticSeverity.Error);
             if (d.Severity == DiagnosticSeverity.Error) errors++;
+            else capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(text, UseDiagnosticFormat: true));
         }
         // Entry-point errors (several Mains, a bad <StartupObject>) are compilation-level diagnostics
         // that the per-tree diagnostics above don't include; only look for them when there's no entry
@@ -990,28 +1130,6 @@ public sealed class Compiler(CompilerOptions options)
                     Phase($"stack-trace metadata (emit + PDB, {(stackTraces.HasPdb ? "ok" : "failed")})");
                 }
             }
-            // DirectPInvoke entries, and the files that satisfy them (NativeLibrary items, and static archives among the packages'
-            // native assets named like a DirectPInvoke library: lib<name>.a, <name>.a, <name>.lib).
-            HashSet<string> directPInvokes = new(StringComparer.Ordinal);
-            foreach (var entry in directPInvokeEntries) if (entry.Trim() is { Length: > 0 } trimmed) directPInvokes.Add(trimmed);
-            foreach (var list in directPInvokeLists)
-            {
-                if (!File.Exists(list)) { exitCode = Fail($"DirectPInvokeList: file '{list}' not found"); return null; }
-                foreach (var line in File.ReadLines(list))
-                    if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) directPInvokes.Add(entry);
-            }
-            var nativeAssetArchives = settings.NativeAssets.Where(IsStaticArchive).ToList();
-            foreach (var archive in nativeAssetArchives)
-                if (NativeArchiveNames(Path.GetFileName(archive)).Any(name => directPInvokes.Contains(name) || directPInvokes.Any(d => d.StartsWith(name + "!", StringComparison.Ordinal)))
-                    && !nativeLibraries.Contains(archive))
-                    nativeLibraries.Add(archive);
-            foreach (var library in nativeLibraries)
-                if ((IsNativeLibraryFile(library) || library.Contains(Path.DirectorySeparatorChar) || library.Contains('/')) && !File.Exists(library))
-                {
-                    exitCode = Fail($"NativeLibrary: file '{library}' not found");
-                    return null;
-                }
-            string[] nativeLinkArguments = [.. nativeLibraries, .. nativeSystemLibraries.Select(n => "-l" + n), .. linkerArgs];
             var codegen = new ModuleCodeGen(codegenCompilation, llvm, module, target)
             {
                 DirectPInvokes = directPInvokes,
@@ -1078,15 +1196,24 @@ public sealed class Compiler(CompilerOptions options)
             if (stackTraces is not null) codegen.Warnings.AddRange(stackTraces.Warnings);
             foreach (var w in codegen.Warnings.DistinctBy(w => w.Format()))
             {
-                WriteDiagnostic(AsWarning(w.Format()), isError: false);
+                var text = AsWarning(w.Format());
+                capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(text, UseDiagnosticFormat: true));
+                WriteDiagnostic(text, isError: false);
             }
             // --allow-unsupported: the errors it linked anyway, as warnings with the same code and text, and what that means at run time.
             if (codegen.ConvertedErrors.Count > 0)
             {
                 var converted = codegen.ConvertedErrors.DistinctBy(e => e.Format()).ToList();
-                foreach (var e in converted) WriteDiagnostic(AsWarning(e.Format()), isError: false);
-                WriteDiagnostic($"csharpc: warning : {converted.Count} construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): "
-                    + "the program may throw NotSupportedException at run time", isError: false);
+                foreach (var e in converted)
+                {
+                    var text = AsWarning(e.Format());
+                    capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(text, UseDiagnosticFormat: true));
+                    WriteDiagnostic(text, isError: false);
+                }
+                var summary = $"csharpc: warning : {converted.Count} construct(s) not supported by csharpc yet were compiled as stubs (--allow-unsupported): "
+                    + "the program may throw NotSupportedException at run time";
+                capturedDiagnostics.Add(new BuildCache.CachedDiagnostic(summary, UseDiagnosticFormat: true));
+                WriteDiagnostic(summary, isError: false);
             }
             // --generateunmanagedentrypoints itself is harmless everywhere (NativeAOT's targets pass System.Private.CoreLib,HIDDEN for
             // every PublishAot project); on wasm32 non-hidden exports become WASI reactor/component exports (#1063).

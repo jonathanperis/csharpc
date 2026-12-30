@@ -34,7 +34,7 @@ Both modes below compile the unmodified ASP.NET Core `Platform` application (`be
 - **Overall:** **219 better, 226 ties, 11 worse** of 456 metrics (`97.6 %`; worse cells cut from `36` in `51568938590` to `11`, **`-69.4 %`**), with `0` errors across all `37/37` load levels and `1.23×–8.97×` lower load-level peak RSS (`37/37` better, `0` worse; `run` peak RSS `1.46×–5.52×` lower, `7/7` better).
 - **Footprint:** Executable `16.24 vs 16.17 MiB`, container image `32.52 vs 32.45 MiB` (JIT `125.32 MiB`).
 - **Start-up and memory:** Start-up `457 vs 445 ms` (tie; CPU `480 vs 790 ms`, ctx switches `10,070 vs 20,413`), idle RSS **`31.2 vs 38.6 MiB`** (`-7.4 MiB`, `better`; anon `11.3 vs 18.6 MiB`).
-- **Build time:** `91 vs 26 s` (default `-O2`, opt-in `--cache-dir` speeds warm rebuilds `2.47×`).
+- **Build time:** `91 vs 26 s` cold (default `-O2`; default project-local `obj/` two-tier cache cuts warm unchanged `Platform` rebuilds to `1.1–1.7 s` standalone / `0.85 s` `--ilc`, and 1-line edits reuse `8/12` partitions — [ADR 0028](adr/0028-object-cache-and-compile-scaling.md)).
 - **Clean sweeps (zero worse metrics):** `JSON` (`61/12/0`), `Single query` (`48/25/0`, down from `16` worse), `Data updates` (`19/42/0`), and `Cached queries` (`16/45/0`). `Fortunes` halved (`8 -> 4` worse, `43/26/4`); `Plaintext` `15/32/2`; `Multiple queries` `16/43/2`.
 - *(Note: the `51881647095` `report` job exited `1` solely due to a transient Docker build failure on the `interim` JIT image; all `csharpc` builds, verifications, and measurements succeeded.)*
 

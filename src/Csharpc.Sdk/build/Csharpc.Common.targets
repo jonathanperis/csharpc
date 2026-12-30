@@ -4,6 +4,7 @@
     Csharpc.Sdk.targets, Csharpc.PublishAot.Implementation.targets, and Csharpc.NativeAot.targets.
   -->
   <PropertyGroup>
+    <CsharpcUseCache Condition="'$(CsharpcUseCache)' == ''">true</CsharpcUseCache>
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
     <_CsharpcSq>'</_CsharpcSq>

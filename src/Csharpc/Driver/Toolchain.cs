@@ -329,6 +329,63 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
 
     private static string RuntimeDir => Path.Combine(AppContext.BaseDirectory, "runtime");
 
+    /// <summary>
+    /// Fingerprints the resolved C toolchain, link/runtime flags, target options, and shipped runtime C/header sources
+    /// so <see cref="BuildCache"/> invalidates deterministically when any runtime source, flag, or linker changes.
+    /// </summary>
+    internal byte[] ComputeBuildFingerprint(string triple, IReadOnlyList<string>? nativeLinkArguments)
+    {
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendHashPart(hasher, triple);
+        AppendHashPart(hasher, CC);
+        AppendHashPart(hasher, CcVersion);
+        AppendHashPart(hasher, HasLld ? "1" : "0");
+        AppendHashPart(hasher, ResolveLldForCc(CC, triple) ?? "");
+        AppendHashPart(hasher, options.Sysroot ?? "");
+        AppendHashPart(hasher, target.IsDarwin ? (DarwinSdk ?? "") : "");
+        AppendHashPart(hasher, target.IsWasm ? WasiSdk : "");
+        AppendHashPart(hasher, SegmentMarkersLinked ? "1" : "0");
+        AppendHashPart(hasher, SupportsRuntimeLto ? "1" : "0");
+        AppendHashPart(hasher, SupportsRelr(nativeLinkArguments) ? "1" : "0");
+        AppendHashPart(hasher, SupportsRelocatableLink ? "1" : "0");
+        AppendHashPart(hasher, "--runtime-cflags--");
+        foreach (var flag in RuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--events-cflags--");
+        foreach (var flag in EventsRuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--unwind-cflags--");
+        foreach (var flag in UnwindRuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--leaf-cflags--");
+        foreach (var flag in LeafRuntimeCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--ported-cflags--");
+        foreach (var flag in PortedCFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, "--sanitize-cflags--");
+        foreach (var flag in SanitizerFlags) AppendHashPart(hasher, flag);
+        AppendHashPart(hasher, options.Emit.ToString());
+        AppendHashPart(hasher, options.NativeLib.ToString());
+        AppendHashPart(hasher, options.Strip?.ToString() ?? "default");
+        AppendHashPart(hasher, options.Static ? "1" : "0");
+        AppendHashPart(hasher, options.Debug ? "1" : "0");
+        AppendHashPart(hasher, options.Hardening.ToString());
+        if (Directory.Exists(RuntimeDir))
+        {
+            var files = Directory.GetFiles(RuntimeDir, "*", SearchOption.AllDirectories)
+                .Where(f => (f.EndsWith(".c", StringComparison.Ordinal) || f.EndsWith(".h", StringComparison.Ordinal))
+                    && !(target.IsWasm && Path.GetFileName(Path.GetDirectoryName(f)) == "globalization")
+                    && (target.IsWindows || Path.GetFileName(Path.GetDirectoryName(f)) != WindowsShimsDirectory))
+                .Order(StringComparer.Ordinal);
+            Span<byte> lengthPrefix = stackalloc byte[4];
+            foreach (var f in files)
+            {
+                AppendHashPart(hasher, Path.GetRelativePath(RuntimeDir, f).Replace('\\', '/'));
+                var bytes = File.ReadAllBytes(f);
+                BinaryPrimitives.WriteInt32LittleEndian(lengthPrefix, bytes.Length);
+                hasher.AppendData(lengthPrefix);
+                hasher.AppendData(bytes);
+            }
+        }
+        return hasher.GetHashAndReset();
+    }
+
     /// <summary>Compiles every src/runtime/*.c once per (sources, target, cc) and caches the objects.</summary>
     public string[] RuntimeObjects(string triple) => CompileRuntime(triple, bitcode: false).Outputs;
 
@@ -580,7 +637,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
     /// (NativeAOT's archive holds only its own object and leaves the runtime libraries to the host's link line; csharpc's
     /// is complete but for the system libraries: libm, pthreads, libdl).
     /// </summary>
-    public void Archive(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn, IReadOnlyList<string> otherInputs)
+    public void Archive(string triple, IReadOnlyList<string> programObjects, string output, bool runtimeLinkedIn, IReadOnlyList<string> otherInputs, Action<string>? onNote = null)
     {
         if (File.Exists(output)) File.Delete(output); // `ar r` would add to an old archive
         string[] runtime = runtimeLinkedIn ? [] : RuntimeObjects(triple);
@@ -588,7 +645,11 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         var ar = FindTool(arName) ?? (OperatingSystem.IsWindows() ? arName : "ar");
         Run(ar, ["rcs", output, .. programObjects, .. runtime]);
         if (otherInputs.Count > 0)
-            Console.Error.WriteLine($"csharpc: note: the host's link must also include: {string.Join(' ', otherInputs)}");
+        {
+            var note = $"csharpc: note: the host's link must also include: {string.Join(' ', otherInputs)}";
+            if (onNote is not null) onNote(note);
+            else Console.Error.WriteLine(note);
+        }
     }
 
     /// <summary>

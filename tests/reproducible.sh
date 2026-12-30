@@ -78,6 +78,20 @@ XDG_CACHE_HOME="$WORK/cache2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
   "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$WORK/dirB=/src" "$WORK/dirB/proj/ReproApp.csproj" -o "$WORK/out2/ReproApp"
 compare_hash "ReproApp.csproj (-O2, different dirs + PathMap)" "$WORK/out1/ReproApp" "$WORK/out2/ReproApp"
 
+# Verify default project-local obj/ cache (cold, warm hit, and --no-cache) produces identical bytes.
+XDG_CACHE_HOME="$WORK/cache1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$WORK/dirA=/src" -v "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_warm" > /dev/null 2> "$WORK/repro_warm.log"
+XDG_CACHE_HOME="$WORK/cache1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" --no-cache -p:PathMap="$WORK/dirA=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_nocache"
+if grep -q "build cache hit" "$WORK/repro_warm.log"; then
+  compare_hash "ReproApp.csproj (cold cached vs warm hit)" "$WORK/out1/ReproApp" "$WORK/out1/ReproApp_warm"
+  compare_hash "ReproApp.csproj (cold cached vs --no-cache)" "$WORK/out1/ReproApp" "$WORK/out1/ReproApp_nocache"
+else
+  echo "FAIL reproducible: expected build cache hit on warm ReproApp.csproj rebuild" >&2
+  cat "$WORK/repro_warm.log" >&2
+  fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]
