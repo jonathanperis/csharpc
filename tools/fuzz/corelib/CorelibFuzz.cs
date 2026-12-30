@@ -27,7 +27,7 @@ for (int i = 0; i < cases; i++)
 {
     state = (seed * 0x9E3779B97F4A7C15UL) ^ ((ulong)i * 0xD1B54A32D192ED03UL) ^ 0x2545F4914F6CDD1DUL;
     for (int k = 0; k < 4; k++) NextU64();
-    int target = cultureMode ? Next(6) : Next(13);
+    int target = cultureMode ? Next(6) : Next(17);
     string line;
     try { line = cultureMode ? RunCulture(target) : Run(target); }
     catch (Exception e) { line = e.GetType().Name + ": " + e.Message; }
@@ -44,8 +44,8 @@ string Run(int target)
             var sb = new StringBuilder(Escape(s)).Append(" -> ");
             sb.Append(int.TryParse(s, out int a) ? a.ToString() : "no").Append(' ');
             sb.Append(long.TryParse(s, out long b) ? b.ToString() : "no").Append(' ');
-            sb.Append(double.TryParse(s, out double c) ? c.ToString("R") : "no");
-            sb.Append(' ').Append(int.Parse(s));
+            sb.Append(double.TryParse(s, out double c) ? c.ToString("R") : "no").Append(' ');
+            sb.Append(TryOrException(() => int.Parse(s).ToString()));
             return sb.ToString();
         }
         case 1:
@@ -90,11 +90,12 @@ string Run(int target)
             string s = Text(StringAlphabet, 16), from = Text(StringAlphabet, 3), to = Text(StringAlphabet, 3);
             int start = Next(20) - 2, length = Next(20) - 2, width = Next(24) - 2;
             var sb = new StringBuilder();
-            sb.Append(Escape(s.Replace(from.Length > 0 ? from : "a", to))).Append('|');
-            sb.Append(string.Join("/", s.Split(from.Length > 0 ? from[0] : ','))).Append('|');
-            sb.Append(Escape(s.Trim())).Append('|').Append(Escape(s.PadLeft(width, '.'))).Append('|');
-            sb.Append(s.IndexOf(from)).Append('|');
-            sb.Append(Escape(s.Substring(start, length)));
+            sb.Append(TryOrException(() => Escape(s.Replace(from.Length > 0 ? from : "a", to)))).Append('|');
+            sb.Append(TryOrException(() => string.Join("/", s.Split(from.Length > 0 ? from[0] : ',')))).Append('|');
+            sb.Append(TryOrException(() => Escape(s.Trim()))).Append('|');
+            sb.Append(TryOrException(() => Escape(s.PadLeft(width, '.')))).Append('|');
+            sb.Append(TryOrException(() => s.IndexOf(from).ToString())).Append('|');
+            sb.Append(TryOrException(() => Escape(s.Substring(start, length))));
             return sb.ToString();
         }
         case 9:
@@ -178,13 +179,65 @@ string Run(int target)
             catch (Exception e) { sb.Append(e.GetType().Name).Append(": ").Append(Escape(e.Message)); }
             return sb.ToString();
         }
+        case 13:
+        {
+            // Base64 round-trip and malformed input handling.
+            int n = Next(40);
+            byte[] raw = new byte[n];
+            for (int j = 0; j < n; j++) raw[j] = (byte)Next(256);
+            string encoded = Convert.ToBase64String(raw);
+            byte[] roundTrip = Convert.FromBase64String(encoded);
+            string noisy = Text(Base64Alphabet, 24);
+            byte[] dst = new byte[noisy.Length + 4];
+            bool ok = Convert.TryFromBase64String(noisy, dst, out int bytesWritten);
+            string strict = TryOrException(() => Convert.ToHexString(Convert.FromBase64String(noisy)));
+            return n + " " + Escape(encoded) + " eq=" + raw.AsSpan().SequenceEqual(roundTrip)
+                + " | " + Escape(noisy) + " -> " + ok + "/" + bytesWritten + " " + strict;
+        }
+        case 14:
+        {
+            // Hex upper/lower encoding and decoding.
+            int n = Next(32);
+            byte[] raw = new byte[n];
+            for (int j = 0; j < n; j++) raw[j] = (byte)Next(256);
+            string upper = Convert.ToHexString(raw);
+            string lower = Convert.ToHexStringLower(raw);
+            string noisy = Text(HexAlphabet, 20);
+            string parsed = TryOrException(() => Convert.ToHexString(Convert.FromHexString(noisy)));
+            return upper + "|" + lower + "|" + raw.AsSpan().SequenceEqual(Convert.FromHexString(upper))
+                + "|" + raw.AsSpan().SequenceEqual(Convert.FromHexString(lower)) + "|" + Escape(noisy) + "->" + parsed;
+        }
+        case 15:
+        {
+            // UTF-8 encode/decode including lone surrogates and invalid byte sequences.
+            string text = Text(JsonStringAlphabet, 16);
+            byte[] bytes = Encoding.UTF8.GetBytes(text);
+            int byteCount = Encoding.UTF8.GetByteCount(text);
+            string back = Encoding.UTF8.GetString(bytes);
+            int bn = Next(24);
+            byte[] arbitrary = new byte[bn];
+            for (int j = 0; j < bn; j++) arbitrary[j] = (byte)Next(256);
+            string decoded = Encoding.UTF8.GetString(arbitrary);
+            return byteCount + "/" + bytes.Length + " " + Escape(back) + " | " + Escape(decoded);
+        }
+        case 16:
+        {
+            // Uri.TryCreate across absolute, relative, and combined forms.
+            string raw = Text(UriAlphabet, 24);
+            var kind = (UriKind)Next(3);
+            bool ok = Uri.TryCreate(raw, kind, out Uri? uri);
+            string baseStr = Pick("https://example.com/a/b/", "http://localhost:8080/x", "file:///tmp/dir/");
+            bool relOk = Uri.TryCreate(new Uri(baseStr), raw, out Uri? combined);
+            return Escape(raw) + " " + kind + " -> " + ok + " " + (uri != null ? Escape(uri.OriginalString) + "|" + uri.IsAbsoluteUri : "-")
+                + " | " + relOk + " " + (combined != null ? Escape(combined.AbsoluteUri) : "-");
+        }
         default:
         {
             string s = Text(NumberAlphabet, 10);
             var sb = new StringBuilder(Escape(s)).Append(" -> ");
             sb.Append(uint.TryParse(s, NumberStyles.Integer, null, out uint a) ? a.ToString() : "no").Append(' ');
             sb.Append(ulong.TryParse(s, NumberStyles.Integer, null, out ulong c) ? c.ToString() : "no").Append(' ');
-            sb.Append(uint.Parse(s, NumberStyles.HexNumber));
+            sb.Append(TryOrException(() => uint.Parse(s, NumberStyles.HexNumber).ToString()));
             return sb.ToString();
         }
     }
@@ -379,6 +432,12 @@ string Text(string alphabet, int maxLength)
     return new string(chars);
 }
 
+static string TryOrException(Func<string> action)
+{
+    try { return action(); }
+    catch (Exception e) { return "!" + e.GetType().Name; }
+}
+
 static string Escape(string s)
 {
     var sb = new StringBuilder();
@@ -399,6 +458,9 @@ partial class Program
     const string DateAlphabet = "dddHHhhmmssfffFFFtzyyyMMMgK:/.-' \\%";
     const string StringAlphabet = "ab, \t.aéb ";
     const string JsonStringAlphabet = "aZ09 é€<>&'+\u0001\u001f\u007f\u2028\ud83d\ude00\udc00";
+    const string Base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \r\n\t!?";
+    const string HexAlphabet = "0123456789abcdefABCDEF \t-+xZ";
+    const string UriAlphabet = "http://example.com:8080/a/b/../c?q=1&k=%20#frag \\[]@";
     const string JsonNoise = "{}[]:,\"\\0-.eE tfn/*\u0000";
 }
 
