@@ -3,18 +3,32 @@
 # adds that directory to the user PATH.
 #
 #   irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
-#   .\install.ps1 [-Version v0.2.0-alpha]
+#   .\install.ps1 [-Version v0.2.0-alpha] [-VerifyAttestation]
 #
 # After install you still need LLVM-MinGW (clang + lld) on PATH; libLLVM-20.dll is bundled.
 param(
     [string]$Version = "",
     [string]$Repo = "jonathanperis/csharpc",
-    [string]$InstallDir = ""
+    [string]$InstallDir = "",
+    [switch]$VerifyAttestation
 )
 
 $ErrorActionPreference = "Stop"
 if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
     throw "invalid repository '$Repo'"
+}
+$requireAttestation = $VerifyAttestation -or ($env:CSHARPC_REQUIRE_ATTESTATION -eq "1")
+if ($requireAttestation) {
+    if ($env:CSHARPC_SKIP_ATTESTATION -eq "1") {
+        throw "-VerifyAttestation / CSHARPC_REQUIRE_ATTESTATION=1 conflicts with CSHARPC_SKIP_ATTESTATION=1"
+    }
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        throw "-VerifyAttestation requires the GitHub CLI ('gh') on PATH"
+    }
+    & gh auth status *> $null
+    if ($LASTEXITCODE -ne 0) {
+        throw "-VerifyAttestation requires an authenticated 'gh' session (run 'gh auth login')"
+    }
 }
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
@@ -62,7 +76,11 @@ try {
         throw "checksum mismatch for $asset (expected $expectedHash, got $actualHash)"
     }
 
-    if (($env:CSHARPC_SKIP_ATTESTATION -ne "1") -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+    if ($requireAttestation) {
+        Write-Host "install.ps1: verifying GitHub build provenance attestation (required)"
+        & gh attestation verify $zip --repo $Repo
+        if ($LASTEXITCODE -ne 0) { throw "attestation verification failed for $asset" }
+    } elseif (($env:CSHARPC_SKIP_ATTESTATION -ne "1") -and (Get-Command gh -ErrorAction SilentlyContinue)) {
         & gh auth status *> $null
         if ($LASTEXITCODE -eq 0) {
             Write-Host "install.ps1: verifying GitHub build provenance attestation"
