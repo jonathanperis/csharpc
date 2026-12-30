@@ -983,11 +983,10 @@ public sealed partial class ModuleCodeGen
         if (_speculativeGenericMethods.Count == 0 && _deferredSpeculativeTypeOfs.Count == 0 && _speculativeCallees.Count == 0) return;
         _speculativeGenericMethods.Remove(root);
         if (_deferredSpeculativeTypeOfs.Remove(root, out var rootDeferred))
-            foreach (var t in rootDeferred) if (_programTypeOfs.Add(t)) _programTypeOfOrder.Add(t);
+            foreach (var t in rootDeferred.Where(_programTypeOfs.Add)) _programTypeOfOrder.Add(t);
         if (!_speculativeCallees.Remove(root, out var rootCallees)) return;
         var queue = new Queue<IMethodSymbol>();
-        foreach (var c in rootCallees)
-            if (_nonSpeculativeMethods.Add(c)) queue.Enqueue(c);
+        foreach (var c in rootCallees.Where(_nonSpeculativeMethods.Add)) queue.Enqueue(c);
         while (queue.TryDequeue(out var m))
         {
             _speculativeGenericMethods.Remove(m);

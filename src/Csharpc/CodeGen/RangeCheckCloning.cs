@@ -43,12 +43,7 @@ internal static unsafe class RangeCheckCloning
         }
         if (candidateSet.Count == 0) return 0;
 
-        var candidates = new List<LLVMValueRef>();
-        foreach (var fn in candidateSet)
-        {
-            if (IsCoroutine(fn, coroId)) continue;
-            if (HasCfgCycle(fn)) candidates.Add(fn);
-        }
+        var candidates = candidateSet.Where(fn => !IsCoroutine(fn, coroId) && HasCfgCycle(fn)).ToList();
         if (candidates.Count == 0) return 0;
 
         LlvmModule.RunPassesOnFunctions(module, candidates, "mem2reg,simplifycfg,loop-simplify,loop(loop-rotate),loop-mssa(licm),lcssa", target);
