@@ -486,17 +486,37 @@ csrt_String* csrt_pinvoke_string_from_native(void* p, int32_t encoding, bool rel
     csrt_String* s;
 #ifdef _WIN32
     if (encoding == STRING_ANSI) {
-        s = ansi_from_native_n(p, (int)strlen(p));
+        size_t len = strlen((const char*)p);
+        if (len > (size_t)INT32_MAX) {
+            if (release) CoTaskMemFree(p);
+            csrt_throw_out_of_memory(NULL);
+            return NULL;
+        }
+        s = ansi_from_native_n(p, (int)len);
         if (release) CoTaskMemFree(p);
         return s;
     }
 #endif
     if (encoding == STRING_UTF16) {
-        const uint16_t* u = p;
+        const unsigned char* bytes = (const unsigned char*)p;
         int64_t n = 0;  // 64-bit: a native string longer than .NET's limit is OutOfMemoryException, not a wrap
-        while (u[n]) n++;
+        for (;;) {
+            uint16_t unit;
+            memcpy(&unit, bytes + (size_t)n * sizeof(uint16_t), sizeof(unit));
+            if (unit == 0) break;
+            if (n >= INT32_MAX) {
+                if (release) csrt_pinvoke_free_cotask(p);
+                csrt_throw_out_of_memory(NULL);
+                return NULL;
+            }
+            n++;
+        }
         s = csrt_string_alloc_checked(n);
-        memcpy(s->chars, u, 2 * (size_t)n);
+        if (!s) {
+            if (release) csrt_pinvoke_free_cotask(p);
+            return NULL;
+        }
+        if (n > 0) memcpy(s->chars, p, sizeof(uint16_t) * (size_t)n);
     } else {
         s = csrt_string_from_utf8(p);
     }
@@ -532,11 +552,17 @@ void csrt_pinvoke_byval_tstr_to_native(csrt_String* s, void* dest, int32_t size_
 csrt_String* csrt_pinvoke_byval_tstr_from_native(const void* src, int32_t size_const, int32_t encoding) {
     if (size_const <= 0) return csrt_string_empty_object();
     if (encoding == STRING_UTF16) {
-        const uint16_t* u = (const uint16_t*)src;
+        const unsigned char* bytes = (const unsigned char*)src;
         int32_t n = 0;
-        while (n < size_const && u[n]) n++;
+        while (n < size_const) {
+            uint16_t unit;
+            memcpy(&unit, bytes + (size_t)n * sizeof(uint16_t), sizeof(unit));
+            if (unit == 0) break;
+            n++;
+        }
         csrt_String* s = csrt_string_alloc_checked(n);
-        if (n > 0) memcpy(s->chars, u, (size_t)n * 2);
+        if (!s) return NULL;
+        if (n > 0) memcpy(s->chars, src, (size_t)n * sizeof(uint16_t));
         return s;
     }
     const char* p = (const char*)src;

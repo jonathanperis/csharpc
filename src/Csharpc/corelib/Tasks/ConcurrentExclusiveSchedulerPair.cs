@@ -90,28 +90,30 @@ namespace CsharpcCoreLib
 
         internal void Enqueue(PairScheduler scheduler, Task task)
         {
+            bool startExclusive;
+            int startConcurrent;
             lock (_lock)
             {
                 if (_completionRequested) throw new InvalidOperationException("System.Threading.Tasks.ConcurrentExclusiveSchedulerPair+ConcurrentExclusiveTaskScheduler");
                 scheduler.Queue.Enqueue(task);
-                ProcessIfNecessary();
+                ReserveWorkers(out startExclusive, out startConcurrent);
             }
+            StartWorkers(startExclusive, startConcurrent);
         }
 
-        // Under _lock: starts the workers the queues allow. Exclusive work goes first and alone.
-        private void ProcessIfNecessary()
+        // Under _lock: reserve the workers the queues allow, then start them outside _lock so
+        // an external TaskScheduler.QueueTask cannot deadlock or re-enter under _lock.
+        private void ReserveWorkers(out bool startExclusive, out int startConcurrent)
         {
+            startExclusive = false;
+            startConcurrent = 0;
             if (_processingCount == -1) return;
             if (_exclusive.Queue.Count > 0)
             {
                 if (_processingCount == 0)
                 {
                     _processingCount = -1;
-                    if (!StartWorker(exclusive: true))
-                    {
-                        _processingCount = 0;
-                        CompleteIfDone();
-                    }
+                    startExclusive = true;
                 }
                 return;
             }
@@ -119,10 +121,36 @@ namespace CsharpcCoreLib
             while (queued > 0 && _processingCount < _maxConcurrencyLevel)
             {
                 _processingCount++;
-                if (!StartWorker(exclusive: false)) { _processingCount--; break; }
+                startConcurrent++;
                 queued--;
             }
-            CompleteIfDone();
+            if (!startExclusive && startConcurrent == 0) CompleteIfDone();
+        }
+
+        private void StartWorkers(bool startExclusive, int startConcurrent)
+        {
+            if (startExclusive)
+            {
+                StartWorker(exclusive: true);
+                return;
+            }
+            for (int i = 0; i < startConcurrent; i++)
+            {
+                if (!StartWorker(exclusive: false))
+                {
+                    // Release any remaining unstarted concurrent worker reservations.
+                    int remaining = startConcurrent - i - 1;
+                    if (remaining > 0)
+                    {
+                        lock (_lock)
+                        {
+                            _processingCount = _processingCount > remaining ? _processingCount - remaining : 0;
+                            CompleteIfDone();
+                        }
+                    }
+                    break;
+                }
+            }
         }
 
         private bool StartWorker(bool exclusive)
@@ -135,10 +163,16 @@ namespace CsharpcCoreLib
             catch (Exception e)
             {
                 // The target scheduler refused the worker: the pair faults, as .NET's does.
-                (_faults ??= new List<Exception>()).Add(e);
-                _completionRequested = true;
-                _exclusive.Queue.Clear();
-                _concurrent.Queue.Clear();
+                lock (_lock)
+                {
+                    if (exclusive && _processingCount == -1) _processingCount = 0;
+                    else if (!exclusive && _processingCount > 0) _processingCount--;
+                    (_faults ??= new List<Exception>()).Add(e);
+                    _completionRequested = true;
+                    _exclusive.Queue.Clear();
+                    _concurrent.Queue.Clear();
+                    CompleteIfDone();
+                }
                 return false;
             }
         }
@@ -155,12 +189,15 @@ namespace CsharpcCoreLib
                 }
                 _exclusive.Run(next);
             }
+            bool startExclusive;
+            int startConcurrent;
             lock (_lock)
             {
                 _processingCount = 0;
-                ProcessIfNecessary();
+                ReserveWorkers(out startExclusive, out startConcurrent);
                 CompleteIfDone();
             }
+            StartWorkers(startExclusive, startConcurrent);
         }
 
         private void ProcessConcurrent()
@@ -176,12 +213,15 @@ namespace CsharpcCoreLib
                 }
                 _concurrent.Run(next);
             }
+            bool startExclusive;
+            int startConcurrent;
             lock (_lock)
             {
                 _processingCount--;
-                ProcessIfNecessary();
+                ReserveWorkers(out startExclusive, out startConcurrent);
                 CompleteIfDone();
             }
+            StartWorkers(startExclusive, startConcurrent);
         }
 
         internal sealed class PairScheduler : TaskSchedulerImpl

@@ -140,7 +140,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_EvpDigestUpdate", Trigger + "CryptoNative_EvpDigestUpdate")]
         public static int EvpDigestUpdate(IntPtr ctx, void* d, int cnt)
         {
-            if (cnt < 0) return 0;
+            if (ctx == IntPtr.Zero || cnt < 0 || (d == null && cnt > 0)) return 0;
             return EVP_DigestUpdate(ctx, d, (nuint)cnt);
         }
 
@@ -218,7 +218,7 @@ namespace CsharpcCoreLib
         {
             RequireOpenSsl();
             ERR_clear_error();
-            if (type == IntPtr.Zero || sourceSize < 0 || md == null || mdSize == null) return 0;
+            if (type == IntPtr.Zero || sourceSize < 0 || (source == null && sourceSize > 0) || md == null || mdSize == null) return 0;
             IntPtr ctx = EvpMdCtxCreate(type);
             if (ctx == IntPtr.Zero) return 0;
             int ret = EVP_DigestUpdate(ctx, source, (nuint)sourceSize);
@@ -236,7 +236,7 @@ namespace CsharpcCoreLib
         public static int EvpDigestXOFOneShot(IntPtr type, void* source, int sourceSize, byte* md, uint len)
         {
             ERR_clear_error();
-            if (type == IntPtr.Zero || sourceSize < 0 || (md == null && len > 0)) return 0;
+            if (type == IntPtr.Zero || sourceSize < 0 || (source == null && sourceSize > 0) || (md == null && len > 0)) return 0;
             IntPtr ctx = EvpMdCtxCreate(type);
             if (ctx == IntPtr.Zero) return 0;
             int ret = EVP_DigestUpdate(ctx, source, (nuint)sourceSize);

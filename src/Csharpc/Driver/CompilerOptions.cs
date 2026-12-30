@@ -149,7 +149,27 @@ public sealed record CompilerOptions
     public bool ImplicitUsings { get; set; } = true;
     public HardeningLevel Hardening { get; set; } = HardeningLevel.Default;
     /// <summary>Sanitizers for the C runtime (e.g. "address,undefined"); test builds only.</summary>
-    public string? Sanitize { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_SANITIZE") is { Length: > 0 } s ? s : null;
+    public string? Sanitize { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_SANITIZE") is { Length: > 0 } s ? ValidateSanitize(s) : null;
+
+    /// <summary>Validates a comma-separated sanitizer list so untrusted text cannot inject clang flags.</summary>
+    public static string ValidateSanitize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ArgumentException("invalid value for '--sanitize': expected comma-separated sanitizer names (e.g. address,undefined)");
+        foreach (var raw in value.Split(','))
+        {
+            var token = raw.Trim();
+            if (token.Length == 0 || token[0] is not (>= 'a' and <= 'z'))
+                throw new ArgumentException($"invalid sanitizer name '{raw}' in '--sanitize={value}'");
+            for (int i = 1; i < token.Length; i++)
+            {
+                char c = token[i];
+                if (c is not ((>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-'))
+                    throw new ArgumentException($"invalid sanitizer name '{raw}' in '--sanitize={value}'");
+            }
+        }
+        return string.Join(',', value.Split(',').Select(static t => t.Trim()));
+    }
     public bool RuntimeLto { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_NO_RUNTIME_LTO") != "1";
     /// <summary>Objects and delegates that do not escape their function live in its stack frame (-O1 and up; #457).</summary>
     public bool StackAllocation { get; set; } = Environment.GetEnvironmentVariable("CSHARPC_NO_STACK_ALLOCATION") != "1";
@@ -449,8 +469,8 @@ public sealed record CompilerOptions
                 case "--shared-generics": o.SharedGenerics = true; break;
                 case "--no-shared-generics": o.SharedGenerics = false; break;
                 case "--hardening": o.Hardening = Driver.Hardening.Parse(Next()); break;
-                case "--sanitize": o.Sanitize = Next(); break;
-                case var _ when a.StartsWith("--sanitize="): o.Sanitize = a["--sanitize=".Length..]; break;
+                case "--sanitize": o.Sanitize = ValidateSanitize(Next()); break;
+                case var _ when a.StartsWith("--sanitize="): o.Sanitize = ValidateSanitize(a["--sanitize=".Length..]); break;
                 case var _ when a.StartsWith("--hardening="): o.Hardening = Driver.Hardening.Parse(a["--hardening=".Length..]); break;
                 case "--cc": o.CC = Next(); break;
                 case "--cache-dir":

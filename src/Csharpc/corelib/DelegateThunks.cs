@@ -22,9 +22,9 @@ namespace CsharpcCoreLib
             int count = (int)pool[0];
             IntPtr* thunks = pool + 1;
             IntPtr* handles = pool + 1 + count;
-            lock (s_lock)
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                for (int attempt = 0; attempt < 2; attempt++)
+                lock (s_lock)
                 {
                     int free = -1;
                     for (int i = 0; i < count; i++)
@@ -50,9 +50,10 @@ namespace CsharpcCoreLib
                         handles[free] = WeakSlots.Alloc(d, null);
                         return thunks[free];
                     }
-                    // Every slot holds a live delegate, unless some are garbage that no collection has found yet.
-                    if (attempt == 0) GC.Collect();
                 }
+                // Every slot holds a live delegate, unless some are garbage that no collection has found yet.
+                // Collect outside s_lock so other threads querying or allocating thunks are not blocked during GC.
+                if (attempt == 0) GC.Collect();
             }
             throw new InvalidOperationException("More than " + count + " delegates of type " + d.GetType().FullName
                 + " are marshalled to native code at once; csharpc has a fixed number of native callback thunks per delegate type"

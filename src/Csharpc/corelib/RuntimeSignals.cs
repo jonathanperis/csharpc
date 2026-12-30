@@ -223,6 +223,52 @@ namespace CsharpcCoreLib
             return 0;
         }
 
+        private const int MaxShutdownWorkers = 4;
+        private const int MaxPendingShutdownSignals = 64;
+        private static readonly object s_shutdownLock = new object();
+        private static readonly Queue<int> s_pendingShutdownSignals = new Queue<int>();
+        private static int s_shutdownWorkers;
+
+        private static void EnqueueShutdownSignal(int signo)
+        {
+            bool startWorker = false;
+            lock (s_shutdownLock)
+            {
+                if (s_pendingShutdownSignals.Count >= MaxPendingShutdownSignals) return;
+                s_pendingShutdownSignals.Enqueue(signo);
+                if (s_shutdownWorkers < MaxShutdownWorkers)
+                {
+                    s_shutdownWorkers++;
+                    startWorker = true;
+                }
+            }
+            if (startWorker)
+            {
+                var thread = new Thread(DrainShutdownSignals);
+                thread.IsBackground = true;
+                thread.Name = ".NET Signal Handler";
+                thread.Start();
+            }
+        }
+
+        private static void DrainShutdownSignals()
+        {
+            while (true)
+            {
+                int signo;
+                lock (s_shutdownLock)
+                {
+                    if (s_pendingShutdownSignals.Count == 0)
+                    {
+                        s_shutdownWorkers--;
+                        return;
+                    }
+                    signo = s_pendingShutdownSignals.Dequeue();
+                }
+                Dispatch(signo);
+            }
+        }
+
         private static void ReadSignals(int fd)
         {
             byte signo;
@@ -233,14 +279,9 @@ namespace CsharpcCoreLib
                 int number = signo;
                 // The framework's Process callback runs here, on the reading thread, as on .NET's signal handling thread.
                 if (number == SigChld && !OnSigChld()) { DefaultAction(number); continue; }
-                // As .NET: SIGINT, SIGQUIT and SIGTERM get a thread of their own (a busy pool can't delay shutdown).
+                // As .NET: SIGINT, SIGQUIT and SIGTERM bypass the pool (bounded so a signal storm cannot exhaust OS threads).
                 if (number is 2 or 3 or 15)
-                {
-                    var thread = new Thread(() => Dispatch(number));
-                    thread.IsBackground = true;
-                    thread.Name = ".NET Signal Handler";
-                    thread.Start();
-                }
+                    EnqueueShutdownSignal(number);
                 else ThreadPool.UnsafeQueueUserWorkItem(static s => Dispatch(s), number, false);
             }
         }

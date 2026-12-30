@@ -73,7 +73,7 @@ namespace CsharpcCoreLib
 
         private static int SignOrVerifyPure(bool sign, IntPtr pkey, IntPtr extraHandle, byte* msg, int msgLen, byte* context, int contextLen, byte* buffer, int bufferLen)
         {
-            if (contextLen < 0) return -1;
+            if (contextLen < 0 || (context == null && contextLen > 0)) return -1;
             OsslParam* p = stackalloc OsslParam[2];
             p[0] = EndParam(); p[1] = EndParam();
             fixed (byte* name = "context-string\0"u8)
