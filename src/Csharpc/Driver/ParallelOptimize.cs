@@ -209,13 +209,11 @@ public static class ParallelOptimize
                         (refLists[fnIdx] ??= []).Add(sym);
                     }
                 }
-                else if (LLVMIsAGlobalVariable(user).IsNull && LLVMIsAFunction(user).IsNull && LLVMIsConstant(user) != 0)
+                else if (LLVMIsAGlobalVariable(user).IsNull && LLVMIsAFunction(user).IsNull && LLVMIsConstant(user) != 0
+                    && (!visitedConst.TryGetValue(user, out var prev) || prev != id))
                 {
-                    if (!visitedConst.TryGetValue(user, out var prev) || prev != id)
-                    {
-                        visitedConst[user] = id;
-                        constStack.Push(user);
-                    }
+                    visitedConst[user] = id;
+                    constStack.Push(user);
                 }
             }
         }
@@ -226,8 +224,7 @@ public static class ParallelOptimize
             while (constStack.Count > 0)
                 WalkUseList(constStack.Pop(), sym, id);
         }
-        foreach (var g in globals)
-            if (LLVMIsDeclaration(g) == 0) WalkUses(g);
+        foreach (var g in globals.Where(static g => LLVMIsDeclaration(g) == 0)) WalkUses(g);
         // TypeDataDetach turns detached tables into temporary declarations (reattached in partition 0),
         // so walk their uses too or ReferencedOutside misses cross-partition references to them.
         foreach (var (name, _) in detachedGlobals)
@@ -1253,13 +1250,10 @@ public static class ParallelOptimize
         if (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib8Upstream"))
             path = path["14CsharpcCoreLib8Upstream".Length..];
 
-        var giant = StartsWithSegment(path, "6System11Collections7Generic")
-            || StartsWithSegment(path, "6System11Collections10Concurrent")
-            || (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib"))
-            || (assembly.Equals("Npgsql", StringComparison.Ordinal) && StartsWithSegment(path, "6Npgsql8Internal"))
-            || (assembly.StartsWith("Microsoft.AspNetCore.Server", StringComparison.Ordinal) && StartsWithSegment(path, "9Microsoft10AspNetCore6Server"));
-
-        var targetSegs = giant ? (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib") ? 2 : 4) : 3;
+        var isCoreLib = assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib");
+        var isGiantNamespace = isCoreLib
+            || IsGiantSystemOrFrameworkNamespace(assembly, path);
+        var targetSegs = isGiantNamespace ? (isCoreLib ? 2 : 4) : 3;
         int pos = 0, end = 0, lastStart = 0, segs = 0;
         while (pos < path.Length && path[pos] != 'E' && segs < targetSegs)
         {
@@ -1284,6 +1278,16 @@ public static class ParallelOptimize
         if (segs == 0) return def.ToString();
         var keyPath = pos < path.Length && path[pos] == 'E' && segs >= 2 && lastStart > 0 ? path[..lastStart] : path[..end];
         return assembly.IsEmpty ? keyPath.ToString() : string.Concat(assembly, "/", keyPath);
+    }
+
+    private static bool IsGiantSystemOrFrameworkNamespace(ReadOnlySpan<char> assembly, ReadOnlySpan<char> path)
+    {
+        if (StartsWithSegment(path, "6System11Collections7Generic")) return true;
+        if (StartsWithSegment(path, "6System11Collections10Concurrent")) return true;
+        if (assembly.Equals("Npgsql", StringComparison.Ordinal)) return StartsWithSegment(path, "6Npgsql8Internal");
+        if (assembly.StartsWith("Microsoft.AspNetCore.Server", StringComparison.Ordinal))
+            return StartsWithSegment(path, "9Microsoft10AspNetCore6Server");
+        return false;
     }
 
     private static void AssignUnnamedName(LLVMValueRef value, bool isGlobal, Dictionary<ulong, int> disambig)

@@ -410,9 +410,8 @@ public sealed class LlvmModule(LlvmContext context, string name) : IDisposable
             {
                 fixed (byte* p = utf8)
                 {
-                    foreach (var fn in functions)
+                    foreach (var fn in functions.Where(static fn => !fn.IsNull && LLVMIsDeclaration(fn) == 0 && !LLVMGetFirstBasicBlock(fn).IsNull))
                     {
-                        if (fn.IsNull || LLVMIsDeclaration(fn) != 0 || LLVMGetFirstBasicBlock(fn).IsNull) continue;
                         var error = runOnFn(fn, p, target.Ref, options);
                         if (error.Handle != 0)
                         {
