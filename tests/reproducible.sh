@@ -40,7 +40,7 @@ EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || 
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/cache1" "$WORK/cache2" "$WORK/out1" "$WORK/out2"
+mkdir -p "$WORK/cache1" "$WORK/cache2" "$WORK/out1" "$WORK/out2" "$WORK/out_warm" "$WORK/out_nocache"
 
 pass=0
 fail=0
@@ -92,22 +92,28 @@ if (args.Length > 99) throw new InvalidOperationException("unreachable");
 Console.WriteLine(items["a"] + items["b"]);
 CS
 done
-DIR_A="$(host_path "$WORK/dirA")"
-DIR_B="$(host_path "$WORK/dirB")"
-XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+if [[ $HOST_OS == windows ]]; then
+  DIR_A="$(cygpath -w "$WORK/dirA")"
+  DIR_B="$(cygpath -w "$WORK/dirB")"
+else
+  DIR_A="$WORK/dirA"
+  DIR_B="$WORK/dirB"
+fi
+MSYS2_ARG_CONV_EXCL="-p:PathMap=" XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
   "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_A=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp${EXE_SUFFIX}"
-XDG_CACHE_HOME="$CACHE2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+MSYS2_ARG_CONV_EXCL="-p:PathMap=" XDG_CACHE_HOME="$CACHE2" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
   "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_B=/src" "$WORK/dirB/proj/ReproApp.csproj" -o "$WORK/out2/ReproApp${EXE_SUFFIX}"
 compare_hash "ReproApp.csproj (-O2, different dirs + PathMap)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out2/ReproApp${EXE_SUFFIX}"
 
 # Verify default project-local obj/ cache (cold, warm hit, and --no-cache) produces identical bytes.
-XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_A=/src" -v "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_warm${EXE_SUFFIX}" > /dev/null 2> "$WORK/repro_warm.log"
-XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
-  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" --no-cache -p:PathMap="$DIR_A=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out1/ReproApp_nocache${EXE_SUFFIX}"
+# Keep the output basename identical across dirs so macOS arm64 ad-hoc LC_CODE_SIGNATURE identifiers match.
+MSYS2_ARG_CONV_EXCL="-p:PathMap=" XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" -p:PathMap="$DIR_A=/src" -v "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out_warm/ReproApp${EXE_SUFFIX}" > /dev/null 2> "$WORK/repro_warm.log"
+MSYS2_ARG_CONV_EXCL="-p:PathMap=" XDG_CACHE_HOME="$CACHE1" CSHARPC_OPT_UNITS=1 SOURCE_DATE_EPOCH="$EPOCH" \
+  "${CSHARPC[@]}" -c Release -O2 --cpu "$CPU" --no-cache -p:PathMap="$DIR_A=/src" "$WORK/dirA/proj/ReproApp.csproj" -o "$WORK/out_nocache/ReproApp${EXE_SUFFIX}"
 if grep -q "build cache hit" "$WORK/repro_warm.log"; then
-  compare_hash "ReproApp.csproj (cold cached vs warm hit)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out1/ReproApp_warm${EXE_SUFFIX}"
-  compare_hash "ReproApp.csproj (cold cached vs --no-cache)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out1/ReproApp_nocache${EXE_SUFFIX}"
+  compare_hash "ReproApp.csproj (cold cached vs warm hit)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out_warm/ReproApp${EXE_SUFFIX}"
+  compare_hash "ReproApp.csproj (cold cached vs --no-cache)" "$WORK/out1/ReproApp${EXE_SUFFIX}" "$WORK/out_nocache/ReproApp${EXE_SUFFIX}"
 else
   echo "FAIL reproducible: expected build cache hit on warm ReproApp.csproj rebuild" >&2
   cat "$WORK/repro_warm.log" >&2
