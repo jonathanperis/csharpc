@@ -143,12 +143,14 @@
 #else
 #define NURSERY_MIN  ((size_t)16 * 1024 * 1024)
 #endif
-// On 64-bit native targets (excluding ASan), reserve a contiguous 4 GiB virtual arena (PROT_NONE /
-// MEM_RESERVE, 0 RSS for untouched space, committed per 256 KiB chunk on demand) so marking and
-// write barriers check chunk membership in two instructions instead of probing the chunk hash set.
+// On 64-bit native targets (excluding ASan), reserve a contiguous 64 GiB virtual arena (PROT_NONE /
+// MEM_RESERVE, 0 RSS for untouched space, committed per 256 KiB chunk on demand, halving down to
+// 1 GiB if reservation fails) so marking and write barriers check chunk membership in two
+// instructions instead of probing the chunk hash set.
 #if !defined(__wasi__) && UINTPTR_MAX > 0xFFFFFFFFu && !CSRT_ASAN
 #define CSRT_HAS_ARENA 1
-#define ARENA_SIZE ((size_t)4 * 1024 * 1024 * 1024)
+#define ARENA_SIZE ((size_t)64 * 1024 * 1024 * 1024)
+#define ARENA_MIN_SIZE ((size_t)1024 * 1024 * 1024)
 #define ARENA_HUGE_SIZE ((size_t)2 * 1024 * 1024)
 #define ARENA_HUGEPAGE_MIN_BYTES ((size_t)16 * 1024 * 1024)
 #define ARENA_CHUNKS (ARENA_SIZE >> CHUNK_SHIFT)
@@ -364,7 +366,8 @@ static struct {
     uintptr_t heap_min, heap_max;  // quick range filter over everything we own
     uintptr_t chunk_min, chunk_max;  // range of mmap'd small-object chunks
 #if CSRT_HAS_ARENA
-    uintptr_t arena_base;   // CHUNK_SIZE-aligned start of the 4 GiB reserved virtual arena (0 if unavailable)
+    uintptr_t arena_base;   // CHUNK_SIZE-aligned start of the reserved virtual arena (0 if unavailable)
+    size_t arena_size;      // reserved span of the virtual arena (ARENA_SIZE, halved down to ARENA_MIN_SIZE)
     size_t arena_used;      // committed prefix [arena_base, arena_base + arena_used); published with RELEASE
     bool arena_overflow;    // true once any chunk was mapped outside the arena
 #if defined(__linux__) && defined(MADV_HUGEPAGE)
@@ -869,9 +872,13 @@ __attribute__((noinline)) CSRT_PRESERVE_MOST void csrt_gc_barrier_range(void* st
 #if CSRT_HAS_ARENA
 CSRT_MINSIZE static void arena_init(void) {
 #ifdef _WIN32
-    uint8_t* raw = VirtualAlloc(NULL, ARENA_SIZE + CHUNK_SIZE, MEM_RESERVE, PAGE_NOACCESS);
-    if (!raw) return;
-    g.arena_base = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+    for (size_t sz = ARENA_SIZE; sz >= ARENA_MIN_SIZE; sz >>= 1) {
+        uint8_t* raw = VirtualAlloc(NULL, sz + CHUNK_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+        if (!raw) continue;
+        g.arena_base = ((uintptr_t)raw + CHUNK_SIZE - 1) & ~(CHUNK_SIZE - 1);
+        g.arena_size = sz;
+        return;
+    }
 #else
 #ifdef MAP_NORESERVE
     int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
@@ -883,14 +890,18 @@ CSRT_MINSIZE static void arena_init(void) {
 #else
     const size_t align = CHUNK_SIZE;
 #endif
-    uint8_t* raw = mmap(NULL, ARENA_SIZE + align, PROT_NONE, flags, -1, 0);
-    if (raw == MAP_FAILED) return;
-    uintptr_t base = ((uintptr_t)raw + align - 1) & ~(align - 1);
-    size_t head = base - (uintptr_t)raw;
-    if (head) munmap(raw, head);
-    size_t tail = (ARENA_SIZE + align) - head - ARENA_SIZE;
-    if (tail) munmap((uint8_t*)base + ARENA_SIZE, tail);
-    g.arena_base = base;
+    for (size_t sz = ARENA_SIZE; sz >= ARENA_MIN_SIZE; sz >>= 1) {
+        uint8_t* raw = mmap(NULL, sz + align, PROT_NONE, flags, -1, 0);
+        if (raw == MAP_FAILED) continue;
+        uintptr_t base = ((uintptr_t)raw + align - 1) & ~(align - 1);
+        size_t head = base - (uintptr_t)raw;
+        if (head) munmap(raw, head);
+        size_t tail = (sz + align) - head - sz;
+        if (tail) munmap((uint8_t*)base + sz, tail);
+        g.arena_base = base;
+        g.arena_size = sz;
+        return;
+    }
 #endif
 }
 #endif
@@ -899,7 +910,7 @@ static Chunk* chunk_map(void) {
     uintptr_t aligned = 0;
 #if CSRT_HAS_ARENA
     bool from_arena = false;
-    if (g.arena_base && g.arena_used + CHUNK_SIZE <= ARENA_SIZE) {
+    if (g.arena_used + CHUNK_SIZE <= g.arena_size) {
         uintptr_t addr = g.arena_base + g.arena_used;
 #ifdef _WIN32
         if (!VirtualAlloc((void*)addr, CHUNK_SIZE, MEM_COMMIT, PAGE_READWRITE)) return NULL;
@@ -1735,6 +1746,11 @@ CSRT_MINSIZE static void exclude_root_range(uintptr_t ex_lo, uintptr_t ex_hi) {
     }
 }
 
+#if CSRT_HAS_CONCURRENT
+static void install_signal_handlers(void);
+extern int32_t csrt_processor_count(void);
+#endif
+
 __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_init(void) {
     pthread_mutex_lock(&g_lock);
     if (!__atomic_load_n(&g.initialized, __ATOMIC_RELAXED)) {
@@ -1823,6 +1839,18 @@ __attribute__((noinline)) CSRT_MINSIZE void csrt_gc_init(void) {
     g.threads = &g.main_thread;
 #if !defined(__wasi__)
     if (csrt_runtime_hosted) note_init_thread();
+#endif
+#if CSRT_HAS_CONCURRENT
+    {
+        // Activate the signal-suspend world-stop handshake upfront on single-threaded binaries
+        // compiled explicitly with --gc-concurrent so concurrent cycles run without waiting for
+        // a second managed thread to attach.
+        const char* ce = getenv("CSRT_GC_CONCURRENT");
+        if ((!ce || atoi(ce) != 0) && !g.stress && csrt_processor_count() > 1) {
+            install_signal_handlers();
+            s_multithreaded = true;
+        }
+    }
 #endif
     __atomic_store_n(&g.initialized, true, __ATOMIC_RELEASE);
     }
@@ -3872,16 +3900,24 @@ static inline void empty_push(Chunk* c, bool newly_empty) {
     }
 }
 
-/// Caps burst growth_pct on large live heaps (200% up to 64 MiB, scaling linearly to 100% at
-/// 256+ MiB) so peak heap stays ~2x live instead of 3x live on large workloads without affecting
-/// small-heap latency or throughput.
+/// Caps burst growth_pct on large live heaps (200% up to 64 MiB, tapering linearly to 100% at
+/// 256 MiB, holding 100% to 1 GiB, and tapering linearly to 50% at 4+ GiB) so peak heap stays
+/// compact on multi-GiB workloads without affecting <= 1 GiB latency or throughput.
 static inline size_t effective_growth_pct(size_t live_bytes, size_t growth_pct) {
     const size_t small_cap = (size_t)64 * 1024 * 1024;
-    const size_t large_cap = (size_t)256 * 1024 * 1024;
+    const size_t mid_cap = (size_t)256 * 1024 * 1024;
     size_t max_growth;
     if (live_bytes <= small_cap) max_growth = 200;
-    else if (live_bytes >= large_cap) max_growth = 100;
-    else max_growth = 200 - (size_t)(((uint64_t)(live_bytes - small_cap) * 100u) / (uint64_t)(large_cap - small_cap));
+    else if (live_bytes < mid_cap) max_growth = 200 - (size_t)(((uint64_t)(live_bytes - small_cap) * 100u) / (uint64_t)(mid_cap - small_cap));
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    else if (live_bytes > (size_t)1024 * 1024 * 1024) {
+        const size_t gib_cap = (size_t)1024 * 1024 * 1024;
+        const size_t huge_cap = (size_t)4 * 1024 * 1024 * 1024;
+        max_growth = live_bytes >= huge_cap ? 50
+            : 100 - (size_t)(((uint64_t)(live_bytes - gib_cap) * 50u) / (uint64_t)(huge_cap - gib_cap));
+    }
+#endif
+    else max_growth = 100;
     return growth_pct < max_growth ? growth_pct : max_growth;
 }
 
@@ -3940,8 +3976,10 @@ __attribute__((noinline)) static size_t sweep(bool major) {
             c->old_live = still_live;
             c->young = 0;
             c->old = 1;
-            c->dirty = 0;
-            memset(c->card_bits, 0, sizeof c->card_bits);
+            if (c->dirty) {
+                c->dirty = 0;
+                memset(c->card_bits, 0, sizeof c->card_bits);
+            }
 #if CSRT_HAS_ARENA
             arena_clear_bit_locked(g.arena_dirty, c);
 #endif
@@ -4009,8 +4047,10 @@ __attribute__((noinline)) static size_t sweep(bool major) {
         c->old_live = still_live;
         c->young = 0;
         c->old = 1;
-        c->dirty = 0;
-        memset(c->card_bits, 0, sizeof c->card_bits);
+        if (c->dirty) {
+            c->dirty = 0;
+            memset(c->card_bits, 0, sizeof c->card_bits);
+        }
         if (still_live * 4 < c->slots * 3) {
             SizeClass* sc = &g.classes[c->size_class];
             c->next_free = sc->partial;
@@ -6971,7 +7011,7 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #if CSRT_HAS_NURSERY
     if (!g.minor) {
         for (Chunk* c = g.chunks; c; c = c->next)
-            if (c->object_size != 0) memset(c->marked, 0, sizeof c->marked);
+            if (c->object_size != 0) memset(c->marked, 0, ((c->slots + 63) / 64) * sizeof(uint64_t));
         sort_large(g.large, g.large_count);
         g.large_sorted = g.large_count;
         update_large_bounds(g.large, g.large_count);
@@ -7117,7 +7157,8 @@ __attribute__((noinline)) CSRT_MINSIZE static void collect_now(void) {
 #if CSRT_HAS_NURSERY
     if (!was_minor) {
         g.old_promoted_since_major = 0;
-        g.major_old_budget = g.live_bytes > g.min_trigger ? g.live_bytes : g.min_trigger;
+        size_t old_budget = g.live_bytes / 100 * effective_growth_pct(g.live_bytes, 100);
+        g.major_old_budget = old_budget > g.min_trigger ? old_budget : g.min_trigger;
         g.major_trigger = g.live_bytes + g.major_old_budget;
         g.major_collections++;
         g.minors_since_major = 0;
