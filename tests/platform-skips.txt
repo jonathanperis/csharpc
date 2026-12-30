@@ -428,3 +428,4 @@ windows 2094_corelib_concurrency_and_parity  live: named mutexes are not impleme
 wasi 2093_runtime_concurrency_and_signals  needs threads and ICU: Thread.Start throws PlatformNotSupportedException and named cultures throw CultureNotFoundException on WebAssembly
 wasi 2099_threadpool_burst_and_retire  needs concurrent pool threads (workers meet at a CountdownEvent barrier); WebAssembly runs a single thread
 wasi 2102_cryptostream_readbyte_and_flush  known gap: no OS cipher on WebAssembly (WASI)
+wasi 2104_arm64_div2_async_tls_parallel  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly

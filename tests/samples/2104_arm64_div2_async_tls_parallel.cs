@@ -5,6 +5,7 @@
 // - ValueTask<T> async sync completion vs suspended completion (TF_SUSPENDED)
 // - [ThreadStatic] isolation across threads (ELF LocalExecTLSModel)
 // - Parallel.For back-to-back loops, exception wrapping (AggregateException), and nested loops
+// - Recursive array Sort edge cases (SelfRecursionOpt null/empty/bounds/small-array)
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -180,6 +181,52 @@ try
 catch (AggregateException ae)
 {
     Console.WriteLine($"parallel_ex={ae.InnerExceptions.Count}:{ae.InnerExceptions[0].GetType().Name}:{ae.InnerExceptions[0].Message}");
+}
+
+// Recursive array Sort edge cases (matches SelfRecursionOpt shape).
+SortSlice(null!, 1, 0);
+Console.WriteLine("sort_null_empty=OK");
+try
+{
+    SortSlice(null!, 0, 1);
+    Console.WriteLine("sort_null_nre=MISSING");
+}
+catch (NullReferenceException)
+{
+    Console.WriteLine("sort_null_nre=OK");
+}
+try
+{
+    SortSlice(Array.Empty<int>(), 0, 1);
+    Console.WriteLine("sort_oob=MISSING");
+}
+catch (IndexOutOfRangeException)
+{
+    Console.WriteLine("sort_oob=OK");
+}
+int[] sortArr = [9, -3, 7, 1, 4, 4, -8, 2, 0, 6];
+SortSlice(sortArr, 0, sortArr.Length - 1);
+Console.WriteLine($"sort_res={string.Join(",", sortArr)}");
+
+static void SortSlice(int[] a, int lo, int hi)
+{
+    while (lo < hi)
+    {
+        int pivot = a[lo + (hi - lo) / 2];
+        int i = lo, j = hi;
+        while (i <= j)
+        {
+            while (a[i] < pivot) i++;
+            while (a[j] > pivot) j--;
+            if (i <= j)
+            {
+                int t = a[i]; a[i] = a[j]; a[j] = t;
+                i++; j--;
+            }
+        }
+        if (j - lo < hi - i) { SortSlice(a, lo, j); lo = i; }
+        else { SortSlice(a, i, hi); hi = j; }
+    }
 }
 
 static class ThreadStateBox

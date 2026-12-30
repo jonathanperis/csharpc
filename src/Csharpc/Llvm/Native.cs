@@ -126,9 +126,6 @@ internal static unsafe partial class Native
     [DllImport("libc", EntryPoint = "dladdr")]
     private static extern int DlAddrLinux(nint addr, out DlInfo info);
 
-    [DllImport("libc", EntryPoint = "prctl")]
-    internal static extern int LinuxPrctl(int option, nuint arg2, nuint arg3, nuint arg4, nuint arg5);
-
     [DllImport("libdl.so.2", EntryPoint = "dladdr")]
     private static extern int DlAddrLinuxLibDl(nint addr, out DlInfo info);
 

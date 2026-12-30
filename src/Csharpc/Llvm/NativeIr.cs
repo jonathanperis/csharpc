@@ -137,4 +137,11 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMIsAConstantExpr(LLVMValueRef value);
     [LibraryImport(Lib)] public static partial LLVMOpcode LLVMGetConstOpcode(LLVMValueRef constantVal);
     [LibraryImport(Lib)] public static partial int LLVMIsInBounds(LLVMValueRef gep);
+    // Loop metadata & self-recursion worker splitting (RangeCheckCloning.cs, SelfRecursionOpt.cs)
+    [LibraryImport(Lib)] public static partial LLVMMetadataRef LLVMTemporaryMDNode(LLVMContextRef c, LLVMMetadataRef* mds, nuint count);
+    [LibraryImport(Lib)] public static partial int LLVMIsFunctionVarArg(LLVMTypeRef functionType);
+    [LibraryImport(Lib)] public static partial uint LLVMGetFunctionCallConv(LLVMValueRef fn);
+    [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetArgOperand(LLVMValueRef call, uint index);
+    [LibraryImport(Lib)] public static partial ulong LLVMGetEnumAttributeValue(LLVMAttributeRef attribute);
+    [LibraryImport(Lib)] public static partial nint LLVMGetStringAttributeValue(LLVMAttributeRef attribute, out uint length);
 }
