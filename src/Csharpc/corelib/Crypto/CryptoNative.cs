@@ -76,7 +76,9 @@ namespace CsharpcCoreLib
         [DllImport(LibCrypto)] private static extern ulong ERR_peek_last_error();
         [DllImport(LibCrypto)] private static extern byte* ERR_reason_error_string(ulong e);
         [DllImport(LibCrypto)] private static extern void ERR_error_string_n(ulong e, byte* buf, nuint len);
-        [DllImport(LibCrypto)] private static extern void ERR_put_error(int lib, int func, int reason, byte* file, int line);
+        [DllImport(LibCrypto)] private static extern void ERR_new();
+        [DllImport(LibCrypto)] private static extern void ERR_set_debug(byte* file, int line, byte* func);
+        [DllImport(LibCrypto)] private static extern void ERR_set_error(int lib, int reason, byte* fmt);
         [DllImport(LibCrypto)] private static extern int RAND_bytes(byte* buf, int num);
 #if CSHARPC_TARGET_ANDROID
         [DllImport("libc")] private static extern void arc4random_buf(byte* buf, nuint nbytes);
@@ -91,6 +93,14 @@ namespace CsharpcCoreLib
         internal static void* OpensslZalloc(nuint size) => CRYPTO_zalloc(size, null, 0);
         internal static void* OpensslMalloc(nuint size) => CRYPTO_malloc(size, null, 0);
         internal static void OpensslFree(void* p) => CRYPTO_free(p, null, 0);
+
+        // OpenSSL 3 removed the ERR_put_error symbol in favor of ERR_new/ERR_set_debug/ERR_set_error.
+        internal static void ERR_put_error(int lib, int func, int reason, byte* file, int line)
+        {
+            ERR_new();
+            ERR_set_debug(file, line, null);
+            ERR_set_error(lib, reason, null);
+        }
 
         // ERR_GET_REASON (openssl/err.h, OpenSSL 3): system errors keep their errno, the others the reason bits.
         internal static int ErrGetReason(ulong e) => (int)((e & ERR_SYSTEM_FLAG) != 0 ? e & ERR_SYSTEM_MASK : e & ERR_REASON_MASK);
