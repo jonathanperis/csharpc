@@ -15,7 +15,7 @@ NUPKG_DIR="${2:-$ROOT/artifacts/release/nupkg}"
 mkdir -p "$NUPKG_DIR"
 NUPKG_DIR="$(cd "$NUPKG_DIR" && pwd)"
 
-RIDS=(linux-x64 linux-arm64 osx-arm64 win-x64)
+RIDS=(linux-x64 linux-arm64 osx-arm64 win-x64 win-arm64)
 missing=0
 for rid in "${RIDS[@]}"; do
   if [[ ! -f $NUPKG_DIR/csharpc.${rid}.${VERSION}.nupkg ]]; then

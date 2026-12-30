@@ -7,7 +7,7 @@ m8_detect_aot_rid() {
     Linux-aarch64) printf '%s' linux-arm64 ;;
     Darwin-arm64)  printf '%s' osx-arm64 ;;
     Darwin-x86_64) printf '%s' osx-x64 ;;
-    *)             printf '%s' win-x64 ;;
+    *) case "$("${DOTNET:-dotnet}" --info)" in *win-arm64*) printf '%s' win-arm64 ;; *) printf '%s' win-x64 ;; esac ;;
   esac
 }
 

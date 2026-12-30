@@ -122,7 +122,7 @@ csharpc --target wasm32-wasip2 hello.cs -o hello.wasm && wasmtime run --dir=. he
 ```
 
 ```powershell
-# Windows PowerShell (needs LLVM-MinGW clang + lld on PATH)
+# Windows x64 or ARM64 PowerShell (needs LLVM-MinGW clang + lld on PATH)
 irm https://raw.githubusercontent.com/jonathanperis/csharpc/main/install.ps1 | iex
 ```
 
@@ -156,7 +156,7 @@ flowchart LR
 | **Zero-ILCompiler `PublishAot` SDK** | `tools/dotnet-fork/build-sdk.sh` then `dotnet publish -p:PublishAot=true` | Standalone `.NET 11` SDK with `ILCompiler` removed (**58/58** checks). Passes `dotnet/sdk` `PublishAot` (**34/34**), `dotnet/runtime` `src/tests/nativeaot/` (**32/32**), `TrimmingTests` (**59/59**), and **97.6 %** (219 better, 226 ties, 11 worse) on TechEmpower. |
 
 - **Third-party source generators:** Standalone NativeAOT `csharpc` runs built-in SDK generators and emits `CS8034` on third-party NuGet generators; use `Csharpc.Sdk` or compile `csc`'s output IL (`dotnet build && csharpc App.dll`).
-- **Supported targets:** Nine target triples across five CI-tested platforms (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, native WASI Preview 2 components via `wasm32-wasip2`, and `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), plus Android (`x86_64-linux-android` KVM emulator in CI and `aarch64-linux-android` NDK cross-compilation, including `JavaMarshal`).
+- **Supported targets:** Ten target triples across six CI platforms (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `aarch64-w64-windows-gnu`, `wasm32-wasip1`, native WASI Preview 2 components via `wasm32-wasip2`, and `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), plus Android (`x86_64-linux-android` KVM emulator in CI and `aarch64-linux-android` NDK cross-compilation, including `JavaMarshal`).
 - **FOSS debugging:** `-g` emits DWARF 4 (for both source files and portable PDBs) with bundled pretty-printers for `gdb`, `lldb`, Neovim (`nvim-dap`), Zed, and VS Code CodeLLDB ([docs/debugging.md](docs/debugging.md)).
 - **Reproducible builds:** Pinning inputs, `--cpu`, `CSHARPC_OPT_UNITS=1`, and `SOURCE_DATE_EPOCH` yields bit-identical stripped binaries across working directories ([docs/testing.md#reproducible-builds](docs/testing.md#reproducible-builds)).
 - **Correctness guarantee:** Programs match `.NET` byte for byte at `-O0` and `-O2` (1,191 differential samples, 453 conformance tests, 15 larger apps, and [.NET Framework IL](docs/corelib.md)). Unsupported constructs fail explicitly at compile time (`CSLLVM0001`).

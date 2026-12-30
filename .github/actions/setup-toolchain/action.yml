@@ -41,7 +41,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/llvm-mingw-20250709
-        key: llvm-mingw-20250709-ucrt-x86_64-v1
+        key: llvm-mingw-20250709-ucrt-${{ runner.arch }}-v1
 
     - name: Cache WASI toolchain (WebAssembly)
       if: inputs.os == 'wasm'
@@ -97,11 +97,16 @@ runs:
       run: |
         set -euo pipefail
         cache_dir="$HOME/.cache/llvm-mingw-20250709"
-        bin_posix="$cache_dir/llvm-mingw-20250709-ucrt-x86_64/bin"
+        case "$RUNNER_ARCH" in
+          ARM64) arch=aarch64; sha=167e9afb1288f6d8c68d0d38f5236d34d3c773768b6d885a39a344c733e46977 ;;
+          X64) arch=x86_64; sha=82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d ;;
+          *) echo "Unsupported Windows runner: $RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+        bin_posix="$cache_dir/llvm-mingw-20250709-ucrt-$arch/bin"
         if [[ ! -x "$bin_posix/clang.exe" ]]; then
           mkdir -p "$cache_dir"
-          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-x86_64.zip
-          echo "82babcd6aae4dc3606e8e0471d816989c384b4bf86a139f184a8b4a1b2c2758d  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
+          curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/llvm-mingw.zip" "https://github.com/mstorsjo/llvm-mingw/releases/download/20250709/llvm-mingw-20250709-ucrt-$arch.zip"
+          echo "$sha  $RUNNER_TEMP/llvm-mingw.zip" | sha256sum -c -
           if command -v unzip >/dev/null 2>&1; then
             unzip -q "$RUNNER_TEMP/llvm-mingw.zip" -d "$cache_dir"
           elif command -v 7z >/dev/null 2>&1; then
@@ -169,7 +174,7 @@ runs:
       run: |
         if (-not (Test-Path "$env:USERPROFILE\.dotnet11\dotnet.exe")) {
           Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
-          ./dotnet-install.ps1 -Channel 11.0.1xx -InstallDir "$env:USERPROFILE\.dotnet11"
+          ./dotnet-install.ps1 -Channel 11.0.1xx -Architecture $env:RUNNER_ARCH -InstallDir "$env:USERPROFILE\.dotnet11"
         }
         "$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
         "DOTNET_ROOT=$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

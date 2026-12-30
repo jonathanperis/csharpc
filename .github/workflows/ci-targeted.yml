@@ -13,7 +13,7 @@ on:
         required: false
         default: ""
       platforms:
-        description: "Comma-separated: x86-64, arm64, macos-arm64, windows-x64, wasm32-wasi, or all"
+        description: "Comma-separated: x86-64, arm64, macos-arm64, windows-x64, windows-arm64, wasm32-wasi, or all"
         type: string
         required: false
         default: "all"
@@ -36,7 +36,7 @@ on:
         required: false
         default: true
 
-# Blank defaults are not a narrowing, so the plan job fails instead of launching five full suites.
+# Blank defaults are not a narrowing, so the plan job fails instead of launching six full suites.
 run-name: CI (partial) platforms=${{ inputs.platforms }} filter=${{ inputs.filter }} opt=${{ inputs.opt }} repeat=${{ inputs.repeat }}
 
 permissions:

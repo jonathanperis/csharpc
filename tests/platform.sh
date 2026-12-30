@@ -34,6 +34,13 @@ TARGET_OS=$HOST_OS
 # The target's architecture, for tests/platform-skips.txt rows keyed "arm64" (results NativeAOT computes differently there, such as
 # MultiplyAddEstimate, fused on arm64 and not by x64's default instruction set).
 case "$(uname -m)" in aarch64|arm64) TARGET_ARCH=arm64 ;; *) TARGET_ARCH=x86-64 ;; esac
+# Under emulation Git Bash reports x86_64 even when dotnet runs natively on ARM64.
+if [[ $HOST_OS == windows ]]; then
+  case "$("${DOTNET:-dotnet}" --info)" in
+    *win-arm64*) TARGET_ARCH=arm64; WINDOWS_RID=win-arm64 ;;
+    *) TARGET_ARCH=x86-64; WINDOWS_RID=win-x64 ;;
+  esac
+fi
 TARGET_FLAGS=()
 RUN_PREFIX=()
 if [[ "${CSHARPC_TEST_TARGET:-}" == wasm32* ]]; then

@@ -469,7 +469,7 @@ public static class RoslynFrontend
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
         {
             if (dir.Length == 0) continue;
-            var candidate = Path.Combine(dir, "dotnet");
+            var candidate = Path.Combine(dir, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
             if (!File.Exists(candidate)) continue;
             var resolved = new FileInfo(candidate).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? candidate;
             return Path.GetDirectoryName(resolved);

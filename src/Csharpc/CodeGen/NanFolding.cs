@@ -36,14 +36,10 @@ public static partial class NanFolding
         !(triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal));
 
     /// <summary>
-    /// The NaN of an invalid double remainder (x % 0, inf % y) is positive: on Windows .NET computes a double % with the C runtime's
-    /// fmod (UCRT), whose NaN is 7FF8000000000000 rather than the CPU's default NaN (measured with real .NET on the Windows runner,
-    /// sample 1640). A float % keeps the default NaN there.
+    /// Windows uses UCRT's fmod/fmodf for invalid remainders (x % 0, inf % y). Sample 1640 on real .NET gives a
+    /// negative NaN for both precisions on ARM64, but only for float on x64.
     /// </summary>
-    public static bool PositiveDoubleRemainder { get; set; }
-
-    public static bool PositiveDoubleRemainderFor(string triple) =>
-        triple.Contains("windows", StringComparison.Ordinal) || triple.Contains("mingw", StringComparison.Ordinal);
+    private static bool WindowsRemainder { get; set; }
 
     /// <summary>
     /// On x86-64 without FMA3, <c>llvm.fma(x, y, z)</c> lowers to C runtime <c>fma</c>/<c>fmaf</c> (which uses <c>vfmadd213*</c> on FMA3 CPUs,
@@ -54,11 +50,11 @@ public static partial class NanFolding
     public static bool SwapFmaOperandsFor(string triple) =>
         triple.StartsWith("x86_64", StringComparison.Ordinal);
 
-    /// <summary>Sets the target's NaN rules (<see cref="NegativeDefault"/>, <see cref="PositiveDoubleRemainder"/>, <see cref="SwapFmaOperands"/>).</summary>
+    /// <summary>Sets the target's NaN rules (<see cref="NegativeDefault"/>, <see cref="WindowsRemainder"/>, <see cref="SwapFmaOperands"/>).</summary>
     public static void SetTarget(string triple)
     {
         NegativeDefault = NegativeDefaultFor(triple);
-        PositiveDoubleRemainder = PositiveDoubleRemainderFor(triple);
+        WindowsRemainder = TargetMachine.IsWindowsTriple(triple);
         SwapFmaOperands = SwapFmaOperandsFor(triple);
     }
 
@@ -79,9 +75,12 @@ public static partial class NanFolding
     }
 
     private static ulong QuietBit(bool isDouble) => isDouble ? 1UL << 51 : 1UL << 22;
-    private static ulong DefaultNaN(bool isDouble, bool remainder = false) =>
-        isDouble ? (NegativeDefault && !(remainder && PositiveDoubleRemainder) ? 0xFFF8000000000000UL : 0x7FF8000000000000UL)
-            : (NegativeDefault ? 0xFFC00000UL : 0x7FC00000UL);
+    private static ulong DefaultNaN(bool isDouble, bool remainder = false)
+    {
+        var negative = remainder && WindowsRemainder ? !isDouble || !NegativeDefault : NegativeDefault;
+        return isDouble ? (negative ? 0xFFF8000000000000UL : 0x7FF8000000000000UL)
+            : (negative ? 0xFFC00000UL : 0x7FC00000UL);
+    }
     private static bool IsNaN(ulong bits, bool isDouble) => isDouble
         ? (bits & 0x7FF0000000000000UL) == 0x7FF0000000000000UL && (bits & 0x000FFFFFFFFFFFFFUL) != 0
         : (bits & 0x7F800000UL) == 0x7F800000UL && (bits & 0x007FFFFFUL) != 0;
@@ -93,7 +92,7 @@ public static partial class NanFolding
     public static LLVMValueRef FixFolded(LLVMValueRef result, params ReadOnlySpan<LLVMValueRef> operands) =>
         FixFolded(result, remainder: false, operands);
 
-    /// <summary><see cref="FixFolded(LLVMValueRef, ReadOnlySpan{LLVMValueRef})"/> for a remainder (its NaN, see <see cref="PositiveDoubleRemainder"/>).</summary>
+    /// <summary><see cref="FixFolded(LLVMValueRef, ReadOnlySpan{LLVMValueRef})"/> for a remainder (its NaN, see <see cref="WindowsRemainder"/>).</summary>
     public static LLVMValueRef FixFolded(LLVMValueRef result, bool remainder, params ReadOnlySpan<LLVMValueRef> operands)
     {
         if (!LLVMIsAInstruction(result).IsNull || LLVMIsConstant(result) == 0 || !FloatingShape(result.Type, out var element, out var lanes))

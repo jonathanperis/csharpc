@@ -468,7 +468,10 @@ isa_valid_cases=(
   "$isa_x64_target:avx512"
 )
 isa_bad_cases=("$isa_x64_target:bogus_isa" "$isa_x64_target:sve")
-if [[ $HOST_OS != windows ]]; then
+if [[ $HOST_OS == windows ]]; then
+  isa_valid_cases+=("aarch64-w64-windows-gnu:neon%2Ccrypto%2Clse")
+  isa_bad_cases+=("aarch64-w64-windows-gnu:avx2")
+else
   isa_valid_cases+=("aarch64-unknown-linux-gnu:neon%2Ccrypto%2Clse%2Csve")
   isa_bad_cases+=("aarch64-unknown-linux-gnu:avx2")
 fi

@@ -482,7 +482,7 @@ public sealed class TargetMachine : IDisposable
     public static bool IsDarwinTriple(string triple) => triple.Contains("-apple-", StringComparison.Ordinal);
     private static bool IsDarwinArm64Triple(string triple) =>
         IsDarwinTriple(triple) && (triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal));
-    /// <summary>Windows (PE/COFF). csharpc targets the MinGW-w64 environment (x86_64-w64-windows-gnu):
+    /// <summary>Windows (PE/COFF). csharpc targets the MinGW-w64 environment on x86-64 and ARM64:
     /// Itanium-style exceptions on SEH unwind tables, linked by lld against the UCRT.</summary>
     public bool IsWindows => IsWindowsTriple(Triple);
     /// <summary>WebAssembly with WASI preview 1 or preview 2 (wasm32-wasip1 / wasm32-wasi / wasm32-wasip2):

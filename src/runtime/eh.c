@@ -1428,7 +1428,12 @@ static void* new_exception(const csrt_ExceptionMethodTable* mt, const char* mess
     return e;
 }
 
-#ifndef __wasm__
+#if defined(_WIN32) && defined(__aarch64__)
+// Windows ARM64 libunwind can return from a forced unwind before reaching
+// the worker trap. Catch at the scheduler's ordinary SEH landing pad instead.
+void* csrt_call_catching_void(void (*fn)(void*), void* arg);
+void* csrt_trap_call(void (*fn)(void*), void* arg) { return csrt_call_catching_void(fn, arg); }
+#elif !defined(__wasm__)
 // Exception traps (thread-pool workers): an exception no C# handler catches on this thread runs
 // its finally blocks (forced unwind) and then returns to the innermost csrt_trap_call instead of
 // terminating the process, so Parallel.For can rethrow it on the calling thread.
@@ -1509,10 +1514,6 @@ __asm__(
     "    movl $1, %eax\n"           // csrt_trap_save returns again, nonzero
     "    jmpq *%rdx\n"
     ".seh_endproc\n");
-#elif defined(_WIN32)
-typedef struct { void* env[5]; uintptr_t frame; void* exception; } csrt_Trap;
-#define TRAP_SETJMP(env) __builtin_setjmp(env)
-#define TRAP_LONGJMP(env) __builtin_longjmp(env, 1)
 #else
 typedef struct { jmp_buf env; uintptr_t frame; void* exception; } csrt_Trap;
 #define TRAP_SETJMP(env) setjmp(env)
@@ -1758,7 +1759,9 @@ static CSRT_THROWS void raise_exception(void* exception) {
     t->unwind.exception_cleanup = throw_cleanup;
     s_in_flight = exception;
     _Unwind_RaiseException(&t->unwind);
+#if !defined(_WIN32) || !defined(__aarch64__)
     if (tl_trap) _Unwind_ForcedUnwind(&t->unwind, trap_stop, tl_trap);  // never returns
+#endif
     // Only returns when the search phase found no handler: the exception is unhandled. Like .NET,
     // still run the finally blocks on the way out (forced unwind), then report at the stack's end.
     _Unwind_ForcedUnwind(&t->unwind, unhandled_stop, NULL);
@@ -2102,8 +2105,7 @@ typedef struct {
     uintptr_t action;
 } LsdaSite;
 
-static bool lsda_find_site(struct _Unwind_Context* context, LsdaSite* out) {
-    const uint8_t* lsda = (const uint8_t*)_Unwind_GetLanguageSpecificData(context);  // uintptr_t in libunwind
+static bool lsda_find_site(struct _Unwind_Context* context, const uint8_t* lsda, LsdaSite* out) {
     if (!lsda) return false;
 
     uintptr_t function_start = _Unwind_GetRegionStart(context);
@@ -2208,23 +2210,41 @@ static bool frame_in_self_module(uintptr_t check_ip, uintptr_t self_base, uintpt
 #endif
 }
 
-#if defined(_WIN32) && defined(__x86_64__)
+#ifdef _WIN32
 EXCEPTION_DISPOSITION csrt_personality(PEXCEPTION_RECORD record, void* frame, PCONTEXT context, PDISPATCHER_CONTEXT dispatch);
 
-// Windows x64 _Unwind_Backtrace walks OS SEH frames (ntdll, libunwind, CRT) whose LSDA slot is a
+// Windows _Unwind_Backtrace walks OS SEH frames (ntdll, libunwind, CRT) whose LSDA slot is a
 // PE SCOPE_TABLE rather than an Itanium DWARF LSDA. Verify via .pdata/.xdata that the frame's
 // exception handler is csrt_personality before lsda_find_site reads its LSDA bytes.
-static bool win32_frame_uses_csrt_personality(uintptr_t check_ip, uintptr_t self_base) {
+static const uint8_t* win32_frame_lsda(uintptr_t check_ip, uintptr_t self_base) {
     DWORD64 image_base = 0;
     PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)check_ip, &image_base, NULL);
-    if (!rf || (uintptr_t)image_base != self_base) return false;
+    if (!rf || (uintptr_t)image_base != self_base) return NULL;
+#if defined(__aarch64__)
+    // Packed .pdata has no handler. In full ARM64 .xdata the handler RVA follows
+    // the header, optional extended counts, epilog scopes and unwind code words.
+    if (!rf->UnwindData || (rf->UnwindData & 3u)) return NULL;
+    const uint32_t* data = (const uint32_t*)(self_base + rf->UnwindData);
+    uint32_t header = *data++;
+    if ((header & (7u << 18)) != (1u << 20)) return NULL;  // version 0, X set
+    uint32_t epilogs = (header >> 22) & 31u, words = header >> 27;
+    if (!epilogs && !words) {
+        uint32_t extended = *data++;
+        epilogs = extended & 0xffffu;
+        words = (extended >> 16) & 0xffu;
+    }
+    if (!(header & (1u << 21))) data += epilogs;  // E: single epilog encoded in header
+    // libunwind's ARM64 backtrace reports the previous frame's handler data.
+    // The current frame's LSDA immediately follows its handler RVA.
+    return self_base + data[words] == (uintptr_t)&csrt_personality ? (const uint8_t*)(data + words + 1) : NULL;
+#else
     RUNTIME_FUNCTION cur = *rf;
     for (int depth = 0; depth < 16; depth++) {
-        if (cur.UnwindData == 0 || (cur.UnwindData & 3u) != 0) return false;
+        if (cur.UnwindData == 0 || (cur.UnwindData & 3u) != 0) return NULL;
         const uint8_t* ui = (const uint8_t*)((uintptr_t)image_base + cur.UnwindData);
         uint8_t version = ui[0] & 7;
         uint8_t flags = (uint8_t)(ui[0] >> 3);
-        if (version != 1 && version != 2) return false;
+        if (version != 1 && version != 2) return NULL;
         uint8_t count_of_codes = ui[2];
         size_t codes_slots = (size_t)((count_of_codes + 1u) & ~1u);
         const uint8_t* tail = ui + 4 + codes_slots * 2;
@@ -2233,12 +2253,13 @@ static bool win32_frame_uses_csrt_personality(uintptr_t check_ip, uintptr_t self
             continue;
         }
         if ((flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER)) == 0)
-            return false;
+            return NULL;
         uint32_t handler_rva = 0;
         memcpy(&handler_rva, tail, sizeof handler_rva);
-        return handler_rva != 0 && ((uintptr_t)image_base + handler_rva) == (uintptr_t)&csrt_personality;
+        return handler_rva && self_base + handler_rva == (uintptr_t)&csrt_personality ? tail + 4 : NULL;
     }
-    return false;
+    return NULL;
+#endif
 }
 #endif
 
@@ -2264,11 +2285,13 @@ static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, v
 
     if (s_trace) {
         if (!in_self) return _URC_NO_REASON;
-#if defined(_WIN32) && defined(__x86_64__)
-        if (!win32_frame_uses_csrt_personality(check_ip, walk->self_base)) return _URC_NO_REASON;
+#ifdef _WIN32
+        const uint8_t* data = win32_frame_lsda(check_ip, walk->self_base);
+#else
+        const uint8_t* data = (const uint8_t*)_Unwind_GetLanguageSpecificData(context);
 #endif
         LsdaSite lsda;
-        if (!lsda_find_site(context, &lsda) || lsda.action == 0) return _URC_NO_REASON;
+        if (!lsda_find_site(context, data, &lsda) || lsda.action == 0) return _URC_NO_REASON;
         const uint8_t* record = lsda.action_table + lsda.action - 1;
         for (;;) {
             intptr_t type_index = read_sleb128(&record);
@@ -2359,7 +2382,7 @@ _Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64
     if (exception_class != CSRT_EXCEPTION_CLASS) return _URC_CONTINUE_UNWIND;  // foreign (e.g. C++)
 
     LsdaSite lsda;
-    if (!lsda_find_site(context, &lsda)) return _URC_CONTINUE_UNWIND;
+    if (!lsda_find_site(context, (const uint8_t*)_Unwind_GetLanguageSpecificData(context), &lsda)) return _URC_CONTINUE_UNWIND;
 
     uintptr_t lp_start = lsda.lp_start;
     const uint8_t* class_info = lsda.class_info;

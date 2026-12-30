@@ -58,8 +58,8 @@ case "$HOST_OS" in
   windows) ilc_os="win"; rid_os="win" ;;
   *) ilc_os="linux"; rid_os="linux" ;;
 esac
-case "$(uname -m)" in
-  aarch64|arm64) ilc_arch="arm64"; rid_arch="arm64" ;;
+case "$TARGET_ARCH" in
+  arm64) ilc_arch="arm64"; rid_arch="arm64" ;;
   *) ilc_arch="x64"; rid_arch="x64" ;;
 esac
 HOST_RID="${rid_os}-${rid_arch}"

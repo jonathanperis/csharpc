@@ -20,4 +20,5 @@ linux-x86_64 linq 369664
 linux-aarch64 linq 389120
 macos-arm64 linq 414720
 windows-x86_64 linq 424960
+windows-arm64 linq 302080
 wasi-wasm32 linq 424960

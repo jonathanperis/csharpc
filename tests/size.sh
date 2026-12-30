@@ -23,6 +23,7 @@ source "$ROOT/tests/platform.sh"
 DOTNET="${DOTNET:-dotnet}"
 PRINT=0; [[ "${1:-}" == --print ]] && PRINT=1
 PLATFORM="$TARGET_OS-$(uname -m)"
+[[ $TARGET_OS == windows && $TARGET_ARCH == arm64 ]] && PLATFORM=windows-arm64
 [[ $TARGET_OS == wasi ]] && PLATFORM=wasi-wasm32
 
 [[ "${CSHARPC_NO_BUILD:-0}" == 1 && -f "$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll" ]] \

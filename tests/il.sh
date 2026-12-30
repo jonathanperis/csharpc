@@ -200,7 +200,7 @@ fi
 #      not references (deps.json's runtime pack); csharpc binds and compiles its own framework instead.
 if [[ -z "$FILTER" || "IlSelfContainedApp" == *"$FILTER"* ]]; then
   case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64) rid=osx-arm64 ;; Darwin-*) rid=osx-x64 ;; MINGW*|MSYS*|CYGWIN*) rid=win-x64 ;;
+    Darwin-arm64) rid=osx-arm64 ;; Darwin-*) rid=osx-x64 ;; MINGW*|MSYS*|CYGWIN*) rid=$WINDOWS_RID ;;
     Linux-aarch64|Linux-arm64) rid=linux-arm64 ;; *) rid=linux-x64 ;;
   esac
   sc="$WORK/il-selfcontained/IlSelfContainedApp"
@@ -234,7 +234,7 @@ if [[ -z "$FILTER" || "RidApp" == *"$FILTER"* ]]; then
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) rid=osx-arm64; native_name=libridnative.dylib; native_flags="-dynamiclib" ;;
     Darwin-*) rid=osx-x64; native_name=libridnative.dylib; native_flags="-dynamiclib" ;;
-    MINGW*|MSYS*|CYGWIN*) rid=win-x64; native_name=ridnative.dll; native_flags="-shared" ;;
+    MINGW*|MSYS*|CYGWIN*) rid=$WINDOWS_RID; native_name=ridnative.dll; native_flags="-shared" ;;
     Linux-aarch64|Linux-arm64) rid=linux-arm64; native_name=libridnative.so; native_flags="-shared -fPIC" ;;
     *) rid=linux-x64; native_name=libridnative.so; native_flags="-shared -fPIC" ;;
   esac
