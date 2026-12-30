@@ -143,6 +143,9 @@ resolve_ref_pack() {
 REF_PACK="$(resolve_ref_pack)"
 echo "pack-release: reference pack=$REF_PACK"
 
+PUBLISH_DEFAULT="$ROOT/src/Csharpc/bin/Release/net11.0/${RID}/publish"
+rm -rf "$PUBLISH_DEFAULT"
+
 echo "pack-release: packing NativeAOT RID tool for $RID (version $VERSION)"
 echo "pack-release: libLLVM=$LIBLLVM"
 # Pack (not bare publish): produces csharpc.$RID.$VERSION.nupkg with corelib/, runtime/, lib/.
@@ -224,7 +227,7 @@ mkdir -p "$PUBLISH/tools/gdb" "$PUBLISH/tools/lldb"
 test -f "$PUBLISH/tools/csharpc_pretty_common.py" || cp "$ROOT/tools/csharpc_pretty_common.py" "$PUBLISH/tools/csharpc_pretty_common.py"
 test -f "$PUBLISH/tools/gdb/csharpc.py" || cp "$ROOT/tools/gdb/csharpc.py" "$PUBLISH/tools/gdb/csharpc.py"
 test -f "$PUBLISH/tools/lldb/csharpc.py" || cp "$ROOT/tools/lldb/csharpc.py" "$PUBLISH/tools/lldb/csharpc.py"
-rm -f "$PUBLISH"/*.dbg "$PUBLISH"/*.pdb 2>/dev/null || true
+find "$PUBLISH" -type f \( -name '*.dbg' -o -name '*.pdb' \) -delete
 
 test -d "$PUBLISH/corelib" || { echo "pack-release: missing corelib/ in publish output" >&2; exit 1; }
 test -d "$PUBLISH/runtime" || { echo "pack-release: missing runtime/ in publish output" >&2; exit 1; }
@@ -283,11 +286,32 @@ PY
 else
   ARCHIVE="$ARCHIVE_DIR/${NAME}.tar.gz"
   rm -f "$ARCHIVE"
-  tar -C "$OUT_ROOT" -czf "$ARCHIVE" "$NAME"
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    tar -C "$OUT_ROOT" --sort=name --owner=0 --group=0 --numeric-owner \
+      --mtime="@${SOURCE_DATE_EPOCH:-0}" -cf - "$NAME" | gzip -n > "$ARCHIVE"
+  else
+    tar -C "$OUT_ROOT" -czf "$ARCHIVE" "$NAME"
+  fi
 fi
 
 write_sha256 "$ARCHIVE"
 write_sha256 "$NUPKG"
+# Maintain a sorted combined SHA256SUMS matching release.yml alongside per-artifact .sha256 files.
+update_sha256sums() {
+  local sums="$ARCHIVE_DIR/SHA256SUMS"
+  local tmp="${sums}.tmp.$$"
+  {
+    if [[ -f "$sums" ]]; then
+      local skip_a skip_n
+      skip_a="$(basename "$ARCHIVE")"
+      skip_n="$(basename "$NUPKG")"
+      awk -v a="$skip_a" -v n="$skip_n" '$2 != a && $2 != n' "$sums"
+    fi
+    cat "${ARCHIVE}.sha256" "${NUPKG}.sha256"
+  } | LC_ALL=C sort -k2,2 > "$tmp"
+  mv "$tmp" "$sums"
+}
+update_sha256sums
 
 {
   echo "rid=$RID"
@@ -309,4 +333,5 @@ echo "pack-release: wrote $ARCHIVE"
 echo "pack-release: wrote ${ARCHIVE}.sha256"
 echo "pack-release: wrote $NUPKG"
 echo "pack-release: wrote ${NUPKG}.sha256"
+echo "pack-release: updated $ARCHIVE_DIR/SHA256SUMS"
 echo "$ARCHIVE"
