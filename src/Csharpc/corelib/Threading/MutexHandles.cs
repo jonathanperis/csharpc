@@ -66,7 +66,15 @@ namespace CsharpcCoreLib
         private static object CreateNamed(bool initiallyOwned, string name, int scope)
         {
             ValidateName(name);
-            return CoreIntrinsics.csrt_mutex_open(name, scope, true, initiallyOwned);
+            object handle = CoreIntrinsics.csrt_mutex_open(name, scope, true, initiallyOwned);
+#if CSHARPC_TARGET_WINDOWS
+            if (handle == null)
+            {
+                string fullName = ((scope & SessionOnly) != 0 ? LocalPrefix : GlobalPrefix) + name;
+                throw new WaitHandleCannotBeOpenedException("An object with the specified name '" + fullName + "' exists and can't be opened because it's not compatible with the specified option 'CurrentUserOnly = true'.");
+            }
+#endif
+            return handle;
         }
 
         public static object OpenExisting(string name) => Open(name, true, default, true);
@@ -93,7 +101,14 @@ namespace CsharpcCoreLib
             else stripped = StripCheckingOptions(name, options, out scope);
             ValidateName(stripped);
             object handle = CoreIntrinsics.csrt_mutex_open(stripped, scope, false, false);
-            if (handle == null && throwIfMissing) throw new WaitHandleCannotBeOpenedException();
+            if (handle == null && throwIfMissing)
+            {
+#if CSHARPC_TARGET_WINDOWS
+                if (CoreIntrinsics.csrt_mutex_created_new() < 0)
+                    throw new WaitHandleCannotBeOpenedException("An object with the specified name '" + name + "' exists and can't be opened because it's not compatible with the specified option 'CurrentUserOnly = true'.");
+#endif
+                throw new WaitHandleCannotBeOpenedException();
+            }
             return handle;
         }
 
@@ -105,11 +120,7 @@ namespace CsharpcCoreLib
         private static string StripCheckingOptions(string name, NamedWaitHandleOptions options, out int scope)
         {
             bool session = options.CurrentSessionOnly;
-#if CSHARPC_TARGET_WINDOWS
-            scope = session ? SessionOnly : 0;
-#else
             scope = (options.CurrentUserOnly ? UserOnly : 0) | (session ? SessionOnly : 0);
-#endif
             bool global = name.StartsWith(GlobalPrefix, StringComparison.Ordinal);
             bool local = name.StartsWith(LocalPrefix, StringComparison.Ordinal);
             if ((global && session) || (local && !session))
