@@ -30,6 +30,10 @@
 
 csrt_String* csrt_string_from_utf8(const char* text);
 CSRT_THROWS void csrt_throw_sync(int32_t which, csrt_String* message);  // eh.c: ApplicationException, AbandonedMutexException, SemaphoreFullException
+#ifdef _WIN32
+int32_t csrt_win32_named_mutex_claim(int32_t session_only, const uint16_t* name, size_t nlen, void** out_handle);
+void csrt_win32_handle_close(void* handle);
+#endif
 
 static const csrt_MethodTable mt_thread_state = { NULL, "System.Threading.ThreadStateException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_sync_lock = { NULL, "System.Threading.SynchronizationLockException", 0, 0, NULL, 0, 0 };
@@ -1503,7 +1507,7 @@ static void event_sync_destroy(csrt_Event* e) {
     if (sync && __atomic_sub_fetch(&sync->handle_refs, 1, __ATOMIC_ACQ_REL) == 0) {
 #ifdef _WIN32
         if (sync->win_claim) {
-            CloseHandle((HANDLE)sync->win_claim);
+            csrt_win32_handle_close(sync->win_claim);
             sync->win_claim = NULL;
         }
 #endif
@@ -2421,30 +2425,16 @@ static void named_unclaim(csrt_Event* s) {
 #elif defined(_WIN32)
 static bool named_claim(csrt_Event* s) {
     if (!s || !s->name || !s->sync) return true;
-    const wchar_t* prefix = (s->scope & 2) ? L"Local\\" : L"Global\\";
-    size_t plen = (s->scope & 2) ? 6 : 7;
-    size_t nlen = (size_t)s->name->length;
-    wchar_t stack_buf[256];
-    wchar_t* wide = (plen + nlen + 1 <= 256) ? stack_buf : malloc((plen + nlen + 1) * sizeof(wchar_t));
-    if (!wide) return true;
-    memcpy(wide, prefix, plen * sizeof(wchar_t));
-    for (size_t i = 0; i < nlen; i++) wide[plen + i] = (wchar_t)s->name->chars[i];
-    wide[plen + nlen] = 0;
-    HANDLE h = CreateMutexW(NULL, FALSE, wide);
-    DWORD err = GetLastError();
-    if (wide != stack_buf) free(wide);
-    if (!h) return true;
-    if (err == ERROR_ALREADY_EXISTS) {
-        CloseHandle(h);
-        return false;
-    }
-    s->sync->win_claim = (void*)h;
+    void* h = NULL;
+    int32_t r = csrt_win32_named_mutex_claim((s->scope & 2) ? 1 : 0, s->name->chars, (size_t)s->name->length, &h);
+    if (r == 0) return false;
+    if (r == 1) s->sync->win_claim = h;
     return true;
 }
 
 static void named_unclaim(csrt_Event* s) {
     if (!s || !s->sync || !s->sync->win_claim) return;
-    CloseHandle((HANDLE)s->sync->win_claim);
+    csrt_win32_handle_close(s->sync->win_claim);
     s->sync->win_claim = NULL;
 }
 #else

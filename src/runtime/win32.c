@@ -9,6 +9,7 @@
 #include <math.h>
 #include <process.h>
 #include <stdlib.h>
+#include <string.h>
 #include <windows.h>
 
 // C23 roundeven: LLVM lowers llvm.roundeven (Math.Round's default MidpointRounding.ToEven) to this
@@ -192,6 +193,35 @@ int32_t csrt_win32_event_wait(void* handle, uint32_t ms) {
     return r == WAIT_OBJECT_0 ? 1 : r == WAIT_TIMEOUT ? 0 : -1;
 }
 uint64_t csrt_win32_tick_ms(void) { return GetTickCount64(); }
+
+// Named mutex cross-process claim helpers (threads.c).
+// Returns: 1 = newly claimed (handle stored in *out_handle), 0 = already exists in another process,
+// -1 = failed to allocate/create (caller falls back to process-local ownership).
+int32_t csrt_win32_named_mutex_claim(int32_t session_only, const uint16_t* name, size_t nlen, void** out_handle) {
+    *out_handle = NULL;
+    const wchar_t* prefix = session_only ? L"Local\\" : L"Global\\";
+    size_t plen = session_only ? 6 : 7;
+    wchar_t stack_buf[256];
+    wchar_t* wide = (plen + nlen + 1 <= 256) ? stack_buf : malloc((plen + nlen + 1) * sizeof(wchar_t));
+    if (!wide) return -1;
+    memcpy(wide, prefix, plen * sizeof(wchar_t));
+    for (size_t i = 0; i < nlen; i++) wide[plen + i] = (wchar_t)name[i];
+    wide[plen + nlen] = 0;
+    HANDLE h = CreateMutexW(NULL, FALSE, wide);
+    DWORD err = GetLastError();
+    if (wide != stack_buf) free(wide);
+    if (!h) return -1;
+    if (err == ERROR_ALREADY_EXISTS) {
+        CloseHandle(h);
+        return 0;
+    }
+    *out_handle = (void*)h;
+    return 1;
+}
+
+void csrt_win32_handle_close(void* handle) {
+    if (handle) CloseHandle((HANDLE)handle);
+}
 #else
 typedef int csrt_win32_unused;  // ISO C: a translation unit must not be empty
 #endif
