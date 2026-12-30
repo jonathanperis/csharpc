@@ -156,13 +156,23 @@ else
   bad "--static flag handling" "$(head -10 "$WORK/log" 2>/dev/null | tr '\n' ' ')"
 fi
 
-# 11. --openssl-path option parsing and invalid-path diagnostic
-if "${CSHARPC[@]}" --openssl-path "$WORK/no-such-openssl" "$WORK/hello.cs" -o "$WORK/bad_ssl$EXE_SUFFIX" > "$WORK/log" 2>&1; then
-  bad "--openssl-path missing directory" "expected non-zero exit"
-elif grep -q "not found" "$WORK/log" && grep -q -- "--openssl-path" "$WORK/log"; then
-  ok "--openssl-path rejects missing directory cleanly"
+# 11. --openssl-path option parsing and invalid-path / unsupported-OS diagnostic
+if [[ $HOST_OS == linux ]]; then
+  if "${CSHARPC[@]}" --openssl-path "$WORK/no-such-openssl" "$WORK/hello.cs" -o "$WORK/bad_ssl$EXE_SUFFIX" > "$WORK/log" 2>&1; then
+    bad "--openssl-path missing directory" "expected non-zero exit"
+  elif grep -q "not found" "$WORK/log" && grep -q -- "--openssl-path" "$WORK/log"; then
+    ok "--openssl-path rejects missing directory cleanly"
+  else
+    bad "--openssl-path missing directory" "$(head -10 "$WORK/log" 2>/dev/null | tr '\n' ' ')"
+  fi
 else
-  bad "--openssl-path missing directory" "$(head -10 "$WORK/log" 2>/dev/null | tr '\n' ' ')"
+  if "${CSHARPC[@]}" --openssl-path "$WORK/no-such-openssl" "$WORK/hello.cs" -o "$WORK/bad_ssl$EXE_SUFFIX" > "$WORK/log" 2>&1; then
+    bad "--openssl-path unsupported OS" "expected non-zero exit"
+  elif grep -q "only supported on Linux and Android" "$WORK/log" && grep -q -- "--openssl-path" "$WORK/log"; then
+    ok "--openssl-path rejects unsupported OS cleanly"
+  else
+    bad "--openssl-path unsupported OS" "$(head -10 "$WORK/log" 2>/dev/null | tr '\n' ' ')"
+  fi
 fi
 
 echo

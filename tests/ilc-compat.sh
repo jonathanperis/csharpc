@@ -1451,6 +1451,8 @@ else
 fi
 
 # Verify --directpinvoke:System.Security.Cryptography.Native.Android and Android crypto ModuleRef retention
+# Windows hosts reject cross-compiling to Unix targets (--targetos:android) due to the shared-framework Environment.NewLine guard (Compiler.cs).
+if [[ $HOST_OS != windows ]]; then
 mkdir -p "$WORK/and-crypto/System.Security.Cryptography" "$WORK/and-crypto/App"
 cat > "$WORK/and-crypto/System.Security.Cryptography/System.Security.Cryptography.csproj" <<'PROJ'
 <Project Sdk="Microsoft.NET.Sdk">
@@ -1501,6 +1503,7 @@ else
   echo "FAIL ilc Android System.Security.Cryptography DirectPInvoke binding"
   sed 's/^/     /' "$WORK/and-crypto.log" "$WORK/and-crypto-ilc.log" 2>/dev/null | head -30
   fail=$((fail + 1))
+fi
 fi
 
 echo
