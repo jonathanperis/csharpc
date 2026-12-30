@@ -313,7 +313,7 @@ static inline void pool_cpu_relax(void) {
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
 #elif defined(__aarch64__)
-    __asm__ __volatile__("yield");
+    __asm__ __volatile__("isb" ::: "memory");
 #endif
 }
 
@@ -1553,21 +1553,21 @@ static bool append_exceptions(csrt_Task* t, void*** items, int64_t* count, int64
     return true;
 }
 
-/// One input of a WhenAll completed (`completed`; NULL for the registration guard).
-static void when_all_step(WhenAllState* s, csrt_Task* completed, bool async_conts) {
-    if (completed && s->element_size == 0 && task_state(completed) != T_DONE) {
-        csrt_Task** failed = __atomic_load_n(&s->failed, __ATOMIC_ACQUIRE);
-        if (!failed) {
-            size_t cap = (size_t)(s->tasks->length > 0 ? s->tasks->length : 1);
-            if (cap > SIZE_MAX / sizeof(csrt_Task*)) { csrt_throw_out_of_memory(NULL); return; }
-            csrt_Task** fresh = malloc(sizeof(csrt_Task*) * cap);
-            if (!fresh) { csrt_throw_out_of_memory(NULL); return; }
-            if (__atomic_compare_exchange_n(&s->failed, &failed, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) failed = fresh;
-            else free(fresh);
-        }
-        failed[__atomic_fetch_add(&s->nfailed, 1, __ATOMIC_ACQ_REL)] = completed;
+static bool when_all_record_failed(WhenAllState* s, csrt_Task* completed) {
+    csrt_Task** failed = __atomic_load_n(&s->failed, __ATOMIC_ACQUIRE);
+    if (!failed) {
+        size_t cap = (size_t)(s->tasks->length > 0 ? s->tasks->length : 1);
+        if (cap > SIZE_MAX / sizeof(csrt_Task*)) { csrt_throw_out_of_memory(NULL); return false; }
+        csrt_Task** fresh = malloc(sizeof(csrt_Task*) * cap);
+        if (!fresh) { csrt_throw_out_of_memory(NULL); return false; }
+        if (__atomic_compare_exchange_n(&s->failed, &failed, fresh, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) failed = fresh;
+        else free(fresh);
     }
-    if (__atomic_sub_fetch(&s->remaining, 1, __ATOMIC_ACQ_REL) > 0) return;
+    failed[__atomic_fetch_add(&s->nfailed, 1, __ATOMIC_ACQ_REL)] = completed;
+    return true;
+}
+
+static void when_all_finish(WhenAllState* s, bool async_conts) {
     if (async_conts && s->result)
         __atomic_or_fetch(&s->result->flags, TF_ASYNC_CONTS, __ATOMIC_RELEASE);
     // Faulted inputs: the result faults with all their exceptions (await rethrows the first); otherwise
@@ -1616,6 +1616,15 @@ static void when_all_step(WhenAllState* s, csrt_Task* completed, bool async_cont
         CSRT_DIRTY_AFTER(s->result->payload, sizeof(void*));
     }
     csrt_task_complete(s->result);
+}
+
+/// One input of a WhenAll completed (`completed`; NULL for the registration guard).
+static void when_all_step(WhenAllState* s, csrt_Task* completed, bool async_conts) {
+    if (completed && s->element_size == 0 && task_state(completed) != T_DONE) {
+        if (!when_all_record_failed(s, completed)) return;
+    }
+    if (__atomic_sub_fetch(&s->remaining, 1, __ATOMIC_ACQ_REL) > 0) return;
+    when_all_finish(s, async_conts);
 }
 
 static void chain(csrt_Task* from, csrt_Task* to) {
@@ -2730,8 +2739,32 @@ csrt_Task* csrt_task_when_all(csrt_Array* tasks, int32_t element_size) {
     CSRT_STORE_REF(s->result, result);
     CSRT_STORE_REF(s->tasks, tasks);
     s->element_size = element_size;
+    int64_t len = tasks->length;
+    if (len <= INT32_MAX - 1) {
+        // Reserve all slots plus the +1 registration guard up front so completed tasks avoid
+        // task_lock and per-item atomic contention on s->remaining.
+        s->remaining = (int32_t)len + 1;
+        int32_t completed_early = 1;
+        for (int64_t i = 0; i < len; i++) {
+            csrt_Task* t = words(tasks)[i];
+            int32_t st = task_state(t);
+            if (st == T_DONE) { completed_early++; continue; }
+            if (st != T_PENDING) {
+                if (s->element_size == 0 && !when_all_record_failed(s, t)) return NULL;
+                completed_early++;
+                continue;
+            }
+            if (!add_continuation(t, K_WHEN_ALL, s)) {
+                if (s->element_size == 0 && task_state(t) != T_DONE && !when_all_record_failed(s, t)) return NULL;
+                completed_early++;
+            }
+        }
+        if (__atomic_sub_fetch(&s->remaining, completed_early, __ATOMIC_ACQ_REL) == 0)
+            when_all_finish(s, false);
+        return result;
+    }
     s->remaining = 1;  // guard: completes only after registration
-    for (int64_t i = 0; i < tasks->length; i++) {
+    for (int64_t i = 0; i < len; i++) {
         csrt_Task* t = words(tasks)[i];
         __atomic_add_fetch(&s->remaining, 1, __ATOMIC_ACQ_REL);
         if (!add_continuation(t, K_WHEN_ALL, s)) when_all_step(s, t, false);
@@ -2777,19 +2810,24 @@ csrt_Task* csrt_task_run_func_task(void* del, int32_t payload_size) {
     return t;
 }
 
-/// Task.Run(Func<T>) for a non-task T: `thunk(pack)` (compiler-generated per T) invokes the
-/// delegate and stores the result into the task's payload. pack = { mt, delegate, task }.
-typedef struct { const csrt_MethodTable* mt; void* del; csrt_Task* task; void (*thunk)(void*); } RunThunk;
+/// Task.Run(Func<T>) for a non-task T: `thunk(&call)` (compiler-generated per T) invokes the
+/// delegate and stores the result into the task's payload. The delegate and thunk live in two
+/// trailing pointer slots on the task until dequeued (no separate wrapper allocation);
+/// csrt_Task_MT scans conservatively so GC keeps `del` alive while queued.
+typedef struct { void* del; csrt_Task* task; } RunThunkCall;
 
 csrt_Task* csrt_task_run_thunk(void (*thunk)(void*), void* del, int32_t payload_size) {
     if (!del) csrt_throw_null_reference();
-    csrt_Task* t = csrt_task_new(payload_size);
+    CSRT_TASK_SITE();
+    int64_t off = task_state_offset(payload_size);
+    csrt_Task* t = csrt_alloc(&csrt_Task_MT.header, off + 2 * (int64_t)sizeof(void*));
+    if (!t) return NULL;
+    t->payload_size = payload_size;
     t->flags = TF_DELEGATE | (8 /* DenyChildAttach */ << TF_OPTIONS_SHIFT);
-    RunThunk* pack = csrt_alloc(&csrt_Object_MT.header, sizeof(RunThunk));
-    CSRT_STORE_REF(pack->del, del);
-    CSRT_STORE_REF(pack->task, t);
-    pack->thunk = thunk;
-    enqueue(K_RUN_THUNK, pack, t);
+    void** slots = (void**)((uint8_t*)t + off);
+    CSRT_STORE_REF(slots[0], del);
+    slots[1] = (void*)thunk;
+    enqueue(K_RUN_THUNK, t, NULL);
     return t;
 }
 
@@ -2835,12 +2873,18 @@ static void run_item(intptr_t kind, void* a, void* b) {
             break;
         }
         case K_RUN_THUNK: {
-            RunThunk* pack = a;
-            tl_current_task = b;
-            __atomic_or_fetch(&((csrt_Task*)b)->flags, TF_RUNNING, __ATOMIC_RELEASE);
-            void* exception = csrt_call_catching_void(pack->thunk, pack);
-            if (exception) csrt_task_fault(b, exception);
-            else csrt_task_complete(b);
+            csrt_Task* t = a;
+            void** slots = (void**)((uint8_t*)t + task_state_offset(t->payload_size));
+            void* del = slots[0];
+            void (*thunk)(void*) = (void (*)(void*))slots[1];
+            slots[0] = NULL;
+            slots[1] = NULL;
+            RunThunkCall call = { del, t };
+            tl_current_task = t;
+            __atomic_or_fetch(&t->flags, TF_RUNNING, __ATOMIC_RELEASE);
+            void* exception = csrt_call_catching_void(thunk, &call);
+            if (exception) csrt_task_fault(t, exception);
+            else csrt_task_complete(t);
             break;
         }
 #ifdef _WIN32

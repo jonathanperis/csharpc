@@ -853,6 +853,17 @@ public sealed class TargetMachine : IDisposable
     public static string DeploymentTarget =>
         Environment.GetEnvironmentVariable("MACOSX_DEPLOYMENT_TARGET") is { Length: > 0 } v ? v : "14.0";
 
+    /// <summary>Known 128-bit SVE Armv9 CPUs where LLVM's VLA SVE lowering adds predication overhead vs NEON 2D (and breaks Valgrind in instructions.sh).</summary>
+    private static readonly HashSet<string> s_arm64Sve128Cpus = new(StringComparer.Ordinal)
+    {
+        "neoverse-n2", "neoverse-v2", "cobalt-100", "grace",
+        "cortex-a510", "cortex-a710", "cortex-a715", "cortex-a720",
+        "cortex-x2", "cortex-x3", "cortex-x4",
+    };
+
+    private static bool IsAArch64Triple(string triple) =>
+        triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal);
+
     /// <param name="cpu">LLVM CPU name; null = host CPU (native builds) or "generic".</param>
     /// <param name="features">LLVM feature string ("+avx2,-avx512f"); null = host features for native builds.</param>
     public static TargetMachine Create(string? triple, LLVMCodeGenOptLevel level, string? cpu = null, string? features = null, bool optimisticIsa = true)
@@ -876,6 +887,8 @@ public sealed class TargetMachine : IDisposable
         {
             var hostFeatures = TakeMessage(LLVMGetHostCPUFeatures())!;
             features = string.IsNullOrEmpty(features) ? hostFeatures : hostFeatures + "," + features;
+            if (explicitCpu is null && explicitFeatures is null && IsAArch64Triple(triple) && s_arm64Sve128Cpus.Contains(cpu))
+                features += ",-sve,-sve2";
         }
         else
         {

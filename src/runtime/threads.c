@@ -210,7 +210,7 @@ static inline void spin_pause(void) {
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
 #elif defined(__aarch64__)
-    __asm__ __volatile__("yield");
+    __asm__ __volatile__("isb" ::: "memory");
 #endif
 }
 
@@ -2741,6 +2741,8 @@ void csrt_wait_handle_dispose(csrt_Event* e) {
 // thunk that invokes the user's delegate for index i. The first exception thrown by an
 // iteration stops the loop and is rethrown on the calling thread (.NET wraps it in an
 // AggregateException; see docs/13-threading.md).
+#define JOB_WAITING (1u << 31)
+
 typedef struct Job {
     void (*body)(void* context, int64_t index);
     void (*body_range)(void* context, int64_t from, uint64_t count);
@@ -2748,17 +2750,17 @@ typedef struct Job {
     int64_t base;
     uint64_t count, chunk;
     _Atomic uint64_t next;
-    atomic_int active;        // participants still running
+    _Atomic uint32_t state;   // low 31 bits: active participants; bit 31: caller waiting on s_job_done_cond
     atomic_bool stop;
     _Atomic(void*) exception; // first exception thrown by an iteration on a pool worker
-    pthread_mutex_t mutex;
-    pthread_cond_t done;
 } Job;
 
 static pthread_mutex_t s_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t s_pool_cond = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t s_job_done_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t s_job_done_cond = PTHREAD_COND_INITIALIZER;
 static Job* s_pool_job;           // the job workers should help with (one at a time)
-static uint64_t s_pool_generation;
+static _Atomic uint64_t s_pool_generation;
 static int s_pool_size;           // started workers
 
 #if defined(__linux__)
@@ -2884,9 +2886,11 @@ static void run_chunks(Job* job) {
 }
 
 static void job_leave(Job* job) {
-    pthread_mutex_lock(&job->mutex);
-    if (atomic_fetch_sub(&job->active, 1) == 1) pthread_cond_broadcast(&job->done);
-    pthread_mutex_unlock(&job->mutex);
+    if (atomic_fetch_sub_explicit(&job->state, 1u, memory_order_acq_rel) == (JOB_WAITING | 1u)) {
+        pthread_mutex_lock(&s_job_done_lock);
+        pthread_cond_broadcast(&s_job_done_cond);
+        pthread_mutex_unlock(&s_job_done_lock);
+    }
 }
 
 void* csrt_trap_call(void (*fn)(void*), void* arg);
@@ -2912,11 +2916,13 @@ static void* pool_worker(void* arg) {
     csrt_os_thread_name(".NET TP Worker");
     uint64_t seen = 0;
     for (;;) {
+        for (int s = 0; s < 64 && atomic_load_explicit(&s_pool_generation, memory_order_acquire) == seen; s++)
+            spin_pause();
         pthread_mutex_lock(&s_pool_lock);
-        while (s_pool_generation == seen) pthread_cond_wait(&s_pool_cond, &s_pool_lock);
-        seen = s_pool_generation;
+        while (atomic_load_explicit(&s_pool_generation, memory_order_relaxed) == seen) pthread_cond_wait(&s_pool_cond, &s_pool_lock);
+        seen = atomic_load_explicit(&s_pool_generation, memory_order_relaxed);
         Job* job = s_pool_job;
-        if (job) atomic_fetch_add(&job->active, 1);
+        if (job) atomic_fetch_add_explicit(&job->state, 1u, memory_order_relaxed);
         pthread_mutex_unlock(&s_pool_lock);
         if (!job) continue;
         run_worker_share(job);
@@ -3011,11 +3017,17 @@ static void job_retire(Job** slot) {
     s_pool_job = NULL;
     pthread_mutex_unlock(&s_pool_lock);
     job_leave(job);
-    pthread_mutex_lock(&job->mutex);
-    while (atomic_load(&job->active) > 0) pthread_cond_wait(&job->done, &job->mutex);
-    pthread_mutex_unlock(&job->mutex);
-    pthread_mutex_destroy(&job->mutex);
-    pthread_cond_destroy(&job->done);
+    for (int s = 0; s < 64 && (atomic_load_explicit(&job->state, memory_order_acquire) & ~JOB_WAITING) > 0; s++)
+        spin_pause();
+    if ((atomic_load_explicit(&job->state, memory_order_acquire) & ~JOB_WAITING) > 0) {
+        pthread_mutex_lock(&s_job_done_lock);
+        uint32_t prev = atomic_fetch_or_explicit(&job->state, JOB_WAITING, memory_order_acq_rel);
+        if ((prev & ~JOB_WAITING) > 0) {
+            while ((atomic_load_explicit(&job->state, memory_order_acquire) & ~JOB_WAITING) > 0)
+                pthread_cond_wait(&s_job_done_cond, &s_job_done_lock);
+        }
+        pthread_mutex_unlock(&s_job_done_lock);
+    }
     pthread_mutex_unlock(&s_parallel_lock);
 }
 
@@ -3045,15 +3057,13 @@ static void parallel_for_impl(int64_t from, int64_t to, void (*body)(void*, int6
     job.chunk = count / ((uint64_t)procs * 8);
     if (job.chunk < 1) job.chunk = 1;
     atomic_store(&job.next, 0);
-    atomic_store(&job.active, 1);  // the calling thread
-    pthread_mutex_init(&job.mutex, NULL);
-    pthread_cond_init(&job.done, NULL);
+    atomic_store_explicit(&job.state, 1u, memory_order_relaxed);  // the calling thread
     void* exception = NULL;
     {
         __attribute__((cleanup(job_retire))) Job* active = &job;
         pthread_mutex_lock(&s_pool_lock);
         s_pool_job = &job;
-        s_pool_generation++;
+        atomic_store_explicit(&s_pool_generation, atomic_load_explicit(&s_pool_generation, memory_order_relaxed) + 1, memory_order_release);
         pthread_cond_broadcast(&s_pool_cond);
         pthread_mutex_unlock(&s_pool_lock);
         run_chunks(&job);

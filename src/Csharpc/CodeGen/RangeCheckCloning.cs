@@ -85,6 +85,167 @@ internal static unsafe class RangeCheckCloning
         return clonedTotal;
     }
 
+    /// <summary>
+    /// Replaces signed division by 2 on provably even products (e.g. `(x * (x + 1)) / 2` and
+    /// LICM-hoisted `((i + 1) + j) * (i + j) / 2`) with exact arithmetic right shift by 1.
+    /// Runs before `default&lt;O2&gt;` on both source and IL inputs; skips coroutines and non-even values.
+    /// </summary>
+    public static int FoldEvenDivByTwo(LLVMModuleRef module, TargetMachine target, HashSet<LLVMValueRef>? alreadyPromoted = null)
+    {
+        var coroId = LLVMGetNamedFunction(module, "llvm.coro.id");
+        var candidates = new List<LLVMValueRef>();
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            if (LLVMIsDeclaration(fn) != 0) continue;
+            if (IsCoroutine(fn, coroId)) continue;
+            if (HasSDivByTwo(fn)) candidates.Add(fn);
+        }
+        if (candidates.Count == 0) return 0;
+
+        var toPromote = alreadyPromoted is null
+            ? candidates
+            : candidates.Where(fn => !alreadyPromoted.Contains(fn)).ToList();
+        if (toPromote.Count > 0)
+            LlvmModule.RunPassesOnFunctions(module, toPromote, "mem2reg,early-cse", target);
+
+        var ctx = LLVMGetModuleContext(module);
+        var builder = LLVMCreateBuilderInContext(ctx);
+        var folded = 0;
+        var matches = new List<LLVMValueRef>();
+        try
+        {
+            foreach (var fn in candidates)
+            {
+                matches.Clear();
+                for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+                {
+                    for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                    {
+                        if (!IsScalarSDivByTwo(inst)) continue;
+                        if (IsProvablyEven(LLVMGetOperand(inst, 0), 0))
+                            matches.Add(inst);
+                    }
+                }
+                foreach (var sdiv in matches)
+                {
+                    var lhs = LLVMGetOperand(sdiv, 0);
+                    var type = LLVMTypeOf(sdiv);
+                    LLVMPositionBuilderBefore(builder, sdiv);
+                    var ashr = LLVMBuildBinOp(builder, LLVMOpcode.AShr, lhs, LLVMConstInt(type, 1, 0), "");
+                    LLVMReplaceAllUsesWith(sdiv, ashr);
+                    LLVMInstructionEraseFromParent(sdiv);
+                    folded++;
+                }
+            }
+        }
+        finally { LLVMDisposeBuilder(builder); }
+        return folded;
+    }
+
+    private static bool HasSDivByTwo(LLVMValueRef fn)
+    {
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                if (IsScalarSDivByTwo(inst))
+                    return true;
+        return false;
+    }
+
+    private static bool IsScalarSDivByTwo(LLVMValueRef inst)
+    {
+        if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.SDiv) return false;
+        var type = LLVMTypeOf(inst);
+        if (LLVMGetTypeKind(type) != LLVMTypeKind.Integer) return false;
+        if (LLVMGetIntTypeWidth(type) is not (32 or 64)) return false;
+        var rhs = LLVMGetOperand(inst, 1);
+        return !LLVMIsAConstantInt(rhs).IsNull && LLVMConstIntGetSExtValue(rhs) == 2;
+    }
+
+    private static bool IsProvablyEven(LLVMValueRef val, int depth)
+    {
+        if (depth > 4 || val.IsNull) return false;
+        if (!LLVMIsAConstantInt(val).IsNull)
+            return (LLVMConstIntGetZExtValue(val) & 1UL) == 0;
+        var op = LLVMGetInstructionOpcode(val);
+        if (op == LLVMOpcode.And)
+        {
+            var a = LLVMGetOperand(val, 0);
+            var b = LLVMGetOperand(val, 1);
+            return (!LLVMIsAConstantInt(a).IsNull && (LLVMConstIntGetZExtValue(a) & 1UL) == 0)
+                || (!LLVMIsAConstantInt(b).IsNull && (LLVMConstIntGetZExtValue(b) & 1UL) == 0);
+        }
+        if (op == LLVMOpcode.Shl)
+        {
+            var shift = LLVMGetOperand(val, 1);
+            return !LLVMIsAConstantInt(shift).IsNull && LLVMConstIntGetZExtValue(shift) >= 1;
+        }
+        if (op == LLVMOpcode.Mul)
+        {
+            var a = LLVMGetOperand(val, 0);
+            var b = LLVMGetOperand(val, 1);
+            return IsProvablyEven(a, depth + 1)
+                || IsProvablyEven(b, depth + 1)
+                || HaveOppositeParity(a, b, depth + 1);
+        }
+        return false;
+    }
+
+    private static bool HaveOppositeParity(LLVMValueRef a, LLVMValueRef b, int depth)
+    {
+        if (depth > 4 || a.IsNull || b.IsNull) return false;
+        if (!LLVMIsAConstantInt(a).IsNull && !LLVMIsAConstantInt(b).IsNull)
+            return ((LLVMConstIntGetZExtValue(a) ^ LLVMConstIntGetZExtValue(b)) & 1UL) == 1;
+        if (IsAddSubOddConst(a, b) || IsAddSubOddConst(b, a)) return true;
+
+        var opA = LLVMGetInstructionOpcode(a);
+        var opB = LLVMGetInstructionOpcode(b);
+        if (opA is not (LLVMOpcode.Add or LLVMOpcode.Sub) || opB is not (LLVMOpcode.Add or LLVMOpcode.Sub))
+            return false;
+
+        var a0 = LLVMGetOperand(a, 0);
+        var a1 = LLVMGetOperand(a, 1);
+        var b0 = LLVMGetOperand(b, 0);
+        var b1 = LLVMGetOperand(b, 1);
+
+        // Also handles `add/sub(x, c1)` vs `add/sub(x, c2)` where c1 and c2 differ in parity (incl. mod 2).
+        if (a0.Handle == b0.Handle && !LLVMIsAConstantInt(a1).IsNull && !LLVMIsAConstantInt(b1).IsNull)
+            return ((LLVMConstIntGetZExtValue(a1) ^ LLVMConstIntGetZExtValue(b1)) & 1UL) == 1;
+        if (opA == LLVMOpcode.Add && opB == LLVMOpcode.Add)
+        {
+            if (a1.Handle == b1.Handle && !LLVMIsAConstantInt(a0).IsNull && !LLVMIsAConstantInt(b0).IsNull)
+                return ((LLVMConstIntGetZExtValue(a0) ^ LLVMConstIntGetZExtValue(b0)) & 1UL) == 1;
+            if (a0.Handle == b1.Handle && !LLVMIsAConstantInt(a1).IsNull && !LLVMIsAConstantInt(b0).IsNull)
+                return ((LLVMConstIntGetZExtValue(a1) ^ LLVMConstIntGetZExtValue(b0)) & 1UL) == 1;
+            if (a1.Handle == b0.Handle && !LLVMIsAConstantInt(a0).IsNull && !LLVMIsAConstantInt(b1).IsNull)
+                return ((LLVMConstIntGetZExtValue(a0) ^ LLVMConstIntGetZExtValue(b1)) & 1UL) == 1;
+        }
+        else if (opA == LLVMOpcode.Sub && opB == LLVMOpcode.Sub)
+        {
+            if (a1.Handle == b1.Handle && !LLVMIsAConstantInt(a0).IsNull && !LLVMIsAConstantInt(b0).IsNull)
+                return ((LLVMConstIntGetZExtValue(a0) ^ LLVMConstIntGetZExtValue(b0)) & 1UL) == 1;
+        }
+
+        // Handles LICM-hoisted `(i + 1) + j` vs `i + j` (mod 2, addition and subtraction agree).
+        if (a0.Handle == b0.Handle) return HaveOppositeParity(a1, b1, depth + 1);
+        if (a0.Handle == b1.Handle) return HaveOppositeParity(a1, b0, depth + 1);
+        if (a1.Handle == b0.Handle) return HaveOppositeParity(a0, b1, depth + 1);
+        if (a1.Handle == b1.Handle) return HaveOppositeParity(a0, b0, depth + 1);
+        return false;
+    }
+
+    private static bool IsAddSubOddConst(LLVMValueRef expr, LLVMValueRef other)
+    {
+        var op = LLVMGetInstructionOpcode(expr);
+        if (op is not (LLVMOpcode.Add or LLVMOpcode.Sub)) return false;
+        var lhs = LLVMGetOperand(expr, 0);
+        var rhs = LLVMGetOperand(expr, 1);
+        if (lhs.Handle == other.Handle && !LLVMIsAConstantInt(rhs).IsNull && (LLVMConstIntGetZExtValue(rhs) & 1UL) == 1)
+            return true;
+        if (op == LLVMOpcode.Add && rhs.Handle == other.Handle && !LLVMIsAConstantInt(lhs).IsNull && (LLVMConstIntGetZExtValue(lhs) & 1UL) == 1)
+            return true;
+        return false;
+    }
+
     private static bool IsCoroutine(LLVMValueRef fn, LLVMValueRef coroId)
     {
         if (coroId.IsNull) return false;
