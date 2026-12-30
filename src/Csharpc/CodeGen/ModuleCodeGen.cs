@@ -319,7 +319,7 @@ public sealed partial class ModuleCodeGen
             ShrinkMethodTables();
             CheckSharedGenericLeaks();
         }
-        finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); DisposeBuilderPool(); DisposeFrameworkAssemblies(); }
+        finally { Timed("IL failure reachability", ReportIlFailures); ReportWhyLowered(); WriteGenericReport(); DisposeBuilderPool(); DisposeFrameworkAssemblies(); Mangler.ClearCaches(); }
         // Every call site is known now: the stack-trace tables main registers.
         if (StackTraces is { } traces && !_traceTables.IsNull)
             Native.LLVMSetInitializer(_traceTables, traces.EmitTables(this));
@@ -442,6 +442,21 @@ public sealed partial class ModuleCodeGen
 
     private readonly Stack<IrBuilder> _builderPool = new();
 
+    private readonly Stack<FunctionCodeGen.IlState> _ilStatePool = [];
+
+    internal FunctionCodeGen.IlState RentIlState(Frontend.Il.IlMethodBody body, SyntaxNode syntax, SyntaxNode baseSyntax)
+    {
+        var state = _ilStatePool.Count > 0 ? _ilStatePool.Pop() : new FunctionCodeGen.IlState();
+        state.Reset(body, syntax, baseSyntax);
+        return state;
+    }
+
+    internal void ReturnIlState(FunctionCodeGen.IlState state)
+    {
+        state.Clear();
+        _ilStatePool.Push(state);
+    }
+
     internal IrBuilder RentBuilder() => _builderPool.Count > 0 ? _builderPool.Pop() : new IrBuilder(Llvm);
 
     internal void ReturnBuilder(IrBuilder builder)
@@ -489,6 +504,7 @@ public sealed partial class ModuleCodeGen
     public LoweredFunction GetFunction(IMethodSymbol method)
     {
         if (IsPInvoke(method)) return PInvokeStub(method);
+        var trackSpec = _speculativeGenericMethods.Count > 0;
         if (IsNestedFunction(method))
         {
             TrackMethodSpeculation(method);
@@ -497,9 +513,9 @@ public sealed partial class ModuleCodeGen
         }
         if (_functionsByRef.TryGetValue(method, out var fast))
         {
-            TrackMethodSpeculation(fast.Key);
+            if (trackSpec) TrackMethodSpeculation(fast.Key);
             if (!_slotReference) NoteReference(fast.Key, virtualCall: false);
-            TriggerDeferredInstanceBody(fast.Key);
+            if (_deferredInstanceBodies.Count > 0) TriggerDeferredInstanceBody(fast.Key);
             return fast.Fn;
         }
         var original = method;
@@ -510,14 +526,14 @@ public sealed partial class ModuleCodeGen
         if (!generic) method = method.OriginalDefinition;
         if (method.PartialDefinitionPart is { } partialDefinition) method = partialDefinition; // one function per partial member
         TrackMethodSpeculation(method);
-        NoteReflectionDataAllMethod(method);
-        if (!_slotReference && method.MethodKind != MethodKind.StaticConstructor && !_speculativeGenericMethods.Contains(method))
+        if (ReflectionDataAll) NoteReflectionDataAllMethod(method);
+        if (!_slotReference && method.MethodKind != MethodKind.StaticConstructor && (!trackSpec || !_speculativeGenericMethods.Contains(method)))
             NoteNonSpeculativeTypeInstance(method.ContainingType);
         if (!_slotReference) NoteReference(method, virtualCall: false);
         if (_functions.TryGetValue(method, out var existing))
         {
             _functionsByRef[original] = (method, existing);
-            TriggerDeferredInstanceBody(method);
+            if (_deferredInstanceBodies.Count > 0) TriggerDeferredInstanceBody(method);
             return existing;
         }
         if (generic && CheckGenericDepth(method))

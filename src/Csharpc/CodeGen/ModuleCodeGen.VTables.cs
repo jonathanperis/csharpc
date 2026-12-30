@@ -187,6 +187,57 @@ public sealed partial class ModuleCodeGen
     /// identity (.NET metadata names, which corelib shadows share), or null for any: a non-generic class, an open or canonical (shared generics)
     /// instantiation, or no such base (conservatively any).
     /// </summary>
+    private readonly Dictionary<ITypeSymbol, string> _runtimeIdentities = new(ReferenceEqualityComparer.Instance);
+
+    private string RuntimeIdentity(ITypeSymbol type)
+    {
+        if (_runtimeIdentities.TryGetValue(type, out var cached)) return cached;
+        string result;
+        switch (type)
+        {
+            case IDynamicTypeSymbol:
+                result = "System.Object";
+                break;
+            case IArrayTypeSymbol a:
+                result = a.Rank == 1
+                    ? RuntimeIdentity(a.ElementType) + "[]"
+                    : RuntimeIdentity(a.ElementType) + "[" + new string(',', a.Rank - 1) + "]";
+                break;
+            case IPointerTypeSymbol p:
+                result = RuntimeIdentity(p.PointedAtType) + "*";
+                break;
+            case INamedTypeSymbol n:
+                var baseName = Mangler.MetadataName(n.OriginalDefinition);
+                if (n.IsDefinition) result = baseName;
+                else
+                {
+                    var sb = new System.Text.StringBuilder(baseName);
+                    sb.Append('<');
+                    var first = true;
+                    AppendAllTypeArgIdentities(n, sb, ref first);
+                    sb.Append('>');
+                    result = sb.ToString();
+                }
+                break;
+            default:
+                result = "?";
+                break;
+        }
+        return _runtimeIdentities[type] = result;
+    }
+
+    private void AppendAllTypeArgIdentities(INamedTypeSymbol type, System.Text.StringBuilder sb, ref bool first)
+    {
+        if (type.ContainingType is { } outer) AppendAllTypeArgIdentities(outer, sb, ref first);
+        var args = type.TypeArguments;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (!first) sb.Append(',');
+            first = false;
+            sb.Append(RuntimeIdentity(args[i]));
+        }
+    }
+
     private string? VirtualDispatchKey(ClassLayout layout, IMethodSymbol root)
     {
         var definition = root.ContainingType.OriginalDefinition;
@@ -201,21 +252,6 @@ public sealed partial class ModuleCodeGen
             break;
         }
         return _virtualDispatchKeys[(layout, definition)] = key;
-
-        // A name per run-time type: `dynamic` is object, tuple element names and nullable annotations are not part of it. Types it
-        // cannot tell apart (pointers, function pointers) share a name, which only reaches more tables.
-        static string RuntimeIdentity(ITypeSymbol type) => type switch
-        {
-            IDynamicTypeSymbol => "System.Object",
-            IArrayTypeSymbol a => RuntimeIdentity(a.ElementType) + "[" + new string(',', a.Rank - 1) + "]",
-            IPointerTypeSymbol p => RuntimeIdentity(p.PointedAtType) + "*",
-            INamedTypeSymbol n => Mangler.MetadataName(n.OriginalDefinition)
-                + (n.IsDefinition ? "" : "<" + string.Join(",", AllTypeArguments(n).Select(RuntimeIdentity)) + ">"),
-            _ => "?",
-        };
-
-        static IEnumerable<ITypeSymbol> AllTypeArguments(INamedTypeSymbol n) =>
-            n.ContainingType is { } outer ? AllTypeArguments(outer).Concat(n.TypeArguments) : n.TypeArguments;
     }
 
     /// <summary>

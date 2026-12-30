@@ -52,7 +52,7 @@ public sealed partial class FunctionCodeGen
                 .FirstOrDefault(prop => prop.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is Microsoft.CodeAnalysis.CSharp.Syntax.ParameterSyntax);
             if (property is null) continue;
             var field = BackingField(property);
-            StoreValue(ToStorage(LoadValue(_slots[p.OriginalDefinition], S(p.Type)), S(field.Type)), FieldAddressOn(_this, field));
+            StoreValue(ToStorage(LoadValue(Slots[p.OriginalDefinition], S(p.Type)), S(field.Type)), FieldAddressOn(_this, field));
         }
     }
 

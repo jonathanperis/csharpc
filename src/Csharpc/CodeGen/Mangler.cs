@@ -78,12 +78,25 @@ public static class Mangler
     }
 
     private static readonly AsyncLocal<Func<INamedTypeSymbol, string?>?> s_realNameOf = new();
+    [ThreadStatic] private static Dictionary<INamedTypeSymbol, string>? s_metadataNameCache;
+    [ThreadStatic] private static Func<INamedTypeSymbol, string?>? s_metadataNameCacheOwner;
 
     /// <summary>Set by codegen: the BCL name a corelib shadow type stands for (CoreLib.RealNameOf).</summary>
     public static Func<INamedTypeSymbol, string?>? RealNameOf
     {
         get => s_realNameOf.Value;
-        set => s_realNameOf.Value = value;
+        set
+        {
+            s_realNameOf.Value = value;
+            s_metadataNameCache?.Clear();
+            s_metadataNameCacheOwner = null;
+        }
+    }
+
+    internal static void ClearCaches()
+    {
+        s_metadataNameCache?.Clear();
+        s_metadataNameCacheOwner = null;
     }
 
     /// <summary>
@@ -93,6 +106,18 @@ public static class Mangler
     /// </summary>
     public static string MetadataName(INamedTypeSymbol type)
     {
+        var owner = s_realNameOf.Value;
+        Dictionary<INamedTypeSymbol, string>? cache = null;
+        if (owner is not null)
+        {
+            if (!ReferenceEquals(s_metadataNameCacheOwner, owner))
+            {
+                s_metadataNameCache = new Dictionary<INamedTypeSymbol, string>(ReferenceEqualityComparer.Instance);
+                s_metadataNameCacheOwner = owner;
+            }
+            cache = s_metadataNameCache;
+            if (cache!.TryGetValue(type, out var cached)) return cached;
+        }
         var name = DefinitionName(type);
         if (!type.IsDefinition)
         {
@@ -126,6 +151,7 @@ public static class Mangler
                 }
             }
         }
+        if (cache is not null) cache[type] = name;
         return name;
 
         static string FormatGenericArgs(string baseName, System.Collections.Immutable.ImmutableArray<ITypeSymbol> args)

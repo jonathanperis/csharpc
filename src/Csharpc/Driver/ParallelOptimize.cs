@@ -46,6 +46,12 @@ public static class ParallelOptimize
         Environment.GetEnvironmentVariable("CSHARPC_OPT_TIERED") != "0"
         && pipeline is "default<O1>" or "default<O2>" or "default<O3>";
 
+    public sealed class IrVerificationException(string? error, string? dumpPath) : Exception(error)
+    {
+        public string? Error { get; } = error;
+        public string? DumpPath { get; } = dumpPath;
+    }
+
     /// <summary>
     /// Optimizes the module with <paramref name="pipeline"/> and emits it as several objects, or
     /// returns null (nothing changed) when it is too small or uses what the split doesn't handle.
@@ -55,7 +61,7 @@ public static class ParallelOptimize
         string objectPathBase, Action<string>? log, bool heapToStack = false, bool gcConcurrent = false, bool gcNursery = false,
         string? cacheDir = null, int optLevel = 2, int sizeLevel = 0, string? sanitize = null,
         bool pgoGenerate = false, bool pgoUse = false, bool sampleProfile = false, PgoProfile? pgoProfile = null,
-        byte[]? extraFingerprint = null)
+        byte[]? extraFingerprint = null, string? outputPath = null)
     {
         if (Disabled) return null;
         var m = module.Ref;
@@ -68,26 +74,32 @@ public static class ParallelOptimize
         var threads = Math.Min(count, Parallelism.Threads);
         log?.Invoke($"optimize in {count} partitions ({total} instructions, {importedCount} imported functions, planned in {planClock.ElapsedMilliseconds} ms), {threads} thread(s)");
 
+        var bitcodeClock = System.Diagnostics.Stopwatch.StartNew();
         using var image = BitcodeImage.Write(m);
-        log?.Invoke($"bitcode image {image.Size >> 20} MB, rss {Rss()} MB");
+        log?.Invoke($"bitcode image {image.Size >> 20} MB (written in {bitcodeClock.ElapsedMilliseconds} ms), rss {Rss()} MB");
+        var freeClock = System.Diagnostics.Stopwatch.StartNew();
         module.Dispose();
         // The context's types, constants and metadata outlive the module and, for a closed world, take gigabytes (#463, #667);
         // nothing in the program's context is used after this point (linking follows), and the partitions parse into contexts of their own.
         module.Context.Dispose();
         // Reclaim the temporary planning graphs built by BuildPlans before sizing the worker pool when RSS is significant.
-        if (Environment.WorkingSet >= MemoryBudget.BudgetBytes() / 4)
+        if (Environment.WorkingSet >= MemoryBudget.BudgetBytes() / 2)
             GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-        log?.Invoke($"program module and context freed, rss {Rss()} MB");
+        log?.Invoke($"program module and context freed in {freeClock.ElapsedMilliseconds} ms, rss {Rss()} MB");
         if (MemoryBudget.ReturnFreedMemory()) log?.Invoke($"freed memory returned to the system, rss {Rss()} MB");
         var workerFactor = MemoryBudget.WorkerBytesPerImageFor(count);
         threads = MemoryBudget.Workers(threads, image.Size, log, workerFactor);
         var parseSlots = MemoryBudget.ParseSlots(threads, image.Size, workerFactor);
         using var parseGate = new SemaphoreSlim(parseSlots, parseSlots);
         var objects = Enumerable.Range(0, count).Select(i => $"{objectPathBase}.{i}.o").ToList();
-        // Schedule heaviest partitions first so slow ones never become a tail straggler; link order stays 0..count-1.
-        var schedule = Enumerable.Range(0, count).OrderByDescending(i => plans[i].Weight).ThenBy(i => i).ToArray();
+        // Schedule Hot partitions first so slow ones never become a tail straggler; link order stays 0..count-1.
+        var schedule = Enumerable.Range(0, count)
+            .OrderByDescending(i => plans[i].Tier == PartitionTier.Hot ? plans[i].Weight * 4 : plans[i].Weight)
+            .ThenBy(i => i)
+            .ToArray();
         var nextSlot = -1;
         var cacheHits = 0;
+        var dumpClaimed = 0;
         var failures = new ConcurrentQueue<Exception>();
         void Work()
         {
@@ -96,7 +108,7 @@ public static class ParallelOptimize
                 var i = schedule[slot];
                 try
                 {
-                    if (RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], log, heapToStack, gcConcurrent, gcNursery, parseGate, cacheDir, optLevel, sizeLevel, sanitize, pgoGenerate, pgoUse, sampleProfile, pgoProfile, extraFingerprint))
+                    if (RunPartition(image, i, plans[i], detachedNames, detachedShared, pipeline, target, objects[i], outputPath, ref dumpClaimed, log, heapToStack, gcConcurrent, gcNursery, parseGate, cacheDir, optLevel, sizeLevel, sanitize, pgoGenerate, pgoUse, sampleProfile, pgoProfile, extraFingerprint))
                         Interlocked.Increment(ref cacheHits);
                 }
                 catch (Exception e) { failures.Enqueue(e); }
@@ -122,27 +134,31 @@ public static class ParallelOptimize
     private static (PartitionPlan[] Plans, int Count, long Total, int ImportedCount, HashSet<string> DetachedShared)? BuildPlans(
         LLVMModuleRef m, List<(string Name, LLVMLinkage Linkage)> detachedGlobals, bool tiered, bool stablePartition, PgoProfile? pgoProfile)
     {
-        // 0. Partitions refer to symbols by name: unnamed definitions get one (they stay internal).
-        var unnamed = 0;
+        // 0. Partitions refer to symbols by name: unnamed definitions get deterministic content-derived
+        // names (they stay internal) so a local edit never renumbers unrelated partitions.
+        var unnamedCounts = new Dictionary<ulong, int>();
+        var constantRefs = new Dictionary<LLVMValueRef, LLVMValueRef[]>();
         for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g))
-            if (LLVMIsDeclaration(g) == 0 && NameLength(g) == 0) SetName(g, $"{Prefix}opt.unnamed.{unnamed++}");
+            if (LLVMIsDeclaration(g) == 0 && NameLength(g) == 0)
+                AssignUnnamedName(g, isGlobal: true, unnamedCounts);
         for (var fn = LLVMGetFirstFunction(m); !fn.IsNull; fn = LLVMGetNextFunction(fn))
-            if (LLVMIsDeclaration(fn) == 0 && NameLength(fn) == 0) SetName(fn, $"{Prefix}opt.unnamed.{unnamed++}");
+            if (LLVMIsDeclaration(fn) == 0 && NameLength(fn) == 0)
+                AssignUnnamedName(fn, isGlobal: false, unnamedCounts);
 
-        // 1. Defined functions in module order, their sizes, direct callees and references.
+        // 1. Defined functions in module order, their sizes and direct callees; then reverse use-list
+        // walks over defined globals and functions collect cross-symbol references without scanning
+        // every SSA/literal operand of every instruction.
         var functions = Ir.DefinedFunctions(m);
         var index = new Dictionary<LLVMValueRef, int>(functions.Count);
         for (var i = 0; i < functions.Count; i++) index[functions[i]] = i;
         var size = new int[functions.Count];
         var callees = new int[functions.Count][];
-        var refs = new LLVMValueRef[functions.Count][];
-        var constantRefs = new Dictionary<LLVMValueRef, LLVMValueRef[]>();
+        var refLists = new List<LLVMValueRef>?[functions.Count];
         var seen = new HashSet<LLVMValueRef>();
         var calls = new HashSet<int>();
         long total = 0;
         for (var i = 0; i < functions.Count; i++)
         {
-            seen.Clear();
             calls.Clear();
             var n = 0;
             for (var bb = LLVMGetFirstBasicBlock(functions[i]); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
@@ -150,21 +166,17 @@ public static class ParallelOptimize
                 {
                     n++;
                     if (Ir.IsCall(inst) && Ir.DirectCallee(inst) is { IsNull: false } callee && index.TryGetValue(callee, out var c)) calls.Add(c);
-                    var operands = LLVMGetNumOperands(inst);
-                    for (var k = 0u; k < operands; k++)
-                    {
-                        var op = LLVMGetOperand(inst, k);
-                        if (op.IsNull || LLVMIsConstant(op) == 0) continue;
-                        CollectGlobals(op, seen, constantRefs);
-                    }
                 }
-            // Not an operand: the personality function (csrt_personality) is referenced from the function itself.
+            // Personality functions attach to the Function rather than an Instruction operand.
             if (LLVMHasPersonalityFn(functions[i]) != 0 && LLVMGetPersonalityFn(functions[i]) is { IsNull: false } personality)
+            {
+                seen.Clear();
                 CollectGlobals(personality, seen, constantRefs);
+                if (seen.Count > 0) (refLists[i] ??= []).AddRange(seen);
+            }
             size[i] = n;
             total += n;
             callees[i] = calls.Count == 0 ? [] : [.. calls];
-            refs[i] = seen.Count == 0 ? s_emptyGlobals : [.. seen];
         }
         var count = Environment.GetEnvironmentVariable("CSHARPC_OPT_UNITS") is { Length: > 0 } forced && int.TryParse(forced, out var units)
             ? units
@@ -172,11 +184,65 @@ public static class ParallelOptimize
         count = Math.Min(count, functions.Count);
         if (count < 2) return null;
 
+        var globals = new List<LLVMValueRef>();
+        for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g)) globals.Add(g);
+
+        var lastSeen = new int[functions.Count];
+        Array.Fill(lastSeen, -1);
+        var visitedConst = new Dictionary<LLVMValueRef, int>();
+        var constStack = new Stack<LLVMValueRef>();
+        var symId = 0;
+        void WalkUseList(LLVMValueRef node, LLVMValueRef sym, int id)
+        {
+            for (var use = LLVMGetFirstUse(node); use != 0; use = LLVMGetNextUse(use))
+            {
+                var user = LLVMGetUser(use);
+                if (user.IsNull) continue;
+                if (!LLVMIsAInstruction(user).IsNull)
+                {
+                    var bb = LLVMGetInstructionParent(user);
+                    if (bb.IsNull) continue;
+                    var fn = LLVMGetBasicBlockParent(bb);
+                    if (index.TryGetValue(fn, out var fnIdx) && lastSeen[fnIdx] != id)
+                    {
+                        lastSeen[fnIdx] = id;
+                        (refLists[fnIdx] ??= []).Add(sym);
+                    }
+                }
+                else if (LLVMIsAGlobalVariable(user).IsNull && LLVMIsAFunction(user).IsNull && LLVMIsConstant(user) != 0)
+                {
+                    if (!visitedConst.TryGetValue(user, out var prev) || prev != id)
+                    {
+                        visitedConst[user] = id;
+                        constStack.Push(user);
+                    }
+                }
+            }
+        }
+        void WalkUses(LLVMValueRef sym)
+        {
+            var id = symId++;
+            WalkUseList(sym, sym, id);
+            while (constStack.Count > 0)
+                WalkUseList(constStack.Pop(), sym, id);
+        }
+        foreach (var g in globals)
+            if (LLVMIsDeclaration(g) == 0) WalkUses(g);
+        // TypeDataDetach turns detached tables into temporary declarations (reattached in partition 0),
+        // so walk their uses too or ReferencedOutside misses cross-partition references to them.
+        foreach (var (name, _) in detachedGlobals)
+        {
+            var g = LLVMGetNamedGlobal(m, name);
+            if (!g.IsNull && LLVMIsDeclaration(g) != 0) WalkUses(g);
+        }
+        for (var i = 0; i < functions.Count; i++) WalkUses(functions[i]);
+        var refs = new LLVMValueRef[functions.Count][];
+        for (var i = 0; i < functions.Count; i++)
+            refs[i] = refLists[i] is { Count: > 0 } list ? [.. list] : s_emptyGlobals;
+
         // 2. Owners: group functions by mangled type prefix so methods of the same type and instantiations of
         // the same generic definition land together (fewer cross-partition imports, better post-opt mergefunc).
         // What llvm.* lists name stays in partition 0.
-        var globals = new List<LLVMValueRef>();
-        for (var g = LLVMGetFirstGlobal(m); !g.IsNull; g = LLVMGetNextGlobal(g)) globals.Add(g);
         HashSet<LLVMValueRef> pinned = [];
         foreach (var g in globals)
             if (IsLlvmGlobal(g) && LLVMIsDeclaration(g) == 0)
@@ -207,6 +273,7 @@ public static class ParallelOptimize
             {
                 var order = Enumerable.Range(0, functions.Count)
                     .OrderBy(i => PartitionSortKey(names[i]), StringComparer.Ordinal)
+                    .ThenBy(i => names[i], StringComparer.Ordinal)
                     .ThenBy(i => i)
                     .ToArray();
                 long totalWeight = total + (long)functions.Count * PerFunctionWeight;
@@ -243,10 +310,10 @@ public static class ParallelOptimize
             if (coldWeight < MinColdWeight) { hotFns.AddRange(coldFns); hotWeight += coldWeight; coldFns.Clear(); coldWeight = 0; }
 
             var hasCold = coldFns.Count > 0;
-            // Allocate partitions proportionally to full weight: measured Platform.csproj profiles showed Cold
-            // partitions spend comparable/greater wall time in llc (even at CodeGenOptLevel.Less) than Hot ones.
+            // Weight Cold partitions below Hot ones since ColdPipeline skips most middle-end optimization passes,
+            // without starving Cold into a few huge llc stragglers.
             long hotCost = hotWeight;
-            long coldCost = coldWeight;
+            long coldCost = coldWeight * 3 / 4;
             long totalCost = Math.Max(1, hotCost + coldCost);
             int coldParts = hasCold ? Math.Clamp((int)Math.Round(count * (double)coldCost / totalCost), 1, Math.Max(1, count - 1)) : 0;
             int hotParts = Math.Max(1, count - coldParts);
@@ -270,6 +337,8 @@ public static class ParallelOptimize
                 list.Sort((a, b) =>
                 {
                     var cmp = StringComparer.Ordinal.Compare(PartitionSortKey(names[a]), PartitionSortKey(names[b]));
+                    if (cmp != 0) return cmp;
+                    cmp = StringComparer.Ordinal.Compare(names[a], names[b]);
                     return cmp != 0 ? cmp : a.CompareTo(b);
                 });
                 long done = 0;
@@ -485,6 +554,11 @@ public static class ParallelOptimize
         if (!TrySplitAssemblyAndPath(def, out var assembly, out var path)) return false;
         if (path.EndsWith("5cctorE", StringComparison.Ordinal)) return true;
         if (s_coldAssembliesLookup.Contains(assembly)) return true;
+        if (assembly.IsEmpty)
+        {
+            foreach (var p in s_coldCoreLibPrefixes)
+                if (StartsWithSegment(path, p)) return true;
+        }
         if (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib8Upstream"))
             path = path["14CsharpcCoreLib8Upstream".Length..];
         if (assembly.IsEmpty || assembly.Equals("System", StringComparison.Ordinal) || assembly.StartsWith("System.", StringComparison.Ordinal))
@@ -493,6 +567,9 @@ public static class ParallelOptimize
                 if (StartsWithSegment(path, p)) return true;
             foreach (var s in s_coldFrameworkSegments)
                 if (ContainsSegment(path, s)) return true;
+            if (assembly.Equals("System.Text.Json", StringComparison.Ordinal))
+                foreach (var s in s_coldJsonSegments)
+                    if (ContainsSegment(path, s)) return true;
         }
         else if (assembly.StartsWith("Microsoft.", StringComparison.Ordinal))
         {
@@ -507,8 +584,11 @@ public static class ParallelOptimize
                 foreach (var s in s_coldHostingSegments)
                     if (ContainsSegment(path, s)) return true;
             if (assembly.StartsWith("Microsoft.AspNetCore.Server.Kestrel", StringComparison.Ordinal))
+            {
+                if (StartsWithSegment(path, "6System3Net4Http")) return true;
                 foreach (var s in s_coldKestrelSegments)
                     if (ContainsSegment(path, s)) return true;
+            }
         }
         else if (assembly.Equals("Npgsql", StringComparison.Ordinal))
         {
@@ -787,6 +867,42 @@ public static class ParallelOptimize
         "6System14ComponentModel", "6System12Transactions", "6System7Runtime13Serialization",
         "6System3Xml", "6System7Drawing", "6System7Console", "6System7CodeDom",
         "6System4Linq11Expressions", "6System9Resources", "6System2IO17FileSystemWatcher",
+        "6System11Collections11ObjectModel", "6System10Reflection",
+        "6System13Globalization11CompareInfo", "6System13Globalization18DateTimeFormatInfo",
+        "6System13Globalization16NumberFormatInfo", "6System13Globalization8TextInfo",
+        "6System13Globalization17GregorianCalendar",
+        "6System13Globalization13TimeSpanParse",
+        "6System11Collections7Generic16SortedDictionary",
+        "6System11Collections7Generic10SortedList",
+        "6System11Collections7Generic9SortedSet",
+        "6System11Collections7Generic10LinkedList",
+        "6System11Collections7Generic13PriorityQueue",
+        "6System11Collections7Generic20CollectionExtensions",
+    ];
+
+    private static readonly string[] s_coldCoreLibPrefixes =
+    [
+        "14CsharpcCoreLib11ArrayChecks",
+        "14CsharpcCoreLib21RuntimeMethodInfoImpl",
+        "14CsharpcCoreLib23RuntimePropertyInfoImpl",
+        "14CsharpcCoreLib20RuntimeFieldInfoImpl",
+        "14CsharpcCoreLib20RuntimeEventInfoImpl",
+        "14CsharpcCoreLib26RuntimeConstructorInfoImpl",
+        "14CsharpcCoreLib23CustomAttributeDataImpl",
+        "14CsharpcCoreLib30RuntimeCustomAttributeDataImpl",
+        "14CsharpcCoreLib32CustomAttributeExtensionsMembers",
+        "14CsharpcCoreLib19ResourceManagerImpl",
+        "14CsharpcCoreLib14StackTraceImpl",
+        "14CsharpcCoreLib19UpstreamCultureInfo",
+        "14CsharpcCoreLib24UpstreamTaskEventSources",
+        "14CsharpcCoreLib14MemberInfoImpl",
+        "14CsharpcCoreLib17ParameterInfoImpl",
+    ];
+
+    private static readonly string[] s_coldJsonSegments =
+    [
+        "8JsonNode", "10JsonObject", "9JsonArray", "9JsonValue", "11JsonValue`1", "10JsonSchema",
+        "27DefaultJsonTypeInfoResolver", "28ReflectionEmitMemberAccessor",
     ];
 
     private static readonly string[] s_coldMicrosoftPrefixes =
@@ -828,8 +944,25 @@ public static class ParallelOptimize
         "System.Xml.XDocument",
         "System.Xml.XPath",
         "System.Drawing.Primitives",
+        "System.Security.Cryptography",
         "System.Security.Cryptography.Pkcs",
         "System.Security.Cryptography.Xml",
+        "System.Reflection.Metadata",
+        "System.ComponentModel.Annotations",
+        "System.IO.Pipes",
+        "System.Net.NameResolution",
+        "System.Net.NetworkInformation",
+        "System.Net.WebSockets",
+        "System.Net.Requests",
+        "System.Net.WebHeaderCollection",
+        "System.Security.Claims",
+        "System.Security.AccessControl",
+        "System.Security.Principal.Windows",
+        "System.IO.FileSystem.AccessControl",
+        "System.Threading.AccessControl",
+        "System.Runtime.Serialization.Primitives",
+        "System.Runtime.Serialization.Formatters",
+        "Microsoft.Win32.Registry",
         "System.Net.Security",
         "System.Runtime.Numerics",
         "System.Private.Uri",
@@ -839,7 +972,36 @@ public static class ParallelOptimize
         "Microsoft.Extensions.Options",
         "Microsoft.Extensions.Logging",
         "Microsoft.Extensions.Logging.Abstractions",
+        "Microsoft.Extensions.Diagnostics",
+        "Microsoft.Extensions.Localization",
+        "Microsoft.Extensions.WebEncoders",
+        "Microsoft.Extensions.Validation",
         "Microsoft.AspNetCore.Hosting",
+        "Microsoft.AspNetCore.Routing",
+        "Microsoft.AspNetCore.Authentication",
+        "Microsoft.AspNetCore.Authentication.Abstractions",
+        "Microsoft.AspNetCore.Authentication.Core",
+        "Microsoft.AspNetCore.Authorization",
+        "Microsoft.AspNetCore.Authorization.Policy",
+        "Microsoft.AspNetCore.Cors",
+        "Microsoft.AspNetCore.HostFiltering",
+        "Microsoft.AspNetCore.HttpOverrides",
+        "Microsoft.AspNetCore.StaticFiles",
+        "Microsoft.AspNetCore.StaticAssets",
+        "Microsoft.AspNetCore.Antiforgery",
+        "Microsoft.AspNetCore.Mvc.Core",
+        "Microsoft.AspNetCore.Mvc.Abstractions",
+        "Microsoft.AspNetCore.Mvc.DataAnnotations",
+        "Microsoft.AspNetCore.Mvc.ViewFeatures",
+        "Microsoft.AspNetCore.Mvc.Razor",
+        "Microsoft.AspNetCore.Razor",
+        "Microsoft.AspNetCore.Razor.Runtime",
+        "Microsoft.AspNetCore.Components",
+        "Microsoft.AspNetCore.Components.Web",
+        "Microsoft.AspNetCore.Components.Endpoints",
+        "Microsoft.AspNetCore.Components.Authorization",
+        "Microsoft.AspNetCore.Components.Forms",
+        "Microsoft.JSInterop",
         "Microsoft.Extensions.Configuration",
         "Microsoft.Extensions.Configuration.Binder",
         "Microsoft.Extensions.Configuration.CommandLine",
@@ -878,6 +1040,9 @@ public static class ParallelOptimize
         "13AddressBinder", "19ConfigurationReader", "22CertificatePathWatcher", "18SniOptionsSelector",
         "17KestrelServerImpl", "20KestrelServerOptions", "13ListenOptions", "18KestrelEventSource",
         "14KestrelMetrics", "17CertificateLoader",
+        "10WebSockets", "12KestrelTrace", "12TlsHandshake", "14QuicConnection", "13QuicTransport",
+        "21QuicTransportNotFound", "19KestrelServerLimits", "25ServerAddressesCollection",
+        "22ServerAddressesFeature",
     ];
 
     private static readonly string[] s_coldNpgsqlSegments =
@@ -885,6 +1050,24 @@ public static class ParallelOptimize
         "29NpgsqlConnectionStringBuilder", "17ResolverFactories", "25TypeInfoMappingCollection",
         "20PostgresDatabaseInfo", "27NpgsqlSlimDataSourceBuilder", "23NpgsqlDataSourceBuilder",
         "17NpgsqlEventSource", "28NpgsqlEventSourceDataSources",
+        "14ArrayConverter", "16ArrayConverter`1", "27PolymorphicArrayConverter`1",
+        "19ArrayByteaConverter", "25ArrayBasedTextConverter`1",
+        "14RangeConverter", "16RangeConverter`1", "18RangeTypeConverter", "21MultirangeConverter`1",
+        "18CompositeConverter", "20CompositeConverter`1",
+        "14LTreeConverter", "15HstoreConverter", "17HstoreConverter`1",
+        "26BigIntegerNumericConverter", "16MoneyConverter`1",
+        "19NpgsqlCidrConverter", "19NpgsqlInetConverter",
+        "12BoxConverter", "15CircleConverter", "13LineConverter", "20LineSegmentConverter",
+        "13PathConverter", "14PointConverter", "16PolygonConverter",
+        "13JsonConverter", "15JsonConverter`1", "15JsonConverter`2",
+        "18BitStringConverter", "26BitArrayBitStringConverter", "29BitVector32BitStringConverter",
+        "22BoolBitStringConverter", "24StringBitStringConverter",
+        "23NpgsqlIntervalConverter", "25TimeSpanIntervalConverter",
+        "21DateOnlyDateConverter", "21TimeOnlyTimeConverter",
+        "30VersionPrefixedTextConverter`1", "17RecordConverter`1",
+        "11Replication", "20NpgsqlBinaryImporter", "20NpgsqlBinaryExporter",
+        "20NpgsqlCopyTextWriter", "20NpgsqlCopyTextReader",
+        "18PgTypeInfoResolver",
     ];
 
     private static void MarkColdOptSize(LLVMModuleRef m, LLVMContextRef context)
@@ -1062,24 +1245,33 @@ public static class ParallelOptimize
 
     private static string StableHashKey(string name)
     {
-        // Hash by declaring type (dropping the final method segment and skipping the Upstream wrapper),
-        // keeping every method and generic instantiation of a type together without lumping all of System.* into one bucket.
+        // Cluster by namespace family (matching PartitionSortKey locality so sibling types and helpers
+        // share a partition and avoid cross-partition import blowup), subdividing only the giant
+        // namespaces by declaring type (dropping generic args and the final method segment).
         var def = MangledDefSpan(name);
         if (def.IsEmpty || !TrySplitAssemblyAndPath(def, out var assembly, out var path)) return name;
         if (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib8Upstream"))
             path = path["14CsharpcCoreLib8Upstream".Length..];
-        int pos = 0, lastStart = 0, segs = 0;
-        while (pos < path.Length && path[pos] != 'E')
+
+        var giant = StartsWithSegment(path, "6System11Collections7Generic")
+            || StartsWithSegment(path, "6System11Collections10Concurrent")
+            || (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib"))
+            || (assembly.Equals("Npgsql", StringComparison.Ordinal) && StartsWithSegment(path, "6Npgsql8Internal"))
+            || (assembly.StartsWith("Microsoft.AspNetCore.Server", StringComparison.Ordinal) && StartsWithSegment(path, "9Microsoft10AspNetCore6Server"));
+
+        var targetSegs = giant ? (assembly.IsEmpty && StartsWithSegment(path, "14CsharpcCoreLib") ? 2 : 4) : 3;
+        int pos = 0, end = 0, lastStart = 0, segs = 0;
+        while (pos < path.Length && path[pos] != 'E' && segs < targetSegs)
         {
-            var segStart = pos;
             if (char.IsAsciiDigit(path[pos]))
             {
+                lastStart = pos;
                 if (!TryReadLengthPrefixed(path, ref pos, out _)) break;
+                end = pos;
                 if (pos < path.Length && path[pos] == 'I')
                 {
                     if (!SkipGenericArgs(path, ref pos, depth: 0)) break;
                 }
-                lastStart = segStart;
                 segs++;
             }
             else if (path[pos] == 'I')
@@ -1088,9 +1280,80 @@ public static class ParallelOptimize
             }
             else break;
         }
-        if (segs >= 2 && lastStart > 0)
-            return assembly.IsEmpty ? path[..lastStart].ToString() : string.Concat(assembly, "/", path[..lastStart]);
-        return def.ToString();
+        // Avoid including the final method name when a short path only had 1-2 segments before the method.
+        if (segs == 0) return def.ToString();
+        var keyPath = pos < path.Length && path[pos] == 'E' && segs >= 2 && lastStart > 0 ? path[..lastStart] : path[..end];
+        return assembly.IsEmpty ? keyPath.ToString() : string.Concat(assembly, "/", keyPath);
+    }
+
+    private static void AssignUnnamedName(LLVMValueRef value, bool isGlobal, Dictionary<ulong, int> disambig)
+    {
+        var hash = 14695981039346656037UL;
+        void Mix(ulong x) { hash = (hash ^ x) * 1099511628211UL; }
+        void MixName(LLVMValueRef v)
+        {
+            var n = TakeName(v);
+            foreach (var ch in n) Mix(ch);
+        }
+        if (isGlobal)
+        {
+            Mix(1);
+            Mix((ulong)LLVMIsGlobalConstant(value));
+            Mix((ulong)LLVMGetAlignment(value));
+            var init = LLVMGetInitializer(value);
+            if (!init.IsNull) HashConstant(init, 0, ref hash);
+        }
+        else
+        {
+            Mix(2);
+            Mix(LLVMCountParams(value));
+            uint bbs = 0, insts = 0;
+            for (var bb = LLVMGetFirstBasicBlock(value); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+            {
+                bbs++;
+                for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                {
+                    insts++;
+                    Mix((ulong)LLVMGetInstructionOpcode(inst));
+                    if (insts <= 32 && Ir.IsCall(inst) && Ir.DirectCallee(inst) is { IsNull: false } callee)
+                        MixName(callee);
+                }
+            }
+            Mix(bbs);
+            Mix(insts);
+        }
+        var seq = disambig.TryGetValue(hash, out var prev) ? prev + 1 : 0;
+        disambig[hash] = seq;
+        SetName(value, $"{Prefix}opt.unnamed.{hash:x16}.{seq}");
+    }
+
+    private static unsafe void HashConstant(LLVMValueRef constant, int depth, ref ulong hash)
+    {
+        if (constant.IsNull || depth > 6) return;
+        hash = (hash ^ (ulong)LLVMGetTypeKind(LLVMTypeOf(constant))) * 1099511628211UL;
+        if (!LLVMIsAGlobalValue(constant).IsNull)
+        {
+            var n = TakeName(constant);
+            foreach (var ch in n) hash = (hash ^ ch) * 1099511628211UL;
+            return;
+        }
+        if (!LLVMIsAConstantInt(constant).IsNull)
+        {
+            hash = (hash ^ LLVMConstIntGetZExtValue(constant)) * 1099511628211UL;
+            return;
+        }
+        if (!LLVMIsAConstantDataSequential(constant).IsNull && LLVMIsConstantString(constant) != 0)
+        {
+            var ptr = LLVMGetAsString(constant, out var len);
+            hash = (hash ^ len) * 1099511628211UL;
+            var take = Math.Min(len, (nuint)64);
+            for (nuint i = 0; i < take; i++) hash = (hash ^ ptr[i]) * 1099511628211UL;
+            return;
+        }
+        var operands = LLVMGetNumOperands(constant);
+        hash = (hash ^ (ulong)operands) * 1099511628211UL;
+        for (var i = 0u; i < operands && i < 16; i++)
+            HashConstant(LLVMGetOperand(constant, i), depth + 1, ref hash);
     }
 
     private static ulong Fnv1a64(string text)
@@ -1105,7 +1368,7 @@ public static class ParallelOptimize
     }
 
     private static bool RunPartition(BitcodeImage image, int partition, PartitionPlan plan,
-        (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, Action<string>? log,
+        (List<(string Name, LLVMLinkage Linkage)> Globals, List<string> PreviousUsed) detached, HashSet<string> detachedShared, string pipeline, TargetMachine target, string path, string? outputPath, ref int dumpClaimed, Action<string>? log,
         bool heapToStack, bool gcConcurrent, bool gcNursery, SemaphoreSlim parseGate, string? cacheDir, int optLevel, int sizeLevel, string? sanitize,
         bool pgoGenerate, bool pgoUse, bool sampleProfile, PgoProfile? pgoProfile, byte[]? extraFingerprint)
     {
@@ -1154,13 +1417,29 @@ public static class ParallelOptimize
                     }
                     log?.Invoke($"partition {partition} ({plan.Tier}): cache miss ({cacheKey[..12]}) hashed in {clock.ElapsedMilliseconds} ms");
                 }
+                clock.Restart();
+                if (LLVMVerifyModule(m, 2 /* LLVMReturnStatusAction */, out var verifyMsg) != 0)
+                {
+                    var verifyError = TakeMessage(verifyMsg);
+                    string? writtenDump = null;
+                    if (outputPath is not null && Interlocked.Exchange(ref dumpClaimed, 1) == 0)
+                    {
+                        var dump = Path.ChangeExtension(outputPath, ".invalid.ll");
+                        if (LLVMPrintModuleToFile(m, dump, out var printErr) == 0) writtenDump = dump;
+                        TakeMessage(printErr);
+                    }
+                    throw new IrVerificationException(verifyError, writtenDump);
+                }
+                var verifyMs = clock.ElapsedMilliseconds;
                 if (!isHot) MarkColdOptSize(m, context);
                 clock.Restart();
                 var cctorPre = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: false) : 0;
                 var cctorPreMs = clock.ElapsedMilliseconds;
                 var stackAllocation = isHot && heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(m);
+                clock.Restart();
                 var rceCloned = isHot && pipeline is "default<O2>" or "default<O3>"
                     ? Csharpc.CodeGen.RangeCheckCloning.Run(m, machine) : 0;
+                var rceMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 LlvmModule.RunPasses(m, partPipeline, machine);
                 var optMs = clock.ElapsedMilliseconds;
@@ -1169,13 +1448,16 @@ public static class ParallelOptimize
                 var h2sMs = clock.ElapsedMilliseconds;
                 if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(m, machine);
                 if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(m, machine);
+                clock.Restart();
                 if (partition == 0) Reattach(m, LLVMPointerTypeInContext(context, 0), detached, detachedShared);
+                var reattachMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 var cctorPost = isHot ? Csharpc.CodeGen.ClassInitElision.Run(m, machine, interprocedural: true) : 0;
                 var cctorPostMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 LlvmModule.RunPasses(m, "mergefunc,constmerge,globaldce", machine);
                 var mergeMs = clock.ElapsedMilliseconds;
+                clock.Restart();
                 Csharpc.CodeGen.NanFolding.LowerConstantDivisorFRem(m);
                 Csharpc.CodeGen.HeapToStack.FoldNegativeOffsetGeps(m, machine);
                 DropUnusedDeclarations(m);
@@ -1186,13 +1468,14 @@ public static class ParallelOptimize
                     SectionPerFunction(m);
                     SectionPerGlobal(m);
                 }
+                var postMs = reattachMs + clock.ElapsedMilliseconds;
                 clock.Restart();
                 if (LLVMTargetMachineEmitToFile(machine.Ref, m, path, LLVMCodeGenFileType.Object, out var error) != 0)
                     throw new InvalidOperationException($"LLVM code generation failed: {TakeMessage(error)}");
                 var llcMs = clock.ElapsedMilliseconds;
                 if (cacheDir is not null && cacheKey is not null)
                     ObjectCache.Store(cacheDir, cacheKey, path);
-                log?.Invoke($"partition {partition} ({plan.Tier}): cctor {cctorPreMs}+{cctorPostMs} ms ({cctorPre}+{cctorPost}), rce {rceCloned}, opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, llc {llcMs} ms, rss {Rss()} MB");
+                log?.Invoke($"partition {partition} ({plan.Tier}): verify {verifyMs} ms, cctor {cctorPreMs}+{cctorPostMs} ms ({cctorPre}+{cctorPost}), rce {rceMs} ms ({rceCloned}), opt {optMs} ms, h2s {h2sMs} ms ({h2sCount}), merge {mergeMs} ms, post {postMs} ms, llc {llcMs} ms, rss {Rss()} MB");
                 return false;
             }
             finally { LLVMDisposeModule(m); }

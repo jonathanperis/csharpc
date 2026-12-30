@@ -1027,8 +1027,16 @@ public sealed class StackTraceInfo
         else ns = Frontend.UpstreamSlice.RealNamespace(ns); // a slice of the framework's IL reports the BCL's names, as a shadow does
         if (ns.Length > 0) sb.Append(ns).Append('.');
         sb.AppendJoin('.', typeNames).Append('.').Append(md.GetString(method.Name));
-        var typeParameters = md.GetTypeDefinition(declaring).GetGenericParameters().Select(p => md.GetString(md.GetGenericParameter(p).Name)).ToArray();
-        var methodParameters = method.GetGenericParameters().Select(p => md.GetString(md.GetGenericParameter(p).Name)).ToArray();
+        static string[] GenericParameterNames(MetadataReader reader, GenericParameterHandleCollection handles)
+        {
+            if (handles.Count == 0) return [];
+            var result = new string[handles.Count];
+            var i = 0;
+            foreach (var p in handles) result[i++] = reader.GetString(reader.GetGenericParameter(p).Name);
+            return result;
+        }
+        var typeParameters = GenericParameterNames(md, md.GetTypeDefinition(declaring).GetGenericParameters());
+        var methodParameters = GenericParameterNames(md, method.GetGenericParameters());
         if (methodParameters.Length > 0) sb.Append('[').AppendJoin(',', methodParameters).Append(']');
         var signature = method.DecodeSignature(new TypeNameProvider(), (typeParameters, methodParameters));
         var names = new string[signature.ParameterTypes.Length];

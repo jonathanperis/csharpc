@@ -20,26 +20,49 @@ internal static unsafe class RangeCheckCloning
 
     public static int Run(LLVMModuleRef module, TargetMachine target)
     {
-        if (LLVMGetNamedFunction(module, "csrt_throw_index_out_of_range").IsNull
-            && LLVMGetNamedFunction(module, "csrt_throw_null_reference").IsNull)
-            return 0;
+        var throwOob = LLVMGetNamedFunction(module, "csrt_throw_index_out_of_range");
+        if (throwOob.IsNull) return 0;
 
-        LlvmModule.RunPasses(module, "function(mem2reg,simplifycfg,loop-simplify,loop(loop-rotate),loop-mssa(licm),lcssa)", target);
+        var coroId = LLVMGetNamedFunction(module, "llvm.coro.id");
+        var throwNull = LLVMGetNamedFunction(module, "csrt_throw_null_reference");
+
+        // Only functions that call csrt_throw_index_out_of_range and already have a CFG cycle can
+        // produce bounds guards; skip LLVM's pre-passes completely for every other function.
+        var candidateSet = new HashSet<LLVMValueRef>();
+        for (var use = LLVMGetFirstUse(throwOob); use != 0; use = LLVMGetNextUse(use))
+        {
+            var user = LLVMGetUser(use);
+            if (LLVMIsAInstruction(user).IsNull) continue;
+            var op = LLVMGetInstructionOpcode(user);
+            if (op is not (LLVMOpcode.Call or LLVMOpcode.Invoke)) continue;
+            if (LLVMGetCalledValue(user).Handle != throwOob.Handle) continue;
+            var bb = LLVMGetInstructionParent(user);
+            if (bb.IsNull) continue;
+            var fn = LLVMGetBasicBlockParent(bb);
+            if (!fn.IsNull && LLVMIsDeclaration(fn) == 0) candidateSet.Add(fn);
+        }
+        if (candidateSet.Count == 0) return 0;
+
+        var candidates = new List<LLVMValueRef>();
+        foreach (var fn in candidateSet)
+        {
+            if (IsCoroutine(fn, coroId)) continue;
+            if (HasCfgCycle(fn)) candidates.Add(fn);
+        }
+        if (candidates.Count == 0) return 0;
+
+        LlvmModule.RunPassesOnFunctions(module, candidates, "mem2reg,simplifycfg,loop-simplify,loop(loop-rotate),loop-mssa(licm),lcssa", target);
 
         var ctx = LLVMGetModuleContext(module);
         var tbaaKind = LLVMGetMDKindIDInContext(ctx, "tbaa", 4);
         var rangeKind = LLVMGetMDKindIDInContext(ctx, "range", 5);
-        var coroId = LLVMGetNamedFunction(module, "llvm.coro.id");
-        var throwOob = LLVMGetNamedFunction(module, "csrt_throw_index_out_of_range");
-        var throwNull = LLVMGetNamedFunction(module, "csrt_throw_null_reference");
 
         var clonedTotal = 0;
         var builder = LLVMCreateBuilderInContext(ctx);
         try
         {
-            for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+            foreach (var fn in candidates)
             {
-                if (LLVMIsDeclaration(fn) != 0) continue;
                 if (!HasThrowCallOrIsCoro(fn, coroId, throwOob, throwNull, out var isCoro) || isCoro) continue;
 
                 var cfg = BuildCfg(fn);
@@ -65,6 +88,54 @@ internal static unsafe class RangeCheckCloning
         }
         finally { LLVMDisposeBuilder(builder); }
         return clonedTotal;
+    }
+
+    private static bool IsCoroutine(LLVMValueRef fn, LLVMValueRef coroId)
+    {
+        if (coroId.IsNull) return false;
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+        {
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                var op = LLVMGetInstructionOpcode(inst);
+                if (op is not (LLVMOpcode.Call or LLVMOpcode.Invoke)) continue;
+                if (LLVMGetCalledValue(inst).Handle == coroId.Handle) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasCfgCycle(LLVMValueRef fn)
+    {
+        var blocks = new List<LLVMBasicBlockRef>();
+        var indexOf = new Dictionary<nint, int>();
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+        {
+            indexOf[bb.Handle] = blocks.Count;
+            blocks.Add(bb);
+        }
+        if (blocks.Count < 2) return false;
+        var state = new byte[blocks.Count]; // 0 = unvisited, 1 = on stack, 2 = done
+        var stack = new Stack<(int Node, uint NextSucc)>();
+        state[0] = 1;
+        stack.Push((0, 0));
+        while (stack.Count > 0)
+        {
+            var (u, s) = stack.Pop();
+            var term = LLVMGetBasicBlockTerminator(blocks[u]);
+            if (term.IsNull) { state[u] = 2; continue; }
+            var count = LLVMGetNumSuccessors(term);
+            if (s < count)
+            {
+                stack.Push((u, s + 1));
+                var succ = LLVMGetSuccessor(term, s);
+                if (!indexOf.TryGetValue(succ.Handle, out var v)) continue;
+                if (state[v] == 1) return true;
+                if (state[v] == 0) { state[v] = 1; stack.Push((v, 0)); }
+            }
+            else state[u] = 2;
+        }
+        return false;
     }
 
     private static bool HasThrowCallOrIsCoro(LLVMValueRef fn, LLVMValueRef coroId, LLVMValueRef throwOob, LLVMValueRef throwNull, out bool isCoro)

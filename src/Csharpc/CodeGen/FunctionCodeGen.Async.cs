@@ -297,8 +297,8 @@ public sealed partial class FunctionCodeGen
         // the same signature (ModuleCodeGen.FunctionTypeOf).
         else if (ModuleCodeGen.HasExtensionReceiver(method) && method.ContainingType.ExtensionParameter is { } receiver)
             saved.Add(receiver.RefKind == RefKind.None
-                ? (T.Value(S(receiver.Type)), LoadValue(_slots[receiver], S(receiver.Type)))
-                : (L.Ptr, _slots[receiver]));
+                ? (T.Value(S(receiver.Type)), LoadValue(Slots[receiver], S(receiver.Type)))
+                : (L.Ptr, Slots[receiver]));
         foreach (var p in method.Parameters)
             saved.Add((T.Value(S(p.Type)), LoadValue(ParameterSpill(p), S(p.Type))));
 
@@ -320,7 +320,7 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>A parameter's spill slot (generic instantiations key slots by the definition's symbols).</summary>
     private LLVMValueRef ParameterSpill(IParameterSymbol p) =>
-        _slots.TryGetValue(p, out var slot) ? slot : _slots.First(kv => kv.Key is IParameterSymbol other && other.Ordinal == p.Ordinal
+        Slots.TryGetValue(p, out var slot) ? slot : Slots.First(kv => kv.Key is IParameterSymbol other && other.Ordinal == p.Ordinal
             && SymbolEqualityComparer.Default.Equals(other.ContainingSymbol.OriginalDefinition, p.ContainingSymbol.OriginalDefinition)).Value;
 
     /// <summary>suspend; resume continues in a fresh block, destroy goes to <paramref name="onDestroy"/>.</summary>

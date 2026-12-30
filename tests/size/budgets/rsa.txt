@@ -4,7 +4,11 @@
 # same calls, benchmarks/tls/rsa_sign_verify.cs); budget = measured + max(4 KiB, 3 %).
 # CI measured (PR #525): windows-x86_64 391 680 B (NativeAOT 1 309 KiB) against 4 176 KiB for the TLS handshake program, so RSA alone carries
 # no SSPI or certificate-store code; macos-arm64 465 312 B (NativeAOT 1 704 KiB); linux-aarch64 336 256 B; wasi-wasm32 256 100 B.
-linux-x86_64 rsa 363520
+# Scoping RangeCheckCloning.Run (#1353) skips pre-default<O2> passes on non-loop/non-OOB functions (Platform.csproj -6.55 s wall /
+# -10.8 s user / -70.3 KiB), letting LLVM emit branchless NumberToString<char> lookup tables: rsa .text shrank -800 B (206 332 -> 205 532 B)
+# and net code+data dropped -376 B, while +296 B in .data.rel.ro crossed a 4 KiB RELRO page edge by 48 B (363 288 -> 363 576 B, +56 B over
+# 363 520 B; still 4.4x smaller than NativeAOT's 1 570 KiB): budget 363 520 -> 367 616 (+4 KiB).
+linux-x86_64 rsa 367616
 windows-x86_64 rsa 403456
 macos-arm64 rsa 480256
 linux-aarch64 rsa 347136

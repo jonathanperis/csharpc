@@ -63,20 +63,33 @@ public sealed partial class ModuleCodeGen
         type.OriginalDefinition.MetadataToken != 0 && !type.OriginalDefinition.Locations.Any(l => l.IsInSource) && Il.OwnerOf(type.OriginalDefinition) is null
         && !CoreLib.IsCoreLib(type) && !type.IsAnonymousType;
 
+    private readonly Dictionary<INamedTypeSymbol, (FrameworkAssembly Assembly, TypeDefinitionHandle Type)?> _frameworkTypeDefs = new(SymbolEqualityComparer.Default);
+
+    private static string? NamespaceMetadataName(INamespaceSymbol? ns)
+    {
+        if (ns is null || ns.IsGlobalNamespace) return null;
+        if (ns.ContainingNamespace is { IsGlobalNamespace: true }) return ns.Name;
+        var parts = new Stack<string>();
+        for (var cur = ns; cur is { IsGlobalNamespace: false }; cur = cur.ContainingNamespace)
+            parts.Push(cur.Name);
+        return string.Join('.', parts);
+    }
+
     private (FrameworkAssembly Assembly, TypeDefinitionHandle Type)? FrameworkTypeDefinition(INamedTypeSymbol type)
     {
         type = type.OriginalDefinition;
+        if (_frameworkTypeDefs.TryGetValue(type, out var cached)) return cached;
+        if (FrameworkAssemblyOf(type) is not { } assembly) return _frameworkTypeDefs[type] = null;
         var chain = new List<INamedTypeSymbol>();
         for (var t = type; t is not null; t = t.ContainingType) chain.Add(t);
-        chain.Reverse();
-        if (FrameworkAssemblyOf(type) is not { } assembly) return null;
         TypeDefinitionHandle? current = null;
-        foreach (var part in chain)
+        for (var i = chain.Count - 1; i >= 0; i--)
         {
-            current = assembly.Find(part.ContainingNamespace is { IsGlobalNamespace: false } ns ? ns.ToDisplayString() : null, part.MetadataName, current);
-            if (current is null) return null;
+            var part = chain[i];
+            current = assembly.Find(NamespaceMetadataName(part.ContainingNamespace), part.MetadataName, current);
+            if (current is null) return _frameworkTypeDefs[type] = null;
         }
-        return (assembly, current!.Value);
+        return _frameworkTypeDefs[type] = (assembly, current!.Value);
     }
 
     /// <summary>The nullable attributes among <paramref name="handles"/>: [NullableContext] first, then [Nullable], as csc writes them.</summary>

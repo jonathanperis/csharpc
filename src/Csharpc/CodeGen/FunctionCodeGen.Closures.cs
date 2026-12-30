@@ -33,7 +33,7 @@ public sealed partial class FunctionCodeGen
         if (closure.Analysis.ScopeOf(closure, closure.Cfg.Root) is not { } scope) return;
         var env = AllocateEnv(scope);
         foreach (var p in scope.Vars.OfType<IParameterSymbol>())
-            if (_slots.TryGetValue(p, out var spilled))
+            if (_slots is not null && _slots.TryGetValue(p, out var spilled))
                 _b.Store(_b.Load(T.Storage(S(p.Type)), spilled), _b.StructGep(scope.TypeFor(_subst), env, scope.FieldIndex[p]));
         if (scope.ThisField is { } thisField && _this.Handle != 0)
             _b.Store(_this, _b.StructGep(scope.TypeFor(_subst), env, thisField));

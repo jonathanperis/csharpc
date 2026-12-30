@@ -1243,7 +1243,7 @@ public sealed partial class FunctionCodeGen
 
     /// <summary>An argument's slot (a filter function reaches its parent's).</summary>
     private LLVMValueRef IlArgSlot(IParameterSymbol parameter) =>
-        _slots.TryGetValue(parameter, out var slot) ? slot : FilterParameter(parameter) ?? throw new IlException($"argument '{parameter.Name}' without a slot");
+        _slots is not null && _slots.TryGetValue(parameter, out var slot) ? slot : FilterParameter(parameter) ?? throw new IlException($"argument '{parameter.Name}' without a slot");
 
     private IlEntry IlLoadLocal(int index)
     {

@@ -647,6 +647,8 @@ public sealed partial class ModuleCodeGen
     // silently: calling it prints the diagnostic and aborts.
 
     private IMethodSymbol? _currentCaller;
+    private IMethodSymbol? _cachedCallerKey;
+    private HashSet<(IMethodSymbol To, bool Virtual)>? _cachedCallerRefs;
     private readonly Dictionary<IMethodSymbol, HashSet<(IMethodSymbol To, bool Virtual)>> _callerRefsByCaller = new(SymbolEqualityComparer.Default);
     private static readonly CallerRefComparer s_callerRefComparer = new();
     private bool _slotReference;
@@ -664,13 +666,24 @@ public sealed partial class ModuleCodeGen
     /// <summary>The function lowered now references <paramref name="method"/> (a call, a delegate, a thunk...).</summary>
     internal void NoteReference(IMethodSymbol method, bool virtualCall)
     {
-        if (_currentCaller is not null)
+        var caller = _currentCaller;
+        if (caller is not null)
         {
-            if (!_callerRefsByCaller.TryGetValue(_currentCaller, out var refs))
-                _callerRefsByCaller[_currentCaller] = refs = new(s_callerRefComparer);
-            if (!refs.Add((method, virtualCall))) return;
+            HashSet<(IMethodSymbol To, bool Virtual)>? refs;
+            if (ReferenceEquals(caller, _cachedCallerKey))
+            {
+                refs = _cachedCallerRefs;
+            }
+            else
+            {
+                if (!_callerRefsByCaller.TryGetValue(caller, out refs))
+                    _callerRefsByCaller[caller] = refs = new(s_callerRefComparer);
+                _cachedCallerKey = caller;
+                _cachedCallerRefs = refs;
+            }
+            if (!refs!.Add((method, virtualCall))) return;
         }
-        _references.Add((_currentCaller, method, virtualCall));
+        _references.Add((caller, method, virtualCall));
     }
 
     /// <summary>A virtual or interface call site: every override / implementation of the member may run.</summary>

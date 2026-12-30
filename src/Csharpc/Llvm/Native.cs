@@ -56,6 +56,8 @@ internal static unsafe partial class Native
     /// sonames (newest supported first). Release archives ship libLLVM under lib/ (Apache-2.0 with
     /// LLVM exceptions); clang/lld stay a system prerequisite (see README Install).
     /// </summary>
+    private static nint s_loadedHandle;
+
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? path)
     {
         if (name != Lib) return 0;
@@ -64,6 +66,7 @@ internal static unsafe partial class Native
         {
             if (NativeLibrary.TryLoad(explicitPath, out var explicitHandle))
             {
+                s_loadedHandle = explicitHandle;
                 LoadedLibraryPath = TryResolveLoadedPath(explicitHandle) ?? explicitPath;
                 return explicitHandle;
             }
@@ -93,6 +96,7 @@ internal static unsafe partial class Native
         foreach (var candidate in candidates)
             if (candidate is not null && NativeLibrary.TryLoad(candidate, out var handle))
             {
+                s_loadedHandle = handle;
                 LoadedLibraryPath = TryResolveLoadedPath(handle) ?? candidate;
                 return handle;
             }
@@ -435,6 +439,21 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMDisposePassBuilderOptions(LLVMPassBuilderOptionsRef options);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMErrorRef LLVMRunPasses(LLVMModuleRef m, string passes, LLVMTargetMachineRef tm, LLVMPassBuilderOptionsRef options);
+    private static bool s_runPassesOnFunctionProbed;
+    private static delegate* unmanaged[Cdecl]<LLVMValueRef, byte*, LLVMTargetMachineRef, LLVMPassBuilderOptionsRef, LLVMErrorRef> s_runPassesOnFunction;
+
+    /// <summary>LLVM 19–20 export <c>LLVMRunPassesOnFunction</c>; returns null on LLVM 18 so callers fall back cleanly.</summary>
+    public static delegate* unmanaged[Cdecl]<LLVMValueRef, byte*, LLVMTargetMachineRef, LLVMPassBuilderOptionsRef, LLVMErrorRef> TryGetRunPassesOnFunction()
+    {
+        if (!s_runPassesOnFunctionProbed)
+        {
+            if (s_loadedHandle != 0 && NativeLibrary.TryGetExport(s_loadedHandle, "LLVMRunPassesOnFunction", out var sym))
+                s_runPassesOnFunction = (delegate* unmanaged[Cdecl]<LLVMValueRef, byte*, LLVMTargetMachineRef, LLVMPassBuilderOptionsRef, LLVMErrorRef>)sym;
+            s_runPassesOnFunctionProbed = true;
+        }
+        return s_runPassesOnFunction;
+    }
+
     [LibraryImport(Lib)] public static partial nint LLVMGetErrorMessage(LLVMErrorRef error);
     [LibraryImport(Lib)] public static partial void LLVMDisposeErrorMessage(nint message);
 

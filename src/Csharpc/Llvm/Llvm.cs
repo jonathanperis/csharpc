@@ -135,7 +135,11 @@ public sealed class LlvmContext : IDisposable
     /// <summary>The carrier a function returning <paramref name="type"/> returns (the type itself when no x87 register is involved).</summary>
     public LLVMTypeRef ReturnCarrier(LLVMTypeRef type)
     {
-        if (!AvoidX87Returns || type.Kind is not (LLVMTypeKind.Struct or LLVMTypeKind.Array)) return type;
+        if (!AvoidX87Returns
+            || type.Handle == Void.Handle || type.Handle == Ptr.Handle
+            || type.Handle == I32.Handle || type.Handle == I64.Handle
+            || type.Handle == I1.Handle || type.Handle == I8.Handle
+            || type.Kind is not (LLVMTypeKind.Struct or LLVMTypeKind.Array)) return type;
         if (_carriers.TryGetValue(type.Handle, out var known)) return known;
         var (scalars, vectors) = (0, 0);
         CountFloatingLeaves(type, ref scalars, ref vectors);
@@ -385,6 +389,75 @@ public sealed class LlvmModule(LlvmContext context, string name) : IDisposable
             }
         }
         finally { LLVMDisposePassBuilderOptions(options); }
+    }
+
+    /// <summary>
+    /// Runs a function-level pass pipeline (without an outer <c>function(...)</c> wrapper) on only the
+    /// specified defined functions. Uses <c>LLVMRunPassesOnFunction</c> on LLVM 19–20, and fences
+    /// excluded functions with temporary <c>optnone</c> on LLVM 18.
+    /// </summary>
+    public static unsafe void RunPassesOnFunctions(LLVMModuleRef module, IReadOnlyCollection<LLVMValueRef> functions, string pipeline, TargetMachine target)
+    {
+        if (functions.Count == 0) return;
+        var runOnFn = TryGetRunPassesOnFunction();
+        if (runOnFn != null)
+        {
+            var byteCount = Encoding.UTF8.GetByteCount(pipeline);
+            var utf8 = new byte[byteCount + 1];
+            Encoding.UTF8.GetBytes(pipeline, utf8);
+            var options = LLVMCreatePassBuilderOptions();
+            try
+            {
+                fixed (byte* p = utf8)
+                {
+                    foreach (var fn in functions)
+                    {
+                        if (fn.IsNull || LLVMIsDeclaration(fn) != 0 || LLVMGetFirstBasicBlock(fn).IsNull) continue;
+                        var error = runOnFn(fn, p, target.Ref, options);
+                        if (error.Handle != 0)
+                        {
+                            var message = LLVMGetErrorMessage(error);
+                            var text = Marshal.PtrToStringUTF8(message);
+                            LLVMDisposeErrorMessage(message);
+                            throw new InvalidOperationException($"LLVM function pass pipeline '{pipeline}' failed: {text}");
+                        }
+                    }
+                }
+            }
+            finally { LLVMDisposePassBuilderOptions(options); }
+            return;
+        }
+        // LLVM 18 fallback: fence functions not in the target set with optnone (+ noinline as the verifier requires).
+        var targetSet = functions as HashSet<LLVMValueRef> ?? [.. functions];
+        var ctx = LLVMGetModuleContext(module);
+        var optnone = LLVMGetEnumAttributeKindForName("optnone", 7);
+        var noinline = LLVMGetEnumAttributeKindForName("noinline", 8);
+        var alwaysinline = LLVMGetEnumAttributeKindForName("alwaysinline", 12);
+        var optnoneAttr = LLVMCreateEnumAttribute(ctx, optnone, 0);
+        var noinlineAttr = LLVMCreateEnumAttribute(ctx, noinline, 0);
+        List<(LLVMValueRef Fn, bool AddedOptnone, bool AddedNoinline)> fenced = [];
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            if (LLVMIsDeclaration(fn) != 0 || targetSet.Contains(fn)) continue;
+            if (LLVMGetEnumAttributeAtIndex(fn, uint.MaxValue, optnone).Handle != 0) continue;
+            if (LLVMGetEnumAttributeAtIndex(fn, uint.MaxValue, alwaysinline).Handle != 0) continue;
+            var needNoinline = LLVMGetEnumAttributeAtIndex(fn, uint.MaxValue, noinline).Handle == 0;
+            LLVMAddAttributeAtIndex(fn, uint.MaxValue, optnoneAttr);
+            if (needNoinline) LLVMAddAttributeAtIndex(fn, uint.MaxValue, noinlineAttr);
+            fenced.Add((fn, true, needNoinline));
+        }
+        try
+        {
+            RunPasses(module, $"function({pipeline})", target);
+        }
+        finally
+        {
+            foreach (var (fn, addedOptnone, addedNoinline) in fenced)
+            {
+                if (addedOptnone) LLVMRemoveEnumAttributeAtIndex(fn, uint.MaxValue, optnone);
+                if (addedNoinline) LLVMRemoveEnumAttributeAtIndex(fn, uint.MaxValue, noinline);
+            }
+        }
     }
 
     private bool _disposed;
