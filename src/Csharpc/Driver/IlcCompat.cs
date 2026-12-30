@@ -49,7 +49,8 @@ public static class IlcCompat
           --directpinvoke:<name> | --directpinvokelist:<file>
           --feature:<k>=<v> | --runtimeopt:<k>=<v> | --runtimeknob:<k>=<v>
           --framework-native-path <dir>          Directory of .NET native shim archives
-          --cache-dir:<dir>                      Content-addressed object cache (also $CSHARPC_CACHE_DIR)
+          --cache-dir:<dir>                      Content-addressed build and object cache (also $CSHARPC_CACHE_DIR)
+          --no-cache                             Disable both build and object caching (also $CSHARPC_NO_CACHE=1)
           --verbose                              Print compiler steps and diagnostics
           -v, --version | -?, -h, --help         Print version or help
         """;
@@ -648,10 +649,16 @@ public static class IlcCompat
                 case "--order":
                     o.OrderFile = Path.GetFullPath(TakeValue());
                     break;
+                case "--no-cache":
+                    RejectValue();
+                    o.NoCache = true;
+                    o.CacheDir = null;
+                    break;
                 case "--cache-dir":
                 {
                     var dir = TakeValue();
                     if (string.IsNullOrWhiteSpace(dir)) throw new InvalidOperationException("missing value for '--cache-dir'");
+                    o.NoCache = false;
                     o.CacheDir = Path.GetFullPath(dir);
                     break;
                 }

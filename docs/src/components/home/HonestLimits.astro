@@ -11,7 +11,7 @@ const limits = [
     area: 'Cold build time',
     metric: `${tfb.publishAot.buildTime} (PublishAot) · ${compat.medianCompileSec} vs ${compat.aotMedianCompileSec} median`,
     why: 'LLVM 20 full-IR optimization trades compile throughput for tighter codegen and LTO-linked runtime hardening.',
-    mitigation: 'Warm incremental builds use --cache-dir (ADR 0028) and tiered Hot/Cold parallel optimization; PGO adds a second instrumented pass.',
+    mitigation: 'Project and MSBuild builds default to a project-local obj/ two-tier cache (ADR 0028; 1.1–1.7 s warm standalone / 0.85 s --ilc on Platform; --no-cache opts out) plus tiered Hot/Cold parallel optimization; PGO adds a second instrumented pass.',
     href: `${base}/docs/benchmarks/`,
     linkLabel: 'Tuning & cache',
   },

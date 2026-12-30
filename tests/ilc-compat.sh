@@ -1435,6 +1435,21 @@ else
   fail=$((fail + 1))
 fi
 
+if "$DOTNET" "$CSHARPC_DLL" --ilc --help 2>&1 | grep -qF -- "--no-cache" \
+   && "$DOTNET" "$CSHARPC_DLL" --ilc "$WORK/tma/Host/bin/Release/net11.0/Host.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/Contracts.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/App.dll" \
+     -r:"$WORK/tma/Host/bin/Release/net11.0/ExtraPeers.dll" \
+     --no-cache \
+     -o:"$WORK/tma/HostNoCache.out$EXE_SUFFIX" > "$WORK/tma-nocache.log" 2>&1; then
+  echo "PASS ilc --no-cache accepted and documented in --help"
+  pass=$((pass + 1))
+else
+  echo "FAIL ilc --no-cache"
+  sed 's/^/     /' "$WORK/tma-nocache.log" 2>/dev/null | head -20
+  fail=$((fail + 1))
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

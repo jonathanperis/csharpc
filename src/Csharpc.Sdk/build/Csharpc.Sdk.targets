@@ -50,6 +50,9 @@
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' is not supported by csharpc yet (supported: linux-x64, linux-arm64, osx-arm64, win-x64)." />
     <PropertyGroup>
       <_CsharpcTrimmedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([System.IO.Path]::TrimEndingDirectorySeparator($(IlcFrameworkNativePath)))</_CsharpcTrimmedFrameworkNativePath>
+      <_CsharpcDefaultCacheDir>$([MSBuild]::NormalizePath($(ProjectDir), $(IntermediateOutputPath)csharpc, cache))</_CsharpcDefaultCacheDir>
+      <_CsharpcEffectiveCacheDir Condition="'$(CsharpcUseCache)' != 'false' and '$(CsharpcCacheDir)' != ''">$(CsharpcCacheDir)</_CsharpcEffectiveCacheDir>
+      <_CsharpcEffectiveCacheDir Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' == '' and '$(CSHARPC_CACHE_DIR)' == '' and '$(CSHARPC_NO_CACHE)' != '1'">$(_CsharpcDefaultCacheDir)</_CsharpcEffectiveCacheDir>
     </PropertyGroup>
     <ItemGroup>
       <_CsharpcRspArg Remove="@(_CsharpcRspArg)" />
@@ -87,8 +90,9 @@
       <_CsharpcRspArg Include="&quot;-p:JsonSerializerIsReflectionEnabledByDefault=$([MSBuild]::Escape($(JsonSerializerIsReflectionEnabledByDefault)))&quot;" Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:DebuggerSupport=$([MSBuild]::Escape($(DebuggerSupport)))&quot;" Condition="'$(DebuggerSupport)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:NullabilityInfoContextSupport=$([MSBuild]::Escape($(NullabilityInfoContextSupport)))&quot;" Condition="'$(NullabilityInfoContextSupport)' != ''" />
-      <_CsharpcRspArg Include="--cache-dir" Condition="'$(CsharpcCacheDir)' != ''" />
-      <_CsharpcRspArg Include="&quot;$([MSBuild]::Escape($(CsharpcCacheDir)))&quot;" Condition="'$(CsharpcCacheDir)' != ''" />
+      <_CsharpcRspArg Include="--no-cache" Condition="'$(CsharpcUseCache)' == 'false'" />
+      <_CsharpcRspArg Include="--cache-dir" Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" />
+      <_CsharpcRspArg Include="&quot;$([MSBuild]::Escape($(_CsharpcEffectiveCacheDir)))&quot;" Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" />
     </ItemGroup>
   </Target>
 
