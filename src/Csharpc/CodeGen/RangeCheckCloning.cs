@@ -106,7 +106,11 @@ internal static unsafe class RangeCheckCloning
             ? candidates
             : candidates.Where(fn => !alreadyPromoted.Contains(fn)).ToList();
         if (toPromote.Count > 0)
+        {
             LlvmModule.RunPassesOnFunctions(module, toPromote, "mem2reg,early-cse", target);
+            if (alreadyPromoted is not null)
+                foreach (var fn in toPromote) alreadyPromoted.Add(fn);
+        }
 
         var ctx = LLVMGetModuleContext(module);
         var builder = LLVMCreateBuilderInContext(ctx);
@@ -219,11 +223,8 @@ internal static unsafe class RangeCheckCloning
             if (a1.Handle == b0.Handle && !LLVMIsAConstantInt(a0).IsNull && !LLVMIsAConstantInt(b1).IsNull)
                 return ((LLVMConstIntGetZExtValue(a0) ^ LLVMConstIntGetZExtValue(b1)) & 1UL) == 1;
         }
-        else if (opA == LLVMOpcode.Sub && opB == LLVMOpcode.Sub)
-        {
-            if (a1.Handle == b1.Handle && !LLVMIsAConstantInt(a0).IsNull && !LLVMIsAConstantInt(b0).IsNull)
-                return ((LLVMConstIntGetZExtValue(a0) ^ LLVMConstIntGetZExtValue(b0)) & 1UL) == 1;
-        }
+        else if (opA == LLVMOpcode.Sub && opB == LLVMOpcode.Sub && a1.Handle == b1.Handle && !LLVMIsAConstantInt(a0).IsNull && !LLVMIsAConstantInt(b0).IsNull)
+            return ((LLVMConstIntGetZExtValue(a0) ^ LLVMConstIntGetZExtValue(b0)) & 1UL) == 1;
 
         // Handles LICM-hoisted `(i + 1) + j` vs `i + j` (mod 2, addition and subtraction agree).
         if (a0.Handle == b0.Handle) return HaveOppositeParity(a1, b1, depth + 1);
@@ -244,6 +245,181 @@ internal static unsafe class RangeCheckCloning
         if (op == LLVMOpcode.Add && rhs.Handle == other.Handle && !LLVMIsAConstantInt(lhs).IsNull && (LLVMConstIntGetZExtValue(lhs) & 1UL) == 1)
             return true;
         return false;
+    }
+
+    /// <summary>
+    /// On AArch64, strict ordered FP reductions over loops containing double fdiv + int-to-double
+    /// conversion vectorize to predicated SVE fdivr + fadda or NEON fdiv.2d, which stall behind
+    /// scalar-throughput dividers on Neoverse-N2. Marking those loops non-vectorizable lets LLVM emit
+    /// tight unrolled scalar fdiv + fadd pipelines while keeping vectorization enabled everywhere else
+    /// (including SVE fadda on matmul).
+    /// </summary>
+    public static int DisableAArch64FDivOrderedLoopVectorization(LLVMModuleRef module, TargetMachine target, HashSet<LLVMValueRef>? alreadyPromoted = null)
+    {
+        if (!target.IsAArch64) return 0;
+
+        var coroId = LLVMGetNamedFunction(module, "llvm.coro.id");
+        var helpers = new HashSet<nint>();
+        var candidates = new List<LLVMValueRef>();
+
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            if (LLVMIsDeclaration(fn) != 0 || IsCoroutine(fn, coroId)) continue;
+            if (IsSmallFDivIntToDoubleHelper(fn)) helpers.Add(fn.Handle);
+        }
+
+        for (var fn = LLVMGetFirstFunction(module); !fn.IsNull; fn = LLVMGetNextFunction(fn))
+        {
+            if (LLVMIsDeclaration(fn) != 0 || IsCoroutine(fn, coroId)) continue;
+            if (!HasCfgCycle(fn)) continue;
+            if (HasDoubleFAdd(fn) || CallsAnyHelper(fn, helpers)) candidates.Add(fn);
+        }
+        if (candidates.Count == 0) return 0;
+
+        var toPromote = alreadyPromoted is null
+            ? candidates
+            : candidates.Where(fn => !alreadyPromoted.Contains(fn)).ToList();
+        if (toPromote.Count > 0)
+        {
+            LlvmModule.RunPassesOnFunctions(module, toPromote, "mem2reg,early-cse", target);
+            if (alreadyPromoted is not null)
+                foreach (var fn in toPromote) alreadyPromoted.Add(fn);
+        }
+
+        var ctx = LLVMGetModuleContext(module);
+        var llvmLoopKind = LLVMGetMDKindIDInContext(ctx, "llvm.loop", 9);
+        const string disableKey = "llvm.loop.vectorize.enable";
+        var keyMd = LLVMMDStringInContext2(ctx, disableKey, (nuint)disableKey.Length);
+        var falseMd = LLVMValueAsMetadata(LLVMConstInt(LLVMInt1TypeInContext(ctx), 0, 0));
+        var disableVec = LLVMMDNodeInContext2(ctx, [keyMd, falseMd], 2);
+
+        var annotated = 0;
+        foreach (var fn in candidates)
+        {
+            if (!HasDoubleFAdd(fn)) continue;
+            var cfg = BuildCfg(fn);
+            if (cfg.Blocks.Count < 2) continue;
+            var loops = FindNaturalLoops(cfg);
+            foreach (var loop in loops)
+            {
+                if (!HasOrderedDoubleReduction(loop) || !LoopHasFDivAndIntToDouble(loop, helpers)) continue;
+                foreach (var latch in loop.Backedges)
+                {
+                    var term = LLVMGetBasicBlockTerminator(latch);
+                    if (term.IsNull || LLVMGetInstructionOpcode(term) != LLVMOpcode.Br) continue;
+                    if (!LLVMGetMetadata(term, llvmLoopKind).IsNull) continue;
+                    // Distinct self-referencing loop ID: !id = distinct !{!id, !disableVec}.
+                    // LLVMMetadataReplaceAllUsesWith consumes and frees the temporary MDNode.
+                    var temp = LLVMTemporaryMDNode(ctx, null, 0);
+                    var loopId = LLVMMDNodeInContext2(ctx, [temp, disableVec], 2);
+                    LLVMMetadataReplaceAllUsesWith(temp, loopId);
+                    LLVMSetMetadata(term, llvmLoopKind, LLVMMetadataAsValue(ctx, loopId));
+                    annotated++;
+                }
+            }
+        }
+        return annotated;
+    }
+
+    private static bool IsSmallFDivIntToDoubleHelper(LLVMValueRef fn)
+    {
+        var blocks = 0;
+        var insts = 0;
+        var hasFDiv = false;
+        var hasIntToDouble = false;
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+        {
+            if (++blocks > 12) return false;
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                if (++insts > 40) return false;
+                var op = LLVMGetInstructionOpcode(inst);
+                if (op is LLVMOpcode.Call or LLVMOpcode.Invoke)
+                {
+                    var callee = LLVMGetCalledValue(inst);
+                    if (callee.Handle == fn.Handle) return false;
+                }
+                if (op == LLVMOpcode.FDiv && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMTypeKind.Double)
+                    hasFDiv = true;
+                else if (op is LLVMOpcode.SIToFP or LLVMOpcode.UIToFP && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMTypeKind.Double)
+                    hasIntToDouble = true;
+            }
+        }
+        if (!hasFDiv || !hasIntToDouble) return false;
+        return !HasCfgCycle(fn);
+    }
+
+    private static bool HasDoubleFAdd(LLVMValueRef fn)
+    {
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.FAdd && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMTypeKind.Double)
+                    return true;
+        return false;
+    }
+
+    private static bool CallsAnyHelper(LLVMValueRef fn, HashSet<nint> helpers)
+    {
+        if (helpers.Count == 0) return false;
+        for (var bb = LLVMGetFirstBasicBlock(fn); !bb.IsNull; bb = LLVMGetNextBasicBlock(bb))
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+                if (LLVMGetInstructionOpcode(inst) == LLVMOpcode.Call && helpers.Contains(LLVMGetCalledValue(inst).Handle))
+                    return true;
+        return false;
+    }
+
+    private static bool HasOrderedDoubleReduction(NaturalLoop loop)
+    {
+        var headerPhis = new HashSet<nint>();
+        for (var inst = LLVMGetFirstInstruction(loop.Header); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+        {
+            if (LLVMIsAPHINode(inst).IsNull) break;
+            if (LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMTypeKind.Double)
+                headerPhis.Add(inst.Handle);
+        }
+        if (headerPhis.Count == 0) return false;
+
+        foreach (var bb in loop.Blocks)
+        {
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                if (LLVMGetInstructionOpcode(inst) != LLVMOpcode.FAdd || LLVMGetTypeKind(LLVMTypeOf(inst)) != LLVMTypeKind.Double)
+                    continue;
+                if (TracesToHeaderPhi(LLVMGetOperand(inst, 0), headerPhis, 0)
+                    || TracesToHeaderPhi(LLVMGetOperand(inst, 1), headerPhis, 0))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TracesToHeaderPhi(LLVMValueRef val, HashSet<nint> headerPhis, int depth)
+    {
+        if (depth > 4 || val.IsNull) return false;
+        if (headerPhis.Contains(val.Handle)) return true;
+        if (LLVMGetInstructionOpcode(val) != LLVMOpcode.FAdd) return false;
+        return TracesToHeaderPhi(LLVMGetOperand(val, 0), headerPhis, depth + 1)
+            || TracesToHeaderPhi(LLVMGetOperand(val, 1), headerPhis, depth + 1);
+    }
+
+    private static bool LoopHasFDivAndIntToDouble(NaturalLoop loop, HashSet<nint> helpers)
+    {
+        var hasFDiv = false;
+        var hasIntToDouble = false;
+        foreach (var bb in loop.Blocks)
+        {
+            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+            {
+                var op = LLVMGetInstructionOpcode(inst);
+                if (op == LLVMOpcode.Call && helpers.Contains(LLVMGetCalledValue(inst).Handle))
+                    return true;
+                if (op == LLVMOpcode.FDiv && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMTypeKind.Double)
+                    hasFDiv = true;
+                else if (op is LLVMOpcode.SIToFP or LLVMOpcode.UIToFP && LLVMGetTypeKind(LLVMTypeOf(inst)) == LLVMTypeKind.Double)
+                    hasIntToDouble = true;
+            }
+        }
+        return hasFDiv && hasIntToDouble;
     }
 
     private static bool IsCoroutine(LLVMValueRef fn, LLVMValueRef coroId)

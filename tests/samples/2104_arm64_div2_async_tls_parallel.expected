@@ -26,3 +26,7 @@ whenall_cancel=True
 tls=111:222:333
 parallel_sum=670720
 parallel_ex=1:InvalidOperationException:par-boom
+sort_null_empty=OK
+sort_null_nre=OK
+sort_oob=OK
+sort_res=-8,-3,0,1,2,4,4,6,7,9

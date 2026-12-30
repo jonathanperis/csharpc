@@ -1444,10 +1444,16 @@ public static class ParallelOptimize
                 var rceCloned = isHot && pipeline is "default<O2>" or "default<O3>"
                     ? Csharpc.CodeGen.RangeCheckCloning.Run(m, machine) : 0;
                 if (isHot && pipeline is "default<O2>" or "default<O3>")
-                    Csharpc.CodeGen.RangeCheckCloning.FoldEvenDivByTwo(m, machine);
+                {
+                    var promoted = new HashSet<LLVMValueRef>();
+                    Csharpc.CodeGen.RangeCheckCloning.FoldEvenDivByTwo(m, machine, promoted);
+                    Csharpc.CodeGen.RangeCheckCloning.DisableAArch64FDivOrderedLoopVectorization(m, machine, promoted);
+                }
                 var rceMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 LlvmModule.RunPasses(m, partPipeline, machine);
+                if (isHot && pipeline is "default<O2>" or "default<O3>")
+                    Csharpc.CodeGen.SelfRecursionOpt.Run(m, machine);
                 var optMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 var h2sCount = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(m, machine) : 0;

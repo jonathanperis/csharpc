@@ -373,8 +373,14 @@ public sealed class Compiler(CompilerOptions options)
                         var rceCloned = options.OptLevel >= 2 && options.SizeLevel == 0
                             ? Csharpc.CodeGen.RangeCheckCloning.Run(module.Ref, target) : 0;
                         if (options.OptLevel >= 2 && options.SizeLevel == 0)
-                            Csharpc.CodeGen.RangeCheckCloning.FoldEvenDivByTwo(module.Ref, target);
+                        {
+                            var promoted = new HashSet<LLVMValueRef>();
+                            Csharpc.CodeGen.RangeCheckCloning.FoldEvenDivByTwo(module.Ref, target, promoted);
+                            Csharpc.CodeGen.RangeCheckCloning.DisableAArch64FDivOrderedLoopVectorization(module.Ref, target, promoted);
+                        }
                         module.RunPasses(optPipeline, target);
+                        if (options.OptLevel >= 2 && options.SizeLevel == 0)
+                            Csharpc.CodeGen.SelfRecursionOpt.Run(module.Ref, target);
                         var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                         if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);
                         if (gcNursery) Csharpc.CodeGen.NurseryBarrierElision.Run(module.Ref, target);
