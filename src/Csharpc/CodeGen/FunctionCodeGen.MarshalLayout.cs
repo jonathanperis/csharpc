@@ -660,7 +660,7 @@ public sealed partial class FunctionCodeGen
                 if (toNative)
                 {
                     var flag = _b.ICmp(LLVMIntPredicate.NE, LoadRawManaged(L.I8, managed, managedUnaligned), L.ConstInt(L.I8, 0));
-                    Native.LLVMSetAlignment(_b.Store(_b.Cast(LLVMOpcode.ZExt, flag, nativeType), native), 1);
+                    Native.LLVMSetAlignment(_b.Store(_b.Cast(size == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, flag, nativeType), native), 1);
                 }
                 else
                 {

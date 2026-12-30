@@ -148,12 +148,12 @@ public sealed partial class ModuleCodeGen
             case SpecialType.System_IntPtr or SpecialType.System_UIntPtr: return Scalar(NativeKind.Raw, ptrBytes);
             case SpecialType.System_Boolean:
             {
-                // UnmanagedType: Bool 2 and I4/U4 (7, 8) are BOOL; I1/U1 (3, 4) one byte. VariantBool (0x25) is refused inside structures.
+                // UnmanagedType: Bool 2 and I4/U4 (7, 8) are BOOL; I1/U1 (3, 4) one byte. VariantBool (0x25) is 2 bytes on Windows, refused elsewhere.
                 var size = unmanaged switch
                 {
                     null or 2 or 7 or 8 => 4,
                     3 or 4 => 1,
-                    0x25 => throw notMarshalable,
+                    0x25 => Types.Target.IsWindows ? 2 : throw notMarshalable,
                     _ => throw new NativeLayoutException(false, $"[MarshalAs] on bool field '{field?.Name}'"),
                 };
                 return new NativeLayout(type, NativeKind.Bool) { Size = size, Align = size, BoolSize = size };

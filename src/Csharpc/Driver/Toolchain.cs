@@ -848,6 +848,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         yield return "-static";
         yield return "-Wl,--gc-sections";
         yield return "-Wl,--icf=safe";
+        yield return "-Wl,--no-insert-timestamp";
         // CoTaskMemAlloc/CoTaskMemFree: P/Invoke string returns and Marshal.*CoTaskMem*, as in .NET.
         yield return "-lole32";
         yield return "-lws2_32";  // System.Net.Sockets over Winsock

@@ -47,11 +47,13 @@ namespace CsharpcCoreLib
             if (waitHandles.Length > MaxWaitHandles) throw new NotSupportedException("The number of WaitHandles must be less than or equal to 64.");
             for (int i = 0; i < waitHandles.Length; i++)
                 if (waitHandles[i] == null) throw new ArgumentNullException("waitHandles[" + i + "]", "At least one element in the specified array was null.");
+#if !CSHARPC_TARGET_WINDOWS
             // As on Unix in .NET: a named mutex can be waited on alone, not together with other handles.
             if (waitHandles.Length > 1)
                 for (int i = 0; i < waitHandles.Length; i++)
                     if (CoreIntrinsics.csrt_event_named(waitHandles[i]))
                         throw new PlatformNotSupportedException("Wait operations on multiple wait handles including a named synchronization primitive are not supported on this platform.");
+#endif
             if (checkForDuplicates)
                 for (int i = 1; i < waitHandles.Length; i++)
                     for (int j = 0; j < i; j++)

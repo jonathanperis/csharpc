@@ -148,6 +148,7 @@ def build_lanes(
             SuiteSpec("publish-aot", ("tests/publish-aot.sh",)),
             SuiteSpec("dotnet-fork", ("tests/dotnet-fork.sh",)),
             SuiteSpec("sdk-publish-aot", ("tests/sdk-publish-aot.sh",)),
+            SuiteSpec("reproducible", ("tests/reproducible.sh",)),
         ]
         scope = windows_oracle.strip()
         if scope != "none":
@@ -188,6 +189,7 @@ def build_lanes(
                 SuiteSpec("framework-native", ("tests/framework-native.sh",)),
                 SuiteSpec("debuginfo", ("tests/debuginfo.sh",)),
                 SuiteSpec("hashseed", ("tests/hashseed.sh",)),
+                SuiteSpec("reproducible", ("tests/reproducible.sh",)),
             ],
         ]
 
