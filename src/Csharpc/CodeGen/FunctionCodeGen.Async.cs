@@ -67,7 +67,8 @@ public sealed partial class FunctionCodeGen
         var valueType = isIterator
             ? S(Coroutines.IteratorElementType(method, _m.Compilation))
             : Coroutines.AsyncResultType(S(method.ReturnType));
-        var coro = _coro = new CoroutineState { Kind = kind, ValueType = valueType };
+        var valueTaskResult = kind == CoroutineKind.Async ? ValueTaskResultType(S(method.ReturnType)) : null;
+        var coro = _coro = new CoroutineState { Kind = kind, ValueType = valueType, ValueTaskResult = valueTaskResult };
         var payloadSize = valueType is null ? 0 : (long)T.Target.SizeOf(T.Storage(valueType));
         // .NET's AsyncMethodBuilder.Start restores the caller's ExecutionContext when the method first
         // returns to it: execution-context changes inside (e.g. setting CultureInfo.CurrentCulture) don't
@@ -116,8 +117,8 @@ public sealed partial class FunctionCodeGen
         var end = CoroIntrinsic("llvm.coro.end", L.I1, L.Ptr, L.I1, L.Token);
         _b.Call(end.Type, end.Fn, [coro.Handle, L.False, TokenNone]);
         if (_fn.Type.ReturnType().IsVoid) _b.RetVoid(); // async void
-        else if (kind == CoroutineKind.Async && ValueTaskResultType(S(method.ReturnType)) is { } valueTaskResult)
-            _b.Ret(CallCoreLibGeneric("ValueTaskAwait`1", Coroutines.UsesPoolingBuilder(method) ? "OfPooledTask" : "OfAsyncTask", [valueTaskResult],
+        else if (coro.ValueTaskResult is { } vtr)
+            _b.Ret(CallCoreLibGeneric("ValueTaskAwait`1", Coroutines.UsesPoolingBuilder(method) ? "OfPooledTask" : "OfAsyncTask", [vtr],
                 _b.Cast(LLVMOpcode.PtrToInt, coro.Promise, T.NativeInt))); // a struct over the task
         else _b.Ret(coro.Promise);
 
@@ -342,7 +343,7 @@ public sealed partial class FunctionCodeGen
     /// </summary>
     private LLVMValueRef CoroSave()
     {
-        if (_coro!.Kind == CoroutineKind.Async && !_coro.Promise.IsNull)
+        if (_coro!.ValueTaskResult is not null && !_coro.Promise.IsNull)
             CallRuntime("csrt_task_mark_suspended", L.Void, [L.Ptr], _coro.Promise);
         UnlinkEhRecordsForSuspend(); // exception filter records (FunctionCodeGen.Filters.cs) stay with the thread
         var save = CoroIntrinsic("llvm.coro.save", L.Token, L.Ptr);
@@ -575,14 +576,14 @@ public sealed partial class FunctionCodeGen
     }
 
     /// <summary>
-    /// Body of the Task.Run(Func&lt;T&gt;) thunk for one T: pack = { mt, delegate, task, thunk };
-    /// invoke the delegate and store the result into the task payload (runtime/async.c completes it).
+    /// Body of the Task.Run(Func&lt;T&gt;) thunk for one T: pack = { delegate, task } (stack-allocated
+    /// RunThunkCall in runtime/async.c); invoke the delegate and store the result into the task payload.
     /// </summary>
     internal void EmitTaskRunThunk(ITypeSymbol resultType)
     {
         var pack = _fn.Fn.Param(0);
-        var del = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, pack, [L.ConstInt(L.I64, (long)T.PointerSize)]), "del");
-        var task = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, pack, [L.ConstInt(L.I64, 2 * (long)T.PointerSize)]), "task");
+        var del = _b.Load(L.Ptr, pack, "del");
+        var task = _b.Load(L.Ptr, _b.InBoundsGep(L.I8, pack, [L.ConstInt(L.I64, (long)T.PointerSize)]), "task");
         var value = InvokeDelegate0(del, T.Value(resultType));
         StorePayload(value, _b.InBoundsGep(L.I8, task, [L.ConstInt(L.I64, TaskPayloadOffset)]), resultType);
         _b.RetVoid();

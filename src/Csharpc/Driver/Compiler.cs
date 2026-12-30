@@ -372,6 +372,8 @@ public sealed class Compiler(CompilerOptions options)
                         var stackAllocation = heapToStack && Csharpc.CodeGen.HeapToStack.Prepare(module.Ref);
                         var rceCloned = options.OptLevel >= 2 && options.SizeLevel == 0
                             ? Csharpc.CodeGen.RangeCheckCloning.Run(module.Ref, target) : 0;
+                        if (options.OptLevel >= 2 && options.SizeLevel == 0)
+                            Csharpc.CodeGen.RangeCheckCloning.FoldEvenDivByTwo(module.Ref, target);
                         module.RunPasses(optPipeline, target);
                         var onStack = stackAllocation ? Csharpc.CodeGen.HeapToStack.Run(module.Ref, target) : 0;
                         if (gcConcurrent) Csharpc.CodeGen.ConcurrentBarrierElision.Run(module.Ref, target);

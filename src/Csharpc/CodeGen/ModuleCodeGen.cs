@@ -1714,7 +1714,12 @@ public sealed partial class ModuleCodeGen
         // [ThreadStatic]: one copy per thread (the GC scans every thread's TLS block).
         var isThreadStatic = field.GetAttributes().Any(a => a.AttributeClass is { Name: "ThreadStaticAttribute", ContainingNamespace.Name: "System" });
         if (isThreadStatic)
+        {
             Native.LLVMSetThreadLocal(created, 1);
+            // ELF executables resolve [ThreadStatic] directly off TPIDR_EL0 / %fs without :tlsdesc: calls.
+            if (!Hosting.NativeLib && !Types.Target.IsDarwin && !Types.Target.IsWindows && !Types.Target.IsWasm)
+                Native.LLVMSetThreadLocalMode(created, LLVMThreadLocalMode.LocalExecTLSModel);
+        }
         else
             Debug?.DeclareStaticField(created, field);
         return _staticFields[field] = created;

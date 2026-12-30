@@ -1443,6 +1443,8 @@ public static class ParallelOptimize
                 clock.Restart();
                 var rceCloned = isHot && pipeline is "default<O2>" or "default<O3>"
                     ? Csharpc.CodeGen.RangeCheckCloning.Run(m, machine) : 0;
+                if (isHot && pipeline is "default<O2>" or "default<O3>")
+                    Csharpc.CodeGen.RangeCheckCloning.FoldEvenDivByTwo(m, machine);
                 var rceMs = clock.ElapsedMilliseconds;
                 clock.Restart();
                 LlvmModule.RunPasses(m, partPipeline, machine);

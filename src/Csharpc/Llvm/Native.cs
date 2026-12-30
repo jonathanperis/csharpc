@@ -35,6 +35,7 @@ public enum LLVMAtomicOrdering { NotAtomic = 0, Unordered = 1, Monotonic = 2, Ac
 public enum LLVMAtomicRMWBinOp { Xchg, Add, Sub, And, Nand, Or, Xor, Max, Min, UMax, UMin, FAdd, FSub }
 
 public enum LLVMLinkage { External = 0, LinkOnceODR = 3, WeakAny = 5, Appending = 7, Internal = 8, Private = 9, ExternalWeak = 12 }
+public enum LLVMThreadLocalMode { NotThreadLocal = 0, GeneralDynamicTLSModel = 1, LocalDynamicTLSModel = 2, InitialExecTLSModel = 3, LocalExecTLSModel = 4 }
 
 public enum LLVMCodeGenOptLevel { None, Less, Default, Aggressive }
 public enum LLVMRelocMode { Default, Static, PIC, DynamicNoPic }
@@ -393,6 +394,7 @@ internal static unsafe partial class Native
     [LibraryImport(Lib)] public static partial void LLVMSetMetadata(LLVMValueRef instruction, uint kindId, LLVMValueRef node);
     [LibraryImport(Lib)] public static partial LLVMValueRef LLVMGetMetadata(LLVMValueRef instruction, uint kindId);
     [LibraryImport(Lib)] public static partial void LLVMSetThreadLocal(LLVMValueRef global, int isThreadLocal);
+    [LibraryImport(Lib)] public static partial void LLVMSetThreadLocalMode(LLVMValueRef global, LLVMThreadLocalMode mode);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     public static partial LLVMValueRef LLVMBuildStructGEP2(LLVMBuilderRef b, LLVMTypeRef type, LLVMValueRef ptr, uint index, string name);
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
