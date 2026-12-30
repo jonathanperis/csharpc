@@ -1,0 +1,2 @@
+deep_chain_fired=3 last_canceled=True
+cancel_async reg=outer unsafe=caller

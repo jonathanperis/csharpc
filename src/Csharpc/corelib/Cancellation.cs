@@ -203,37 +203,94 @@ namespace CsharpcCoreLib
         /// Runs the callbacks of a source that was just canceled (the C runtime's csrt_cts_notify in
         /// programs that register callbacks; its fallback only knows the runtime's own entries).
         /// </summary>
+        private struct NotifyFrame
+        {
+            public object Source;
+            public List<Exception> Exceptions;
+            public int ThrowOnFirst;
+        }
+
         [RuntimeExport("csrt_cts_notify", "csrt_cts_register_node")]
         public static void Notify(object source, int throwOnFirstException)
         {
-            List<Exception> exceptions = null;
-            try
+            // Keep per-source exception lists on an explicit heap stack so linked-CTS nesting
+            // produces the same AggregateException wrapping as recursive Notify without overflowing
+            // the native stack on deep chains.
+            List<Exception> currentExceptions = null;
+            object current = source;
+            int currentThrowOnFirst = throwOnFirstException;
+            Stack<NotifyFrame> stack = null;
+            while (true)
             {
-                object entry;
-                while ((entry = CoreIntrinsics.csrt_cts_next_callback(source)) != null)
+                bool pushedChild = false;
+                try
                 {
-                    try
+                    object entry;
+                    while ((entry = CoreIntrinsics.csrt_cts_next_callback(current)) != null)
                     {
-                        switch (CoreIntrinsics.csrt_cts_entry_kind(entry))
+                        try
                         {
-                            case 1: CoreIntrinsics.csrt_cts_cancel_delay(entry); break;
-                            // A linked source: .NET's callback is NotifyCancellation(throwOnFirstException: false).
-                            case 2: if (CoreIntrinsics.csrt_cts_transition(entry)) Notify(entry, 0); break;
-                            default: ((CancellationCallbackNode)entry).Invoke(); break;
+                            switch (CoreIntrinsics.csrt_cts_entry_kind(entry))
+                            {
+                                case 1: CoreIntrinsics.csrt_cts_cancel_delay(entry); break;
+                                // A linked source: .NET's callback is NotifyCancellation(throwOnFirstException: false).
+                                case 2:
+                                    if (CoreIntrinsics.csrt_cts_transition(entry))
+                                    {
+                                        (stack ??= new Stack<NotifyFrame>()).Push(new NotifyFrame
+                                        {
+                                            Source = current,
+                                            Exceptions = currentExceptions,
+                                            ThrowOnFirst = currentThrowOnFirst,
+                                        });
+                                        current = entry;
+                                        currentExceptions = null;
+                                        currentThrowOnFirst = 0;
+                                        pushedChild = true;
+                                    }
+                                    break;
+                                default: ((CancellationCallbackNode)entry).Invoke(); break;
+                            }
                         }
+                        catch (Exception e) when (currentThrowOnFirst == 0)
+                        {
+                            (currentExceptions ??= new List<Exception>()).Add(e);
+                        }
+                        if (pushedChild) break;
                     }
-                    catch (Exception e) when (throwOnFirstException == 0)
+                }
+                catch
+                {
+                    CoreIntrinsics.csrt_cts_callbacks_done(current);
+                    if (stack != null)
                     {
-                        if (exceptions == null) exceptions = new List<Exception>();
-                        exceptions.Add(e);
+                        while (stack.Count > 0)
+                            CoreIntrinsics.csrt_cts_callbacks_done(stack.Pop().Source);
+                    }
+                    throw;
+                }
+                if (pushedChild) continue;
+                CoreIntrinsics.csrt_cts_callbacks_done(current);
+                if (stack == null || stack.Count == 0) break;
+                AggregateException childAgg = currentExceptions != null ? new AggregateException(currentExceptions) : null;
+                NotifyFrame parent = stack.Pop();
+                current = parent.Source;
+                currentExceptions = parent.Exceptions;
+                currentThrowOnFirst = parent.ThrowOnFirst;
+                if (childAgg != null)
+                {
+                    if (currentThrowOnFirst == 0)
+                        (currentExceptions ??= new List<Exception>()).Add(childAgg);
+                    else
+                    {
+                        CoreIntrinsics.csrt_cts_callbacks_done(current);
+                        while (stack.Count > 0)
+                            CoreIntrinsics.csrt_cts_callbacks_done(stack.Pop().Source);
+                        throw childAgg;
                     }
                 }
             }
-            finally
-            {
-                CoreIntrinsics.csrt_cts_callbacks_done(source);
-            }
-            if (exceptions != null) throw new AggregateException(exceptions);
+            if (currentExceptions != null) throw new AggregateException(currentExceptions);
         }
 
         internal static Exception CallbackNull() => new ArgumentNullException("callback");

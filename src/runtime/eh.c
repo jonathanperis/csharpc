@@ -189,6 +189,7 @@ int32_t csrt_exception_get_hresult(void* exception) {
     };
     for (const csrt_MethodTable* mt = e->mt; mt; mt = mt->base) {
         const char* mt_name = csrt_mt_name(mt);
+        if (!mt_name) continue;
         for (size_t i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
             if (strcmp(mt_name, defaults[i].name) == 0) return (int32_t)defaults[i].hresult;
     }
@@ -384,14 +385,20 @@ static int32_t trace_count(const csrt_Array* trace) { return trace ? trace_data(
 
 static csrt_Array* trace_copy(const csrt_Array* trace, int32_t capacity) {
     csrt_Array* copy = csrt_new_array_primitive(sizeof(void*), TRACE_HEADER + capacity);
+    if (!copy) return NULL;
     if (trace) memcpy(copy->data, trace->data, sizeof(TraceData) + sizeof(void*) * (size_t)trace_count(trace));
     return copy;
 }
 
 static void trace_append(csrt_Exception* e, const csrt_TraceSite* site) {
     int32_t count = trace_count(e->trace);
-    if (!e->trace || TRACE_HEADER + count >= e->trace->length) CSRT_STORE_REF(e->trace, trace_copy(e->trace, 2 * count + 8));
+    if (!e->trace || TRACE_HEADER + count >= e->trace->length) {
+        csrt_Array* grown = trace_copy(e->trace, 2 * count + 8);
+        if (!grown) return;
+        CSRT_STORE_REF(e->trace, grown);
+    }
     TraceData* data = trace_data(e->trace);
+    if (!data) return;
     data->sites[count] = site;
     data->count = count + 1;
 }
@@ -1362,7 +1369,7 @@ static void throw_cleanup(_Unwind_Reason_Code reason, struct _Unwind_Exception* 
 // The NullReferenceException last raised for a null dereference (csrt_throw_null_reference). .NET
 // gets those from an access violation, and when one goes unhandled on Windows the process ends with
 // the original exception code (0xC0000005) rather than the CLR's 0xE0434352.
-static void* volatile s_implicit_null_reference;
+static _Thread_local void* volatile s_implicit_null_reference;
 static volatile DWORD s_exit_status = 0xE0434352;  // "CCR" | 0xE0000000: the CLR's SEH code
 #endif
 

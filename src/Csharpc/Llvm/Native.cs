@@ -59,11 +59,20 @@ internal static unsafe partial class Native
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? path)
     {
         if (name != Lib) return 0;
+        var explicitPath = Environment.GetEnvironmentVariable("CSHARPC_LIBLLVM");
+        if (!string.IsNullOrEmpty(explicitPath))
+        {
+            if (NativeLibrary.TryLoad(explicitPath, out var explicitHandle))
+            {
+                LoadedLibraryPath = TryResolveLoadedPath(explicitHandle) ?? explicitPath;
+                return explicitHandle;
+            }
+            throw new DllNotFoundException($"CSHARPC_LIBLLVM='{explicitPath}' could not be loaded.");
+        }
         var dir = AppContext.BaseDirectory;
         var lib = Path.Combine(dir, "lib");
         string?[] candidates =
         [
-            Environment.GetEnvironmentVariable("CSHARPC_LIBLLVM"),
             // Bundled next to the NativeAOT / self-contained release layout.
             Path.Combine(lib, "libLLVM-20.so"), Path.Combine(lib, "libLLVM.so.20.1"),
             Path.Combine(lib, "libLLVM-18.so"), Path.Combine(lib, "libLLVM.so.18.1"),

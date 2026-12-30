@@ -766,7 +766,7 @@ public static class IlcCompat
                     o.Hardening = Driver.Hardening.Parse(TakeValue());
                     break;
                 case "--sanitize":
-                    o.Sanitize = TakeValue();
+                    o.Sanitize = CompilerOptions.ValidateSanitize(TakeValue());
                     break;
                 case "--cc":
                     o.CC = TakeValue();

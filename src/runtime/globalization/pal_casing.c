@@ -25,6 +25,8 @@ No special casing is performed beyond that provided by ICU.
 void GlobalizationNative_ChangeCase(
     const UChar* lpSrc, int32_t cwSrcLength, UChar* lpDst, int32_t cwDstLength, int32_t bToUpper)
 {
+    if (!lpSrc || !lpDst || cwSrcLength <= 0 || cwDstLength <= 0)
+        return;
     // Iterate through the string, decoding the next one or two UTF-16 code units
     // into a codepoint and updating srcIdx to point to the next UTF-16 code unit
     // to decode.  Then upper or lower case it, write dstCodepoint into lpDst at
@@ -48,6 +50,7 @@ void GlobalizationNative_ChangeCase(
             dstCodepoint = u_toupper(srcCodepoint);
             U16_APPEND(lpDst, dstIdx, cwDstLength, dstCodepoint, isError);
             assert(isError == false && srcIdx == dstIdx);
+            if (isError) break;
         }
     }
     else
@@ -58,6 +61,7 @@ void GlobalizationNative_ChangeCase(
             dstCodepoint = u_tolower(srcCodepoint);
             U16_APPEND(lpDst, dstIdx, cwDstLength, dstCodepoint, isError);
             assert(isError == false && srcIdx == dstIdx);
+            if (isError) break;
         }
     }
 }
@@ -73,6 +77,8 @@ matches that of Windows in certain situations, e.g. Turkish i's.
 void GlobalizationNative_ChangeCaseInvariant(
     const UChar* lpSrc, int32_t cwSrcLength, UChar* lpDst, int32_t cwDstLength, int32_t bToUpper)
 {
+    if (!lpSrc || !lpDst || cwSrcLength <= 0 || cwDstLength <= 0)
+        return;
     // See algorithmic comment in ChangeCase.
 
     UBool isError = false;
@@ -91,6 +97,7 @@ void GlobalizationNative_ChangeCaseInvariant(
             dstCodepoint = ((srcCodepoint == (UChar32)0x0131) ? (UChar32)0x0131 : u_toupper(srcCodepoint));
             U16_APPEND(lpDst, dstIdx, cwDstLength, dstCodepoint, isError);
             assert(isError == false && srcIdx == dstIdx);
+            if (isError) break;
         }
     }
     else
@@ -104,6 +111,7 @@ void GlobalizationNative_ChangeCaseInvariant(
             dstCodepoint = ((srcCodepoint == (UChar32)0x0130) ? (UChar32)0x0130 : u_tolower(srcCodepoint));
             U16_APPEND(lpDst, dstIdx, cwDstLength, dstCodepoint, isError);
             assert(isError == false && srcIdx == dstIdx);
+            if (isError) break;
         }
     }
 }
@@ -118,6 +126,8 @@ casing for Turkish.
 void GlobalizationNative_ChangeCaseTurkish(
     const UChar* lpSrc, int32_t cwSrcLength, UChar* lpDst, int32_t cwDstLength, int32_t bToUpper)
 {
+    if (!lpSrc || !lpDst || cwSrcLength <= 0 || cwDstLength <= 0)
+        return;
     // See algorithmic comment in ChangeCase.
 
     UBool isError = false;
@@ -135,6 +145,7 @@ void GlobalizationNative_ChangeCaseTurkish(
             dstCodepoint = ((srcCodepoint == (UChar32)0x0069) ? (UChar32)0x0130 : u_toupper(srcCodepoint));
             U16_APPEND(lpDst, dstIdx, cwDstLength, dstCodepoint, isError);
             assert(isError == false && srcIdx == dstIdx);
+            if (isError) break;
         }
     }
     else
@@ -147,6 +158,7 @@ void GlobalizationNative_ChangeCaseTurkish(
             dstCodepoint = ((srcCodepoint == (UChar32)0x0049) ? (UChar32)0x0131 : u_tolower(srcCodepoint));
             U16_APPEND(lpDst, dstIdx, cwDstLength, dstCodepoint, isError);
             assert(isError == false && srcIdx == dstIdx);
+            if (isError) break;
         }
     }
 }

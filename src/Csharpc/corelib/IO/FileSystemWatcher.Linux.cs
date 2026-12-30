@@ -580,63 +580,67 @@ namespace CsharpcCoreLib
 
             private bool TryReadEvent(out NotifyEvent notifyEvent)
             {
-                if (_bufferAvailable == 0 || _bufferPos == _bufferAvailable)
+                // Allocate pollfds outside the loop (no stackalloc in a loop).
+                long* pollfds = stackalloc long[2];
+                while (true)
                 {
-                    // Wait on both the inotify descriptor and the shutdown pipe so StopINotify()
-                    // wakes the reader without racing close() against read()/poll().
-                    long* pollfds = stackalloc long[2];
-                    pollfds[0] = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
-                    pollfds[1] = (uint)_shutdownRead | (1L << 32) /* POLLIN */;
-                    int ready;
-                    while ((ready = ConsoleKeys.poll(pollfds, 2, -1)) < 0 && Marshal.GetLastPInvokeError() == EINTR)
+                    if (_bufferAvailable == 0 || _bufferPos == _bufferAvailable)
                     {
+                        // Wait on both the inotify descriptor and the shutdown pipe so StopINotify()
+                        // wakes the reader without racing close() against read()/poll().
+                        pollfds[0] = (uint)_inotifyHandle | (1L << 32) /* POLLIN */;
+                        pollfds[1] = (uint)_shutdownRead | (1L << 32) /* POLLIN */;
+                        int ready;
+                        while ((ready = ConsoleKeys.poll(pollfds, 2, -1)) < 0 && Marshal.GetLastPInvokeError() == EINTR)
+                        {
+                            if (_isThreadStopping) { notifyEvent = default; return false; }
+                        }
+                        if (_isThreadStopping || ready <= 0 || (pollfds[1] >> 48) != 0)
+                        {
+                            notifyEvent = default;
+                            return false;
+                        }
+                        nint n;
+                        fixed (byte* buf = &_buffer[0])
+                        {
+                            do n = Posix.read(_inotifyHandle, buf, (nuint)_buffer.Length);
+                            while (n < 0 && Marshal.GetLastPInvokeError() == EINTR && !_isThreadStopping);
+                        }
                         if (_isThreadStopping) { notifyEvent = default; return false; }
+                        if (n < 0) throw Posix.IOError(Marshal.GetLastPInvokeError(), string.Empty, false);
+                        _bufferAvailable = (int)n;
+                        if (_bufferAvailable == 0)
+                        {
+                            notifyEvent = default;
+                            return false;
+                        }
+                        _bufferPos = 0;
                     }
-                    if (_isThreadStopping || ready <= 0 || (pollfds[1] >> 48) != 0)
+                    if (_bufferAvailable - _bufferPos < INotifyEventSize)
                     {
-                        notifyEvent = default;
-                        return false;
+                        _bufferAvailable = 0;
+                        _bufferPos = 0;
+                        continue;
                     }
-                    nint n;
-                    fixed (byte* buf = &_buffer[0])
+                    // struct inotify_event { int wd; uint32_t mask; uint32_t cookie; uint32_t len; char name[]; }
+                    NotifyEvent readEvent;
+                    readEvent.wd = BitConverter.ToInt32(_buffer, _bufferPos);
+                    readEvent.mask = BitConverter.ToUInt32(_buffer, _bufferPos + 4);
+                    readEvent.cookie = BitConverter.ToUInt32(_buffer, _bufferPos + 8);
+                    uint rawNameLength = BitConverter.ToUInt32(_buffer, _bufferPos + 12);
+                    int remaining = _bufferAvailable - (_bufferPos + INotifyEventSize);
+                    if (rawNameLength > (uint)remaining)
                     {
-                        do n = Posix.read(_inotifyHandle, buf, (nuint)_buffer.Length);
-                        while (n < 0 && Marshal.GetLastPInvokeError() == EINTR && !_isThreadStopping);
+                        _bufferAvailable = 0;
+                        _bufferPos = 0;
+                        continue;
                     }
-                    if (_isThreadStopping) { notifyEvent = default; return false; }
-                    if (n < 0) throw Posix.IOError(Marshal.GetLastPInvokeError(), string.Empty, false);
-                    _bufferAvailable = (int)n;
-                    if (_bufferAvailable == 0)
-                    {
-                        notifyEvent = default;
-                        return false;
-                    }
-                    _bufferPos = 0;
+                    int nameLength = (int)rawNameLength;
+                    readEvent.name = ReadName(_bufferPos + INotifyEventSize, nameLength);
+                    _bufferPos += INotifyEventSize + nameLength;
+                    notifyEvent = readEvent;
+                    return true;
                 }
-                if (_bufferAvailable - _bufferPos < INotifyEventSize)
-                {
-                    _bufferPos = _bufferAvailable;
-                    notifyEvent = default;
-                    return false;
-                }
-                // struct inotify_event { int wd; uint32_t mask; uint32_t cookie; uint32_t len; char name[]; }
-                NotifyEvent readEvent;
-                readEvent.wd = BitConverter.ToInt32(_buffer, _bufferPos);
-                readEvent.mask = BitConverter.ToUInt32(_buffer, _bufferPos + 4);
-                readEvent.cookie = BitConverter.ToUInt32(_buffer, _bufferPos + 8);
-                uint rawNameLength = BitConverter.ToUInt32(_buffer, _bufferPos + 12);
-                int remaining = _bufferAvailable - (_bufferPos + INotifyEventSize);
-                if (rawNameLength > (uint)remaining)
-                {
-                    _bufferPos = _bufferAvailable;
-                    notifyEvent = default;
-                    return false;
-                }
-                int nameLength = (int)rawNameLength;
-                readEvent.name = ReadName(_bufferPos + INotifyEventSize, nameLength);
-                _bufferPos += INotifyEventSize + nameLength;
-                notifyEvent = readEvent;
-                return true;
             }
 
             private string ReadName(int position, int nameLength)
@@ -723,7 +727,10 @@ namespace CsharpcCoreLib
                         if (rootDirectory != null) _inotify.AddWatcher(this);
                     }
                     if (rootDirectory != null && IncludeSubdirectories) WatchChildDirectories(rootDirectory, BasePath, includeBasePath: false);
-                    _emitEvents = rootDirectory != null;
+                    lock (this)
+                    {
+                        if (!IsWatcherStopped) _emitEvents = rootDirectory != null;
+                    }
                 }
 
                 public void Stop()

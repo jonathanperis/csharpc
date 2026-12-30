@@ -2791,46 +2791,53 @@ namespace CsharpcCoreLib
                 throw new NotSupportedException("FlushFinalBlock() method was called twice on a CryptoStream. It can only be called once.");
             _finalBlockTransformed = true;
 
-            // Transform and write out the final bytes.
-            if (_canWrite)
+            byte[]? finalBytes = null;
+            try
             {
-
-                byte[] finalBytes = _transform.TransformFinalBlock(_inputBuffer!, 0, _inputBufferIndex);
-                if (useAsync)
+                // Transform and write out the final bytes.
+                if (_canWrite)
                 {
-                    await _stream.WriteAsync(new ReadOnlyMemory<byte>(finalBytes), cancellationToken).ConfigureAwait(false);
+                    finalBytes = _transform.TransformFinalBlock(_inputBuffer!, 0, _inputBufferIndex);
+                    if (useAsync)
+                    {
+                        await _stream.WriteAsync(new ReadOnlyMemory<byte>(finalBytes), cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        _stream.Write(finalBytes, 0, finalBytes.Length);
+                    }
+                }
+
+                // If the inner stream is a CryptoStream, then we want to call FlushFinalBlock on it too, otherwise just Flush.
+                if ((object)_stream is CryptoStreamImpl innerCryptoStream)
+                {
+                    if (!innerCryptoStream.HasFlushedFinalBlock)
+                    {
+                        await innerCryptoStream.FlushFinalBlockAsync(useAsync, cancellationToken).ConfigureAwait(false);
+                    }
                 }
                 else
                 {
-                    _stream.Write(finalBytes, 0, finalBytes.Length);
+                    if (useAsync)
+                    {
+                        await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        _stream.Flush();
+                    }
                 }
             }
-
-            // If the inner stream is a CryptoStream, then we want to call FlushFinalBlock on it too, otherwise just Flush.
-            if ((object)_stream is CryptoStreamImpl innerCryptoStream)
+            finally
             {
-                if (!innerCryptoStream.HasFlushedFinalBlock)
-                {
-                    await innerCryptoStream.FlushFinalBlockAsync(useAsync, cancellationToken).ConfigureAwait(false);
-                }
+                // zeroize plain text material even if Write/Flush throws
+                if (finalBytes != null)
+                    CryptographicOperations.ZeroMemory(finalBytes);
+                if (_inputBuffer != null)
+                    CryptographicOperations.ZeroMemory(_inputBuffer);
+                if (_outputBuffer != null)
+                    CryptographicOperations.ZeroMemory(_outputBuffer);
             }
-            else
-            {
-                if (useAsync)
-                {
-                    await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    _stream.Flush();
-                }
-            }
-
-            // zeroize plain text material before returning
-            if (_inputBuffer != null)
-                CryptographicOperations.ZeroMemory(_inputBuffer);
-            if (_outputBuffer != null)
-                CryptographicOperations.ZeroMemory(_outputBuffer);
         }
 
         public override void Flush()
@@ -2916,6 +2923,7 @@ namespace CsharpcCoreLib
             {
                 byte b = _outputBuffer[0];
                 Buffer.BlockCopy(_outputBuffer, 1, _outputBuffer, 0, _outputBufferIndex - 1);
+                _outputBuffer[_outputBufferIndex - 1] = 0;
                 _outputBufferIndex -= 1;
                 return b;
             }

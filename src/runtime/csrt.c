@@ -307,7 +307,14 @@ void* csrt_object_memberwise_clone(void* obj) {
     if (mt->flags & CSRT_MT_MDARRAY) {
         const csrt_MdArray* a = (const csrt_MdArray*)obj;
         size_t header = CSRT_MDARRAY_HEADER(mt);
-        size_t total = header + (size_t)a->length * (size_t)mt->instance_size;
+        size_t elem_bytes = 0, total = 0;
+        if (a->length < 0
+            || __builtin_mul_overflow((size_t)a->length, (size_t)mt->instance_size, &elem_bytes)
+            || __builtin_add_overflow(header, elem_bytes, &total)
+            || total > (size_t)INT64_MAX) {
+            out_of_memory();
+            return NULL;
+        }
         csrt_Object* copy = csrt_alloc(mt, (int64_t)total);
         if (!copy) return NULL;
         bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);
@@ -320,7 +327,14 @@ void* csrt_object_memberwise_clone(void* obj) {
         if ((mt->base == &csrt_Array_MT.header || mt == &csrt_Array_MT.header || mt == &csrt_PrimitiveArray_MT.header)
             && mt->reserved > 0) {
             const csrt_Array* a = (const csrt_Array*)obj;
-            size_t total = sizeof(csrt_Array) + (size_t)a->length * (size_t)mt->reserved;
+            size_t elem_bytes = 0, total = 0;
+            if (a->length < 0
+                || __builtin_mul_overflow((size_t)a->length, (size_t)mt->reserved, &elem_bytes)
+                || __builtin_add_overflow(sizeof(csrt_Array), elem_bytes, &total)
+                || total > (size_t)INT64_MAX) {
+                out_of_memory();
+                return NULL;
+            }
             csrt_Object* copy = csrt_alloc(mt, (int64_t)total);
             if (!copy) return NULL;
             bool has_refs = !(mt->flags & CSRT_MT_NO_REFERENCES);

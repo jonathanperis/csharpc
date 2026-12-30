@@ -327,6 +327,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslWrite", Trigger + "CryptoNative_SslWrite")]
         public static int SslWrite(IntPtr ssl, void* buf, int num, int* error)
         {
+            if (error == null) return -1;
+            if (ssl == IntPtr.Zero || num < 0 || (buf == null && num > 0)) { *error = SSL_ERROR_SSL; return -1; }
             ERR_clear_error();
             int result = SSL_write(ssl, buf, num);
             int savedErrno = Errno;
@@ -338,6 +340,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslRead", Trigger + "CryptoNative_SslRead")]
         public static int SslRead(IntPtr ssl, void* buf, int num, int* error)
         {
+            if (error == null) return -1;
+            if (ssl == IntPtr.Zero || num < 0 || (buf == null && num > 0)) { *error = SSL_ERROR_SSL; return -1; }
             ERR_clear_error();
             int result = SSL_read(ssl, buf, num);
             int savedErrno = Errno;
@@ -414,6 +418,8 @@ namespace CsharpcCoreLib
         [RuntimeExport("CryptoNative_SslDoHandshake", Trigger + "CryptoNative_SslDoHandshake")]
         public static int SslDoHandshake(IntPtr ssl, int* errorCode)
         {
+            if (errorCode == null) return -1;
+            if (ssl == IntPtr.Zero) { *errorCode = SSL_ERROR_SSL; return -1; }
             ERR_clear_error();
             // The peek starts renegotiation and post-handshake client-certificate processing; errno is the handshake's, not the peek's.
             int peekErrno = Errno;
@@ -433,6 +439,13 @@ namespace CsharpcCoreLib
             if (outputWritten != null) *outputWritten = 0;
             if (outputPending != null) *outputPending = 0;
             if (consumed != null) *consumed = 0;
+            if (errorCode == null) return -1;
+            if (ssl == IntPtr.Zero || inputLen < 0 || outputCap < 0
+                || (inputLen > 0 && inputPtr == null) || (outputCap > 0 && outputPtr == null))
+            {
+                *errorCode = SSL_ERROR_SSL;
+                return -1;
+            }
             ERR_clear_error();
             IntPtr inputBio = SSL_get_rbio(ssl);
             IntPtr outputBio = SSL_get_wbio(ssl);
@@ -463,6 +476,13 @@ namespace CsharpcCoreLib
         {
             if (outputWritten != null) *outputWritten = 0;
             if (outputPending != null) *outputPending = 0;
+            if (errorCode == null) return -1;
+            if (ssl == IntPtr.Zero || plaintextLen < 0 || outputCap < 0
+                || (plaintextLen > 0 && plaintextPtr == null) || (outputCap > 0 && outputPtr == null))
+            {
+                *errorCode = SSL_ERROR_SSL;
+                return -1;
+            }
             ERR_clear_error();
             IntPtr outputBio = SSL_get_wbio(ssl);
             if (outputBio != IntPtr.Zero) BioSetWriteWindow(outputBio, outputPtr, outputCap);

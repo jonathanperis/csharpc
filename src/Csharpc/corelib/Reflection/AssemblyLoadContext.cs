@@ -29,7 +29,7 @@ namespace CsharpcCoreLib
         private readonly string _name;
         private readonly long _id;
         private readonly bool _isCollectible;
-        private bool _unloading;
+        private volatile bool _unloading;
         private Action<AssemblyLoadContext> _unloadingHandlers;
 
         protected AssemblyLoadContextImpl() : this(false, null) { }

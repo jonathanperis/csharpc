@@ -801,7 +801,7 @@ namespace CsharpcCoreLib
             if (socketAddress == null || socketAddressLen == null || *socketAddressLen < 0) return Error_EFAULT;
             uint length = (uint)*socketAddressLen;
             if (getpeername(Fd(socket), socketAddress, &length) != 0) return PalErrno();
-            *socketAddressLen = (int)length;
+            *socketAddressLen = (int)Math.Min(length, (uint)*socketAddressLen);
             return Error_SUCCESS;
         }
 
@@ -811,7 +811,7 @@ namespace CsharpcCoreLib
             if (socketAddress == null || socketAddressLen == null || *socketAddressLen < 0) return Error_EFAULT;
             uint length = (uint)*socketAddressLen;
             if (getsockname(Fd(socket), socketAddress, &length) != 0) return PalErrno();
-            *socketAddressLen = (int)length;
+            *socketAddressLen = (int)Math.Min(length, (uint)*socketAddressLen);
             return Error_SUCCESS;
         }
 
