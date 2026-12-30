@@ -65,6 +65,7 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 | `--native-system-library <name>` | — | Links a system library by name (`-l<name>`). |
 | `--linker-arg <arg>` | — | Forwards an extra argument verbatim to the linker driver. |
 | `--framework-native-path <dir>` | NativeAOT pack | Points to a directory of .NET native shim archives such as `libSystem.IO.Compression.Native.a`. |
+| `--openssl-path <dir>` | `$CSHARPC_OPENSSL_PATH` | Uses bundled OpenSSL 3 static (`libssl.a`, `libcrypto.a`) or shared (`libssl.so.3`, `libcrypto.so.3`) libraries on Linux and Android targets (see `tools/android-openssl/build.sh`). |
 | `--nativelib` | Executable | Builds a native shared library, a static archive when the output ends in `.a` or `.lib`, or a WASI reactor (`-mexec-model=reactor`) on `wasm32-wasip1`/`wasm32-wasip2` ([WebAssembly](webassembly.md)). |
 | `--splitinit` | off | Expects the host to supply `main()`; exposes the managed entry point as `__managed__Main`. |
 | `--exportsfile <file>` | — | Writes or links a linker exports list (also accepted as `--exportsfile:<file>`). On WebAssembly, writes a newline-separated symbol list supporting WIT export names. |

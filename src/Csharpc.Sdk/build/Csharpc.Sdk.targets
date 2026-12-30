@@ -50,6 +50,7 @@
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' is not supported by csharpc yet (supported: linux-x64, linux-arm64, osx-arm64, win-x64)." />
     <PropertyGroup>
       <_CsharpcTrimmedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != ''">$([System.IO.Path]::TrimEndingDirectorySeparator($(IlcFrameworkNativePath)))</_CsharpcTrimmedFrameworkNativePath>
+      <_CsharpcTrimmedOpenSslPath Condition="'$(CsharpcOpenSslPath)' != ''">$([System.IO.Path]::TrimEndingDirectorySeparator($(CsharpcOpenSslPath)))</_CsharpcTrimmedOpenSslPath>
       <_CsharpcDefaultCacheDir>$([MSBuild]::NormalizePath($(ProjectDir), $(IntermediateOutputPath)csharpc, cache))</_CsharpcDefaultCacheDir>
       <_CsharpcEffectiveCacheDir Condition="'$(CsharpcUseCache)' != 'false' and '$(CsharpcCacheDir)' != ''">$(CsharpcCacheDir)</_CsharpcEffectiveCacheDir>
       <_CsharpcEffectiveCacheDir Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' == '' and '$(CSHARPC_CACHE_DIR)' == '' and '$(CSHARPC_NO_CACHE)' != '1'">$(_CsharpcDefaultCacheDir)</_CsharpcEffectiveCacheDir>
@@ -72,6 +73,7 @@
       <_CsharpcRspArg Include="&quot;-p:StackTraceSupport=$([MSBuild]::Escape($(StackTraceSupport)))&quot;" Condition="'$(StackTraceSupport)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:StripSymbols=$([MSBuild]::Escape($(StripSymbols)))&quot;" Condition="'$(StripSymbols)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:IlcFrameworkNativePath=$([MSBuild]::Escape($(_CsharpcTrimmedFrameworkNativePath)))&quot;" Condition="'$(IlcFrameworkNativePath)' != ''" />
+      <_CsharpcRspArg Include="&quot;-p:CsharpcOpenSslPath=$([MSBuild]::Escape($(_CsharpcTrimmedOpenSslPath)))&quot;" Condition="'$(CsharpcOpenSslPath)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:AutoreleasePoolSupport=$([MSBuild]::Escape($(AutoreleasePoolSupport)))&quot;" Condition="'$(AutoreleasePoolSupport)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:IlcExportUnmanagedEntrypoints=$([MSBuild]::Escape($(IlcExportUnmanagedEntrypoints)))&quot;" Condition="'$(IlcExportUnmanagedEntrypoints)' != ''" />
       <_CsharpcRspArg Include="&quot;-p:IlcOrderFile=$([MSBuild]::Escape($(IlcOrderFile)))&quot;" Condition="'$(IlcOrderFile)' != ''" />

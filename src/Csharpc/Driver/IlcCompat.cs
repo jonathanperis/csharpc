@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -49,6 +50,7 @@ public static class IlcCompat
           --directpinvoke:<name> | --directpinvokelist:<file>
           --feature:<k>=<v> | --runtimeopt:<k>=<v> | --runtimeknob:<k>=<v>
           --framework-native-path <dir>          Directory of .NET native shim archives
+          --openssl-path <dir>                   Directory of bundled OpenSSL 3 libraries (Linux/Android)
           --cache-dir:<dir>                      Content-addressed build and object cache (also $CSHARPC_CACHE_DIR)
           --no-cache                             Disable both build and object caching (also $CSHARPC_NO_CACHE=1)
           --verbose                              Print compiler steps and diagnostics
@@ -82,7 +84,6 @@ public static class IlcCompat
         "System.Net.Security.Native",
         "System.Security.Cryptography.Native.OpenSsl",
         "System.Security.Cryptography.Native.Apple",
-        "System.Security.Cryptography.Native.Android",
     };
 
     private static bool IsFrameworkDirectPInvoke(string entry)
@@ -713,6 +714,14 @@ public static class IlcCompat
                 case "--framework-native-path":
                     o.FrameworkNativePath = Path.GetFullPath(TakeValue());
                     break;
+                case "--openssl-path":
+                {
+                    var openSsl = TakeValue();
+                    if (string.IsNullOrWhiteSpace(openSsl))
+                        throw new InvalidOperationException("missing value for '--openssl-path'");
+                    o.OpenSslPath = Path.GetFullPath(openSsl);
+                    break;
+                }
                 case "--native-library":
                     o.NativeLibraries.Add(Path.GetFullPath(TakeValue()));
                     break;
@@ -1014,13 +1023,20 @@ public static class IlcCompat
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         seenPaths.Add(mainAssemblyFullPath);
         var mainName = Path.GetFileNameWithoutExtension(mainAssemblyFullPath);
+        var isAndroid = TargetMachine.IsAndroidTriple(options.Target ?? "");
 
         foreach (var spec in ExpandReferenceSpecs(rawReferences))
         {
             var fullPath = Path.GetFullPath(spec);
             var asmName = Path.GetFileNameWithoutExtension(fullPath);
 
-            if (IsFrameworkReference(spec, fullPath, asmName, out var isAspNetCore))
+            var keepAndroidCrypto = isAndroid
+                && (asmName.Equals("System.Security.Cryptography", StringComparison.OrdinalIgnoreCase)
+                    || asmName.Equals("System.Net.Security", StringComparison.OrdinalIgnoreCase))
+                && File.Exists(fullPath)
+                && HasAndroidCryptoNativeModuleRef(fullPath);
+
+            if (!keepAndroidCrypto && IsFrameworkReference(spec, fullPath, asmName, out var isAspNetCore))
             {
                 if (isAspNetCore && !options.SharedFrameworks.Contains("Microsoft.AspNetCore.App", StringComparer.OrdinalIgnoreCase))
                     options.SharedFrameworks.Add("Microsoft.AspNetCore.App");
@@ -1142,6 +1158,24 @@ public static class IlcCompat
                 names.Add(Path.GetFileNameWithoutExtension(dll));
         return names;
     });
+
+    private static bool HasAndroidCryptoNativeModuleRef(string path)
+    {
+        try
+        {
+            using var pe = new PEReader(File.OpenRead(path));
+            if (!pe.HasMetadata) return false;
+            var md = pe.GetMetadataReader();
+            for (var i = 1; i <= md.GetTableRowCount(TableIndex.ModuleRef); i++)
+            {
+                var name = md.GetString(md.GetModuleReference(MetadataTokens.ModuleReferenceHandle(i)).Name);
+                if (name is "libSystem.Security.Cryptography.Native.Android" or "System.Security.Cryptography.Native.Android")
+                    return true;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException) { }
+        return false;
+    }
 
     private static string ReadAssemblySimpleName(string path)
     {

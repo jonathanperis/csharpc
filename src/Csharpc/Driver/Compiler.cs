@@ -726,7 +726,7 @@ public sealed class Compiler(CompilerOptions options)
             if (ApplyProjectProperties(Path.GetFileName(project), root.ProjectDirectory, triple,
                 root.OptimizationPreference, root.InstructionSet, root.StackTraceSupport, root.StripSymbols,
                 root.FrameworkNativePath, root.AutoreleasePoolSupport, root.ExportUnmanagedEntrypoints,
-                projectSettings.RuntimeConfig) is { } propError)
+                projectSettings.RuntimeConfig, root.OpenSslPath) is { } propError)
             {
                 exitCode = Fail(propError);
                 return null;
@@ -816,7 +816,7 @@ public sealed class Compiler(CompilerOptions options)
                 if (ApplyProjectProperties(Path.GetFileName(entryPath), Path.GetDirectoryName(entryPath)!, triple,
                     FileProp("OptimizationPreference"), FileProp("IlcInstructionSet"), FileProp("StackTraceSupport"),
                     FileProp("StripSymbols"), FileProp("IlcFrameworkNativePath"), FileProp("AutoreleasePoolSupport"),
-                    FileProp("IlcExportUnmanagedEntrypoints"), settings.RuntimeConfig) is { } filePropError)
+                    FileProp("IlcExportUnmanagedEntrypoints"), settings.RuntimeConfig, FileProp("CsharpcOpenSslPath")) is { } filePropError)
                 {
                     exitCode = Fail(filePropError);
                     return null;
@@ -952,6 +952,67 @@ public sealed class Compiler(CompilerOptions options)
         // The types of System.Private.CoreLib served from the framework's IL (CsharpcUpstream.dll, ADR 0023): IL assemblies of every compilation.
         foreach (var upstream in UpstreamSlice.ShippedAssemblies)
             if (!ilPaths.Contains(upstream, StringComparer.Ordinal)) ilPaths.Add(upstream);
+        // Bundled OpenSSL 3 pack (--openssl-path / CSHARPC_OPENSSL_PATH / <CsharpcOpenSslPath>) for Linux and Android targets.
+        // Applied before CoreLibAssembly.Ensure so CSHARPC_STATIC_OPENSSL is part of the compiled corelib key.
+        var envOpenSsl = Environment.GetEnvironmentVariable("CSHARPC_OPENSSL_PATH");
+        var requestedOpenSsl = options.OpenSslPath ?? (string.IsNullOrWhiteSpace(envOpenSsl) ? null : envOpenSsl.Trim());
+        if (requestedOpenSsl is not null)
+        {
+            if (windows || TargetMachine.IsDarwinTriple(triple) || wasm)
+            {
+                exitCode = Fail("--openssl-path is only supported on Linux and Android targets");
+                return null;
+            }
+            if (NativeTls.On)
+            {
+                exitCode = Fail("--openssl-path cannot be combined with CSHARPC_LINUX_NATIVE_TLS=1");
+                return null;
+            }
+            var resolvedOpenSsl = Path.GetFullPath(requestedOpenSsl);
+            if (!Directory.Exists(resolvedOpenSsl))
+            {
+                exitCode = Fail($"--openssl-path: directory '{resolvedOpenSsl}' not found");
+                return null;
+            }
+            var rid = RuntimeIdentifiers.FromTriple(triple);
+            var packDir = resolvedOpenSsl;
+            if (rid is not null)
+            {
+                var ridDir = Path.Combine(resolvedOpenSsl, rid);
+                if (Directory.Exists(ridDir)
+                    && ((File.Exists(Path.Combine(ridDir, "libssl.a")) && File.Exists(Path.Combine(ridDir, "libcrypto.a")))
+                        || (File.Exists(Path.Combine(ridDir, "libssl.so.3")) && File.Exists(Path.Combine(ridDir, "libcrypto.so.3")))))
+                    packDir = ridDir;
+            }
+            var staticSsl = Path.Combine(packDir, "libssl.a");
+            var staticCrypto = Path.Combine(packDir, "libcrypto.a");
+            var sharedSsl = Path.Combine(packDir, "libssl.so.3");
+            var sharedCrypto = Path.Combine(packDir, "libcrypto.so.3");
+            options.OpenSslPath = packDir;
+            if (File.Exists(staticSsl) && File.Exists(staticCrypto))
+            {
+                if (!nativeLibraries.Contains(staticSsl, StringComparer.Ordinal)) nativeLibraries.Add(staticSsl);
+                if (!nativeLibraries.Contains(staticCrypto, StringComparer.Ordinal)) nativeLibraries.Add(staticCrypto);
+                directPInvokeEntries.Add("libssl.so.3");
+                directPInvokeEntries.Add("libcrypto.so.3");
+                if (!settings.CoreLibDefines.Contains("CSHARPC_STATIC_OPENSSL", StringComparer.Ordinal))
+                    settings = settings with { CoreLibDefines = [.. settings.CoreLibDefines, "CSHARPC_STATIC_OPENSSL"] };
+            }
+            else if (File.Exists(sharedSsl) && File.Exists(sharedCrypto))
+            {
+                var assets = settings.NativeAssets.ToList();
+                if (!assets.Contains(sharedSsl, StringComparer.Ordinal)) assets.Add(sharedSsl);
+                if (!assets.Contains(sharedCrypto, StringComparer.Ordinal)) assets.Add(sharedCrypto);
+                settings = settings with { NativeAssets = assets };
+                if (!options.Static && options.Emit == EmitKind.Exe && !linkerArgs.Contains("-Wl,-rpath,$ORIGIN", StringComparer.Ordinal))
+                    linkerArgs.Add("-Wl,-rpath,$ORIGIN");
+            }
+            else
+            {
+                exitCode = Fail($"--openssl-path: '{packDir}' must contain either static (libssl.a and libcrypto.a) or shared (libssl.so.3 and libcrypto.so.3) OpenSSL 3 libraries (see tools/android-openssl/build.sh)");
+                return null;
+            }
+        }
         // The corelib as a precompiled assembly (ADR 0015): after the framework choice, which must not
         // follow the corelib's own references.
         if (options.CoreLibIl && RoslynFrontend.CoreLibFiles() is { Count: > 0 } coreLibFiles)
@@ -1270,7 +1331,8 @@ public sealed class Compiler(CompilerOptions options)
         string? frameworkNativePath,
         string? autoreleasePoolSupport,
         string? exportUnmanagedEntrypoints,
-        IReadOnlyList<KeyValuePair<string, string>> runtimeConfig)
+        IReadOnlyList<KeyValuePair<string, string>> runtimeConfig,
+        string? openSslPath = null)
     {
         if (optimizationPreference is { Length: > 0 })
         {
@@ -1301,6 +1363,8 @@ public sealed class Compiler(CompilerOptions options)
             options.FrameworkNativePath = resolvedNativePath;
             NativeAotPack.FrameworkNativePath = resolvedNativePath;
         }
+        if (options.OpenSslPath is null && openSslPath is { Length: > 0 })
+            options.OpenSslPath = Path.GetFullPath(openSslPath, baseDirectory);
         if (instructionSet is { Length: > 0 } && options.Cpu is null && options.Features is null)
         {
             if (!InstructionSet.TryResolve(instructionSet, triple, out var cpu, out var features, out var optimistic, out var isaError))

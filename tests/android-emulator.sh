@@ -566,13 +566,149 @@ catch (Exception ex)
         root = root.InnerException;
     bool ok = root is PlatformNotSupportedException
         && root.Message.Contains("OpenSSL 3", StringComparison.Ordinal)
-        && root.Message.Contains("Android", StringComparison.Ordinal);
+        && root.Message.Contains("Android", StringComparison.Ordinal)
+        && root.Message.Contains("--openssl-path", StringComparison.Ordinal);
     Console.WriteLine(ok ? "sha256=pnse_ok" : $"sha256=bad:{root.GetType().Name}:{root.Message}");
 }
 CS
 printf 'rng_nonzero=True\nsha256=pnse_ok\n' > "$WORK/crypto_android.expected"
 env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/crypto_android_test.cs" --target x86_64-linux-android -O2 -o "$WORK/crypto_android_x64"
 run_android "x86_64-linux-android RNG uses arc4random_buf and missing OpenSSL 3 throws PlatformNotSupportedException" "$WORK/crypto_android_x64" "$WORK/crypto_android.expected"
+
+# 6. Standalone Android static OpenSSL 3 pack (--openssl-path): crypto, AEAD, system CA root store, and TLS loopback
+if [[ -n "${CSHARPC_ANDROID_OPENSSL_PATH:-}" ]] \
+   && { [[ -f "$CSHARPC_ANDROID_OPENSSL_PATH/libssl.a" && -f "$CSHARPC_ANDROID_OPENSSL_PATH/libcrypto.a" ]] \
+        || [[ -f "$CSHARPC_ANDROID_OPENSSL_PATH/android-x64/libssl.a" && -f "$CSHARPC_ANDROID_OPENSSL_PATH/android-x64/libcrypto.a" ]]; }; then
+  cat > "$WORK/tls_android_test.cs" <<'CS'
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading.Tasks;
+
+byte[] sha = SHA256.HashData("abc"u8);
+Console.WriteLine(Convert.ToHexString(sha) == "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    ? "sha256=ok" : $"sha256=bad:{Convert.ToHexString(sha)}");
+
+byte[] mac = HMACSHA256.HashData("key"u8, "The quick brown fox jumps over the lazy dog"u8);
+Console.WriteLine(Convert.ToHexString(mac) == "F7BC83F430538424B13298E6AA6FB143EF4D59A14946175997479DBC2D1A3CD8"
+    ? "hmac=ok" : $"hmac=bad:{Convert.ToHexString(mac)}");
+
+byte[] plain = Encoding.UTF8.GetBytes("android-openssl-aead-ok");
+using (var aes = Aes.Create())
+{
+    aes.GenerateKey();
+    aes.GenerateIV();
+    byte[] ct = aes.EncryptCbc(plain, aes.IV);
+    byte[] pt = aes.DecryptCbc(ct, aes.IV);
+    byte[] gcmKey = RandomNumberGenerator.GetBytes(32);
+    byte[] nonce = RandomNumberGenerator.GetBytes(12);
+    byte[] gcmCt = new byte[plain.Length];
+    byte[] gcmTag = new byte[16];
+    byte[] gcmPt = new byte[plain.Length];
+    using var gcm = new AesGcm(gcmKey, 16);
+    gcm.Encrypt(nonce, plain, gcmCt, gcmTag);
+    gcm.Decrypt(nonce, gcmCt, gcmTag, gcmPt);
+    Console.WriteLine(pt.AsSpan().SequenceEqual(plain) && gcmPt.AsSpan().SequenceEqual(plain) ? "aes=ok" : "aes=bad");
+}
+
+{
+    byte[] ccKey = RandomNumberGenerator.GetBytes(32);
+    byte[] nonce = RandomNumberGenerator.GetBytes(12);
+    byte[] ccCt = new byte[plain.Length];
+    byte[] ccTag = new byte[16];
+    byte[] ccPt = new byte[plain.Length];
+    using var cc = new ChaCha20Poly1305(ccKey);
+    cc.Encrypt(nonce, plain, ccCt, ccTag);
+    cc.Decrypt(nonce, ccCt, ccTag, ccPt);
+    Console.WriteLine(ccPt.AsSpan().SequenceEqual(plain) ? "chacha=ok" : "chacha=bad");
+}
+
+using (var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine))
+{
+    store.Open(OpenFlags.ReadOnly);
+    Console.WriteLine(store.Certificates.Count >= 50 ? "root_store=ok" : $"root_store=bad:{store.Certificates.Count}");
+}
+
+using var rsa = RSA.Create(2048);
+var req = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+var listener = new TcpListener(IPAddress.Loopback, 0);
+listener.Start();
+try
+{
+    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    var serverTask = Task.Run(async () =>
+    {
+        using var serverTcp = await listener.AcceptTcpClientAsync();
+        using var serverSsl = new SslStream(serverTcp.GetStream(), leaveInnerStreamOpen: false);
+        await serverSsl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+        {
+            ServerCertificate = cert,
+            ClientCertificateRequired = false,
+            EnabledSslProtocols = SslProtocols.Tls13,
+        });
+        byte[] buf = new byte[64];
+        int n = await serverSsl.ReadAsync(buf);
+        await serverSsl.WriteAsync(buf.AsMemory(0, n));
+        await serverSsl.FlushAsync();
+    });
+
+    using var clientTcp = new TcpClient();
+    await clientTcp.ConnectAsync(IPAddress.Loopback, port);
+    using var clientSsl = new SslStream(clientTcp.GetStream(), leaveInnerStreamOpen: false);
+    await clientSsl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+    {
+        TargetHost = "localhost",
+        EnabledSslProtocols = SslProtocols.Tls13,
+        RemoteCertificateValidationCallback = (_, _, _, _) => true,
+    });
+    byte[] msg = Encoding.UTF8.GetBytes("android-openssl-tls-ok");
+    await clientSsl.WriteAsync(msg);
+    await clientSsl.FlushAsync();
+    byte[] echo = new byte[msg.Length];
+    await clientSsl.ReadExactlyAsync(echo);
+    await serverTask;
+    bool tlsOk = clientSsl.IsAuthenticated && clientSsl.IsEncrypted
+        && clientSsl.SslProtocol == SslProtocols.Tls13
+        && echo.AsSpan().SequenceEqual(msg);
+    Console.WriteLine(tlsOk ? "tls=ok" : $"tls=bad:{clientSsl.SslProtocol}");
+}
+finally
+{
+    listener.Stop();
+}
+CS
+  printf 'sha256=ok\nhmac=ok\naes=ok\nchacha=ok\nroot_store=ok\ntls=ok\n' > "$WORK/tls_android.expected"
+  env -u CSHARPC_CC "$DOTNET" "$CSHARPC_DLL" "$WORK/tls_android_test.cs" \
+    --target x86_64-linux-android --openssl-path "$CSHARPC_ANDROID_OPENSSL_PATH" -O2 -o "$WORK/tls_android_x64"
+  tls_dyn="$(readelf -d "$WORK/tls_android_x64")"
+  if grep -qE 'libcrypto\.so\.3|libssl\.so\.3' <<< "$tls_dyn"; then
+    bad "x86_64-linux-android static OpenSSL 3 has no libcrypto.so.3/libssl.so.3 DT_NEEDED" <(printf '%s\n' "$tls_dyn")
+  else
+    ok "x86_64-linux-android static OpenSSL 3 has zero libcrypto.so.3/libssl.so.3 DT_NEEDED"
+  fi
+  adb push "$WORK/tls_android_x64" "$REMOTE/tls_android_x64" > /dev/null
+  adb shell "chmod 755 $REMOTE/tls_android_x64"
+  got="$WORK/tls_android.out"; rc=0
+  adb shell "env -u SSL_CERT_DIR -u SSL_CERT_FILE $REMOTE/tls_android_x64" > "$got" 2>&1 || rc=$?
+  tr -d '\r' < "$got" > "$got.lf"
+  if [[ $rc -eq 0 ]] && diff -u "$WORK/tls_android.expected" "$got.lf" > "$WORK/tls_android.diff"; then
+    ok "x86_64-linux-android static OpenSSL 3 crypto/AEAD/root-store/TLS-1.3 executes"
+  else
+    echo "     exit code: $rc (expected 0)" > "$WORK/tls_android.fail"
+    cat "$WORK/tls_android.diff" >> "$WORK/tls_android.fail" 2>/dev/null || true
+    [[ -s "$WORK/tls_android.diff" ]] || cat "$got.lf" >> "$WORK/tls_android.fail"
+    bad "x86_64-linux-android static OpenSSL 3 crypto/AEAD/root-store/TLS-1.3 executes" "$WORK/tls_android.fail"
+  fi
+else
+  echo "SKIP static OpenSSL 3 Android emulator test: set CSHARPC_ANDROID_OPENSSL_PATH (build with tools/android-openssl/build.sh)"
+fi
 
 echo
 echo "$pass passed, $fail failed"

@@ -290,6 +290,7 @@
       <_CsharpcResolvedLinkOutput Condition="'$(_CsharpcAndroidWorkloadNativeAot)' == 'true' and '$(_CsharpcResolvedNativeObject)' != ''">$(_CsharpcResolvedNativeObject)</_CsharpcResolvedLinkOutput>
       <_CsharpcResolvedLinkOutput Condition="'$(_CsharpcResolvedLinkOutput)' == ''">$(_CsharpcResolvedNativeBinary)</_CsharpcResolvedLinkOutput>
       <_CsharpcResolvedFrameworkNativePath Condition="'$(IlcFrameworkNativePath)' != '' and Exists('$(IlcFrameworkNativePath)')">$([MSBuild]::NormalizePath($(IlcFrameworkNativePath)))</_CsharpcResolvedFrameworkNativePath>
+      <_CsharpcResolvedOpenSslPath Condition="'$(CsharpcOpenSslPath)' != ''">$([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcOpenSslPath)))</_CsharpcResolvedOpenSslPath>
       <_CsharpcUseG0 Condition="'$(StripSymbols)' == 'true' and '$(_CsharpcSplitLinuxDebugSymbols)' != 'true' and ('$(_IsApplePlatform)' != 'true' or '$(CopyOutputSymbolsToPublishDirectory)' != 'true')">true</_CsharpcUseG0>
       <_CsharpcDefaultCacheBase Condition="'$(NativeIntermediateOutputPath)' != ''">$(NativeIntermediateOutputPath)</_CsharpcDefaultCacheBase>
       <_CsharpcDefaultCacheBase Condition="'$(_CsharpcDefaultCacheBase)' == ''">$(IntermediateOutputPath)</_CsharpcDefaultCacheBase>
@@ -363,6 +364,7 @@
       <_CsharpcIlcArg Condition="'$(IlcGenerateDgmlFile)' == 'true'" Include="--dgmllog:$(NativeIntermediateOutputPath)$(TargetName).codegen.dgml.xml" />
       <_CsharpcIlcArg Condition="'$(IlcGenerateDgmlFile)' == 'true' and '$(Optimize)' == 'true'" Include="--scandgmllog:$(NativeIntermediateOutputPath)$(TargetName).scan.dgml.xml" />
       <_CsharpcIlcArg Condition="'$(_CsharpcResolvedFrameworkNativePath)' != ''" Include="--framework-native-path:$(_CsharpcResolvedFrameworkNativePath)" />
+      <_CsharpcIlcArg Condition="'$(_CsharpcResolvedOpenSslPath)' != ''" Include="--openssl-path:$(_CsharpcResolvedOpenSslPath)" />
       <_CsharpcIlcArg Condition="'$(DebuggerSupport)' != 'true'" Include="--feature:System.Diagnostics.Debugger.IsSupported=false" />
       <_CsharpcIlcArg Include="@(IlcArg)" />
     </ItemGroup>

@@ -153,11 +153,22 @@ XML
 
   cat > "$proj_dir/MainActivity.cs" <<'CS'
 using System;
+using System.IO;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading.Tasks;
 using Android.App;
 using Android.OS;
 using Android.Util;
 using Android.Widget;
+
+[assembly: UsesPermission(Android.Manifest.Permission.Internet)]
 
 namespace AndroidSmoke;
 
@@ -167,10 +178,104 @@ public class MainActivity : Activity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        try
+        {
+            string tlsProto = Task.Run(RunCryptoAndTlsChecks).GetAwaiter().GetResult();
+            Log.Info("CsharpcAndroidSmoke", $"CRYPTO_TLS_OK sha256=ok hmac=ok aes=ok rsa_x509=ok tls={tlsProto} roundtrip=ok");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("CsharpcAndroidSmoke", $"CRYPTO_TLS_FAIL: {ex}");
+            throw;
+        }
         var tv = new TextView(this) { Text = "CSHARPC_ANDROID_APK_OK" };
         SetContentView(tv);
         GC.Collect();
         Log.Info("CsharpcAndroidSmoke", $"BOOT_OK android={OperatingSystem.IsAndroid()} rid={RuntimeInformation.RuntimeIdentifier} text={tv.Text}");
+    }
+
+    static async Task<string> RunCryptoAndTlsChecks()
+    {
+        byte[] rnd = RandomNumberGenerator.GetBytes(32);
+        bool anyNonZero = false;
+        foreach (byte b in rnd) if (b != 0) { anyNonZero = true; break; }
+        if (!anyNonZero) throw new InvalidOperationException("rng returned all zeroes");
+
+        byte[] sha = SHA256.HashData("abc"u8);
+        string shaHex = Convert.ToHexString(sha);
+        if (shaHex != "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD")
+            throw new InvalidOperationException($"sha256 mismatch: {shaHex}");
+
+        byte[] mac = HMACSHA256.HashData("key"u8, "The quick brown fox jumps over the lazy dog"u8);
+        string macHex = Convert.ToHexString(mac);
+        if (macHex != "F7BC83F430538424B13298E6AA6FB143EF4D59A14946175997479DBC2D1A3CD8")
+            throw new InvalidOperationException($"hmac mismatch: {macHex}");
+
+        byte[] plain = Encoding.UTF8.GetBytes("android-aes-cbc-payload");
+        using (var aes = Aes.Create())
+        {
+            aes.GenerateKey();
+            aes.GenerateIV();
+            byte[] ct = aes.EncryptCbc(plain, aes.IV);
+            byte[] pt = aes.DecryptCbc(ct, aes.IV);
+            if (!pt.AsSpan().SequenceEqual(plain))
+                throw new InvalidOperationException("aes roundtrip mismatch");
+        }
+
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        if (!cert.HasPrivateKey) throw new InvalidOperationException("self-signed cert missing private key");
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var serverTask = Task.Run(async () =>
+            {
+                using var serverTcp = await listener.AcceptTcpClientAsync();
+                using var serverSsl = new SslStream(serverTcp.GetStream(), leaveInnerStreamOpen: false);
+                await serverSsl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = cert,
+                    ClientCertificateRequired = false,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                });
+                byte[] buf = new byte[64];
+                int n = await serverSsl.ReadAsync(buf);
+                await serverSsl.WriteAsync(buf.AsMemory(0, n));
+                await serverSsl.FlushAsync();
+            });
+
+            using var clientTcp = new TcpClient();
+            await clientTcp.ConnectAsync(IPAddress.Loopback, port);
+            using var clientSsl = new SslStream(clientTcp.GetStream(), leaveInnerStreamOpen: false);
+            await clientSsl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = "localhost",
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                RemoteCertificateValidationCallback = (_, _, _, _) => true,
+            });
+            if (!clientSsl.IsAuthenticated || !clientSsl.IsEncrypted)
+                throw new InvalidOperationException($"ssl state auth={clientSsl.IsAuthenticated} enc={clientSsl.IsEncrypted}");
+            if (clientSsl.SslProtocol != SslProtocols.Tls12 && clientSsl.SslProtocol != SslProtocols.Tls13)
+                throw new InvalidOperationException($"unexpected tls protocol: {clientSsl.SslProtocol}");
+
+            byte[] msg = Encoding.UTF8.GetBytes("android-conscrypt-tls-ok");
+            await clientSsl.WriteAsync(msg);
+            await clientSsl.FlushAsync();
+            byte[] echo = new byte[msg.Length];
+            await clientSsl.ReadExactlyAsync(echo);
+            if (!echo.AsSpan().SequenceEqual(msg))
+                throw new InvalidOperationException("tls echo mismatch");
+            await serverTask;
+            return clientSsl.SslProtocol.ToString();
+        }
+        finally
+        {
+            listener.Stop();
+        }
     }
 }
 CS
@@ -258,6 +363,11 @@ CS
     echo "$dyn" >&2
     exit 1
   fi
+  if grep -q 'libssl\.so\.3' <<< "$dyn"; then
+    echo "FAIL: libAndroidSmoke.so unexpectedly depends on libssl.so.3" >&2
+    echo "$dyn" >&2
+    exit 1
+  fi
   if [[ "$ELF_ARCH" == "AArch64" ]]; then
     local phdrs align load_count=0
     phdrs="$(readelf -W -l "$so")"
@@ -271,7 +381,7 @@ CS
     done < <(awk '/^[[:space:]]*LOAD /{ print $NF }' <<< "$phdrs")
     (( load_count > 0 )) || { echo "FAIL: no LOAD segments found in $so" >&2; exit 1; }
   fi
-  echo "PASS: lib/$ABI/libAndroidSmoke.so verified (ELF64 $ELF_ARCH DYN, JNI_OnLoad exported, bionic libc.so, zero libcrypto.so.3)"
+  echo "PASS: lib/$ABI/libAndroidSmoke.so verified (ELF64 $ELF_ARCH DYN, JNI_OnLoad exported, bionic libc.so, zero libcrypto.so.3/libssl.so.3)"
 }
 
 dump_logcat() {
@@ -286,8 +396,9 @@ run_apk() {
   local apk="$ARTIFACT_DIR/$APK_NAME"
   [[ -f "$apk" ]] || { echo "FAIL: APK not found at $apk" >&2; exit 1; }
 
-  local fail_re='JavaInteropRuntime:.*error:|Fatal signal|FATAL EXCEPTION|System\.BadImageFormatException'
+  local fail_re='JavaInteropRuntime:.*error:|CRYPTO_TLS_FAIL|Fatal signal|FATAL EXCEPTION|System\.BadImageFormatException'
   local ok_re='CsharpcAndroidSmoke.*BOOT_OK android=True rid=android-x64 text=CSHARPC_ANDROID_APK_OK'
+  local tls_ok_re='CsharpcAndroidSmoke.*CRYPTO_TLS_OK sha256=ok hmac=ok aes=ok rsa_x509=ok tls=(Tls12|Tls13) roundtrip=ok'
 
   adb wait-for-device
   adb uninstall "$PKG_ID" >/dev/null 2>&1 || true
@@ -305,9 +416,9 @@ run_apk() {
       dump_logcat "$raw" >&2
       exit 1
     fi
-    if grep -Eq "$ok_re" "$raw"; then
+    if grep -Eq "$ok_re" "$raw" && grep -Eq "$tls_ok_re" "$raw"; then
       booted=1
-      echo "PASS: APK booted and logged BOOT_OK (t=${i}s)"
+      echo "PASS: APK booted and logged CRYPTO_TLS_OK + BOOT_OK (t=${i}s)"
       break
     fi
     sleep 1

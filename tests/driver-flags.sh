@@ -156,6 +156,15 @@ else
   bad "--static flag handling" "$(head -10 "$WORK/log" 2>/dev/null | tr '\n' ' ')"
 fi
 
+# 11. --openssl-path option parsing and invalid-path diagnostic
+if "${CSHARPC[@]}" --openssl-path "$WORK/no-such-openssl" "$WORK/hello.cs" -o "$WORK/bad_ssl$EXE_SUFFIX" > "$WORK/log" 2>&1; then
+  bad "--openssl-path missing directory" "expected non-zero exit"
+elif grep -q "not found" "$WORK/log" && grep -q -- "--openssl-path" "$WORK/log"; then
+  ok "--openssl-path rejects missing directory cleanly"
+else
+  bad "--openssl-path missing directory" "$(head -10 "$WORK/log" 2>/dev/null | tr '\n' ' ')"
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

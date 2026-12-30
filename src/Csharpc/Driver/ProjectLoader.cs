@@ -72,6 +72,7 @@ public sealed record ProjectInfo
     public string? StackTraceSupport { get; init; }
     public string? StripSymbols { get; init; }
     public string? FrameworkNativePath { get; init; }
+    public string? OpenSslPath { get; init; }
     public string? AutoreleasePoolSupport { get; init; }
     public string? ExportUnmanagedEntrypoints { get; init; }
     public string? OrderFile { get; init; }
@@ -99,7 +100,7 @@ public static class ProjectLoader
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
         "NativeLib", "ExportsFile", "CustomNativeMain", "DisableTransitiveProjectReferences",
         "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
-        "IlcFrameworkNativePath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
+        "IlcFrameworkNativePath", "CsharpcOpenSslPath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
         "ServerGarbageCollection", "DebuggerSupport",
         "MSBuildProjectExtensionsPath", "MSBuildAllProjects", "IntermediateOutputPath", "BaseIntermediateOutputPath",
     ];
@@ -578,6 +579,9 @@ public static class ProjectLoader
             StripSymbols = Prop("StripSymbols")?.Trim(),
             FrameworkNativePath = Prop("IlcFrameworkNativePath")?.Trim() is { Length: > 0 } nativePath
                 ? Path.GetFullPath(nativePath, Path.GetDirectoryName(projectPath)!)
+                : null,
+            OpenSslPath = Prop("CsharpcOpenSslPath")?.Trim() is { Length: > 0 } openSslPath
+                ? Path.GetFullPath(openSslPath, Path.GetDirectoryName(projectPath)!)
                 : null,
             AutoreleasePoolSupport = Prop("AutoreleasePoolSupport")?.Trim(),
             ExportUnmanagedEntrypoints = Prop("IlcExportUnmanagedEntrypoints")?.Trim(),

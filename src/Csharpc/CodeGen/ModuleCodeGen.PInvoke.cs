@@ -172,7 +172,7 @@ public sealed partial class ModuleCodeGen
             UnsupportedBody(stub, StubFailureMessage(method, message));
             return lowered;
         }
-        var directPInvoke = DirectPInvokes.Count > 0 && (DirectPInvokes.Contains(library) || DirectPInvokes.Contains(library + "!" + entry));
+        var directPInvoke = IsDirectPInvoke(library, entry);
         if ((library == CryptoNativeLibrary || library == NetSecurityNativeLibrary) && !shim && !nativeContract && !directPInvoke && IsIlMethod(method))
         {
             var message = $"'{method}' calls {entry} of {library}, which csharpc's {(library == CryptoNativeLibrary ? "OpenSSL" : "GSS-API")} contract does not provide: not supported by csharpc yet";
@@ -232,6 +232,18 @@ public sealed partial class ModuleCodeGen
             library, entry, direct, swiftThunk, native, preserveSig);
         g.Finish();
         return lowered;
+    }
+
+    private bool IsDirectPInvoke(string library, string entry)
+    {
+        if (DirectPInvokes.Count == 0) return false;
+        if (DirectPInvokes.Contains(library) || DirectPInvokes.Contains(library + "!" + entry)) return true;
+        if (!Types.Target.IsWindows && library.StartsWith("lib", StringComparison.Ordinal))
+        {
+            var unprefixed = library[3..];
+            if (DirectPInvokes.Contains(unprefixed) || DirectPInvokes.Contains(unprefixed + "!" + entry)) return true;
+        }
+        return false;
     }
 
     private List<(uint Index, LLVMAttributeRef Attribute)> NativeAttributes(List<NativeParam> parameters, ParamKind retKind,
