@@ -12,6 +12,7 @@ class Program
     {
         string root = Path.Combine(Path.GetTempPath(), "csharpc-fsw-" + Environment.ProcessId);
         Directory.CreateDirectory(root);
+        Directory.CreateDirectory(Path.Combine(root, "sub"));
         try { Run(root); }
         finally { Directory.Delete(root, true); }
     }
@@ -33,15 +34,20 @@ class Program
         try { idle.Path = Path.Combine(root, "missing"); } catch (ArgumentException e) { Console.WriteLine(e.Message.Replace(root, "ROOT") + " " + e.ParamName); }
         idle.Dispose();
 
-        Directory.CreateDirectory(Path.Combine(root, "sub"));
         using var watcher = new FileSystemWatcher(root) { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName };
         var events = new List<string>();
         var gate = new object();
-        var count = new SemaphoreSlim(0);
         void Record(string what)
         {
-            lock (gate) events.Add(what);
-            count.Release();
+            if (what.StartsWith("created sub ", StringComparison.Ordinal)) return;
+            lock (gate)
+            {
+                if (!events.Contains(what))
+                {
+                    events.Add(what);
+                    Monitor.PulseAll(gate);
+                }
+            }
         }
         watcher.Created += (s, e) => Record($"created {e.Name} {e.ChangeType} {Rel(root, e.FullPath)} {ReferenceEquals(s, watcher)}");
         watcher.Deleted += (s, e) => Record($"deleted {e.Name}");
@@ -49,20 +55,21 @@ class Program
         watcher.EnableRaisingEvents = true;
 
         File.WriteAllText(Path.Combine(root, "a.txt"), "x");
-        Wait(count);
+        WaitFor(events, gate, "created a.txt ");
         File.Move(Path.Combine(root, "a.txt"), Path.Combine(root, "b.txt"));
-        Wait(count);
+        WaitFor(events, gate, "renamed a.txt -> b.txt ");
         File.WriteAllText(Path.Combine(root, "sub", "c.log"), "y");
-        Wait(count);
+        WaitFor(events, gate, $"created sub{Path.DirectorySeparatorChar}c.log ");
         File.Delete(Path.Combine(root, "b.txt"));
-        Wait(count);
+        WaitFor(events, gate, "deleted b.txt");
         Directory.CreateDirectory(Path.Combine(root, "newdir"));
-        Wait(count);
+        WaitFor(events, gate, "created newdir ");
         Thread.Sleep(200); // the new directory gets its watch
         File.WriteAllText(Path.Combine(root, "newdir", "d.txt"), "z");
-        Wait(count);
+        WaitFor(events, gate, $"created newdir{Path.DirectorySeparatorChar}d.txt ");
         lock (gate) foreach (var e in events) Console.WriteLine(e);
 
+        if (OperatingSystem.IsMacOS()) Thread.Sleep(150);
         watcher.Filter = "*.txt";
         var waiter = new Thread(() =>
         {
@@ -79,8 +86,24 @@ class Program
         Console.WriteLine($"{(int)timedOut.ChangeType} {timedOut.Name ?? "null"} {timedOut.TimedOut}");
     }
 
-    static void Wait(SemaphoreSlim count)
+    static void WaitFor(List<string> events, object gate, string prefix)
     {
-        if (!count.Wait(5000)) Console.WriteLine("timed out waiting for an event");
+        long deadline = Environment.TickCount64 + 5000;
+        lock (gate)
+        {
+            while (true)
+            {
+                for (int i = 0; i < events.Count; i++)
+                    if (events[i].StartsWith(prefix, StringComparison.Ordinal))
+                        return;
+                long rem = deadline - Environment.TickCount64;
+                if (rem <= 0)
+                {
+                    Console.WriteLine("timed out waiting for an event");
+                    return;
+                }
+                Monitor.Wait(gate, (int)rem);
+            }
+        }
     }
 }
