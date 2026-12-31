@@ -131,63 +131,63 @@ jobs:
           if [[ "$FILTER" == "all" || "$FILTER" == "avalonia" ]]; then
             mkdir -p "$WORK/avalonia-smoke"
             cat > "$WORK/avalonia-smoke/AvaloniaSmoke.csproj" <<'PROJ'
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
-    <PublishAot>true</PublishAot>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <NuGetAudit>false</NuGetAudit>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="Avalonia" Version="12.2.2" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
-  </ItemGroup>
-</Project>
-PROJ
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net11.0</TargetFramework>
+              <PublishAot>true</PublishAot>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+              <NuGetAudit>false</NuGetAudit>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Avalonia" Version="12.2.2" />
+              <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+            </ItemGroup>
+          </Project>
+          PROJ
             cat > "$WORK/avalonia-smoke/Program.cs" <<'CS'
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Themes.Fluent;
-var app = new Application();
-var theme = new FluentTheme();
-var panel = new StackPanel();
-var label = new TextBlock { Text = "Smoke" };
-var button = new Button { Content = "OK", Padding = new Thickness(8, 4), CornerRadius = new CornerRadius(4) };
-panel.Children.Add(label);
-panel.Children.Add(button);
-Console.WriteLine($"avalonia-ok:{panel.Children.Count}:{label.Text}:{button.Content}:{button.CornerRadius.TopLeft}:{theme.GetType().Name}:{app.GetType().Name}");
-CS
+          using Avalonia;
+          using Avalonia.Controls;
+          using Avalonia.Themes.Fluent;
+          var app = new Application();
+          var theme = new FluentTheme();
+          var panel = new StackPanel();
+          var label = new TextBlock { Text = "Smoke" };
+          var button = new Button { Content = "OK", Padding = new Thickness(8, 4), CornerRadius = new CornerRadius(4) };
+          panel.Children.Add(label);
+          panel.Children.Add(button);
+          Console.WriteLine($"avalonia-ok:{panel.Children.Count}:{label.Text}:{button.Content}:{button.CornerRadius.TopLeft}:{theme.GetType().Name}:{app.GetType().Name}");
+          CS
             measure_proj "avalonia" "$WORK/avalonia-smoke/AvaloniaSmoke.csproj" "-p:PublishAot=true" "true" "" 1200
           fi
 
           if [[ "$FILTER" == "all" || "$FILTER" == "mimekit" ]]; then
             mkdir -p "$WORK/mimekit-smoke"
             cat > "$WORK/mimekit-smoke/MimeKitSmoke.csproj" <<'PROJ'
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net11.0</TargetFramework>
-    <PublishAot>true</PublishAot>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <NuGetAudit>false</NuGetAudit>
-  </PropertyGroup>
-  <ItemGroup>
-    <PackageReference Include="MimeKit" Version="5.1.1" />
-  </ItemGroup>
-</Project>
-PROJ
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net11.0</TargetFramework>
+              <PublishAot>true</PublishAot>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+              <NuGetAudit>false</NuGetAudit>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="MimeKit" Version="5.1.1" />
+            </ItemGroup>
+          </Project>
+          PROJ
             cat > "$WORK/mimekit-smoke/Program.cs" <<'CS'
-using MimeKit;
-var msg = new MimeMessage();
-msg.From.Add(new MailboxAddress("Sender", "sender@example.com"));
-msg.To.Add(new MailboxAddress("Recipient", "recipient@example.com"));
-msg.Subject = "Smoke";
-msg.Body = new TextPart("plain") { Text = "Hello MimeKit" };
-Console.WriteLine($"mimekit-ok:{msg.Subject}:{msg.From.Count}:{msg.To.Count}:{((TextPart)msg.Body).Text}");
-CS
+          using MimeKit;
+          var msg = new MimeMessage();
+          msg.From.Add(new MailboxAddress("Sender", "sender@example.com"));
+          msg.To.Add(new MailboxAddress("Recipient", "recipient@example.com"));
+          msg.Subject = "Smoke";
+          msg.Body = new TextPart("plain") { Text = "Hello MimeKit" };
+          Console.WriteLine($"mimekit-ok:{msg.Subject}:{msg.From.Count}:{msg.To.Count}:{((TextPart)msg.Body).Text}");
+          CS
             measure_proj "mimekit" "$WORK/mimekit-smoke/MimeKitSmoke.csproj" "-p:PublishAot=true" "true" "" 1200
           fi
 
