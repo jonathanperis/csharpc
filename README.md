@@ -28,7 +28,7 @@ Every test program must match `dotnet run` byte for byte on stdout and exit code
 | **Hello World binary** *(stripped ELF)* | **28 KiB** | 1,302 KiB *(47×)* | SDK + runtime |
 | **Cold start** *(Hello World)* | **2.8 ms** | 10.5 ms *(3.8×)* | 145 ms *(52×)* |
 | **Peak RSS memory** *(Hello World)* | **1.6 MiB** | 3.6 MiB *(2.3×)* | 23.2 MiB *(14.5×)* |
-| **24 CI microbenchmarks** *(x86-64 CPU, `51881642354`)* | **Beats JIT 24/24** · Beats/ties NativeAOT **24/24** *(23 faster, 1 tie, 0 losses)* | Loses 23/24 (1 tie) | Loses 24/24 vs csharpc |
+| **24 CI microbenchmarks** *(x86-64 & ARM64 CPU, `52791154207`)* | **x86-64: 24/24** vs JIT & AOT (`23` faster, `1` tie, `0` losses) · **ARM64: 23/24** vs JIT, **24/24** ahead/tied vs AOT (`20` faster, `4` ties, `0` losses) | Loses 23/24 x86-64 · 20/24 ARM64 | Loses 24/24 x86-64 · 23/24 ARM64 |
 | **TechEmpower ASP.NET Core** *(CLI, 456 metrics)* | **95.6 %** *(212 better, 224 ties, 20 worse)* | Baseline *(1.0×)* | — |
 | **TechEmpower startup / binary / RAM** *(CLI)* | **631 ms** *(tie)* · **15.90 MiB · 1.1–5.9× less RAM** | 669 ms · 16.18 MiB | — |
 | **TechEmpower via `PublishAot=true`** *(`51881647095`, 456 metrics)* | **97.6 %** *(219 better, 226 ties, 11 worse)* · **PGO: 97.4 %** *(174/270/12)* | Baseline *(1.0×)* | — |

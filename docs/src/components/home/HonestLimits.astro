@@ -9,24 +9,28 @@ const compat = ev.compatibility;
 const limits = [
   {
     area: 'Cold build time',
-    metric: `${tfb.publishAot.buildTime} (PublishAot) · ${compat.medianCompileSec} vs ${compat.aotMedianCompileSec} median`,
+    metric: `${tfb.publishAot.buildTime} CI / 80.6 s 3-core · ${compat.medianCompileSec} vs ${compat.aotMedianCompileSec} median`,
     why: 'LLVM 20 full-IR optimization trades compile throughput for tighter codegen and LTO-linked runtime hardening.',
-    mitigation: 'Project and MSBuild builds default to a project-local obj/ two-tier cache (ADR 0028; 1.1–1.7 s warm standalone / 0.85 s --ilc on Platform; --no-cache opts out) plus tiered Hot/Cold parallel optimization; PGO adds a second instrumented pass.',
+    mitigation: 'Project and MSBuild builds default to a project-local obj/ two-tier cache (ADR 0028; 1.1–1.7 s warm standalone / 0.85 s --ilc on Platform; self-host -O2 6m13s; --no-cache opts out); PGO adds a second instrumented pass.',
     href: `${base}/docs/benchmarks/`,
     linkLabel: 'Tuning & cache',
   },
   {
-    area: 'Multi-GiB STW GC pauses',
-    metric: 'Nursery + concurrent mark; STW fallback on Wasm',
-    why: 'Low-to-medium heaps run lean (1.23×–8.97× lower peak RSS on TechEmpower), but multi-GiB server GC tuning lags mature CoreCLR generations.',
-    mitigation: 'Use --gc / GCSettings telemetry and CSRT_GC_STATS=1; tracked on the runtime roadmap for further pause reduction.',
+    area: 'Multi-GiB GC defaults',
+    metric: '64 GiB arena · 1.33 ms nursery minor / 0.4 ms 1T concurrent at 4 GiB',
+    why: 'Default STW stays lean (1.23×–8.97× lower peak RSS on TechEmpower), and opt-in concurrent/nursery modes scale cleanly to 4–6 GiB; there is no generational compacting server GC yet, and Wasm remains STW-only.',
+    mitigation: 'Enable --gc-concurrent (4T 4 GiB: 7.3 ms pause) or --gc-nursery for multi-GiB pause budgets, and inspect with CSRT_GC_STATS=1.',
     href: `${base}/docs/runtime/`,
     linkLabel: 'GC internals',
   },
   {
     area: 'ARM64 microbenchmark tail',
-    metric: `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} ahead/tied vs 0/24 losses on x86-64`,
-    why: `Four ARM64 workloads currently trail NativeAOT (${ev.benchmarks.arm64SlowerNames.join(', ')}), mainly scheduler and loop-layout sensitivity.`,
+    metric: ev.benchmarks.arm64SlowerNames.length === 0
+      ? `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} ahead/tied vs NativeAOT (${ev.benchmarks.arm64BeatsAot} faster, ${ev.benchmarks.arm64TiesAot} ties, 0 losses) · ${ev.benchmarks.arm64BeatsJit}/${ev.benchmarks.total} vs JIT`
+      : `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} ahead/tied vs NativeAOT · ${ev.benchmarks.arm64BeatsJit}/${ev.benchmarks.total} vs JIT`,
+    why: ev.benchmarks.arm64SlowerNames.length === 0
+      ? 'Zero ARM64 benchmarks trail NativeAOT (24/24 raw wall wins); exprtree (49 vs 45 ms CPU) is the single remaining workload trailing .NET 11 JIT while still beating NativeAOT (49 vs 68 ms).'
+      : `${ev.benchmarks.arm64SlowerNames.length} ARM64 workload(s) currently trail NativeAOT (${ev.benchmarks.arm64SlowerNames.join(', ')}), mainly scheduler and loop-layout sensitivity.`,
     mitigation: 'Checked on every PR CI run across Linux ARM64 and macOS ARM64; regressions fail the quality bar.',
     href: `${base}/docs/benchmarks/`,
     linkLabel: 'ARM64 table',

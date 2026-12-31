@@ -1,6 +1,6 @@
 {
-  "compilerCommit": "91fcbfd0",
-  "generatedAt": "2026-12-28T14:11:48Z",
+  "compilerCommit": "072a8bdc",
+  "generatedAt": "2026-12-31T04:10:45Z",
   "examples": [
     {
       "id": "hello",
@@ -11,7 +11,7 @@
       "command": "csharpc Hello.cs -O2 -o hello && ./hello",
       "csharpCode": "using System;\n\nConsole.Write(\"Hello from native C# \");\nConsole.WriteLine(\"(LLVM 20 + csrt)!\");",
       "stdout": "Hello from native C# (LLVM 20 + csrt)!\n",
-      "binaryBytes": 32744,
+      "binaryBytes": 32736,
       "binaryKiB": 32,
       "aotCompareLabel": "41\u00d7 smaller than NativeAOT (1,302 KiB)",
       "highlightMetric": "32 KiB hardened ELF",
@@ -27,14 +27,14 @@
           "id": "asm",
           "label": "x86-64 ASM",
           "lang": "asm",
-          "code": "    217b:\tmov    (%r14),%rdi\n    217e:\tlea    0x4e97(%rip),%rsi        # 701c <__frame_dummy_init_array_entry+0x14>\n    2185:\tmov    $0x15,%edx\n    218a:\tcall   2670 <write_utf16_mode>\n    218f:\tmov    (%r14),%rdi\n    2192:\tcall   5e00 <fflush@plt>\n    2197:\tmov    (%r14),%rdi\n    219a:\tlea    0x4eb3(%rip),%rsi        # 7054 <__frame_dummy_init_array_entry+0x4c>\n    21a1:\tmov    $0x11,%edx\n    21a6:\tcall   2670 <write_utf16_mode>\n    21ab:\tmov    (%r14),%rsi\n    21ae:\tmov    $0xa,%edi\n    21b3:\tcall   5e10 <fputc@plt>\n    21b8:\tmov    (%r14),%rdi\n    21bb:\tcall   5e00 <fflush@plt>\n    21c0:\tlea    0x16ba9(%rip),%rbx        # 18d70 <s_join_lock>\n    21c7:\tmov    %rbx,%rdi\n    21ca:\tcall   5e20 <pthread_mutex_lock@plt>",
+          "code": "    217b:\tmov    (%r14),%rdi\n    217e:\tlea    0x4e97(%rip),%rsi        # 701c <__frame_dummy_init_array_entry+0x14>\n    2185:\tmov    $0x15,%edx\n    218a:\tcall   2670 <write_utf16_mode>\n    218f:\tmov    (%r14),%rdi\n    2192:\tcall   5e20 <fflush@plt>\n    2197:\tmov    (%r14),%rdi\n    219a:\tlea    0x4eb3(%rip),%rsi        # 7054 <__frame_dummy_init_array_entry+0x4c>\n    21a1:\tmov    $0x11,%edx\n    21a6:\tcall   2670 <write_utf16_mode>\n    21ab:\tmov    (%r14),%rsi\n    21ae:\tmov    $0xa,%edi\n    21b3:\tcall   5e30 <fputc@plt>\n    21b8:\tmov    (%r14),%rdi\n    21bb:\tcall   5e20 <fflush@plt>\n    21c0:\tlea    0x16bb1(%rip),%rbx        # 18d78 <s_join_lock>\n    21c7:\tmov    %rbx,%rdi\n    21ca:\tcall   5e40 <pthread_mutex_lock@plt>",
           "caption": "Tight UTF-16 console write sequence in main() with zero managed JIT stubs or CoreCLR startup."
         },
         {
           "id": "checksec",
           "label": "checksec",
           "lang": "text",
-          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| hello | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 32,744 bytes (32 KiB)",
+          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| hello | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 32,736 bytes (32 KiB)",
           "caption": "Default Linux ELF hardening verified by tools/checksec.sh --check: PIE, full RELRO, NX, canary, FORTIFY, 4K separate-code."
         }
       ]
@@ -48,8 +48,8 @@
       "command": "csharpc ExprEval.cs -O2 -o expr-eval && ./expr-eval",
       "csharpCode": "using System;\nusing System.Runtime.CompilerServices;\n\nabstract record Expr;\nsealed record Num(int Value) : Expr;\nsealed record Add(Expr Left, Expr Right) : Expr;\nsealed record Mul(Expr Left, Expr Right) : Expr;\n\nstatic class Program\n{\n    [MethodImpl(MethodImplOptions.NoInlining)]\n    static int Eval(Expr? expr) => expr switch\n    {\n        Num n => n.Value,\n        Add a => Eval(a.Left) + Eval(a.Right),\n        Mul m => Eval(m.Left) * Eval(m.Right),\n        _ => 0,\n    };\n\n    static void Main()\n    {\n        Expr tree = new Mul(new Add(new Num(2), new Num(5)), new Num(6));\n        Console.WriteLine($\"Eval((2 + 5) * 6) = {Eval(tree)}\");\n    }\n}",
       "stdout": "Eval((2 + 5) * 6) = 42\n",
-      "binaryBytes": 254440,
-      "binaryKiB": 248,
+      "binaryBytes": 250632,
+      "binaryKiB": 245,
       "aotCompareLabel": "Direct MT cmp \u00b7 0 csrt_isinst_class calls",
       "highlightMetric": "Inline MT pointer cmp",
       "views": [
@@ -57,21 +57,21 @@
           "id": "ir",
           "label": "LLVM IR (-O2)",
           "lang": "llvm",
-          "code": "isinst.check:                                     ; preds = %entry, %ok6\n  %expr.tr31 = phi ptr [ %3, %ok6 ], [ %expr, %entry ]\n  %accumulator.tr30 = phi i32 [ %4, %ok6 ], [ 0, %entry ]\n  %mt = load ptr, ptr %expr.tr31, align 8, !tbaa !31, !invariant.load !6\n  %.not19 = icmp eq ptr %mt, @_CNA8ExprEval3Num2MTE\n  br i1 %.not19, label %ok, label %isinst.check2\n\nok:                                               ; preds = %isinst.check\n  %\"<Value>k__BackingField.i\" = getelementptr inbounds nuw i8, ptr %expr.tr31, i64 8\n  %0 = load i32, ptr %\"<Value>k__BackingField.i\", align 4, !tbaa !23\n  br label %bb11\n\nisinst.check2:                                    ; preds = %isinst.check\n  %.not20 = icmp eq ptr %mt, @_CNA8ExprEval3Add2MTE\n  br i1 %.not20, label %ok6, label %isinst.check8\n\nok6:                                              ; preds = %isinst.check2\n  %\"<Left>k__BackingField.i\" = getelementptr inbounds nuw i8, ptr %expr.tr31, i64 8\n  %1 = load ptr, ptr %\"<Left>k__BackingField.i\", align 8, !tbaa !27\n  %2 = tail call fastcc i32 @_CNA8ExprEval7Program4EvalENA8ExprEval4ExprE(ptr %1)\n  %\"<Right>k__BackingField.i\" = getelementptr inbounds nuw i8, ptr %expr.tr31, i64 16\n  %3 = load ptr, ptr %\"<Right>k__BackingField.i\", align 8, !tbaa !29\n  %4 = add i32 %2, %accumulator.tr30\n  %.not = icmp eq ptr %3, null",
+          "code": "isinst.check:                                     ; preds = %entry, %ok6\n  %expr.tr36 = phi ptr [ %3, %ok6 ], [ %expr, %entry ]\n  %accumulator.tr35 = phi i32 [ %4, %ok6 ], [ 0, %entry ]\n  %mt = load ptr, ptr %expr.tr36, align 8, !tbaa !31, !invariant.load !6\n  %.not24 = icmp eq ptr %mt, @_CNA8ExprEval3Num2MTE\n  br i1 %.not24, label %ok, label %isinst.check2\n\nok:                                               ; preds = %isinst.check\n  %\"<Value>k__BackingField.i\" = getelementptr inbounds nuw i8, ptr %expr.tr36, i64 8\n  %0 = load i32, ptr %\"<Value>k__BackingField.i\", align 4, !tbaa !23\n  br label %bb11\n\nisinst.check2:                                    ; preds = %isinst.check\n  %.not25 = icmp eq ptr %mt, @_CNA8ExprEval3Add2MTE\n  br i1 %.not25, label %ok6, label %isinst.check8\n\nok6:                                              ; preds = %isinst.check2\n  %\"<Left>k__BackingField.i\" = getelementptr inbounds nuw i8, ptr %expr.tr36, i64 8\n  %1 = load ptr, ptr %\"<Left>k__BackingField.i\", align 8, !tbaa !27\n  %2 = tail call fastcc i32 @_CNA8ExprEval7Program4EvalENA8ExprEval4ExprE(ptr %1)\n  %\"<Right>k__BackingField.i\" = getelementptr inbounds nuw i8, ptr %expr.tr36, i64 16\n  %3 = load ptr, ptr %\"<Right>k__BackingField.i\", align 8, !tbaa !29\n  %4 = add i32 %2, %accumulator.tr35\n  %.not = icmp eq ptr %3, null",
           "caption": "Each sealed record arm compares the object's method-table pointer directly (icmp eq ptr %mt, @_CN3...MTE) with tail-call accumulation on Add."
         },
         {
           "id": "asm",
           "label": "x86-64 ASM",
           "lang": "asm",
-          "code": "   17072:\tlea    0x23cc7(%rip),%r15        # 3ad40 <__csp__CNA8ExprEval3Num2MTE>\n   17079:\tlea    0x23d20(%rip),%r12        # 3ada0 <__csp__CNA8ExprEval3Add2MTE>\n   17080:\tmov    (%r14),%rax\n   17083:\tcmp    %r15,%rax\n   17086:\tje     170a7 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x47>\n   17088:\tcmp    %r12,%rax\n   1708b:\tjne    170ad <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x4d>\n   1708d:\tmov    0x8(%r14),%rdi\n   17091:\tcall   17060 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE>\n   17096:\tmov    0x10(%r14),%r14\n   1709a:\tadd    %eax,%ebx\n   1709c:\ttest   %r14,%r14\n   1709f:\tjne    17080 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x20>\n   170a1:\tjmp    170b9 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x59>\n   170a3:\txor    %ebx,%ebx\n   170a5:\tjmp    170b9 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x59>\n   170a7:\tmov    0x8(%r14),%eax\n   170ab:\tjmp    170bb <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x5b>\n   170ad:\tlea    0x23d4c(%rip),%rcx        # 3ae00 <__csp__CNA8ExprEval3Mul2MTE>\n   170b4:\tcmp    %rcx,%rax\n   170b7:\tje     170c8 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x68>\n   170b9:\txor    %eax,%eax\n   170bb:\tadd    %eax,%ebx\n   170bd:\tmov    %ebx,%eax",
+          "code": "   17072:\tlea    0x22cc7(%rip),%r15        # 39d40 <__csp__CNA8ExprEval3Num2MTE>\n   17079:\tlea    0x22d20(%rip),%r12        # 39da0 <__csp__CNA8ExprEval3Add2MTE>\n   17080:\tmov    (%r14),%rax\n   17083:\tcmp    %r15,%rax\n   17086:\tje     170a7 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x47>\n   17088:\tcmp    %r12,%rax\n   1708b:\tjne    170ad <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x4d>\n   1708d:\tmov    0x8(%r14),%rdi\n   17091:\tcall   17060 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE>\n   17096:\tmov    0x10(%r14),%r14\n   1709a:\tadd    %eax,%ebx\n   1709c:\ttest   %r14,%r14\n   1709f:\tjne    17080 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x20>\n   170a1:\tjmp    170b9 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x59>\n   170a3:\txor    %ebx,%ebx\n   170a5:\tjmp    170b9 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x59>\n   170a7:\tmov    0x8(%r14),%eax\n   170ab:\tjmp    170bb <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x5b>\n   170ad:\tlea    0x22d4c(%rip),%rcx        # 39e00 <__csp__CNA8ExprEval3Mul2MTE>\n   170b4:\tcmp    %rcx,%rax\n   170b7:\tje     170c8 <__csp__CNA8ExprEval7Program4EvalENA8ExprEval4ExprE+0x68>\n   170b9:\txor    %eax,%eax\n   170bb:\tadd    %eax,%ebx\n   170bd:\tmov    %ebx,%eax",
           "caption": "Loads the vtable/MT pointer once (movq (%r14), %rcx) and dispatches with single cmpq + je/jne instructions."
         },
         {
           "id": "checksec",
           "label": "checksec",
           "lang": "text",
-          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| expr-eval | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 254,440 bytes (248 KiB)",
+          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| expr-eval | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 250,632 bytes (245 KiB)",
           "caption": "Verified against dotnet run with identical stdout and full default ELF mitigations."
         }
       ]
@@ -85,7 +85,7 @@
       "command": "csharpc LogScan.cs -O2 -o log-scan && ./log-scan",
       "csharpCode": "using System;\nusing System.Buffers;\nusing System.Runtime.CompilerServices;\n\nstatic class LogScan\n{\n    [MethodImpl(MethodImplOptions.NoInlining)]\n    static int CountTokens(ReadOnlySpan<char> line, SearchValues<char> sep)\n    {\n        int count = 0;\n        while (!line.IsEmpty)\n        {\n            int idx = line.IndexOfAny(sep);\n            if (idx < 0) { count++; break; }\n            if (idx > 0) count++;\n            line = line[(idx + 1)..];\n        }\n        return count;\n    }\n\n    static void Main()\n    {\n        var delimiters = SearchValues.Create(['|', ';', '=']);\n        ReadOnlySpan<char> log = \"ts=2026;svc=api|status=200;lat=1.4ms|ok\";\n        Console.WriteLine($\"tokens={CountTokens(log, delimiters)}\");\n    }\n}",
       "stdout": "tokens=9\n",
-      "binaryBytes": 253912,
+      "binaryBytes": 254200,
       "binaryKiB": 248,
       "aotCompareLabel": "Zero heap allocs in loop \u00b7 128-bit SIMD",
       "highlightMetric": "128-bit SIMD vector scan",
@@ -94,21 +94,21 @@
           "id": "ir",
           "label": "LLVM IR (-O2)",
           "lang": "llvm",
-          "code": "\nIL_0695.i:                                        ; preds = %entry\n  %37 = insertelement <8 x i16> poison, i16 %0, i64 0\n  %38 = shufflevector <8 x i16> %37, <8 x i16> poison, <8 x i32> zeroinitializer\n  %39 = insertelement <8 x i16> poison, i16 %1, i64 0\n  %40 = shufflevector <8 x i16> %39, <8 x i16> poison, <8 x i32> zeroinitializer\n  %41 = insertelement <8 x i16> poison, i16 %2, i64 0\n  %42 = shufflevector <8 x i16> %41, <8 x i16> poison, <8 x i32> zeroinitializer\n  %43 = add nsw i32 %span.len, -8\n  %44 = zext nneg i32 %43 to i64\n  %45 = shl nuw nsw i64 %44, 1\n  %46 = getelementptr i8, ptr %span.ptr, i64 %45\n  br label %IL_06C0.i\n\nIL_06C0.i:                                        ; preds = %IL_0709.i, %IL_0695.i\n  %loc23.0.i = phi ptr [ %span.ptr, %IL_0695.i ], [ %54, %IL_0709.i ]\n  %47 = load <8 x i16>, ptr %loc23.0.i, align 1\n  %48 = icmp eq <8 x i16> %38, %47\n  %49 = icmp eq <8 x i16> %40, %47\n  %50 = or <8 x i1> %48, %49\n  %51 = icmp eq <8 x i16> %42, %47\n  %52 = or <8 x i1> %51, %50\n  %53 = bitcast <8 x i1> %52 to i8\n  %.not.i = icmp eq i8 %53, 0",
+          "code": "\nIL_0695.i:                                        ; preds = %entry\n  %47 = insertelement <8 x i16> poison, i16 %0, i64 0\n  %48 = shufflevector <8 x i16> %47, <8 x i16> poison, <8 x i32> zeroinitializer\n  %49 = insertelement <8 x i16> poison, i16 %1, i64 0\n  %50 = shufflevector <8 x i16> %49, <8 x i16> poison, <8 x i32> zeroinitializer\n  %51 = insertelement <8 x i16> poison, i16 %2, i64 0\n  %52 = shufflevector <8 x i16> %51, <8 x i16> poison, <8 x i32> zeroinitializer\n  %53 = add nsw i32 %span.fca.1.extract, -8\n  %54 = zext nneg i32 %53 to i64\n  %55 = shl nuw nsw i64 %54, 1\n  %56 = getelementptr i8, ptr %span.fca.0.extract, i64 %55\n  br label %IL_06C0.i\n\nIL_06C0.i:                                        ; preds = %IL_0709.i, %IL_0695.i\n  %loc23.0.i = phi ptr [ %span.fca.0.extract, %IL_0695.i ], [ %64, %IL_0709.i ]\n  %57 = load <8 x i16>, ptr %loc23.0.i, align 1\n  %58 = icmp eq <8 x i16> %48, %57\n  %59 = icmp eq <8 x i16> %50, %57\n  %60 = or <8 x i1> %58, %59\n  %61 = icmp eq <8 x i16> %52, %57\n  %62 = or <8 x i1> %61, %60\n  %63 = bitcast <8 x i1> %62 to i8\n  %.not.i = icmp eq i8 %63, 0",
           "caption": "Any3SearchValues<char, short>.IndexOfAny compiles from CoreLib IL into <8 x i16> vector comparisons and bitmask extraction."
         },
         {
           "id": "asm",
           "label": "x86-64 ASM",
           "lang": "asm",
-          "code": "   247fc:\txor    %eax,%eax\n   247fe:\txchg   %ax,%ax\n   24800:\tvmovdqu (%rsi,%rax,1),%xmm3\n   24805:\tvpcmpeqw %xmm3,%xmm0,%xmm4\n   24809:\tvpcmpeqw %xmm3,%xmm1,%xmm5\n   2480d:\tvpor   %xmm5,%xmm4,%xmm4\n   24811:\tvpcmpeqw %xmm3,%xmm2,%xmm3\n   24815:\tvpor   %xmm4,%xmm3,%xmm3\n   24819:\tvpmovmskb %xmm3,%r8d\n   2481d:\ttest   %r8d,%r8d\n   24820:\tjne    24875 <__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAnyENA14System.Runtime6System14ReadOnlySpan`1IwEIwEE+0x175>\n   24822:\tlea    (%rsi,%rax,1),%r8\n   24826:\tadd    $0x10,%r8\n   2482a:\tadd    $0x10,%rax\n   2482e:\tcmp    %rdi,%r8\n   24831:\tjbe    24800 <__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAnyENA14System.Runtime6System14ReadOnlySpan`1IwEIwEE+0x100>\n   24833:\tmov    $0xffffffff,%eax\n   24838:\ttest   $0x7,%dl\n   2483b:\tje     248bf <__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAnyENA14System.Runtime6System14ReadOnlySpan`1IwEIwEE+0x1bf>\n   24841:\tvmovdqu (%rdi),%xmm3\n   24845:\tvpcmpeqw %xmm3,%xmm0,%xmm0\n   24849:\tvpcmpeqw %xmm3,%xmm1,%xmm1\n   2484d:\tvpor   %xmm1,%xmm0,%xmm0",
+          "code": "   248ac:\txor    %eax,%eax\n   248ae:\txchg   %ax,%ax\n   248b0:\tvmovdqu (%rsi,%rax,1),%xmm3\n   248b5:\tvpcmpeqw %xmm3,%xmm0,%xmm4\n   248b9:\tvpcmpeqw %xmm3,%xmm1,%xmm5\n   248bd:\tvpor   %xmm5,%xmm4,%xmm4\n   248c1:\tvpcmpeqw %xmm3,%xmm2,%xmm3\n   248c5:\tvpor   %xmm4,%xmm3,%xmm3\n   248c9:\tvpmovmskb %xmm3,%r8d\n   248cd:\ttest   %r8d,%r8d\n   248d0:\tjne    24925 <__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAnyENA14System.Runtime6System14ReadOnlySpan`1IwEIwEE+0x175>\n   248d2:\tlea    (%rsi,%rax,1),%r8\n   248d6:\tadd    $0x10,%r8\n   248da:\tadd    $0x10,%rax\n   248de:\tcmp    %rdi,%r8\n   248e1:\tjbe    248b0 <__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAnyENA14System.Runtime6System14ReadOnlySpan`1IwEIwEE+0x100>\n   248e3:\tmov    $0xffffffff,%eax\n   248e8:\ttest   $0x7,%dl\n   248eb:\tje     2496f <__csp__CN14CsharpcCoreLib8Upstream6System7Buffers18Any3SearchValues`2IwsE10IndexOfAnyENA14System.Runtime6System14ReadOnlySpan`1IwEIwEE+0x1bf>\n   248f1:\tvmovdqu (%rdi),%xmm3\n   248f5:\tvpcmpeqw %xmm3,%xmm0,%xmm0\n   248f9:\tvpcmpeqw %xmm3,%xmm1,%xmm1\n   248fd:\tvpor   %xmm1,%xmm0,%xmm0",
           "caption": "Vectorized loop scanning 8 UTF-16 chars per iteration using vpcmpeqw, vpor, and vpmovmskb."
         },
         {
           "id": "checksec",
           "label": "checksec",
           "lang": "text",
-          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| log-scan | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 253,912 bytes (248 KiB)",
+          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| log-scan | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 254,200 bytes (248 KiB)",
           "caption": "Hardened standalone binary with zero per-iteration substring allocations."
         }
       ]
@@ -122,16 +122,16 @@
       "command": "csharpc OrderApi.csproj -c Release -O2 -o order-api && ./order-api",
       "csharpCode": "using System;\nusing System.IO;\nusing System.Runtime.CompilerServices;\nusing System.Text;\nusing System.Text.Json;\n\nstatic class OrderApi\n{\n    [MethodImpl(MethodImplOptions.NoInlining)]\n    static string FormatReceipt(string sku, int qty, decimal total)\n    {\n        using var ms = new MemoryStream();\n        using (var w = new Utf8JsonWriter(ms))\n        {\n            w.WriteStartObject();\n            w.WriteString(\"sku\", sku);\n            w.WriteNumber(\"qty\", qty);\n            w.WriteNumber(\"total\", total);\n            w.WriteBoolean(\"ok\", true);\n            w.WriteEndObject();\n        }\n        return Encoding.UTF8.GetString(ms.ToArray());\n    }\n\n    static void Main()\n    {\n        ReadOnlyMemory<byte> payload = \"{\\\"sku\\\":\\\"AOT-18\\\",\\\"qty\\\":3,\\\"price\\\":14.50}\"u8.ToArray();\n        using var doc = JsonDocument.Parse(payload);\n        var root = doc.RootElement;\n        string sku = root.GetProperty(\"sku\").GetString() ?? \"unknown\";\n        int qty = root.GetProperty(\"qty\").GetInt32();\n        decimal price = root.GetProperty(\"price\").GetDecimal();\n        Console.WriteLine(FormatReceipt(sku, qty, qty * price));\n    }\n}",
       "stdout": "{\"sku\":\"AOT-18\",\"qty\":3,\"total\":43.50,\"ok\":true}\n",
-      "binaryBytes": 593224,
-      "binaryKiB": 579,
+      "binaryBytes": 593560,
+      "binaryKiB": 580,
       "aotCompareLabel": "Framework IL \u00b7 stack-allocated Utf8JsonWriter",
-      "highlightMetric": "579 KiB STJ binary",
+      "highlightMetric": "580 KiB STJ binary",
       "views": [
         {
           "id": "ir",
           "label": "LLVM IR (-O2)",
           "lang": "llvm",
-          "code": "define internal fastcc ptr @_CNA8OrderApi8OrderApi13FormatReceiptEuiNA14System.Runtime6System7DecimalE(ptr %sku, i32 %qty, { i32, i32, i64 } %total) unnamed_addr #0 personality ptr @csrt_personality {\nentry:\n  %h2s = alloca [128 x i8], align 16\n  %0 = tail call ptr @csrt_alloc(ptr nonnull @_CN14CsharpcCoreLib8Upstream6System2IO12MemoryStream2MTE, i64 56)\n  %_buffer.i.i = getelementptr inbounds nuw i8, ptr %0, i64 16\n  store ptr @csharpc.empty_array.8c492728660b7310, ptr %_buffer.i.i, align 8, !tbaa !1\n  %_capacity.i.i = getelementptr inbounds nuw i8, ptr %0, i64 36\n  store i32 0, ptr %_capacity.i.i, align 4, !tbaa !6\n  %_expandable.i.i = getelementptr inbounds nuw i8, ptr %0, i64 40\n  store i32 16843009, ptr %_expandable.i.i, align 1\n  call void @llvm.memset.p0.i64(ptr noundef nonnull align 16 dereferenceable(128) %h2s, i8 0, i64 128, i1 false)\n  store ptr @_CNA16System.Text.Json6System4Text4Json14Utf8JsonWriter2MTE, ptr %h2s, align 8\n  %mt.i = load ptr, ptr %0, align 8\n  %slot.i = getelementptr inbounds nuw i8, ptr %mt.i, i64 80\n  %vfn.i = load ptr, ptr %slot.i, align 8\n  %1 = invoke i1 %vfn.i(ptr nonnull %0)\n          to label %.noexc unwind label %lpad\n\n.noexc:                                           ; preds = %entry\n  br i1 %1, label %IL_0024.i, label %IL_0019.i\n\nIL_0019.i:                                        ; preds = %.noexc",
+          "code": "define internal fastcc ptr @_CNA8OrderApi8OrderApi13FormatReceiptEuiNA14System.Runtime6System7DecimalE(ptr %sku, i32 %qty, { i32, i32, i64 } %total) unnamed_addr #0 personality ptr @csrt_personality {\nentry:\n  %h2s = alloca [128 x i8], align 16\n  %0 = tail call ptr @csrt_alloc(ptr nonnull @_CN14CsharpcCoreLib8Upstream6System2IO12MemoryStream2MTE, i64 56)\n  %_buffer.i.i = getelementptr inbounds nuw i8, ptr %0, i64 16\n  store ptr @csharpc.empty_array.8c492728660b7310, ptr %_buffer.i.i, align 8, !tbaa !1\n  %_capacity.i.i = getelementptr inbounds nuw i8, ptr %0, i64 36\n  store i32 0, ptr %_capacity.i.i, align 4, !tbaa !6\n  %_expandable.i.i = getelementptr inbounds nuw i8, ptr %0, i64 40\n  store i32 16843009, ptr %_expandable.i.i, align 1\n  call void @llvm.memset.p0.i64(ptr noundef nonnull align 16 dereferenceable(128) %h2s, i8 0, i64 128, i1 false)\n  store ptr @_CNA16System.Text.Json6System4Text4Json14Utf8JsonWriter2MTE, ptr %h2s, align 8\n  %mt.i = load ptr, ptr %0, align 8\n  %slot.i = getelementptr inbounds nuw i8, ptr %mt.i, i64 80\n  %vfn.i = load ptr, ptr %slot.i, align 8\n  %1 = invoke i1 %vfn.i(ptr nonnull %0)\n          to label %.noexc46 unwind label %lpad\n\nbb6:                                              ; preds = %ok21\n  br i1 %cond34, label %bb7, label %propagate\n\nbb7:                                              ; preds = %bb6",
           "caption": "Escape analysis lowers Utf8JsonWriter onto the stack (%h2s = alloca [128 x i8]) while MemoryStream uses CoreLib IL."
         },
         {
@@ -152,8 +152,8 @@
           "id": "checksec",
           "label": "checksec",
           "lang": "text",
-          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| order-api | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 593,224 bytes (579 KiB)",
-          "caption": "Full System.Text.Json + decimal + MemoryStream in a single hardened ELF under 530 KiB."
+          "code": "| binary | PIE | RELRO | NX | canary | FORTIFY | CET | RPATH | separate code | pages |\n|---|---|---|---|---|---|---|---|---|---|\n| order-api | yes | full | yes | yes | yes | no | no | yes | 4K |\n\n# stripped ELF: 593,560 bytes (580 KiB)",
+          "caption": "Full System.Text.Json + decimal + MemoryStream in a single hardened ELF (580 KiB)."
         }
       ]
     }

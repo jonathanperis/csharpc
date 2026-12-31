@@ -41,11 +41,11 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
   LLVM PGO (`51881652145`, `14/14` `SUCCESS`): **174 better, 270 ties, 12 worse** (**97.4 %**), `Deployment
   4/0/1` (`428 vs 445 ms`, `30.8 vs 38.6 MiB`, `15.74 vs 16.17 MiB`, `32.03 vs 32.45 MiB`, build `273 vs 34 s`),
   clean sweep on `Plaintext` (`19/30/0`), and `interim` `96/15/16` (vs `70/38/19` default).
-- **CI microbenchmarks** (`2026-12-26`, `87cca083`, run `51881642354`, 6/6 jobs green, 24 programs):
-  x86-64 `-O2` beats `.NET 11 JIT` **`24/24`** and NativeAOT **`23/24`** (`1` tie, **`0` losses** — `matmul`
-  `32 vs 39 ms`, `spectralnorm` `59 vs 94 ms`, `spectralnorm_parallel` `395 vs 697 ms`); ARM64 `-O2` beats
-  `.NET 11 JIT` `23/24` and NativeAOT `20/24` (`4` losses: `asyncfanout`, `quicksort`, `spectralnorm`,
-  `spectralnorm_parallel`; `matmul` won `45 vs 46 ms`).
+- **CI microbenchmarks** (`2026-12-30`, `47ee6939` / merged `1df9f2dd`, run `52791154207`, 6/6 jobs green, 24 programs):
+  x86-64 `-O2` beats `.NET 11 JIT` **`24/24`** and NativeAOT **`23/24`** (`1` tie, **`0` losses**); ARM64 `-O2`
+  beats `.NET 11 JIT` `23/24` (`exprtree` `49 vs 45 ms` CPU), sweeps **`24/24` raw wall wins** vs NativeAOT,
+  and hits **`20` faster / `4` ties / `0` losses** on CPU vs NativeAOT (`asyncfanout`, `quicksort`,
+  `spectralnorm`, `spectralnorm_parallel`).
 - **Differential & real-world parity:** `1,175` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
   corpus parity (remaining 2 resolved on `main` via #1171), and `-O0`/`-O2` self-hosting.
