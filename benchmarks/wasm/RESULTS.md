@@ -61,3 +61,17 @@ Measured on Linux x86-64 (`t3-dev`), WASI SDK 27.0, Wasmtime `48.0.12`, median c
 | nbody | 221,140 / 443.5 | 223,267 / 391.6 | 253,162 / 425.0 | 255,289 / 416.4 | byte-identical |
 | binarytrees | 198,352 / 260.8 | 200,035 / 211.3 | 230,378 / 217.9 | 232,060 / 211.9 | byte-identical |
 | sieve | 195,859 / 103.7 | 197,811 / 109.8 | 227,885 / 111.1 | 229,836 / 86.9 | byte-identical |
+
+## CoreCLR-on-Wasm Comparison (`csharpc wasm32-wasip1 -O2` vs `.NET 11.0.100 browser-wasm`, `2026-12-31`)
+
+Measured on Linux x86-64 (`t3-dev`), commit `3ecb5b9a`, WASI SDK 27.0, Wasmtime `48.0.12`, Node `v26.15.1`, median cold wall-clock ms (`RUNS=3`). Every workload matched `.expected` byte-identically (`5/5`).
+
+**Methodology & caveat:** `csharpc wasm32-wasip1 -O2` runs as a native core Wasm module under `wasmtime`, while `.NET 11.0.100` `browser-wasm` runs CoreCLR under Node.js (`<ImplicitUsings>enable</ImplicitUsings>`, `<PublishTrimmed>true</PublishTrimmed>`, `<InvariantGlobalization>true</InvariantGlobalization>`) using the IL interpreter/jiterpreter rather than Mono AOT. Payload sizes report both `dotnet.native.wasm` (`4,754,941 B`) and the combined JS+Wasm+DLL runtime payload (`*.wasm` + `dotnet*.js` + `*.dll`).
+
+| workload | csharpc `wasip1` B / ms | CoreCLR `dotnet.native.wasm` B (JS+Wasm+DLL payload B) / ms | speed ratio | parity |
+|---|---:|---:|---:|---|
+| hello | 51,065 / 22.1 | 4,754,941 (6,821,826) / 414.4 | 18.8× faster | byte-identical |
+| fib | 195,497 / 70.0 | 4,754,941 (6,821,826) / 2,276.6 | 32.5× faster | byte-identical |
+| nbody | 221,632 / 306.1 | 4,754,941 (6,823,874) / 23,629.0 | 77.2× faster | byte-identical |
+| binarytrees | 198,870 / 134.2 | 4,754,941 (6,822,850) / 2,908.5 | 21.7× faster | byte-identical |
+| sieve | 196,377 / 66.5 | 4,754,941 (6,822,338) / 2,616.5 | 39.3× faster | byte-identical |

@@ -101,6 +101,7 @@ for ((attempt = 1; attempt <= max_attempts; attempt++)); do
 
   if [ "$attempt" -lt "$max_attempts" ]; then
     echo "apt-get attempt $attempt/$max_attempts failed (exit $rc); retrying in ${retry_delay}s..." >&2
+    run_priv dpkg --configure -a || true
     sleep "$retry_delay"
   fi
 done

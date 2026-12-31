@@ -1,0 +1,7 @@
+wh mre: is=True as=True cast=ok
+wh mutex: is=True as=True cast=ok
+wh text: is=False as=False cast=invalid
+wh null: is=False as=False cast=null
+ewh are: is=True as=True cast=ok
+ewh mutex: is=False as=False cast=invalid
+str text: is=True as=True cast=ok

@@ -335,20 +335,21 @@ public sealed partial class FunctionCodeGen
     private LLVMValueRef ConstAllOnes(SimdElement e) => Native.LLVMConstAllOnes(RawOf(e));
 
     /// <summary>
-    /// <c>new Vector&lt;T&gt;(T value)</c> (every lane the value) and <c>new Vector&lt;T&gt;(ReadOnlySpan&lt;T&gt; / Span&lt;T&gt; values)</c> (the first 16 bytes; a span
-    /// that is too short throws ArgumentOutOfRangeException, as .NET's). Other forms (arrays, bytes) are an explicit diagnostic.
+    /// <c>new Vector&lt;T&gt;(T value)</c> (every lane the value), <c>new Vector&lt;T&gt;(ReadOnlySpan&lt;T&gt; / Span&lt;T&gt; values)</c> (the first vector width;
+    /// a span that is too short throws ArgumentOutOfRangeException), and <c>new Vector&lt;T&gt;(T[] values[, int index])</c> (matching
+    /// <c>Vector.Create(T[], int)</c> checks and messages).
     /// </summary>
     private LLVMValueRef? TrySimdCreation(IObjectCreationOperation creation, INamedTypeSymbol type)
     {
-        if (!IsSimdStruct(type) || creation.Constructor is not { Parameters.Length: 1 } constructor) return null;
+        if (!IsSimdStruct(type) || creation.Constructor is not { Parameters.Length: 1 or 2 } constructor) return null;
         var parameter = S(constructor.Parameters[0].Type);
         var element = ElementOfVector(type, creation);
-        if (SymbolEqualityComparer.Default.Equals(parameter, element.Type))
+        if (constructor.Parameters.Length == 1 && SymbolEqualityComparer.Default.Equals(parameter, element.Type))
         {
             var splatted = Raw(Splat(EmitArgumentValue(creation.Arguments[0]), element));
             return element.Width is 256 or 512 ? FromFlatWide(splatted) : splatted;
         }
-        if (parameter is INamedTypeSymbol { Name: "ReadOnlySpan" or "Span", TypeArguments: [var spanElement] } && TypeMapper.IsSpan(parameter))
+        if (constructor.Parameters.Length == 1 && parameter is INamedTypeSymbol { Name: "ReadOnlySpan" or "Span", TypeArguments: [var spanElement] } && TypeMapper.IsSpan(parameter))
         {
             var span = EmitArgumentValue(creation.Arguments[0]);
             var perVector = (element.Width / 8) / (int)T.Target.SizeOf(T.Storage(S(spanElement)));
@@ -361,7 +362,52 @@ public sealed partial class FunctionCodeGen
             var loaded = LoadRaw(SpanPointer(span), RawOf(element));
             return element.Width is 256 or 512 ? FromFlatWide(loaded) : loaded;
         }
+        if (parameter is IArrayTypeSymbol
+            && (constructor.Parameters.Length == 1 || S(constructor.Parameters[1].Type).SpecialType == SpecialType.System_Int32))
+        {
+            var array = EmitArgumentValue(creation.Arguments[0]);
+            var index = constructor.Parameters.Length == 2 ? EmitArgumentValue(creation.Arguments[1]) : default;
+            var loaded = EmitSimdArrayAccess(element, array, index, constructor.Parameters.Length == 2, create: true, vector: default);
+            return element.Width is 256 or 512 ? FromFlatWide(loaded) : loaded;
+        }
         return null;
+    }
+
+    private LLVMValueRef EmitSimdArrayAccess(SimdElement e, LLVMValueRef array, LLVMValueRef indexArg, bool hasIndex, bool create, LLVMValueRef vector)
+    {
+        var raw = RawOf(e);
+        NullCheck(array);
+        var length = LoadArrayLength(array);
+        var index = hasIndex ? _b.Cast(LLVMOpcode.SExt, indexArg, L.I64) : L.ConstInt(L.I64, 0);
+        var count = L.ConstInt(L.I64, e.Count);
+        void Throw(LLVMValueRef bad, string exType, string message, string paramName)
+        {
+            var fail = NewBlock("simd.array.bad");
+            var ok = NewBlock("simd.array.ok");
+            _b.CondBr(bad, fail, ok);
+            _b.PositionAtEnd(fail);
+            ThrowNewLibraryException(
+                _m.Compilation.GetTypeByMetadataName(exType)!,
+                _m.LoadStringLiteral(_b, message, cold: true),
+                _m.LoadStringLiteral(_b, paramName, cold: true));
+            _b.PositionAtEnd(ok);
+        }
+        var room = _b.BinOp(LLVMOpcode.Sub, length, index);
+        if (create)
+            Throw(hasIndex ? _b.BinOp(LLVMOpcode.Or, _b.ICmp(LLVMIntPredicate.SLT, index, L.ConstInt(L.I64, 0)), _b.ICmp(LLVMIntPredicate.SLT, room, count))
+                : _b.ICmp(LLVMIntPredicate.SLT, length, count),
+                "System.ArgumentOutOfRangeException", "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')", "index");
+        else
+        {
+            if (hasIndex)
+                Throw(_b.ICmp(LLVMIntPredicate.UGE, index, length), "System.ArgumentOutOfRangeException",
+                    "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'startIndex')", "startIndex");
+            Throw(_b.ICmp(LLVMIntPredicate.SLT, room, count), "System.ArgumentException", "Destination is too short. (Parameter 'destination')", "destination");
+        }
+        var start = Offset(_b.StructGep(T.ArrayHeader(L.I8), array, 2), index, e);
+        if (create) return LoadRaw(start, raw);
+        Native.LLVMSetAlignment(_b.Store(vector, start), 1);
+        return default;
     }
 
     private LLVMValueRef? TrySimdCall(IInvocationOperation inv, IMethodSymbol target)
@@ -494,38 +540,8 @@ public sealed partial class FunctionCodeGen
                 var arrayAt = -1;
                 for (var i = 0; i < target.Parameters.Length; i++)
                     if (target.Parameters[i].Type is IArrayTypeSymbol) { arrayAt = i; break; }
-                var array = a[arrayAt];
-                var vector = create ? default : target.IsStatic ? a[0] : instance;
-                NullCheck(array);
-                var length = LoadArrayLength(array);
-                var index = a.Length > arrayAt + 1 ? _b.Cast(LLVMOpcode.SExt, a[arrayAt + 1], L.I64) : L.ConstInt(L.I64, 0);
                 var hasIndex = a.Length > arrayAt + 1;
-                var count = L.ConstInt(L.I64, e.Count);
-                void Throw(LLVMValueRef bad, string type, string message)
-                {
-                    var fail = NewBlock("simd.array.bad");
-                    var ok = NewBlock("simd.array.ok");
-                    _b.CondBr(bad, fail, ok);
-                    _b.PositionAtEnd(fail);
-                    ThrowNewLibraryException(_m.Compilation.GetTypeByMetadataName(type)!, message);
-                    _b.PositionAtEnd(ok);
-                }
-                var room = _b.BinOp(LLVMOpcode.Sub, length, index);
-                if (create)
-                    Throw(hasIndex ? _b.BinOp(LLVMOpcode.Or, _b.ICmp(LLVMIntPredicate.SLT, index, L.ConstInt(L.I64, 0)), _b.ICmp(LLVMIntPredicate.SLT, room, count))
-                        : _b.ICmp(LLVMIntPredicate.SLT, length, count),
-                        "System.ArgumentOutOfRangeException", "Index was out of range. Must be non-negative and less than or equal to the size of the collection. (Parameter 'index')");
-                else
-                {
-                    if (hasIndex)
-                        Throw(_b.ICmp(LLVMIntPredicate.UGE, index, length), "System.ArgumentOutOfRangeException",
-                            "Index was out of range. Must be non-negative and less than the size of the collection. (Parameter 'startIndex')");
-                    Throw(_b.ICmp(LLVMIntPredicate.SLT, room, count), "System.ArgumentException", "Destination is too short. (Parameter 'destination')");
-                }
-                var start = Offset(_b.StructGep(T.ArrayHeader(L.I8), array, 2), index, e);
-                if (create) return LoadRaw(start, raw);
-                Native.LLVMSetAlignment(_b.Store(vector, start), 1);
-                return default;
+                return EmitSimdArrayAccess(e, a[arrayAt], hasIndex ? a[arrayAt + 1] : default, hasIndex, create, create ? default : target.IsStatic ? a[0] : instance);
             }
             case "WidenLower" or "WidenUpper" when a.Length == 1:
             {

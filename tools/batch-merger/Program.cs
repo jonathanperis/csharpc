@@ -15,6 +15,9 @@ internal sealed class Manifest
     [JsonPropertyName("out_dir")]
     public string? OutDir { get; set; }
 
+    [JsonPropertyName("classify")]
+    public bool Classify { get; set; }
+
     [JsonPropertyName("directives")]
     public List<string> Directives { get; set; } = [];
 
@@ -70,10 +73,13 @@ internal static class Program
     private static int Main(string[] args)
     {
         string? manifestPath = null;
+        var classifyFlag = false;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--manifest" && i + 1 < args.Length)
                 manifestPath = args[++i];
+            else if (args[i] == "--classify")
+                classifyFlag = true;
             else
             {
                 Console.Error.WriteLine($"batch-merger: unknown argument '{args[i]}'");
@@ -83,7 +89,7 @@ internal static class Program
 
         if (string.IsNullOrEmpty(manifestPath) || !File.Exists(manifestPath))
         {
-            Console.Error.WriteLine("usage: BatchMerger --manifest <manifest.json>");
+            Console.Error.WriteLine("usage: BatchMerger --manifest <manifest.json> [--classify]");
             return 2;
         }
 
@@ -91,6 +97,8 @@ internal static class Program
             ?? throw new InvalidOperationException("empty manifest");
 
         var result = new MergeResult();
+        if (classifyFlag || manifest.Classify)
+            return RunClassify(manifest, result);
         if (!string.IsNullOrWhiteSpace(manifest.OutDir))
             return RunMultiFile(manifest, result);
 
@@ -134,22 +142,35 @@ internal static class Program
         return 0;
     }
 
+    private static int RunClassify(Manifest manifest, MergeResult result)
+    {
+        for (var i = 0; i < manifest.Samples.Count; i++)
+        {
+            var entry = manifest.Samples[i];
+            if (!TryPrepareMultiFile(entry, $"__B_{i}", $"__Entry_{i}", manifest.Directives, out _, out var skipReason))
+                result.Skipped[entry.Name] = skipReason;
+            else
+                result.Included.Add(entry.Name);
+        }
+        Console.WriteLine(JsonSerializer.Serialize(result));
+        return 0;
+    }
+
     private static int RunMultiFile(Manifest manifest, MergeResult result)
     {
         var outDir = Path.GetFullPath(manifest.OutDir!);
-        var usedGlobalTypes = new HashSet<string>(StringComparer.Ordinal);
         var prepared = new List<(PreparedSample Sample, string FileName)>(manifest.Samples.Count);
 
         for (var i = 0; i < manifest.Samples.Count; i++)
         {
             var entry = manifest.Samples[i];
+            var ns = $"__B_{i}";
             var entryClass = $"__Entry_{i}";
-            if (!TryPrepareMultiFile(entry, entryClass, manifest.Directives, usedGlobalTypes, out var sample, out var sampleTypes, out var skipReason))
+            if (!TryPrepareMultiFile(entry, ns, entryClass, manifest.Directives, out var sample, out var skipReason))
             {
                 result.Skipped[entry.Name] = skipReason;
                 continue;
             }
-            usedGlobalTypes.UnionWith(sampleTypes);
             prepared.Add((sample!, $"s_{i}.cs"));
             result.Included.Add(entry.Name);
         }
@@ -200,15 +221,14 @@ internal static class Program
 
     private static bool TryPrepareMultiFile(
         SampleEntry entry,
+        string ns,
         string entryClass,
         List<string> manifestDirectives,
-        HashSet<string> usedGlobalTypes,
         out PreparedSample? prepared,
-        out HashSet<string> sampleTypes,
         out string skipReason)
     {
         prepared = null;
-        sampleTypes = new HashSet<string>(StringComparer.Ordinal);
+        var sampleTypes = new HashSet<string>(StringComparer.Ordinal);
         skipReason = "";
 
         if (!File.Exists(entry.Path))
@@ -305,10 +325,10 @@ internal static class Program
                 case MemberAccessExpressionSyntax ma:
                     var memberName = ma.Name.Identifier.ValueText;
                     var exprText = ma.Expression.ToString().Replace("global::", "", StringComparison.Ordinal);
+                    // Per-process mutations (SetEnvironmentVariable, Console.SetOut/In/Error, CultureInfo.Current*)
+                    // are safe because every sample runs in its own fresh OS process via __BatchDriver.
                     if ((exprText is "Assembly" or "System.Reflection.Assembly") ||
-                        ((exprText is "Environment" or "System.Environment") && memberName is "Exit" or "SetEnvironmentVariable") ||
-                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError") ||
-                        ((exprText is "CultureInfo" or "System.Globalization.CultureInfo") && memberName is "CurrentCulture" or "CurrentUICulture" or "DefaultThreadCurrentCulture" or "DefaultThreadCurrentUICulture") ||
+                        ((exprText is "Environment" or "System.Environment") && memberName == "Exit") ||
                         ((exprText is "AppContext" or "System.AppContext") && memberName == "SetSwitch"))
                     {
                         skipReason = $"forbidden-call:{exprText}.{memberName}";
@@ -320,19 +340,6 @@ internal static class Program
 
         var globalStatements = root.Members.OfType<GlobalStatementSyntax>().ToList();
         var otherMembers = root.Members.Where(m => m is not GlobalStatementSyntax).ToList();
-
-        // Reject global extension methods in multi-file global scope (overload resolution leaks across samples).
-        foreach (var cd in otherMembers.OfType<ClassDeclarationSyntax>())
-        {
-            if (cd.Members.OfType<MethodDeclarationSyntax>().Any(md =>
-                    md.Modifiers.Any(m => m.IsKind(SyntaxKind.StaticKeyword)) &&
-                    md.ParameterList.Parameters.Count > 0 &&
-                    md.ParameterList.Parameters[0].Modifiers.Any(m => m.IsKind(SyntaxKind.ThisKeyword))))
-            {
-                skipReason = "global-extension-method";
-                return false;
-            }
-        }
 
         var usingsText = new StringBuilder();
         foreach (var u in root.Usings)
@@ -393,11 +400,6 @@ internal static class Program
                     skipReason = "shadows-system-type";
                     return false;
                 }
-                if (sampleTypes.Overlaps(usedGlobalTypes))
-                {
-                    skipReason = "type-collision";
-                    return false;
-                }
 
                 var isStruct = partialPrograms[0] is StructDeclarationSyntax;
                 var kindKw = isStruct ? "struct" : "class";
@@ -406,6 +408,8 @@ internal static class Program
                     rewriters[p] = new EntryTypeRewriter(new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance) { p }, entryClass, null);
 
                 var sb = new StringBuilder();
+                sb.AppendLine($"namespace {ns}");
+                sb.AppendLine("{");
                 if (usingsText.Length > 0)
                     sb.AppendLine(usingsText.ToString());
                 sb.AppendLine(hasAwait
@@ -421,12 +425,13 @@ internal static class Program
                         : m.ToFullString();
                     sb.AppendLine(text);
                 }
+                sb.AppendLine("}");
 
                 var call = hasAwait
-                    ? $"{entryClass}.__Run().GetAwaiter().GetResult(); return 0;"
-                    : $"{entryClass}.__Run(); return 0;";
+                    ? $"{ns}.{entryClass}.__Run().GetAwaiter().GetResult(); return 0;"
+                    : $"{ns}.{entryClass}.__Run(); return 0;";
 
-                prepared = new PreparedSample(entry.Name, "", sb.ToString(), call);
+                prepared = new PreparedSample(entry.Name, ns, sb.ToString(), call);
                 return true;
             }
             else
@@ -437,13 +442,15 @@ internal static class Program
                     return false;
                 }
                 CollectGlobalTypes(otherMembers, skipSet: null, sampleTypes);
-                if (sampleTypes.Overlaps(usedGlobalTypes))
+                if (sampleTypes.Overlaps(s_shadowedSystemTypes))
                 {
-                    skipReason = "type-collision";
+                    skipReason = "shadows-system-type";
                     return false;
                 }
 
                 var sb = new StringBuilder();
+                sb.AppendLine($"namespace {ns}");
+                sb.AppendLine("{");
                 if (usingsText.Length > 0)
                     sb.AppendLine(usingsText.ToString());
                 sb.AppendLine(hasAwait
@@ -454,12 +461,13 @@ internal static class Program
                 sb.AppendLine("} }");
                 foreach (var m in otherMembers)
                     sb.AppendLine(m.ToFullString());
+                sb.AppendLine("}");
 
                 var call = hasAwait
-                    ? $"{entryClass}.__Run().GetAwaiter().GetResult(); return 0;"
-                    : $"{entryClass}.__Run(); return 0;";
+                    ? $"{ns}.{entryClass}.__Run().GetAwaiter().GetResult(); return 0;"
+                    : $"{ns}.{entryClass}.__Run(); return 0;";
 
-                prepared = new PreparedSample(entry.Name, "", sb.ToString(), call);
+                prepared = new PreparedSample(entry.Name, ns, sb.ToString(), call);
                 return true;
             }
         }
@@ -531,27 +539,22 @@ internal static class Program
             skipReason = "shadows-system-type";
             return false;
         }
-        if (sampleTypes.Overlaps(usedGlobalTypes))
-        {
-            skipReason = "type-collision";
-            return false;
-        }
 
         var retText = entryMethod.ReturnType.ToString().Trim();
         string dispatchCall;
         switch (retText)
         {
             case "void":
-                dispatchCall = $"{targetTypeName}.__BatchMain(); return 0;";
+                dispatchCall = $"{ns}.{targetTypeName}.__BatchMain(); return 0;";
                 break;
             case "int":
             case "Int32":
             case "System.Int32":
-                dispatchCall = $"return {targetTypeName}.__BatchMain();";
+                dispatchCall = $"return {ns}.{targetTypeName}.__BatchMain();";
                 break;
             case "Task":
             case "System.Threading.Tasks.Task":
-                dispatchCall = $"{targetTypeName}.__BatchMain().GetAwaiter().GetResult(); return 0;";
+                dispatchCall = $"{ns}.{targetTypeName}.__BatchMain().GetAwaiter().GetResult(); return 0;";
                 break;
             case "Task<int>":
             case "System.Threading.Tasks.Task<int>":
@@ -559,7 +562,7 @@ internal static class Program
             case "Task<System.Int32>":
             case "System.Threading.Tasks.Task<Int32>":
             case "System.Threading.Tasks.Task<System.Int32>":
-                dispatchCall = $"return {targetTypeName}.__BatchMain().GetAwaiter().GetResult();";
+                dispatchCall = $"return {ns}.{targetTypeName}.__BatchMain().GetAwaiter().GetResult();";
                 break;
             default:
                 skipReason = $"unsupported-main-return:{retText}";
@@ -568,6 +571,8 @@ internal static class Program
 
         var rewriter = new EntryTypeRewriter(entryParts, renameTo, entryMethod);
         var wrapped = new StringBuilder();
+        wrapped.AppendLine($"namespace {ns}");
+        wrapped.AppendLine("{");
         if (usingsText.Length > 0)
             wrapped.AppendLine(usingsText.ToString());
         foreach (var m in otherMembers)
@@ -575,8 +580,9 @@ internal static class Program
             var rewritten = entryParts.Contains(m) ? rewriter.Visit(m) : m;
             wrapped.AppendLine(rewritten.ToFullString());
         }
+        wrapped.AppendLine("}");
 
-        prepared = new PreparedSample(entry.Name, "", wrapped.ToString(), dispatchCall);
+        prepared = new PreparedSample(entry.Name, ns, wrapped.ToString(), dispatchCall);
         return true;
     }
 
@@ -710,9 +716,7 @@ internal static class Program
                     var memberName = ma.Name.Identifier.ValueText;
                     var exprText = ma.Expression.ToString().Replace("global::", "", StringComparison.Ordinal);
                     if ((exprText is "Assembly" or "System.Reflection.Assembly") ||
-                        ((exprText is "Environment" or "System.Environment") && memberName is "Exit" or "SetEnvironmentVariable") ||
-                        ((exprText is "Console" or "System.Console") && memberName is "SetOut" or "SetIn" or "SetError") ||
-                        ((exprText is "CultureInfo" or "System.Globalization.CultureInfo") && memberName is "CurrentCulture" or "CurrentUICulture" or "DefaultThreadCurrentCulture" or "DefaultThreadCurrentUICulture") ||
+                        ((exprText is "Environment" or "System.Environment") && memberName == "Exit") ||
                         ((exprText is "AppContext" or "System.AppContext") && memberName == "SetSwitch"))
                     {
                         skipReason = $"forbidden-call:{exprText}.{memberName}";
@@ -725,7 +729,7 @@ internal static class Program
         var globalStatements = root.Members.OfType<GlobalStatementSyntax>().ToList();
         var otherMembers = root.Members.Where(m => m is not GlobalStatementSyntax).ToList();
 
-        // Reject global extension methods in multi-file global scope (overload resolution leaks across samples).
+        // Reject global extension methods in single-file mode (overload resolution can leak across samples).
         foreach (var cd in otherMembers.OfType<ClassDeclarationSyntax>())
         {
             if (cd.Members.OfType<MethodDeclarationSyntax>().Any(md =>
@@ -776,27 +780,77 @@ internal static class Program
                 return false;
             }
 
-            var sb = new StringBuilder();
-            sb.AppendLine($"namespace {ns}");
-            sb.AppendLine("{");
-            if (usingsText.Length > 0)
-                sb.AppendLine(usingsText.ToString());
-            sb.AppendLine(hasAwait
-                ? "internal static class __Entry { internal static async global::System.Threading.Tasks.Task __Run() {"
-                : "internal static class __Entry { internal static void __Run() {");
-            foreach (var gs in globalStatements)
-                sb.AppendLine(gs.ToFullString());
-            sb.AppendLine("} }");
-            foreach (var m in otherMembers)
-                sb.AppendLine(m.ToFullString());
-            sb.AppendLine("}");
+            var partialPrograms = otherMembers
+                .OfType<TypeDeclarationSyntax>()
+                .Where(td => td is (ClassDeclarationSyntax or StructDeclarationSyntax) &&
+                             td.Identifier.ValueText == "Program" &&
+                             td.Modifiers.Any(m => m.IsKind(SyntaxKind.PartialKeyword)))
+                .ToList();
 
-            var call = hasAwait
-                ? $"{ns}.__Entry.__Run().GetAwaiter().GetResult(); return 0;"
-                : $"{ns}.__Entry.__Run(); return 0;";
+            if (partialPrograms.Count > 0)
+            {
+                if (partialPrograms.Any(p => p.TypeParameterList is not null || p.Modifiers.Any(m => m.IsKind(SyntaxKind.FileKeyword))))
+                {
+                    skipReason = "unsupported-partial-program";
+                    return false;
+                }
+                var isStruct = partialPrograms[0] is StructDeclarationSyntax;
+                var kindKw = isStruct ? "struct" : "class";
+                var rewriters = new Dictionary<MemberDeclarationSyntax, EntryTypeRewriter>(ReferenceEqualityComparer.Instance);
+                foreach (var p in partialPrograms)
+                    rewriters[p] = new EntryTypeRewriter(new HashSet<MemberDeclarationSyntax>(ReferenceEqualityComparer.Instance) { p }, "__Entry", null);
 
-            prepared = new PreparedSample(entry.Name, ns, sb.ToString(), call);
-            return true;
+                var sb = new StringBuilder();
+                sb.AppendLine($"namespace {ns}");
+                sb.AppendLine("{");
+                if (usingsText.Length > 0)
+                    sb.AppendLine(usingsText.ToString());
+                sb.AppendLine(hasAwait
+                    ? $"internal partial {kindKw} __Entry {{ internal static async global::System.Threading.Tasks.Task __Run() {{"
+                    : $"internal partial {kindKw} __Entry {{ internal static void __Run() {{");
+                foreach (var gs in globalStatements)
+                    sb.AppendLine(gs.ToFullString());
+                sb.AppendLine("} }");
+                foreach (var m in otherMembers)
+                {
+                    var text = rewriters.TryGetValue(m, out var rw)
+                        ? rw.Visit(m).ToFullString()
+                        : m.ToFullString();
+                    sb.AppendLine(text);
+                }
+                sb.AppendLine("}");
+
+                var call = hasAwait
+                    ? $"{ns}.__Entry.__Run().GetAwaiter().GetResult(); return 0;"
+                    : $"{ns}.__Entry.__Run(); return 0;";
+
+                prepared = new PreparedSample(entry.Name, ns, sb.ToString(), call);
+                return true;
+            }
+            else
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine($"namespace {ns}");
+                sb.AppendLine("{");
+                if (usingsText.Length > 0)
+                    sb.AppendLine(usingsText.ToString());
+                sb.AppendLine(hasAwait
+                    ? "internal static class __Entry { internal static async global::System.Threading.Tasks.Task __Run() {"
+                    : "internal static class __Entry { internal static void __Run() {");
+                foreach (var gs in globalStatements)
+                    sb.AppendLine(gs.ToFullString());
+                sb.AppendLine("} }");
+                foreach (var m in otherMembers)
+                    sb.AppendLine(m.ToFullString());
+                sb.AppendLine("}");
+
+                var call = hasAwait
+                    ? $"{ns}.__Entry.__Run().GetAwaiter().GetResult(); return 0;"
+                    : $"{ns}.__Entry.__Run(); return 0;";
+
+                prepared = new PreparedSample(entry.Name, ns, sb.ToString(), call);
+                return true;
+            }
         }
 
         // Explicit Main method case: collect all static Main methods across the file.

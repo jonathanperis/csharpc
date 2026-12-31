@@ -198,10 +198,19 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
     /// (variance up to 21 type parameters is registered with csrt_register_variant_interface). Multi-dimensional arrays keep
     /// their instantiations exact.
     /// </summary>
+    private static bool IsWaitHandleBase(ITypeSymbol type) =>
+        type is INamedTypeSymbol
+        {
+            Name: "WaitHandle" or "EventWaitHandle",
+            ContainingType: null,
+            ContainingNamespace: { Name: "Threading", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } }
+        };
+
     private static bool IsPlainReference(ITypeSymbol type) => type switch
     {
         IArrayTypeSymbol array => array.IsSZArray,
         INamedTypeSymbol { TypeKind: TypeKind.Delegate } d => d.TypeArguments.Length <= 21,
+        _ when IsWaitHandleBase(type) => false,
         _ => true,
     };
 
@@ -341,7 +350,10 @@ internal sealed class SharedGenerics(Compilation compilation, IlAssemblySet? il,
             if (argument.IsReferenceType)
             {
                 anyRef = true;
-                if (!IsPlainReference(argument)) return argument is IArrayTypeSymbol ? "multi-dimensional array argument" : "delegate argument";
+                if (!IsPlainReference(argument))
+                    return argument is IArrayTypeSymbol ? "multi-dimensional array argument"
+                        : IsWaitHandleBase(argument) ? "WaitHandle base argument"
+                        : "delegate argument";
                 leafCount++;
                 return leafCount > MarkerCount ? "more than " + MarkerCount + " reference-type arguments" : null;
             }

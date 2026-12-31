@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       app:
-        description: "Optional filter (all, cushtyui, douze, mimekit)"
+        description: "Optional filter (all, avalonia, agentsdk, cushtyui, douze, mimekit)"
         required: false
         default: "all"
   schedule:
@@ -55,39 +55,29 @@ jobs:
           set -uo pipefail
           mkdir -p "$WORK" "$WORK/logs"
           SUMMARY="$WORK/summary.md"
+          FAIL_COUNT=0
           echo "| App | Status | csharpc bytes | NativeAOT bytes | Notes |" > "$SUMMARY"
           echo "|---|---|---:|---:|---|" >> "$SUMMARY"
 
           record_row() {
             echo "| $1 | $2 | $3 | $4 | $5 |" >> "$SUMMARY"
+            if [[ "$2" != "PASS" ]]; then FAIL_COUNT=$((FAIL_COUNT + 1)); fi
           }
 
-          measure_app() {
-            local id="$1" repo="$2" ref="$3" proj="$4" extra_props="$5" smoke_args="$6"
+          measure_proj() {
+            local id="$1" proj_path="$2" extra_props="$3" run_smoke="$4" smoke_args="$5" timeout_s="${6:-1200}"
             if [[ "$FILTER" != "all" && "$FILTER" != "$id" ]]; then return 0; fi
-            local src="$WORK/$id-src"
             local out_cs="$WORK/$id-cs"
             local out_aot="$WORK/$id-aot"
-            echo "=== $id ($repo @ $ref) ==="
-            if ! git clone --depth 1 "$repo" "$src" > "$WORK/logs/$id-clone.log" 2>&1; then
-              record_row "$id" "CLONE_FAIL" "-" "-" "git clone failed"
-              return 0
-            fi
-            if [[ -n "$ref" ]]; then
-              git -C "$src" fetch --depth 1 origin "$ref" >> "$WORK/logs/$id-clone.log" 2>&1 || true
-              git -C "$src" checkout --detach "$ref" >> "$WORK/logs/$id-clone.log" 2>&1 || true
-            fi
-
             local cs_bytes="-" aot_bytes="-" status="PASS" note=""
-            if dotnet publish "$src/$proj" -c Release -r linux-x64 -o "$out_cs" \
-              -p:PublishAot=true \
+            if timeout "$timeout_s" dotnet publish "$proj_path" -c Release -r linux-x64 -o "$out_cs" \
               -p:CustomAfterMicrosoftCommonTargets="$TARGETS" \
               -p:CsharpcCompilerPath="$CSHARPC" \
               $extra_props > "$WORK/logs/$id-csharpc.log" 2>&1; then
               local cs_bin
               cs_bin="$(find "$out_cs" -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.dbg' | head -n 1)"
               [[ -n "$cs_bin" ]] && cs_bytes="$(wc -c < "$cs_bin" | tr -d ' ')"
-              if [[ -n "$smoke_args" && -n "$cs_bin" ]]; then
+              if [[ "$run_smoke" == "true" && -n "$cs_bin" ]]; then
                 timeout 60 "$cs_bin" $smoke_args > "$WORK/logs/$id-cs.out" 2>&1 || { status="SMOKE_FAIL"; note="csharpc smoke exited $?"; }
               fi
             else
@@ -95,18 +85,19 @@ jobs:
               note="csharpc publish failed"
             fi
 
-            if dotnet publish "$src/$proj" -c Release -r linux-x64 -o "$out_aot" \
-              -p:PublishAot=true $extra_props > "$WORK/logs/$id-aot.log" 2>&1; then
+            if timeout "$timeout_s" dotnet publish "$proj_path" -c Release -r linux-x64 -o "$out_aot" \
+              $extra_props > "$WORK/logs/$id-aot.log" 2>&1; then
               local aot_bin
               aot_bin="$(find "$out_aot" -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.dbg' | head -n 1)"
               [[ -n "$aot_bin" ]] && aot_bytes="$(wc -c < "$aot_bin" | tr -d ' ')"
-              if [[ "$status" == "PASS" && -n "$smoke_args" && -n "$aot_bin" ]]; then
+              if [[ "$status" == "PASS" && "$run_smoke" == "true" && -n "$aot_bin" ]]; then
                 if timeout 60 "$aot_bin" $smoke_args > "$WORK/logs/$id-aot.out" 2>&1; then
                   if ! cmp -s "$WORK/logs/$id-cs.out" "$WORK/logs/$id-aot.out"; then
                     status="DIFF"
                     note="stdout mismatch vs NativeAOT"
                   fi
                 else
+                  status="AOT_SMOKE_FAIL"
                   note="NativeAOT smoke exited $?"
                 fi
               fi
@@ -117,12 +108,100 @@ jobs:
             record_row "$id" "$status" "$cs_bytes" "$aot_bytes" "${note:-ok}"
           }
 
-          measure_app "cushtyui" "https://github.com/Geevo/CushtyUI.git" "fe2047b" "samples/Gallery/Gallery.csproj" "-p:CushtyGlibcFloor=none" "--check"
-          measure_app "douze" "https://github.com/sebastienros/douze.git" "" "src/Douze/Douze.csproj" "" "--version"
-          measure_app "mimekit" "https://github.com/jstedfast/MimeKit.git" "5.1.1" "MimeKit/MimeKit.csproj" "-p:IsTrimmable=true" ""
+          measure_app() {
+            local id="$1" repo="$2" ref="$3" proj="$4" extra_props="$5" run_smoke="$6" smoke_args="$7" timeout_s="${8:-1200}"
+            if [[ "$FILTER" != "all" && "$FILTER" != "$id" ]]; then return 0; fi
+            local src="$WORK/$id-src"
+            echo "=== $id ($repo @ $ref) ==="
+            if ! git clone --depth 1 "$repo" "$src" > "$WORK/logs/$id-clone.log" 2>&1; then
+              record_row "$id" "CLONE_FAIL" "-" "-" "git clone failed"
+              return 0
+            fi
+            if [[ -n "$ref" ]]; then
+              if ! git -C "$src" fetch --depth 1 origin "$ref" >> "$WORK/logs/$id-clone.log" 2>&1 || \
+                 ! git -C "$src" checkout --detach "$ref" >> "$WORK/logs/$id-clone.log" 2>&1; then
+                record_row "$id" "CLONE_FAIL" "-" "-" "git checkout $ref failed"
+                return 0
+              fi
+            fi
+            measure_proj "$id" "$src/$proj" "$extra_props" "$run_smoke" "$smoke_args" "$timeout_s"
+          }
+
+          # Console smoke projects for library ecosystems (Avalonia 12.2.2 and MimeKit 5.1.1).
+          if [[ "$FILTER" == "all" || "$FILTER" == "avalonia" ]]; then
+            mkdir -p "$WORK/avalonia-smoke"
+            cat > "$WORK/avalonia-smoke/AvaloniaSmoke.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.2" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
+  </ItemGroup>
+</Project>
+PROJ
+            cat > "$WORK/avalonia-smoke/Program.cs" <<'CS'
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Themes.Fluent;
+var app = new Application();
+var theme = new FluentTheme();
+var panel = new StackPanel();
+var label = new TextBlock { Text = "Smoke" };
+var button = new Button { Content = "OK", Padding = new Thickness(8, 4), CornerRadius = new CornerRadius(4) };
+panel.Children.Add(label);
+panel.Children.Add(button);
+Console.WriteLine($"avalonia-ok:{panel.Children.Count}:{label.Text}:{button.Content}:{button.CornerRadius.TopLeft}:{theme.GetType().Name}:{app.GetType().Name}");
+CS
+            measure_proj "avalonia" "$WORK/avalonia-smoke/AvaloniaSmoke.csproj" "-p:PublishAot=true" "true" "" 1200
+          fi
+
+          if [[ "$FILTER" == "all" || "$FILTER" == "mimekit" ]]; then
+            mkdir -p "$WORK/mimekit-smoke"
+            cat > "$WORK/mimekit-smoke/MimeKitSmoke.csproj" <<'PROJ'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="MimeKit" Version="5.1.1" />
+  </ItemGroup>
+</Project>
+PROJ
+            cat > "$WORK/mimekit-smoke/Program.cs" <<'CS'
+using MimeKit;
+var msg = new MimeMessage();
+msg.From.Add(new MailboxAddress("Sender", "sender@example.com"));
+msg.To.Add(new MailboxAddress("Recipient", "recipient@example.com"));
+msg.Subject = "Smoke";
+msg.Body = new TextPart("plain") { Text = "Hello MimeKit" };
+Console.WriteLine($"mimekit-ok:{msg.Subject}:{msg.From.Count}:{msg.To.Count}:{((TextPart)msg.Body).Text}");
+CS
+            measure_proj "mimekit" "$WORK/mimekit-smoke/MimeKitSmoke.csproj" "-p:PublishAot=true" "true" "" 1200
+          fi
+
+          # CushtyUI sets PublishAot in Gallery.csproj; do not force global -p:PublishAot=true onto tool/reference projects.
+          measure_app "cushtyui" "https://github.com/Geevo/CushtyUI.git" "fe2047b0c3055ced1f74c67e88d0113c75f32b2f" "samples/Gallery/Gallery.csproj" "-p:CushtyGlibcFloor=none" "true" "--check" 1200
+          measure_app "agentsdk" "https://github.com/iamadamreed/AgentSDK.NET.git" "c2f32b16540f03091eef9c5dc3290a4f912a871d" "samples/AgentSdk.AotSmoke/AgentSdk.AotSmoke.csproj" "-p:PublishAot=true" "true" "" 1200
+          measure_app "douze" "https://github.com/sebastienros/douze.git" "f75b20e6d78012acf1f1b612e7964252fc765ed3" "Douze/Douze.csproj" "-p:PublishAot=true -p:UseSatoriGC=false" "true" "--version" 1800
 
           cat "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           cat "$SUMMARY"
+          if [[ "$FAIL_COUNT" -ne 0 ]]; then
+            echo "::error::${FAIL_COUNT} real-world app check(s) failed"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
