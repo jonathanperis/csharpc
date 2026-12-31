@@ -44,6 +44,7 @@ on:
       - "tools/pack-tool-pointer.sh"
       - "tools/smoke-release.sh"
       - "tools/pack-sdk.sh"
+      - "tools/pack-sdk-llvm.sh"
       - "tools/smoke-sdk.sh"
       - "src/Csharpc/Csharpc.csproj"
       - "src/Csharpc.Sdk/**"
@@ -274,9 +275,10 @@ jobs:
 
       - name: Pack release bundle and RID tool package
         run: |
-          chmod +x tools/pack-release.sh
+          chmod +x tools/pack-release.sh tools/pack-sdk-llvm.sh
           export CSHARPC_VERSION='${{ needs.setup.outputs.version }}'
           tools/pack-release.sh "${{ matrix.rid }}" "$PWD/artifacts/release"
+          tools/pack-sdk-llvm.sh "${{ matrix.rid }}" "$CSHARPC_VERSION" "$PWD/artifacts/sdk-llvm"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -285,6 +287,14 @@ jobs:
           path: |
             artifacts/release/csharpc-*-${{ matrix.rid }}.*
             artifacts/release/nupkg/csharpc.${{ matrix.rid }}.*.nupkg
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-llvm-${{ matrix.rid }}
+          overwrite: true
+          path: artifacts/sdk-llvm/runtime.${{ matrix.rid }}.Csharpc.LibLLVM.*.nupkg
           if-no-files-found: error
           retention-days: 1
 
@@ -438,7 +448,7 @@ jobs:
 
   smoke-sdk:
     name: smoke (Csharpc.Sdk)
-    needs: [setup, build-sdk]
+    needs: [setup, build, build-sdk]
     if: ${{ !cancelled() && needs.setup.outputs.should_run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -459,10 +469,15 @@ jobs:
           name: sdk-package
           path: sdk
 
-      - name: Install LLVM 20, clang and lld (Linux)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-llvm-linux-x64
+          path: sdk
+
+      - name: Install clang and lld only (Linux)
         uses: ./.github/actions/apt-install
         with:
-          packages: llvm-20 clang-20 libllvm20 lld-20
+          packages: clang-20 lld-20
           link-clang: "true"
 
       - name: Cache .NET 11 SDK
@@ -480,10 +495,12 @@ jobs:
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
 
-      - name: Smoke-test Csharpc.Sdk package
+      - name: Smoke-test Csharpc.Sdk package with bundled LibLLVM pack
         run: |
           chmod +x tools/smoke-sdk.sh
-          tools/smoke-sdk.sh "sdk/Csharpc.Sdk.${{ needs.setup.outputs.version }}.nupkg"
+          tools/smoke-sdk.sh \
+            "sdk/Csharpc.Sdk.${{ needs.setup.outputs.version }}.nupkg" \
+            "sdk/runtime.linux-x64.Csharpc.LibLLVM.${{ needs.setup.outputs.version }}.nupkg"
 
   publish:
     name: publish
@@ -515,6 +532,12 @@ jobs:
         with:
           name: sdk-package
           path: sdk
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: sdk-llvm
+          pattern: sdk-llvm-*
+          merge-multiple: true
 
       - name: Cache .NET 11 SDK
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -553,10 +576,17 @@ jobs:
           test -f "sdk/Csharpc.Sdk.${VERSION}.nupkg" || { echo "missing sdk/Csharpc.Sdk.${VERSION}.nupkg"; ls -la sdk || true; exit 1; }
           cp "sdk/Csharpc.Sdk.${VERSION}.nupkg" nupkg/
           cp "sdk/Csharpc.Sdk.${VERSION}.nupkg" release-assets/
+          for llvm_pkg in sdk-llvm/runtime.*.Csharpc.LibLLVM."${VERSION}".nupkg; do
+            [[ -f $llvm_pkg ]] || continue
+            cp "$llvm_pkg" nupkg/
+            cp "$llvm_pkg" release-assets/
+          done
+          test "$(find nupkg -maxdepth 1 -name 'runtime.*.Csharpc.LibLLVM.*.nupkg' | wc -l)" -ge 4 \
+            || { echo "expected ≥4 LibLLVM RID nupkgs under nupkg/"; ls -la sdk-llvm nupkg || true; exit 1; }
           cd release-assets
           shopt -s nullglob
           archives=(csharpc-*.tar.gz csharpc-*.zip)
-          nupkgs=(csharpc."$VERSION".nupkg Csharpc.Sdk."$VERSION".nupkg)
+          nupkgs=(csharpc."$VERSION".nupkg Csharpc.Sdk."$VERSION".nupkg runtime.*.Csharpc.LibLLVM."$VERSION".nupkg)
           (( ${#archives[@]} > 0 )) || { echo "missing release archives"; ls -la; exit 1; }
           for pkg in "${nupkgs[@]}"; do
             [[ -f "$pkg" ]] || { echo "missing expected package $pkg"; ls -la; exit 1; }
@@ -592,6 +622,13 @@ jobs:
             --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
             --api-key "$GH_PACKAGES_TOKEN" \
             --skip-duplicate
+          for pkg in nupkg/runtime.*.Csharpc.LibLLVM.*.nupkg; do
+            [[ -f $pkg ]] || continue
+            dotnet nuget push "$pkg" \
+              --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
+              --api-key "$GH_PACKAGES_TOKEN" \
+              --skip-duplicate
+          done
           dotnet nuget push "nupkg/Csharpc.Sdk.${VERSION}.nupkg" \
             --source "https://nuget.pkg.github.com/jonathanperis/index.json" \
             --api-key "$GH_PACKAGES_TOKEN" \
@@ -671,6 +708,7 @@ jobs:
             release-assets/*.sizes.txt
             release-assets/csharpc.*.nupkg
             release-assets/Csharpc.Sdk.*.nupkg
+            release-assets/runtime.*.Csharpc.LibLLVM.*.nupkg
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -695,6 +733,10 @@ jobs:
           done
           dotnet nuget push nupkg/csharpc."${{ needs.setup.outputs.version }}".nupkg \
             --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          for pkg in nupkg/runtime.*.Csharpc.LibLLVM.*.nupkg; do
+            [[ -f $pkg ]] || continue
+            dotnet nuget push "$pkg" --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
           dotnet nuget push nupkg/Csharpc.Sdk."${{ needs.setup.outputs.version }}".nupkg \
             --api-key "$KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
@@ -729,7 +771,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ $KEEP =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::'$KEEP' is not a SemVer version"; exit 1; }
-          for id in csharpc csharpc.linux-x64 csharpc.linux-arm64 csharpc.osx-arm64 csharpc.win-x64 csharpc.sdk; do
+          for id in csharpc csharpc.linux-x64 csharpc.linux-arm64 csharpc.osx-arm64 csharpc.win-x64 csharpc.sdk runtime.linux-x64.csharpc.libllvm runtime.linux-arm64.csharpc.libllvm runtime.osx-arm64.csharpc.libllvm runtime.win-x64.csharpc.libllvm; do
             versions="$(curl -fsSL "https://api.nuget.org/v3-flatcontainer/${id}/index.json" | jq -r '.versions[]' || true)"
             for v in $versions; do
               [[ ${v,,} == "${KEEP,,}" ]] && { echo "keep $id $v"; continue; }

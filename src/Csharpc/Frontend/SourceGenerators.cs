@@ -32,6 +32,10 @@ public sealed record GeneratorInputs
     public IReadOnlyDictionary<string, string> Features { get; init; } = ImmutableDictionary<string, string>.Empty;
     /// <summary>csc's base directory for generated files (its /out directory): generated trees' paths, as PDBs and stack traces show them.</summary>
     public string? GeneratedFilesDirectory { get; init; }
+    /// <summary>True when MSBuild already ran this project's source generators (even if they emitted zero files).</summary>
+    public bool PreGenerated { get; init; }
+    /// <summary>Pre-emitted .g.cs files from MSBuild -t:Build -p:EmitCompilerGeneratedFiles=true when standalone NativeAOT delegates third-party source generators.</summary>
+    public IReadOnlyList<string> PreGeneratedFiles { get; init; } = [];
 }
 
 /// <summary>
@@ -62,6 +66,33 @@ public static class SourceGenerators
     {
         diagnostics = [];
         if (Environment.GetEnvironmentVariable("CSHARPC_NO_GENERATORS") == "1") return compilation;
+        if (inputs is { PreGenerated: true })
+        {
+            if (inputs.PreGeneratedFiles.Count == 0) return compilation;
+            var preParseOptions = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions ?? new CSharpParseOptions(LanguageVersion.Preview);
+            List<Diagnostic> preDiags = [];
+            List<SyntaxTree> preTrees = [];
+            foreach (var file in inputs.PreGeneratedFiles)
+            {
+                if (!File.Exists(file))
+                {
+                    preDiags.Add(Error("CS0006", $"Pre-generated source file '{file}' could not be found"));
+                    continue;
+                }
+                using var stream = File.OpenRead(file);
+                var text = SourceText.From(stream, checksumAlgorithm: SourceHashAlgorithm.Sha256);
+                preTrees.Add(CSharpSyntaxTree.ParseText(text, preParseOptions, path: file));
+            }
+            diagnostics = preDiags;
+            if (preTrees.Count == 0 || preDiags.Any(d => d.Severity == DiagnosticSeverity.Error)) return compilation;
+            if (Environment.GetEnvironmentVariable("CSHARPC_DUMP_GENERATED") is { Length: > 0 } preDumpDir)
+            {
+                Directory.CreateDirectory(preDumpDir);
+                foreach (var tree in preTrees)
+                    File.WriteAllText(Path.Combine(preDumpDir, Path.GetFileName(tree.FilePath)), tree.GetText().ToString());
+            }
+            return compilation.AddSyntaxTrees(preTrees);
+        }
         List<Diagnostic> found = [];
         var generators = inputs is null ? DefaultGenerators(userTrees) : ProjectGenerators(compilation, inputs, found);
         if (generators.Count == 0 || found.Any(d => d.Severity == DiagnosticSeverity.Error)) { diagnostics = found; return compilation; }
@@ -250,6 +281,70 @@ public static class SourceGenerators
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// True when at least one /analyzer assembly requires out-of-process MSBuild delegation (not linked,
+    /// contains source generators, and is not a provably unused built-in Microsoft generator).
+    /// </summary>
+    internal static bool NeedsExternalDelegation(GeneratorInputs inputs, IReadOnlyList<string> sourceFiles)
+    {
+        string?[]? fileTexts = null;
+        foreach (var path in inputs.Analyzers)
+        {
+            if (!File.Exists(path)) continue;
+            if (LinkedFor(path) is not null) continue;
+            if (!HasSourceGenerators(path)) continue;
+            if (CanSkipUnusedBuiltInGeneratorFromFiles(path, sourceFiles, inputs.AdditionalFiles, ref fileTexts))
+                continue;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool AnyFileContains(IReadOnlyList<string> files, string?[] texts, string needle)
+    {
+        for (var i = 0; i < files.Count; i++)
+        {
+            var text = texts[i] ??= File.Exists(files[i]) ? File.ReadAllText(files[i]) : "";
+            if (text.Contains(needle, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
+
+    private static bool CanSkipUnusedBuiltInGeneratorFromFiles(string path, IReadOnlyList<string> sourceFiles, IReadOnlyList<string> additionalFiles,
+        ref string?[]? fileTexts)
+    {
+        var file = Path.GetFileName(path).ToLowerInvariant();
+        if (file is not (
+            "microsoft.interop.cominterfacegenerator.dll"
+            or "microsoft.interop.javascript.jsimportgenerator.dll"
+            or "microsoft.extensions.logging.generators.dll"
+            or "microsoft.extensions.options.sourcegeneration.dll"
+            or "microsoft.codeanalysis.razor.compiler.dll"))
+            return false;
+        if (!IsMicrosoftSignedAssembly(path)) return false;
+
+        if (file is "microsoft.codeanalysis.razor.compiler.dll")
+            return !additionalFiles.Any(f => f.EndsWith(".razor", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase));
+
+        fileTexts ??= new string?[sourceFiles.Count];
+        return file switch
+        {
+            "microsoft.interop.cominterfacegenerator.dll" =>
+                !AnyFileContains(sourceFiles, fileTexts, "GeneratedComInterface")
+                && !AnyFileContains(sourceFiles, fileTexts, "GeneratedComClass")
+                && !AnyFileContains(sourceFiles, fileTexts, "VirtualMethodIndex")
+                && !AnyFileContains(sourceFiles, fileTexts, "UnmanagedObjectUnwrapper"),
+            "microsoft.interop.javascript.jsimportgenerator.dll" =>
+                !AnyFileContains(sourceFiles, fileTexts, "JSImport")
+                && !AnyFileContains(sourceFiles, fileTexts, "JSExport"),
+            "microsoft.extensions.logging.generators.dll" =>
+                !AnyFileContains(sourceFiles, fileTexts, "LoggerMessage"),
+            "microsoft.extensions.options.sourcegeneration.dll" =>
+                !AnyFileContains(sourceFiles, fileTexts, "OptionsValidator"),
+            _ => false,
+        };
     }
 
     /// <summary>

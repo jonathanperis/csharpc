@@ -183,8 +183,10 @@
     </PropertyGroup>
 
     <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          EnvironmentVariables="$(_CsharpcLibLLVMEnv)"
           Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --ilc '@$(_CsharpcPublishAotIlcRsp.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishAotRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishAotLinkRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'$(_CsharpcPublishAotArgsRspFlagUnix)" />
     <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          EnvironmentVariables="$(_CsharpcLibLLVMEnv)"
           Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; --ilc @&quot;%(ManagedBinary.IlcRspFile)&quot; @&quot;$(_CsharpcPublishAotRspFile)&quot; @&quot;$(_CsharpcPublishAotLinkRspFile)&quot;$(_CsharpcPublishAotArgsRspFlagWin)" />
 
     <Exec Command="chmod 644 '$(NativeBinary.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'" Condition="'$(_CsharpcAndroidWorkloadNativeAot)' != 'true' and '$(NativeLib)' == 'Shared' and !$([MSBuild]::IsOSPlatform('Windows'))" />

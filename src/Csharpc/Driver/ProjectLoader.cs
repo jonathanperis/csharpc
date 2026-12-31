@@ -77,6 +77,7 @@ public sealed record ProjectInfo
     public string? ExportUnmanagedEntrypoints { get; init; }
     public string? OrderFile { get; init; }
     public string? IntermediateOutputPath { get; init; }
+    internal string? EffectiveRestoreRid { get; set; }
     public List<string> TrimmerRootDescriptors { get; } = [];
     public List<string> RdXmlFiles { get; } = [];
     public string ProjectDirectory => Path.GetDirectoryName(ProjectPath)!;
@@ -478,6 +479,7 @@ public static class ProjectLoader
         // project or the command line sets wins.
         var rid = info.PackageReferences.Count > 0 && projectRid is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
             ? runtimeIdentifier : null;
+        info.EffectiveRestoreRid = rid;
         var nugetImportsBefore = SnapshotNugetImports(directory, extensionsPath);
         var (packageAssemblies, nativeAssets, generators, resources, didRestore) = ResolveCompilerInputs(
             projectPath, configuration, globalProperties, info.PackageReferences.Count > 0, rid, extensionsPath, allProjects, info.ProjectReferences);
@@ -491,6 +493,7 @@ public static class ProjectLoader
                 out var nextProjectRid, out var nextExtensionsPath, out var nextAllProjects);
             var nextRid = info.PackageReferences.Count > 0 && nextProjectRid is null && globalProperties?.ContainsKey("RuntimeIdentifier") != true
                 ? runtimeIdentifier : null;
+            info.EffectiveRestoreRid = nextRid;
             if (!string.Equals(nextRid, rid, StringComparison.Ordinal))
             {
                 (packageAssemblies, nativeAssets, generators, resources, _) = ResolveCompilerInputs(
@@ -506,6 +509,68 @@ public static class ProjectLoader
         info.AssemblyReferences.AddRange(packageAssemblies);
         info.Generators = generators;
         return info;
+    }
+
+    /// <summary>
+    /// Runs MSBuild's <c>Build</c> target with <c>EmitCompilerGeneratedFiles=true</c> so standalone
+    /// NativeAOT csharpc (which cannot dynamically load third-party analyzer DLLs) can reuse the exact
+    /// <c>.g.cs</c> files emitted by csc instead of failing with <c>CS8034</c>.
+    /// </summary>
+    private static List<string> ResolvePreGeneratedFiles(
+        string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties,
+        string? runtimeIdentifier, string? intermediateOutputPath)
+    {
+        var directory = Path.GetDirectoryName(projectPath)!;
+        if (intermediateOutputPath is { Length: > 0 } relObj)
+        {
+            var objRoot = Path.GetFullPath(Path.Combine(directory, relObj));
+            var candidates = new List<string> { Path.GetFullPath(Path.Combine(objRoot, "generated")) };
+            if (runtimeIdentifier is { Length: > 0 })
+                candidates.Add(Path.GetFullPath(Path.Combine(objRoot, runtimeIdentifier, "generated")));
+            foreach (var defaultGenDir in candidates)
+            {
+                if (defaultGenDir.StartsWith(objRoot, StringComparison.Ordinal) && Directory.Exists(defaultGenDir))
+                {
+                    try { Directory.Delete(defaultGenDir, recursive: true); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+            }
+        }
+        var args = new List<string>
+        {
+            "msbuild", projectPath, "-nologo",
+            $"-p:Configuration={configuration}",
+            "-t:Build",
+            "-p:EmitCompilerGeneratedFiles=true",
+            "-p:RestoreRecursive=false",
+            "-p:NonExistentFile=__csharpc_NonExistentFile__",
+            "-getProperty:CompilerGeneratedFilesOutputPath",
+            "-getProperty:IntermediateOutputPath",
+        };
+        foreach (var (k, v) in globalProperties ?? new Dictionary<string, string>())
+            args.Add($"-p:{k}={EscapeGlobalPropertyValue(v)}");
+        if (runtimeIdentifier is not null)
+            args.AddRange([$"-p:RuntimeIdentifier={runtimeIdentifier}", "-p:UseAppHost=false", "-p:SelfContained=false"]);
+
+        string json;
+        try { json = RunDotnetJson(args, directory); }
+        catch (InvalidOperationException e)
+        {
+            throw new InvalidOperationException($"could not pre-generate source-generator outputs for '{Path.GetFileName(projectPath)}' via MSBuild: {e.Message}", e);
+        }
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("Properties", out var props)) return [];
+        var customDir = props.TryGetProperty("CompilerGeneratedFilesOutputPath", out var cg) ? cg.GetString() : null;
+        var objDir = props.TryGetProperty("IntermediateOutputPath", out var io) ? io.GetString() : null;
+        string? genDir = !string.IsNullOrWhiteSpace(customDir)
+            ? Path.GetFullPath(customDir, directory)
+            : !string.IsNullOrWhiteSpace(objDir)
+                ? Path.GetFullPath(Path.Combine(objDir, "generated"), directory)
+                : null;
+        if (genDir is null || !Directory.Exists(genDir)) return [];
+        return [.. Directory.EnumerateFiles(genDir, "*.cs", SearchOption.AllDirectories)
+            .Select(Path.GetFullPath)
+            .Order(StringComparer.Ordinal)];
     }
 
     private static string RunEvaluateJson(string projectPath, string configuration, IReadOnlyDictionary<string, string>? globalProperties)
@@ -1053,6 +1118,20 @@ public static class ProjectLoader
             }
             all.AddRange(evaluated);
             level = [.. evaluated.SelectMany(p => p.ProjectReferences).Select(Path.GetFullPath).Where(seen.Add)];
+        }
+
+        var delegateGenerators = !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported
+            || Environment.GetEnvironmentVariable("CSHARPC_DELEGATE_GENERATORS") == "1";
+        if (delegateGenerators)
+        {
+            // Run after all projects are restored so `-t:Compile` on a project with ProjectReferences never races a sibling restore.
+            for (var i = all.Count - 1; i >= 0; i--)
+            {
+                var p = all[i];
+                if (p.Generators is null || !SourceGenerators.NeedsExternalDelegation(p.Generators, p.Files)) continue;
+                var preGenerated = ResolvePreGeneratedFiles(p.ProjectPath, configuration, globalProperties, p.EffectiveRestoreRid, p.IntermediateOutputPath);
+                p.Generators = p.Generators with { PreGenerated = true, PreGeneratedFiles = preGenerated };
+            }
         }
 
         var files = all.SelectMany(p => p.Files).Distinct(StringComparer.Ordinal).ToList();

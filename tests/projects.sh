@@ -814,6 +814,26 @@ PROJ
   else echo "FAIL buildTransitive Compile item on warm compile (#1148)"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 else echo "FAIL buildTransitive test package pack"; sed 's/^/     /' "$WORK/log" | head; fail=$((fail+1)); fi
 
+# Standalone NativeAOT source-generator pre-pass (CSHARPC_DELEGATE_GENERATORS=1): delegates third-party
+# generators to MSBuild `-t:Build -p:EmitCompilerGeneratedFiles=true` instead of failing with CS8034.
+for gen_app in GeneratorsPerProjectApp MvvmGeneratorApp MapperlyGeneratorApp; do
+  dg_dir="$WORK/dg-$gen_app"
+  mkdir -p "$dg_dir"
+  cp -r "$ROOT/tests/projects/cli" "$dg_dir/cli"
+  find "$dg_dir/cli" -name bin -o -name obj | xargs rm -rf
+  dg_proj="$dg_dir/cli/$gen_app/$gen_app.csproj"
+  if ! (cd "$dg_dir/cli/$gen_app" && "$DOTNET" run -v quiet 2>/dev/null) > "$dg_dir/expected"; then
+    echo "FAIL $gen_app (delegated): dotnet run failed"; fail=$((fail+1)); continue
+  fi
+  find "$dg_dir/cli" -name bin -o -name obj | xargs rm -rf
+  if CSHARPC_DELEGATE_GENERATORS=1 "$DOTNET" "$CSHARPC_DLL" "$dg_proj" -o "$dg_dir/out/" > "$WORK/log" 2>&1; then
+    run_expect_zero_raw "$dg_dir/actual" "$dg_dir/out/$gen_app$EXE_SUFFIX" || true
+    check "$gen_app: CSHARPC_DELEGATE_GENERATORS=1 pre-pass" "$dg_dir/expected" "$dg_dir/actual"
+  else
+    echo "FAIL $gen_app: CSHARPC_DELEGATE_GENERATORS=1 pre-pass"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1))
+  fi
+done
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail == 0 ]]

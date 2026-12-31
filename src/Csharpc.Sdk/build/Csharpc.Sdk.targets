@@ -129,8 +129,10 @@
       <_CsharpcCompileArgsFlagWin Condition="'$(CsharpcArgs)' != ''"> @&quot;$(_CsharpcCompileArgsRspFile)&quot;</_CsharpcCompileArgsFlagWin>
     </PropertyGroup>
     <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          EnvironmentVariables="$(_CsharpcLibLLVMEnv)"
           Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcCompileRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'$(_CsharpcCompileArgsFlagUnix)" />
     <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          EnvironmentVariables="$(_CsharpcLibLLVMEnv)"
           Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; @&quot;$(_CsharpcCompileRspFile)&quot;$(_CsharpcCompileArgsFlagWin)" />
     <Touch Files="$(_CsharpcIntermediateOutput)" />
   </Target>
@@ -166,8 +168,10 @@
       <_CsharpcPublishArgsFlagWin Condition="'$(CsharpcArgs)' != ''"> @&quot;$(_CsharpcPublishArgsRspFile)&quot;</_CsharpcPublishArgsFlagWin>
     </PropertyGroup>
     <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))"
+          EnvironmentVariables="$(_CsharpcLibLLVMEnv)"
           Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '$(CsharpcCompilerPath.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' '@$(_CsharpcPublishRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'$(_CsharpcPublishArgsFlagUnix)" />
     <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))"
+          EnvironmentVariables="$(_CsharpcLibLLVMEnv)"
           Command="&quot;$(CsharpcDotnetHost)&quot; &quot;$(CsharpcCompilerPath)&quot; @&quot;$(_CsharpcPublishRspFile)&quot;$(_CsharpcPublishArgsFlagWin)" />
     <ItemGroup>
       <!-- Remove the managed payload: the native executable is self-contained. -->

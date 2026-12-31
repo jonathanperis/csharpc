@@ -3,7 +3,7 @@
 You can build real `.csproj` solutions with `csharpc` in three ways: pass the project directly on the command line, opt into the `Csharpc.Sdk` MSBuild package, or use the zero-ILCompiler `.NET 11` fork SDK where plain `dotnet publish -p:PublishAot=true` runs `csharpc` automatically. All three honour NativeAOT's MSBuild property names so existing projects migrate cleanly ([ADR 0016](adr/0016-nativeaot-parity-and-end-state.md)).
 
 > [!NOTE]
-> **`Csharpc.Sdk` prerequisite:** The `Csharpc.Sdk` NuGet package is pure IL and does **not** bundle `libLLVM`. You need the **`.NET 11` GA SDK (`11.0.100+`)** (override with `-p:CsharpcSkipSdkVersionCheck=true`), a host **`libLLVM` 18–20**, and **`clang`**. On Debian/Ubuntu, install `libllvm20 clang-20 lld-20`; on macOS, `brew install llvm@20`; on Windows, install LLVM-MinGW. You can also point directly to them with `CSHARPC_LIBLLVM` and `CSHARPC_CC`.
+> **`Csharpc.Sdk` prerequisites:** The `Csharpc.Sdk` NuGet package is pure IL. You need the **`.NET 11` GA SDK (`11.0.100+`)** (override with `-p:CsharpcSkipSdkVersionCheck=true`) and **`clang`** (`clang-20` / `lld-20` on Debian/Ubuntu, `llvm@20` on macOS, or LLVM-MinGW on Windows). For `libLLVM`, `Csharpc.Sdk` supports host-specific **`runtime.<rid>.Csharpc.LibLLVM`** packages (auto-provisioned from your configured NuGet feeds when no system `libLLVM` is present, or referenced explicitly to override the system copy); set `CsharpcAutoProvisionLibLLVM=false` in offline environments or point directly with `CSHARPC_LIBLLVM` / `CsharpcLibLLVM` and `CSHARPC_CC`.
 
 ## Choosing an integration path
 
@@ -91,6 +91,9 @@ dotnet tool install -g csharpc --add-source artifacts/packages --prerelease
 | `UseCsharpcPublishAot` | When `true`, activates `Csharpc.PublishAot.targets` under `PublishAot=true`, replacing `IlcCompile` and `LinkNative` with `csharpc --ilc`. |
 | `CsharpcArgs` | Extra CLI flags forwarded to `csharpc`, for example `-O3 -v`. |
 | `CsharpcCompilerPath` | Overrides the path to `csharpc.dll` or the native `csharpc` binary. |
+| `CsharpcLibLLVM` | Explicit path to the host `libLLVM` shared library (forwarded as `CSHARPC_LIBLLVM`; overrides bundled/cached/system resolution). |
+| `CsharpcBundledLibLLVM` | Set automatically by `runtime.<host-rid>.Csharpc.LibLLVM`'s `buildTransitive/*.props` strictly for matching host OS and architecture (safe for cross-compilation). |
+| `CsharpcAutoProvisionLibLLVM` | When `true` (default), restores `runtime.<host-rid>.Csharpc.LibLLVM` using your configured `NuGet.config` feeds if no explicit, bundled, cached, or system `libLLVM` is found. Set `false` to disable. |
 | `CsharpcOutputPath` | Overrides the destination path for the compiled artifact. |
 | `CsharpcConfiguration` | Overrides `-c`. `Debug` passes `-O0 -g`; other configurations pass `-O2`, or `-Os` when `OptimizationPreference=Size`. |
 | `CsharpcKeepManagedPublishOutput` | Keeps managed `*.dll`, `*.pdb`, and `*.json` files inside `$(PublishDir)`. |

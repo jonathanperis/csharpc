@@ -568,6 +568,7 @@ internal static class BuildCache
             foreach (var p in g.Analyzers) AddIfExists(p);
             foreach (var p in g.AdditionalFiles) AddIfExists(p);
             foreach (var p in g.AnalyzerConfigFiles) AddIfExists(p);
+            foreach (var p in g.PreGeneratedFiles) AddIfExists(p);
         }
 
         foreach (var p in inputs.ShimArchives) AddIfExists(p);
@@ -630,6 +631,8 @@ internal static class BuildCache
         AppendFileList(hash, g.Analyzers, fileDigests);
         AppendFileList(hash, g.AdditionalFiles, fileDigests);
         AppendFileList(hash, g.AnalyzerConfigFiles, fileDigests);
+        AppendBool(hash, g.PreGenerated);
+        AppendFileList(hash, g.PreGeneratedFiles, fileDigests);
         AppendInt32(hash, g.Features.Count);
         foreach (var (k, v) in g.Features.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
         {
