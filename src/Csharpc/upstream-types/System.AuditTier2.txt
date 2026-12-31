@@ -4,6 +4,7 @@ System.Runtime.CompilerServices.NullableContextAttribute
 System.Runtime.CompilerServices.NullablePublicOnlyAttribute
 System.Runtime.CompilerServices.CompilerGeneratedAttribute
 System.Runtime.CompilerServices.RequiredMemberAttribute
+System.Runtime.CompilerServices.UnionAttribute
 System.Runtime.CompilerServices.CompilerFeatureRequiredAttribute
 System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute
 System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverageAttribute

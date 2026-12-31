@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using Csharpc.Llvm;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -406,7 +408,7 @@ public sealed partial class FunctionCodeGen
         if (IsDynamic(operand.Type)) throw CompileError.Unsupported("awaiting a dynamic value (a dynamically bound GetAwaiter)", await);
         if (ValueTaskResultType(operandType) is { } valueTaskResult) return AwaitValueTask(EmitValue(operand), operandType!, valueTaskResult);
         if (!Coroutines.IsTaskHandleType(operandType))
-            throw CompileError.Unsupported($"awaiting '{operandType}' (custom awaitables)", await);
+            return EmitCustomAwait(await, operand, operandType!);
 
         var task = EmitValue(operand);
         if (Coroutines.IsYieldAwaitable(operandType))
@@ -417,6 +419,166 @@ public sealed partial class FunctionCodeGen
         AwaitCompletion(task, AwaitContextRuntime(operand, operandType));
         CallRuntime("csrt_task_throw_if_faulted", L.Void, [L.Ptr], task); // rethrows the original exception
         return TaskResult(task, TypeOf(await));
+    }
+
+    /// <summary>
+    /// Lowers source `await` on a custom awaitable via Roslyn's GetAwaitExpressionInfo (instance, classic
+    /// extension method, or C# 14/15 extension-block GetAwaiter), supporting both runtime awaiters returned
+    /// by custom GetAwaiter methods and custom INotifyCompletion / ICriticalNotifyCompletion awaiters.
+    /// </summary>
+    private LLVMValueRef EmitCustomAwait(IAwaitOperation await, IOperation operand, ITypeSymbol operandType)
+    {
+        IMethodSymbol? getAwaiter = null;
+        IMethodSymbol? isCompletedGetter = null;
+        IMethodSymbol? getResult = null;
+        if (await.Syntax is AwaitExpressionSyntax awaitSyntax)
+        {
+            var info = _m.ModelFor(awaitSyntax.SyntaxTree).GetAwaitExpressionInfo(awaitSyntax);
+            getAwaiter = info.GetAwaiterMethod;
+            isCompletedGetter = info.IsCompletedProperty?.GetMethod;
+            getResult = info.GetResultMethod;
+        }
+        if (getAwaiter is null)
+            getAwaiter = operandType.GetMembers("GetAwaiter").OfType<IMethodSymbol>()
+                .FirstOrDefault(m => !m.IsStatic && m.Parameters.IsEmpty && m.DeclaredAccessibility == Accessibility.Public);
+        if (getAwaiter is null)
+            throw CompileError.Unsupported($"awaiting '{operandType}' (custom awaitables)", await);
+
+        var reducedFrom = getAwaiter.ReducedFrom;
+        getAwaiter = S(getAwaiter);
+        var awaiterType = S(getAwaiter.ReturnType);
+        isCompletedGetter ??= awaiterType.GetMembers("get_IsCompleted").OfType<IMethodSymbol>()
+            .FirstOrDefault(m => !m.IsStatic && m.Parameters.IsEmpty && m.DeclaredAccessibility == Accessibility.Public);
+        getResult ??= awaiterType.GetMembers("GetResult").OfType<IMethodSymbol>()
+            .FirstOrDefault(m => !m.IsStatic && m.Parameters.IsEmpty && m.DeclaredAccessibility == Accessibility.Public);
+        if (isCompletedGetter is null || getResult is null)
+            throw CompileError.Unsupported($"awaiting '{operandType}' (custom awaitables)", await);
+        isCompletedGetter = S(isCompletedGetter);
+        getResult = S(getResult);
+
+        LLVMValueRef awaiterVal;
+        if (reducedFrom is not null || (getAwaiter.IsStatic && getAwaiter.Parameters.Length == 1))
+        {
+            var extMethod = reducedFrom is not null ? S(reducedFrom) : getAwaiter;
+            var extParam = extMethod.Parameters[0];
+            var extArg = extParam.RefKind != RefKind.None
+                ? AddressOrSpill(operand)
+                : Coerce(EmitValue(operand), operandType, S(extParam.Type));
+            awaiterVal = EmitUserCall(extMethod, default, true, [], isVirtual: false, extraArgs: [extArg]);
+        }
+        else if (ModuleCodeGen.HasExtensionReceiver(getAwaiter) && getAwaiter.ContainingType.ExtensionParameter is { } extReceiver)
+        {
+            var recv = extReceiver.RefKind != RefKind.None
+                ? AddressOrSpill(operand)
+                : Coerce(EmitValue(operand), operandType, S(extReceiver.Type));
+            awaiterVal = EmitUserCall(getAwaiter, recv, true, [], isVirtual: false);
+        }
+        else if (getAwaiter.ContainingType.TypeKind == TypeKind.Interface)
+        {
+            awaiterVal = EmitInterfaceCall(getAwaiter, operand, [], [], null);
+        }
+        else
+        {
+            var self = operandType.IsValueType ? AddressOrSpill(operand) : EmitValue(operand);
+            awaiterVal = EmitUserCall(getAwaiter, self, operandType.IsValueType, [], isVirtual: !operandType.IsValueType, receiver: operand);
+        }
+
+        if (Coroutines.IsYieldAwaitable(awaiterType))
+        {
+            AwaitYield();
+            return default;
+        }
+        if (ValueTaskResultType(awaiterType) is { } valueTaskResult)
+            return AwaitValueTask(awaiterVal, awaiterType, valueTaskResult);
+        if (Coroutines.IsTaskHandleType(awaiterType))
+        {
+            AwaitCompletion(awaiterVal, awaiterType.Name.StartsWith("Configured", StringComparison.Ordinal)
+                ? "csrt_task_on_completed_no_context" : "csrt_task_on_completed");
+            CallRuntime("csrt_task_throw_if_faulted", L.Void, [L.Ptr], awaiterVal);
+            return TaskResult(awaiterVal, TypeOf(await));
+        }
+
+        LLVMValueRef awaiterSelf;
+        if (awaiterType.IsValueType)
+        {
+            var slot = NewTemp(T.Storage(awaiterType), "awaiter");
+            StoreValue(ToStorage(awaiterVal, awaiterType), slot);
+            awaiterSelf = slot;
+        }
+        else
+        {
+            NullCheck(awaiterVal);
+            awaiterSelf = awaiterVal;
+        }
+
+        var onCompleted = FindAwaiterOnCompleted(awaiterType);
+        if (onCompleted is null)
+            throw CompileError.Unsupported($"awaiter '{awaiterType}' does not implement INotifyCompletion", await);
+
+        LLVMValueRef InvokeAwaiter(IMethodSymbol method, LLVMValueRef self, LLVMValueRef[]? extra = null)
+        {
+            if (method.ContainingType.TypeKind == TypeKind.Interface)
+            {
+                LLVMValueRef[] ifaceArgs = extra is null ? [self] : [self, .. extra];
+                return InterfaceDispatch(method, self, ifaceArgs);
+            }
+            return EmitUserCall(method, self, selfIsNonNull: true, [], isVirtual: !awaiterType.IsValueType, extraArgs: extra);
+        }
+
+        var isCompleted = InvokeAwaiter(isCompletedGetter, awaiterSelf);
+        var wait = NewBlock("await.wait");
+        var ready = NewBlock("await.ready");
+        _b.CondBr(isCompleted, ready, wait);
+
+        _b.PositionAtEnd(wait);
+        TaskEventSources("Async");
+        var coro = _coro!;
+        var actionType = _m.Compilation.GetTypeByMetadataName("System.Action")!;
+        var resume = _m.Runtime("csrt_coro_resume", L.Void, L.Ptr);
+        var action = NewDelegate(_m.DelegateMethodTable(actionType), coro.Handle, resume.Fn);
+        // Roslyn snapshots struct awaiters before calling (Unsafe)OnCompleted, so mutations inside OnCompleted
+        // do not affect the value GetResult() observes after resuming.
+        var notifySelf = awaiterSelf;
+        if (awaiterType.IsValueType)
+        {
+            notifySelf = NewTemp(T.Storage(awaiterType), "awaiter.notify");
+            StoreValue(ToStorage(LoadValue(awaiterSelf, awaiterType), awaiterType), notifySelf);
+        }
+        var save = CoroSave();
+        InvokeAwaiter(onCompleted, notifySelf, [action]);
+        Suspend(coro.Cleanup, save);
+        _b.Br(ready);
+
+        _b.PositionAtEnd(ready);
+        var result = InvokeAwaiter(getResult, awaiterSelf);
+        if (getResult.ReturnsVoid) return default;
+        if (getResult.RefKind != RefKind.None) return LoadPayload(result, S(getResult.ReturnType));
+        return result;
+    }
+
+    private IMethodSymbol? FindAwaiterOnCompleted(ITypeSymbol awaiterType)
+    {
+        var compilation = _m.Compilation;
+        foreach (var (typeName, methodName) in new[]
+        {
+            ("System.Runtime.CompilerServices.ICriticalNotifyCompletion", "UnsafeOnCompleted"),
+            ("System.Runtime.CompilerServices.INotifyCompletion", "OnCompleted"),
+        })
+        {
+            var notify = compilation.GetTypeByMetadataName(typeName);
+            var ifaceMethod = notify?.GetMembers(methodName).OfType<IMethodSymbol>().FirstOrDefault();
+            if (ifaceMethod is null) continue;
+            if (awaiterType.TypeKind == TypeKind.Interface)
+            {
+                if (SymbolEqualityComparer.Default.Equals(awaiterType, notify)
+                    || awaiterType.AllInterfaces.Contains(notify!, SymbolEqualityComparer.Default))
+                    return ifaceMethod;
+                continue;
+            }
+            if (awaiterType.FindImplementationForInterfaceMember(ifaceMethod) is IMethodSymbol impl)
+                return S(impl);
+        }
+        return null;
     }
 
     /// <summary>

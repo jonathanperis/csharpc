@@ -113,7 +113,8 @@ public static class Coroutines
     }
 
     public static bool IsYieldAwaitable(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Name: "YieldAwaitable" } named && Namespace(named) == "System.Runtime.CompilerServices";
+        type is INamedTypeSymbol { Name: "YieldAwaitable" } named && Namespace(named) == "System.Runtime.CompilerServices"
+        || type is INamedTypeSymbol { Name: "YieldAwaiter", ContainingType.Name: "YieldAwaitable" } waiter && Namespace(waiter) == "System.Runtime.CompilerServices";
 
     private static string Namespace(INamedTypeSymbol type) => type.ContainingNamespace?.ToDisplayString() ?? "";
 }
