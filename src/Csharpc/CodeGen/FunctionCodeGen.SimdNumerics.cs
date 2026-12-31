@@ -402,13 +402,38 @@ public sealed partial class FunctionCodeGen
                 case "IsEvenInteger" when a.Length == 1: return Compare(e, "eq", _b.BinOp(LLVMOpcode.And, a[0], One()), LlvmContext.Null(RawOf(e)));
                 case "IsOddInteger" when a.Length == 1: return Compare(e, "eq", _b.BinOp(LLVMOpcode.And, a[0], One()), One());
                 case "ConvertToInt32" or "ConvertToUInt32" or "ConvertToInt64" or "ConvertToUInt64"
+                    or "ConvertToInt32Native" or "ConvertToUInt32Native" or "ConvertToInt64Native" or "ConvertToUInt64Native"
                     when a.Length == 1 && target.Parameters[0].Type is INamedTypeSymbol srcVec && IsSimdStruct(srcVec):
                 {
                     var source = ElementOfVector(srcVec, at);
                     if (!source.IsFloat || source.Count != e.Count || source.Bits != e.Bits) return null;
-                    var intrinsic = e.IsSigned ? "fptosi.sat" : "fptoui.sat";
-                    var f = _m.Intrinsic($"llvm.{intrinsic}.v{e.Count}i{e.Bits}.v{source.Count}f{source.Bits}", VectorOf(e), VectorOf(source));
-                    return Raw(_b.Call(f.Type, f.Fn, [View(a[0], source)]));
+                    var isNative = name.EndsWith("Native", StringComparison.Ordinal);
+                    var srcVal = View(a[0], source);
+                    if (!isNative || !TargetIsX86)
+                    {
+                        var intrinsic = e.IsSigned ? "fptosi.sat" : "fptoui.sat";
+                        var f = _m.Intrinsic($"llvm.{intrinsic}.v{e.Count}i{e.Bits}.v{source.Count}f{source.Bits}", VectorOf(e), VectorOf(source));
+                        return Raw(_b.Call(f.Type, f.Fn, [srcVal]));
+                    }
+                    // x86-64 ConvertTo*Native matches .NET 11: NaN/Inf/out-of-range lanes produce int.MinValue / long.MinValue
+                    // for signed targets and uint.MaxValue / ulong.MaxValue for unsigned targets (avoid poison via masked input).
+                    var loBound = e.IsSigned
+                        ? Splat(LlvmContext.ConstReal(source.Llvm, e.Bits == 32 ? -2147483648.0 : -9223372036854775808.0), source)
+                        : Splat(LlvmContext.ConstReal(source.Llvm, 0.0), source);
+                    var hiBound = Splat(LlvmContext.ConstReal(source.Llvm,
+                        e.Bits == 32 ? (e.IsSigned ? 2147483648.0 : 4294967296.0)
+                                     : (e.IsSigned ? 9223372036854775808.0 : 18446744073709551616.0)), source);
+                    var geLo = _b.FCmp(LLVMRealPredicate.OGE, srcVal, loBound);
+                    var ltHi = _b.FCmp(LLVMRealPredicate.OLT, srcVal, hiBound);
+                    var inRange = _b.BinOp(LLVMOpcode.And, geLo, ltHi);
+                    var zeroF = Splat(LlvmContext.ConstReal(source.Llvm, 0.0), source);
+                    var safeF = _b.Select(inRange, srcVal, zeroF);
+                    var converted = _b.Cast(e.IsSigned ? LLVMOpcode.FPToSI : LLVMOpcode.FPToUI, safeF, VectorOf(e));
+                    var sentinelVal = e.IsSigned
+                        ? unchecked((ulong)(e.Bits == 32 ? (long)int.MinValue : long.MinValue))
+                        : (e.Bits == 32 ? uint.MaxValue : ulong.MaxValue);
+                    var sentinel = Native.LLVMConstVector([.. Enumerable.Repeat(L.ConstInt(e.Llvm, (long)sentinelVal), e.Count)], (uint)e.Count);
+                    return Raw(_b.Select(inRange, converted, sentinel));
                 }
                 case "ConcatLowerLower" or "ConcatUpperUpper" or "ZipLower" or "ZipUpper" or "UnzipEven" or "UnzipOdd" when e.Count == 4: break;
                 default: return null;

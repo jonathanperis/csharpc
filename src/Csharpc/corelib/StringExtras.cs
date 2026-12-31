@@ -400,6 +400,10 @@ namespace CsharpcCoreLib
         public static SpanSplitEnumeratorImpl<T> SplitAny<T>(ReadOnlySpan<T> source, ReadOnlySpan<T> separators) where T : IEquatable<T> =>
             new SpanSplitEnumeratorImpl<T>(source, separators);
 
+        /// <summary>span.SplitAny(searchValues): any element matched by searchValues splits the span.</summary>
+        public static SpanSplitEnumeratorImpl<T> SplitAny<T>(ReadOnlySpan<T> source, System.Buffers.SearchValues<T> separators) where T : IEquatable<T> =>
+            new SpanSplitEnumeratorImpl<T>(source, separators);
+
         /// <summary>The string-separator form (PointConverter splits "10, 20" on the culture's list separator); an empty separator leaves the source whole.</summary>
         public static int Split(ReadOnlySpan<char> source, Span<Range> destination, ReadOnlySpan<char> separator, StringSplitOptions options = StringSplitOptions.None)
         {

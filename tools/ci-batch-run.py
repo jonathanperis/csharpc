@@ -411,18 +411,11 @@ def run_batch(
     try:
         manifest_path = w / "manifest.json"
         merged_cs = w / f"{batch_id}.cs"
-        if is_heavy:
-            manifest = {
-                "out_dir": str(w / "src"),
-                "directives": list(directives),
-                "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
-            }
-        else:
-            manifest = {
-                "out": str(merged_cs),
-                "directives": list(directives),
-                "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
-            }
+        manifest = {
+            "out_dir": str(w / "src"),
+            "directives": list(directives),
+            "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
+        }
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
         mrc, mout, _merr = run_process(
@@ -529,6 +522,43 @@ def chunked_weighted(items: list[str], weights: dict[str, int], max_count: int, 
     return batches
 
 
+def classify_candidates(
+    dirs: tuple[str, ...],
+    names: list[str],
+    cfg: dict[str, Any],
+    work_root: Path,
+) -> tuple[list[str], list[str]]:
+    """Pre-filter non-batchable samples via BatchMerger --classify so chunks stay dense and clean."""
+    if not names:
+        return [], []
+    samples_dir = Path(cfg["root"]) / "tests" / "samples"
+    manifest_path = work_root / f"classify_{abs(hash((dirs, len(names))))}.json"
+    manifest = {
+        "classify": True,
+        "directives": list(dirs),
+        "samples": [{"name": n, "path": str(samples_dir / f"{n}.cs")} for n in names],
+    }
+    try:
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        rc, out, _err = run_process(
+            [cfg["dotnet"], cfg["merger_dll"], "--classify", "--manifest", str(manifest_path)],
+            timeout_s=120,
+        )
+        if rc != 0:
+            return names, []
+        res = json.loads(out.decode("utf-8"))
+        inc = res.get("included") or []
+        skp = list((res.get("skipped") or {}).keys())
+        return inc, skp
+    except Exception:
+        return names, []
+    finally:
+        try:
+            manifest_path.unlink()
+        except OSError:
+            pass
+
+
 def main() -> int:
     if hasattr(signal, "SIGTERM"):
         def _on_sigterm(signum: int, _frame: Any) -> None:
@@ -621,56 +651,69 @@ def main() -> int:
         else:
             light_by_dirs.setdefault(dirs, []).append(name)
 
-    heavy_batch_max = 2 if (cfg.get("host_os") == "macos" or target_os == "wasm") else 3
-    heavy_tasks: list[tuple[str, Any]] = []
-    hb_idx = 0
-    for dirs, names in sorted(heavy_by_dirs.items()):
-        names.sort(key=lambda n: (-weights.get(n, 180), n))
-        types_map = {n: extract_top_level_types(samples_dir / f"{n}.cs") for n in names}
-        for ch in pack_disjoint_batches(names, types_map, heavy_batch_max):
-            if len(ch) == 1:
-                heavy_standalone.append(ch[0])
-            else:
-                heavy_tasks.append(("batch", (f"heavy_{hb_idx}", dirs, ch)))
-                hb_idx += 1
-    heavy_standalone.sort(key=lambda n: (-weights.get(n, 180), n))
-    for hname in heavy_standalone:
-        heavy_tasks.append(("single", hname))
-
-    normal_batches: list[tuple[str, tuple[str, ...], list[str]]] = []
-    b_idx = 0
-    for dirs, names in sorted(medium_by_dirs.items()):
-        names.sort(key=lambda n: (-weights.get(n, 30), n))
-        for ch in chunked_weighted(names, weights, 6, 300):
-            if len(ch) == 1:
-                standalone.append(ch[0])
-            else:
-                normal_batches.append((f"med_{b_idx}", dirs, ch))
-                b_idx += 1
-    for dirs, names in sorted(light_by_dirs.items()):
-        size = min(10, batch_size) if dirs == UNSAFE_DIRS else batch_size
-        for ch in chunked(names, size):
-            if len(ch) == 1:
-                standalone.append(ch[0])
-            else:
-                normal_batches.append((f"grp_{b_idx}", dirs, ch))
-                b_idx += 1
-
-    standalone.sort(key=lambda n: (-weights.get(n, 10), n))
-    light_cnt = sum(len(v) for v in light_by_dirs.values())
-    med_cnt = sum(len(v) for v in medium_by_dirs.values())
-    hvy_batch_cnt = sum(len(p[2]) for k, p in heavy_tasks if k == "batch")
-    print(
-        f"[batch-plan] selected={len(selected)} light={light_cnt} medium={med_cnt} "
-        f"heavy_batched={hvy_batch_cnt} heavy_single={len(heavy_standalone)} "
-        f"standalone={len(standalone)} serial={len(serial_list)}",
-        file=sys.stderr,
-        flush=True,
-    )
-
     try:
         with tempfile.TemporaryDirectory(prefix="csharpc_batch_") as work_str:
             work_root = Path(work_str)
+
+            # Pre-classify candidate samples per directive group so non-batchable ones go straight to standalone.
+            for dirs, names in sorted(list(heavy_by_dirs.items())):
+                inc, skp = classify_candidates(dirs, names, cfg, work_root)
+                heavy_by_dirs[dirs] = inc
+                heavy_standalone.extend(skp)
+            for dirs, names in sorted(list(medium_by_dirs.items())):
+                inc, skp = classify_candidates(dirs, names, cfg, work_root)
+                medium_by_dirs[dirs] = inc
+                standalone.extend(skp)
+            for dirs, names in sorted(list(light_by_dirs.items())):
+                inc, skp = classify_candidates(dirs, names, cfg, work_root)
+                light_by_dirs[dirs] = inc
+                standalone.extend(skp)
+
+            heavy_batch_max = 2 if (cfg.get("host_os") == "macos" or target_os == "wasm") else 3
+            heavy_tasks: list[tuple[str, Any]] = []
+            hb_idx = 0
+            for dirs, names in sorted(heavy_by_dirs.items()):
+                names.sort(key=lambda n: (-weights.get(n, 180), n))
+                for ch in chunked(names, heavy_batch_max):
+                    if len(ch) == 1:
+                        heavy_standalone.append(ch[0])
+                    else:
+                        heavy_tasks.append(("batch", (f"heavy_{hb_idx}", dirs, ch)))
+                        hb_idx += 1
+            heavy_standalone.sort(key=lambda n: (-weights.get(n, 180), n))
+            for hname in heavy_standalone:
+                heavy_tasks.append(("single", hname))
+
+            normal_batches: list[tuple[str, tuple[str, ...], list[str]]] = []
+            b_idx = 0
+            for dirs, names in sorted(medium_by_dirs.items()):
+                names.sort(key=lambda n: (-weights.get(n, 30), n))
+                for ch in chunked_weighted(names, weights, 6, 300):
+                    if len(ch) == 1:
+                        standalone.append(ch[0])
+                    else:
+                        normal_batches.append((f"med_{b_idx}", dirs, ch))
+                        b_idx += 1
+            for dirs, names in sorted(light_by_dirs.items()):
+                size = min(10, batch_size) if dirs == UNSAFE_DIRS else batch_size
+                for ch in chunked(names, size):
+                    if len(ch) == 1:
+                        standalone.append(ch[0])
+                    else:
+                        normal_batches.append((f"grp_{b_idx}", dirs, ch))
+                        b_idx += 1
+
+            standalone.sort(key=lambda n: (-weights.get(n, 10), n))
+            light_cnt = sum(len(v) for v in light_by_dirs.values())
+            med_cnt = sum(len(v) for v in medium_by_dirs.values())
+            hvy_batch_cnt = sum(len(p[2]) for k, p in heavy_tasks if k == "batch")
+            print(
+                f"[batch-plan] selected={len(selected)} light={light_cnt} medium={med_cnt} "
+                f"heavy_batched={hvy_batch_cnt} heavy_single={len(heavy_standalone)} "
+                f"standalone={len(standalone)} serial={len(serial_list)}",
+                file=sys.stderr,
+                flush=True,
+            )
 
             # Warm ~/.cache/csharpc once with one fast item before parallelizing.
             if standalone and weights.get(standalone[-1], 10) < 30:

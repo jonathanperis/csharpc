@@ -1,8 +1,9 @@
-// MemoryExtensions.Split(this ReadOnlySpan<T>, T / ReadOnlySpan<T>): the enumerator over the ranges between separators
-// (MemoryExtensions.SpanSplitEnumerator<T> in .NET). It yields one range more than there are separators, empty ones
-// included, and a single empty range for an empty source. SplitAny (a SearchValues or a set of separators) is not here yet.
+// MemoryExtensions.Split(this ReadOnlySpan<T>, T / ReadOnlySpan<T>) and SplitAny(ReadOnlySpan<T> / SearchValues<T>):
+// the enumerator over the ranges between separators (MemoryExtensions.SpanSplitEnumerator<T> in .NET). It yields one
+// range more than there are separators, empty ones included, and a single empty range for an empty source.
 #nullable disable
 using System;
+using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 
@@ -14,7 +15,8 @@ namespace CsharpcCoreLib
         private readonly ReadOnlySpan<T> _span;
         private readonly T _separator;
         private readonly ReadOnlySpan<T> _separatorSequence;
-        private readonly byte _kind; // 0 = single, 1 = sequence, 2 = any
+        private readonly SearchValues<T> _searchValues;
+        private readonly byte _kind; // 0 = single, 1 = sequence, 2 = any span, 3 = SearchValues
         private int _startCurrent;
         private int _endCurrent;
         private int _startNext;
@@ -24,6 +26,7 @@ namespace CsharpcCoreLib
             _span = span;
             _separator = separator;
             _separatorSequence = separatorSequence;
+            _searchValues = null;
             _kind = sequence ? (byte)1 : (byte)0;
             _startCurrent = 0;
             _endCurrent = 0;
@@ -35,7 +38,20 @@ namespace CsharpcCoreLib
             _span = span;
             _separator = default;
             _separatorSequence = separators;
+            _searchValues = null;
             _kind = 2;
+            _startCurrent = 0;
+            _endCurrent = 0;
+            _startNext = 0;
+        }
+
+        internal SpanSplitEnumeratorImpl(ReadOnlySpan<T> span, SearchValues<T> searchValues)
+        {
+            _span = span;
+            _separator = default;
+            _separatorSequence = default;
+            _searchValues = searchValues;
+            _kind = 3;
             _startCurrent = 0;
             _endCurrent = 0;
             _startNext = 0;
@@ -49,12 +65,24 @@ namespace CsharpcCoreLib
         {
             if (_startNext > _span.Length) return false;
             ReadOnlySpan<T> slice = _span.Slice(_startNext);
-            int separatorIndex = _kind switch
+            int separatorIndex;
+            switch (_kind)
             {
-                1 => _separatorSequence.IsEmpty ? -1 : slice.IndexOf(_separatorSequence),
-                2 => _separatorSequence.IsEmpty ? -1 : slice.IndexOfAny(_separatorSequence),
-                _ => slice.IndexOf(_separator),
-            };
+                case 1:
+                    separatorIndex = _separatorSequence.IsEmpty ? -1 : slice.IndexOf(_separatorSequence);
+                    break;
+                case 2:
+                    separatorIndex = _separatorSequence.IsEmpty ? -1 : slice.IndexOfAny(_separatorSequence);
+                    break;
+                case 3:
+                    // Matches .NET 11: SplitAny(SearchValues<T>) throws ArgumentNullException("values") on MoveNext(), not construction.
+                    if (_searchValues is null) throw new ArgumentNullException("values");
+                    separatorIndex = slice.IndexOfAny(_searchValues);
+                    break;
+                default:
+                    separatorIndex = slice.IndexOf(_separator);
+                    break;
+            }
             int separatorLength = _kind == 1 ? _separatorSequence.Length : 1;
             _startCurrent = _startNext;
             if (separatorIndex >= 0)

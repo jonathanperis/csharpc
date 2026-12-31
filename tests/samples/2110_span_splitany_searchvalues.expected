@@ -1,0 +1,6 @@
+basic=a|b|c|d|
+empty=
+none=hello
+consec=||a||b
+bytes=1,2|3||4
+null:constructed=True param=values
