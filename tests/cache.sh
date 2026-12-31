@@ -19,6 +19,14 @@ case "$(uname -m)" in
   aarch64|arm64) CPU="generic" ;;
   *) CPU="generic" ;;
 esac
+# Under emulation Git Bash reports x86_64 even when dotnet runs natively on Windows ARM64.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    case "$("$DOTNET" --info)" in
+      *win-arm64*) CPU="generic" ;;
+    esac
+    ;;
+esac
 
 WORK="$(mktemp -d)"
 trap 'chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"' EXIT

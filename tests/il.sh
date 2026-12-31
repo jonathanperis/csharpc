@@ -247,19 +247,24 @@ if [[ -z "$FILTER" || "RidApp" == *"$FILTER"* ]]; then
      && "$DOTNET" pack "$rd/RidPackage/RidPkg.Pack.csproj" -c Release -o "$feed" -v quiet -nologo -p:PortableDll="$rd/out-portable/RidPkg.dll" \
           -p:SpecificDll="$rd/out-specific/RidPkg.dll" -p:PackRid="$rid" -p:NativeLibrary="$rd/$native_name" >> "$WORK/log" 2>&1; then
     feed_path="$(cd "$feed" && (pwd -W 2>/dev/null || pwd))"
-    printf '<configuration><packageSources><clear/><add key="local" value="%s"/></packageSources></configuration>\n' "$feed_path" > "$rd/RidApp/nuget.config"
-    (cd "$rd/RidApp" && "$DOTNET" run -v quiet 2>/dev/null) > "$WORK/expected"
-    rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
-    for opt in -O0 -O2; do
-      if "$DOTNET" "$CSHARPC_DLL" "$rd/RidApp/RidApp.csproj" "$opt" -o "$WORK/rid$opt/RidApp" > "$WORK/log" 2>&1; then
-        run_expect_zero_raw "$WORK/actual" "$WORK/rid$opt/RidApp" || true; check "RidApp $opt: runtimes/<rid> assets from the project" "$WORK/expected" "$WORK/actual"
-      else echo "FAIL RidApp $opt: csharpc RidApp.csproj"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
-    done
-    rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
-    if "$DOTNET" build "$rd/RidApp/RidApp.csproj" -c Release -o "$WORK/ridmain" -v quiet -nologo > "$WORK/log" 2>&1 \
-       && "$DOTNET" "$CSHARPC_DLL" "$WORK/ridmain/RidApp.dll" -O0 -o "$WORK/ridmain-exe/RidApp" > "$WORK/log" 2>&1; then
-      run_expect_zero_raw "$WORK/actual" "$WORK/ridmain-exe/RidApp" || true; check "RidApp: runtimes/<rid> assets of the program as IL (deps.json)" "$WORK/expected" "$WORK/actual"
-    else echo "FAIL RidApp: csharpc RidApp.dll"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
+    pkg_dir="$rd/packages"; mkdir -p "$pkg_dir"
+    pkg_path="$(cd "$pkg_dir" && (pwd -W 2>/dev/null || pwd))"
+    printf '<configuration><config><add key="globalPackagesFolder" value="%s"/></config><packageSources><clear/><add key="local" value="%s"/></packageSources></configuration>\n' "$pkg_path" "$feed_path" > "$rd/RidApp/nuget.config"
+    if ! (cd "$rd/RidApp" && "$DOTNET" run -v quiet > "$WORK/expected" 2> "$WORK/log"); then
+      echo "FAIL RidApp: dotnet run failed"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1))
+    else
+      rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
+      for opt in -O0 -O2; do
+        if "$DOTNET" "$CSHARPC_DLL" "$rd/RidApp/RidApp.csproj" "$opt" -o "$WORK/rid$opt/RidApp" > "$WORK/log" 2>&1; then
+          run_expect_zero_raw "$WORK/actual" "$WORK/rid$opt/RidApp" || true; check "RidApp $opt: runtimes/<rid> assets from the project" "$WORK/expected" "$WORK/actual"
+        else echo "FAIL RidApp $opt: csharpc RidApp.csproj"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
+      done
+      rm -rf "$rd/RidApp/bin" "$rd/RidApp/obj"
+      if "$DOTNET" build "$rd/RidApp/RidApp.csproj" -c Release -o "$WORK/ridmain" -v quiet -nologo > "$WORK/log" 2>&1 \
+         && "$DOTNET" "$CSHARPC_DLL" "$WORK/ridmain/RidApp.dll" -O0 -o "$WORK/ridmain-exe/RidApp" > "$WORK/log" 2>&1; then
+        run_expect_zero_raw "$WORK/actual" "$WORK/ridmain-exe/RidApp" || true; check "RidApp: runtimes/<rid> assets of the program as IL (deps.json)" "$WORK/expected" "$WORK/actual"
+      else echo "FAIL RidApp: csharpc RidApp.dll"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
+    fi
   else echo "FAIL RidApp: building the RidPkg test package"; sed 's/^/     /' "$WORK/log" | head -20; fail=$((fail+1)); fi
 fi
 

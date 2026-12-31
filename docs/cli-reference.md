@@ -49,7 +49,7 @@ Use these flags for cross-compilation, custom native linking, framework IL selec
 
 | Flag | Default | Description |
 |---|---|---|
-| `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `wasm32-wasip1`, `wasm32-wasip2`, or `browser-wasm`. |
+| `--target <triple>` | Host triple | Selects the target triple: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `aarch64-linux-android`, `x86_64-linux-android`, `arm64-apple-macosx14.0`, `x86_64-w64-windows-gnu`, `aarch64-w64-windows-gnu`, `wasm32-wasip1`, `wasm32-wasip2`, or `browser-wasm`. |
 | `--sysroot <dir>` | `$CSHARPC_SYSROOT` | Forwards a target sysroot directory to `clang` for runtime compilation and linking. |
 | `--cpu <name>` | Best host CPU | Selects the target CPU (for example `native`, `x86-64-v3`, or `znver4`). Pin it for [reproducible builds](testing.md#reproducible-builds). |
 | `--features <list>` | — | Passes extra LLVM target feature flags, such as `+avx512f`. |
