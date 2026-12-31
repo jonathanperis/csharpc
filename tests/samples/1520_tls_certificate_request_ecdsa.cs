@@ -129,10 +129,15 @@ async Task Run(string name, string targetHost, bool trustRoot, SslProtocols prot
             }, null);
             var buffer = new byte[64];
             int n = await ssl.ReadAsync(buffer);
+            // In TLS 1.3 a client rejecting the cert closes without sending application data; depending
+            // on loopback RST timing the server sees EOF (n == 0), IOException, or AuthenticationException.
+            if (n == 0) return "rejected";
             await ssl.WriteAsync(Encoding.UTF8.GetBytes("echo:" + Encoding.UTF8.GetString(buffer, 0, n)));
             await ssl.ShutdownAsync();
             return $"ok, cipher {ssl.NegotiatedCipherSuite}, target host '{ssl.TargetHostName}'";
         }
+        catch (IOException) { return "rejected"; }
+        catch (AuthenticationException) { return "rejected"; }
         catch (Exception e) { return "failed: " + e.GetType().Name; }
     });
     string clientResult;

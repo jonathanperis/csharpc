@@ -58,11 +58,11 @@ untrusted root: built=False elements=2 status=[PartialChain]
   client: ok, errors=None, chain=localhost / csharpc test intermediate / csharpc test root, remote=CN=localhost, protocol tls12+=True, cipher TLS_CHACHA20_POLY1305_SHA256, read 'echo:tls13 pinned suite'
 -- name mismatch
   sni: example.com
-  server: failed: AuthenticationException
+  server: rejected
   client: rejected: errors=RemoteCertificateNameMismatch, chain=localhost / csharpc test intermediate / csharpc test root: AuthenticationException: Authentication failed, see inner exception.
 -- untrusted root
   sni: localhost
-  server: failed: IOException
+  server: rejected
   client: rejected: errors=RemoteCertificateChainErrors, chain=localhost / csharpc test intermediate: AuthenticationException: The remote certificate was rejected by the provided RemoteCertificateValidationCallback.
 -- untrusted root accepted by the callback
   sni: localhost
