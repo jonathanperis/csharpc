@@ -380,10 +380,9 @@ namespace CsharpcCoreLib
         /// (clocks turned back) gets standard time unless it is a Local DateTime flagged as the
         /// daylight-saving occurrence; a skipped one (clocks turned forward, or a whole day skipped
         /// across the date line) gets the zone's base offset. <paramref name="dst"/> is
-        /// IsDaylightSavingTime for that time (false for ambiguous and skipped times, as in .NET);
-        /// <paramref name="invalid"/> marks a skipped time.
+        /// IsDaylightSavingTime for that time (false for ambiguous and skipped times, as in .NET).
         /// </summary>
-        private static long LocalUtcOffset(long ticks, bool ambiguousDst, out bool dst, out bool invalid)
+        private static long LocalUtcOffset(long ticks, bool ambiguousDst, out bool dst)
         {
             long local = UnixSeconds(ticks);
             // Zone offsets are below a day, so these two instants lie on either side of any transition
@@ -394,12 +393,12 @@ namespace CsharpcCoreLib
             bool validAfter = LocalOffsetAt(local - after, out bool _) == after;
             bool ambiguous = validBefore && validAfter && dstBefore && !dstAfter;
             bool useAfter = ambiguous ? !ambiguousDst : !validBefore && validAfter;
-            invalid = !validBefore && !validAfter;
+            bool invalid = !validBefore && !validAfter;
             dst = !ambiguous && !invalid && (useAfter ? dstAfter : dstBefore);
             return invalid ? BaseOffset() : RuleOffset(useAfter ? after : before);
         }
 
-        private static long LocalUtcOffset(long ticks, bool ambiguousDst) => LocalUtcOffset(ticks, ambiguousDst, out bool _, out bool _);
+        private static long LocalUtcOffset(long ticks, bool ambiguousDst) => LocalUtcOffset(ticks, ambiguousDst, out bool _);
 
         // For the System.Globalization port's TimeZoneInfo stand-in (Globalization/GlobalizationHelpers.cs).
         internal static long LocalUtcOffsetTicks(long data) =>
@@ -451,10 +450,9 @@ namespace CsharpcCoreLib
         {
             if (IsUtc(data)) return data;
             long ticks = TicksOf(data);
-            long offset = LocalUtcOffset(ticks, IsAmbiguousDst(data), out bool _, out bool invalid) * TicksPerSecond;
-            // .NET (TimeZoneInfo.ConvertTime with NoThrowOnInvalidTime) adds the offset of a skipped time
-            // instead of subtracting it: 02:30 on a New York spring-forward day becomes 21:30Z the day before.
-            long utc = invalid ? ticks + offset : ticks - offset;
+            // .NET 11 TimeZoneInfo.ConvertTime subtracts the zone's base offset even for skipped DST-gap times.
+            long offset = LocalUtcOffset(ticks, IsAmbiguousDst(data)) * TicksPerSecond;
+            long utc = ticks - offset;
             if (utc > MaxTicks) utc = MaxTicks;
             else if (utc < 0) utc = 0;
             return utc | KindUtc;
@@ -463,7 +461,7 @@ namespace CsharpcCoreLib
         internal static bool IsDaylightSavingTime(long data)
         {
             if (IsUtc(data)) return false;
-            LocalUtcOffset(TicksOf(data), IsAmbiguousDst(data), out bool dst, out bool _);
+            LocalUtcOffset(TicksOf(data), IsAmbiguousDst(data), out bool dst);
             return dst;
         }
 

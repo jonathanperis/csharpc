@@ -453,6 +453,15 @@ static void thread_finished(csrt_Thread* t) {
 
 static void os_thread_name_from(csrt_String* name);
 
+#if defined(_WIN32) && defined(__aarch64__)
+void* csrt_call_catching_void(void (*fn)(void*), void* arg);
+
+static void thread_run_trampoline(void* arg) {
+    csrt_Thread* t = arg;
+    invoke_void(t->start, t->parameterized, t->parameter);
+}
+#endif
+
 static void* thread_main(void* arg) {
     csrt_GcThread* gt = arg;
     csrt_gc_thread_attach(gt);
@@ -461,8 +470,14 @@ static void* thread_main(void* arg) {
     csrt_tl_flow = t->flow;
     os_thread_name_from(t->name);
     // An exception escaping the delegate is unhandled: eh.c reports it and aborts the process,
-    // exactly like an unhandled exception on a .NET thread.
+    // exactly like an unhandled exception on a .NET thread. On Windows ARM64, LLVM 20 libunwind's
+    // _Unwind_ForcedUnwind skips finally blocks, so catch and report through two-pass SEH dispatch.
+#if defined(_WIN32) && defined(__aarch64__)
+    void* exception = csrt_call_catching_void(thread_run_trampoline, t);
+    if (exception) csrt_unhandled_exception(exception);
+#else
     invoke_void(t->start, t->parameterized, t->parameter);
+#endif
     if (tl_owned_mutexes) __atomic_load_n(&s_mutex_op, __ATOMIC_ACQUIRE)(MUTEX_ABANDON_ALL, NULL);  // a mutex its thread ends without releasing is abandoned
     thread_finished(t);
     tl_current = NULL;

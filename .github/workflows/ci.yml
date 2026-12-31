@@ -308,7 +308,7 @@ jobs:
         id: suites
         with:
           os: ${{ matrix.os }}
-          windows-oracle: ${{ needs.plan.outputs.windows_oracle }}
+          windows-oracle: ${{ matrix.platform == 'windows-x64' && needs.plan.outputs.windows_oracle || 'none' }}
           batch: ${{ needs.plan.outputs.batch }}
           il-levels: ${{ needs.plan.outputs.il_levels }}
 
@@ -527,7 +527,7 @@ jobs:
         id: suites
         with:
           os: ${{ matrix.os }}
-          windows-oracle: ${{ needs.plan.outputs.windows_oracle }}
+          windows-oracle: ${{ matrix.platform == 'windows-x64' && needs.plan.outputs.windows_oracle || 'none' }}
           batch: ${{ needs.plan.outputs.batch }}
           il-levels: ${{ needs.plan.outputs.il_levels }}
 
