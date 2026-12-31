@@ -456,7 +456,7 @@ def run_batch(
             tc0 = time.monotonic()
             crc, cout, cerr = run_process(
                 cmd,
-                timeout_s=None if is_heavy else max(timeout_s, 180),
+                timeout_s=None if is_heavy else max(timeout_s, 300),
                 extra_env=extra_env,
                 unset_env=("CSHARPC_CACHE_DIR",),
             )
@@ -584,7 +584,8 @@ def main() -> int:
     target_os: str = cfg["target_os"]
     target_arch: str = cfg.get("target_arch", "")
     jobs: int = max(1, int(cfg["jobs"]))
-    batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", "10")))
+    default_batch = 16 if cfg.get("host_os") == "macos" else 24
+    batch_size: int = max(2, int(os.environ.get("CSHARPC_BATCH_SIZE", str(default_batch))))
 
     skips = load_platform_skips(root / "tests" / "platform-skips.txt", target_os, target_arch)
     serial = load_list(root / "tests" / "serial-samples.txt")
@@ -695,7 +696,7 @@ def main() -> int:
                         normal_batches.append((f"med_{b_idx}", dirs, ch))
                         b_idx += 1
             for dirs, names in sorted(light_by_dirs.items()):
-                size = min(10, batch_size) if dirs == UNSAFE_DIRS else batch_size
+                size = min(12, batch_size) if dirs == UNSAFE_DIRS else batch_size
                 for ch in chunked(names, size):
                     if len(ch) == 1:
                         standalone.append(ch[0])
