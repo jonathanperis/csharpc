@@ -5,10 +5,18 @@ using System.Threading.Tasks;
 
 class Program
 {
-    static void WaitUntilWaiting(Thread thread)
+    static ThreadState WaitUntilWaiting(Thread thread)
     {
-        while ((thread.ThreadState & ThreadState.WaitSleepJoin) == 0)
+        // Task.Wait (SpinThenBlockingWait -> ManualResetEventSlim.Wait) transiently enters WaitSleepJoin
+        // during SpinWait's Sleep(0)/Sleep(1) before blocking in Monitor.Wait; return the observed state
+        // directly so a spin wakeup cannot flip back to Running before Console.WriteLine reads it again.
+        while (true)
+        {
+            ThreadState state = thread.ThreadState;
+            if ((state & ThreadState.WaitSleepJoin) != 0)
+                return state;
             Thread.Yield();
+        }
     }
 
     static void Main()
@@ -30,8 +38,7 @@ class Program
 
         fg.Start();
         fgStarted.WaitOne();
-        WaitUntilWaiting(fg);
-        Console.WriteLine($"fg waiting: {fg.ThreadState}");
+        Console.WriteLine($"fg waiting: {WaitUntilWaiting(fg)}");
         fgRelease.Set();
         fg.Join();
         Console.WriteLine($"fg stopped: {fg.ThreadState}");
@@ -47,8 +54,7 @@ class Program
         Console.WriteLine($"bg unstarted: {bg.ThreadState}");
         bg.Start();
         bgStarted.WaitOne();
-        WaitUntilWaiting(bg);
-        Console.WriteLine($"bg waiting: {bg.ThreadState}");
+        Console.WriteLine($"bg waiting: {WaitUntilWaiting(bg)}");
         bgRelease.Set();
         bg.Join();
         Console.WriteLine($"bg stopped: {bg.ThreadState}");
@@ -62,8 +68,7 @@ class Program
         });
         tw.Start();
         twStarted.WaitOne();
-        WaitUntilWaiting(tw);
-        Console.WriteLine($"task wait: {tw.ThreadState}");
+        Console.WriteLine($"task wait: {WaitUntilWaiting(tw)}");
         tcs.SetResult();
         tw.Join();
         Console.WriteLine($"task wait stopped: {tw.ThreadState}");
@@ -78,8 +83,7 @@ class Program
             poolRelease.WaitOne();
         });
         poolStarted.WaitOne();
-        WaitUntilWaiting(poolThread);
-        Console.WriteLine($"pool waiting: {poolThread.ThreadState}");
+        Console.WriteLine($"pool waiting: {WaitUntilWaiting(poolThread)}");
         poolRelease.Set();
         poolTask.Wait();
     }
