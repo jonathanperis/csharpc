@@ -10,7 +10,7 @@
 #
 # Usage:
 #   tools/pack-sdk-llvm.sh <rid> [version] [output-dir]
-#   rid: linux-x64 | linux-arm64 | osx-arm64 | win-x64
+#   rid: linux-x64 | linux-arm64 | osx-arm64 | win-x64 | win-arm64
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RID="${1:?usage: pack-sdk-llvm.sh <rid> [version] [output-dir]}"
@@ -44,8 +44,12 @@ case "$RID" in
     HOST_COND="\$([MSBuild]::IsOSPlatform('Windows')) and '\$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)' == 'X64'"
     DEFAULT_NAME="libLLVM-20.dll"
     ;;
+  win-arm64)
+    HOST_COND="\$([MSBuild]::IsOSPlatform('Windows')) and '\$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)' == 'Arm64'"
+    DEFAULT_NAME="libLLVM-20.dll"
+    ;;
   *)
-    echo "pack-sdk-llvm: unsupported rid '$RID' (expected linux-x64, linux-arm64, osx-arm64, win-x64)" >&2
+    echo "pack-sdk-llvm: unsupported rid '$RID' (expected linux-x64, linux-arm64, osx-arm64, win-x64, win-arm64)" >&2
     exit 2
     ;;
 esac
@@ -73,7 +77,7 @@ resolve_libllvm() {
         return
       fi
       ;;
-    win-x64)
+    win-*)
       local clang_bin bin_dir
       clang_bin="$(command -v clang || true)"
       if [[ -n $clang_bin ]]; then
@@ -92,7 +96,7 @@ if [[ $RID == linux-* && ( $base_name == libLLVM.so.20* || $base_name == libLLVM
   PKG_LIB_NAME="$DEFAULT_NAME"
 elif [[ $RID == osx-arm64 && $base_name == libLLVM*.dylib ]]; then
   PKG_LIB_NAME="$DEFAULT_NAME"
-elif [[ $RID == win-x64 && $base_name == libLLVM-20.dll ]]; then
+elif [[ $RID == win-* && $base_name == libLLVM-20.dll ]]; then
   PKG_LIB_NAME="$DEFAULT_NAME"
 else
   PKG_LIB_NAME="$base_name"

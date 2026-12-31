@@ -36,6 +36,12 @@ case "$(uname -m)" in
   aarch64|arm64) CPU="generic" ;;
   *) CPU="generic" ;;
 esac
+# Under emulation Git Bash reports x86_64 even when dotnet runs natively on Windows ARM64.
+if [[ $HOST_OS == windows ]]; then
+  case "$("$DOTNET" --info)" in
+    *win-arm64*) CPU="generic" ;;
+  esac
+fi
 EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 1700000000)}"
 
 WORK="$(mktemp -d)"

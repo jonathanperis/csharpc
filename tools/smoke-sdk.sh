@@ -335,6 +335,7 @@ cat > "$WORK/nuget-aot.config" <<XML
       <package pattern="runtime.linux-arm64.Csharpc.LibLLVM" />
       <package pattern="runtime.osx-arm64.Csharpc.LibLLVM" />
       <package pattern="runtime.win-x64.Csharpc.LibLLVM" />
+      <package pattern="runtime.win-arm64.Csharpc.LibLLVM" />
     </packageSource>
     $extra_cache_map
     <packageSource key="nuget.org">
