@@ -125,6 +125,14 @@ def main() -> int:
         if f'Version="{pkg_version}.*"' not in dropin_text:
             fail(f"docs/drop-in.md: expected Csharpc.Sdk Version=\"{pkg_version}.*\"", errors)
 
+    # 7. Verify differential sample count matches docs/capabilities.md, docs/benchmarks.md, README.md, AGENTS.md.
+    sample_count = len(list((ROOT / "tests" / "samples").glob("*.cs")))
+    sample_count_str = f"{sample_count:,}"
+    for rel in ("docs/capabilities.md", "docs/benchmarks.md", "README.md", "AGENTS.md"):
+        p = ROOT / rel
+        if p.is_file() and sample_count_str not in p.read_text(encoding="utf-8"):
+            fail(f"{rel}: expected differential sample count {sample_count_str}", errors)
+
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
