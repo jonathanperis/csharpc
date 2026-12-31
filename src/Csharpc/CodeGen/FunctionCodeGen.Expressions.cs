@@ -349,6 +349,16 @@ public sealed partial class FunctionCodeGen
             // `x op= y` with a user-defined static operator: x = op(x, y). In generic code the operator is the interface's static abstract
             // member (`T sum; sum += v` with T : INumber<T>): the constrained type's implementation once T is known, as EmitBinary does.
             om = ResolveStaticInterfaceMember(S(om), c.ConstrainedToType) ?? S(om);
+            if (!om.IsStatic && om.ReturnsVoid && om.Parameters.Length == 1)
+            {
+                var ext = ModuleCodeGen.HasExtensionReceiver(om);
+                var opTargetType = TypeOf(c.Target)!;
+                var byRef = ext ? om.ContainingType.ExtensionParameter?.RefKind != RefKind.None : opTargetType.IsValueType;
+                var self = byRef ? StoreAddress(c.Target, out _) : EmitValue(c.Target);
+                var rhs = Coerce(EmitValue(c.Value), TypeOf(c.Value), S(om.Parameters[0].Type));
+                EmitUserCall(om, self, selfIsNonNull: byRef, [], isVirtual: !ext && !opTargetType.IsValueType, receiver: c.Target, extraArgs: [rhs]);
+                return default;
+            }
             if (!om.IsStatic || om.Parameters.Length != 2)
                 throw CompileError.Unsupported($"compound assignment with operator '{om}'", c);
             if (c.IsLifted && _m.IsUserMethod(om))

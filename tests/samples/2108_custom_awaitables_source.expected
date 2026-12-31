@@ -1,0 +1,5 @@
+struct=5,5
+class=sync,async unsafe=1 safe=0
+caught=boom
+finally=True
+ext=5,30,2

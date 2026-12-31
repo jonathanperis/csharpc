@@ -1,0 +1,17 @@
+int:42
+str:hi
+null
+empty
+box:7
+Payload.IsDefined=True
+Payload.Attrs=1
+MaybeBox.IsDefined=True
+MaybeBox.Attrs=1
+Shape.IsDefined=False
+Rec.IsDefined=False
+RoS.IsDefined=False
+area=16,432,15
+eval=7
+doubled=6 step=5 proj=103
+ops=20
+compound=27

@@ -1570,6 +1570,11 @@ public sealed partial class ModuleCodeGen
         else if (NullableOf(definition) is { Explicit: true, Oblivious: true }) nullableExplicit = true;
         // A type that declares `required` members is marked [RequiredMember] (after the nullable ones).
         if (definition.GetMembers().Any(m => m is IPropertySymbol { IsRequired: true } or IFieldSymbol { IsRequired: true }) && RequiredMemberInstance() is { } required) declared.Add(required);
+        // A C# 15 `union` declaration carries [Union] in metadata even though Roslyn omits it from source symbol attributes.
+        if (IsUnionType(definition)
+            && !declared.Any(a => a.Constructor.ContainingType is { Name: "UnionAttribute", ContainingNamespace: { Name: "CompilerServices", ContainingNamespace: { Name: "Runtime", ContainingNamespace.Name: "System" } } })
+            && PseudoAttribute("System.Runtime.CompilerServices.UnionAttribute") is { } unionAttr)
+            declared.Add(unionAttr);
         return declared;
     }
 

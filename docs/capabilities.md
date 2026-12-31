@@ -1,6 +1,6 @@
 # Capabilities & Platform Support
 
-`csharpc` compiles .NET 11 / C# 14 (with C# 15 preview tracking via Roslyn `Preview`) source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`) using Roslyn and LLVM 20. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
+`csharpc` compiles .NET 11 / C# 15 (via Roslyn `5.13.0` GA) source files, `.csproj` projects, and IL assemblies into native executables, shared or static libraries, or WebAssembly (`wasm32-wasip1`/`wasm32-wasip2`/`browser-wasm`) using Roslyn and LLVM 20. This page summarizes what works today, which targets are supported, and where the closed-world boundaries sit.
 
 ## Quality Bar
 
@@ -28,7 +28,7 @@ For per-OS runtime ABI details, see [Runtime (`csrt`)](runtime.md#platforms). Fo
 
 ## Distribution & Integration
 
-All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 14**, licensed under the **MIT License** ([`LICENSE`](../LICENSE)).
+All releases target pinned **`.NET 11 GA` (`11.0.100+`)** and **C# 15** (Roslyn **`5.13.0` GA**), licensed under the **MIT License** ([`LICENSE`](../LICENSE)).
 
 | Mode | Where to get it | What is included |
 |---|---|---|
@@ -46,14 +46,15 @@ Features marked **Supported** are differential-tested against `.NET 11`. Feature
 |---|---|---|
 | Program entry & builds | Supported | Top-level statements, `Main`, `async Task Main`, multi-file builds, `.csproj` projects, transitive `ProjectReference` (with cycle guard and `DisableTransitiveProjectReferences`), source generators, `#:property`, `Csharpc.Sdk`, and reproducible builds. |
 | Binary & IL input | Supported | `-r X.dll`, `PackageReference`, RID assets, and direct `csharpc app.dll` compilation. IL `TypedReference` opcodes (`mkrefany`, `refanytype`, `refanyval`) are supported; `arglist`, `jmp`, `ckfinite`, and undocumented source `__makeref`/`__reftype`/`__refvalue` stay diagnostics. |
-| Primitives, structs & tuples | Supported | All numeric primitives, `decimal`, `BigInteger`, `Int128`, `Half`, `DateTime`, `TimeSpan`, `readonly` and `ref struct`, records, flat tuples, and C# 14 extensions. |
+| Primitives, structs & tuples | Supported | All numeric primitives, `decimal`, `BigInteger`, `Int128`, `Half`, `DateTime`, `TimeSpan`, `readonly` and `ref struct`, records, flat tuples, and C# 14/15 `extension` blocks (instance/static properties, generic methods, and operators including `+=`). |
+| C# 15 language features | Supported | `union` declarations & `[Union]` attribute reflection (`IsDefined`/`GetCustomAttributes` in source and IL), `closed class` / `closed record` hierarchies with exhaustive `switch` expressions, extension blocks/operators, and `.NET 11` `Runtime Async` (`runtime-async=on` source and IL parity). |
 | Strings & globalization | Supported | Framework `StringBuilder` IL, `MemoryMarshal.TryGetString` on constant strings, and ICU culture behavior ([globalization.md](globalization.md)). Win32 NLS is not used. |
 | Generics & `dynamic` | Supported | Reference-type generics share canonical code by default ([ADR 0026](adr/0026-shared-generics.md)); value-type generics are monomorphized. `dynamic` binds at compile time ([ADR 0019](adr/0019-dynamic.md)). |
 | Delegates, unsafe & `calli` | Supported | Lambdas, closures, events, raw pointers, `fixed`, `stackalloc`, `Span<T>`, `Memory<T>`, and managed or unmanaged `delegate*` function pointers (`calli`). |
 | Control flow & exceptions | Partial | Loops, pattern matching (including slice patterns on arrays, strings, and spans), Itanium unwinding, and exception filters. User and IL stack traces are exact; frames inside corelib internals emit `CSLLVM0006`. |
-| Async, iterators & LINQ | Supported | `yield`, `async`/`await`, and `await foreach` lower as LLVM coroutines. `TaskCompletionSource`, framework `System.Linq`, and interpreted `System.Linq.Expressions` are supported. |
+| Async, iterators & LINQ | Supported | `yield`, `async`/`await`, custom awaitables (instance, static extension, and `extension` block `GetAwaiter`, `INotifyCompletion`/`ICriticalNotifyCompletion`, struct/class awaiters), `.NET 11` `Runtime Async`, and `await foreach` lower as LLVM coroutines. `TaskCompletionSource`, framework `System.Linq`, and interpreted `System.Linq.Expressions` are supported. |
 | GC & finalizers | Supported | Conservative non-moving stop-the-world mark-sweep GC with default-on atomic-bitmap parallel marking on native pthread targets, warm/released chunk splitting, large-heap taper, `GC.GetAllocatedBytesForCurrentThread()`, finalizers, `GC.TryStartNoGCRegion`/`EndNoGCRegion` (`RegisterNoGCRegionCallback` stays `CSLLVM0002`), `ObjectiveCMarshal` (macOS), and `JavaMarshal` (Android) ([ADR 0021](adr/0021-finalizers.md)). Generational nursery (`--gc-nursery`) and concurrent marking (`--gc-concurrent`) are opt-in. |
-| Threading & sync | Supported | `Thread` (including `Join(TimeSpan)`), `Monitor` (including `Wait(TimeSpan)`), `Interlocked`, `Parallel` (including `ForEachAsync` over `IAsyncEnumerable<T>`), `TimeProvider` overloads, the thread pool, and `WaitHandle` (`EventMultiWaiter`). Cross-process named `Mutex` remains a diagnostic. |
+| Threading & sync | Supported | `Thread` (including `Join(TimeSpan)`), `Monitor` (including `Wait(TimeSpan)`), `Interlocked`, `Parallel` (including `ForEachAsync` over `IAsyncEnumerable<T>`), `TimeProvider` overloads, the thread pool, and `WaitHandle` (`EventMultiWaiter`, plus Windows named `Mutex` kernel namespaces and multi-handle waits). Cross-process named `Mutex` remains a diagnostic on Unix. |
 | Reflection | Partial | `Type` predicates, `Type.GetType()`, generic inspection, `Assembly` metadata, member lookup, `Invoke`, `CreateDelegate`, closed-world `MakeGenericType`, `Marshal.QueryInterface`/`ComInterfaceMarshaller<T>`, and `[Nullable]` metadata on annotated or constant `typeof(C)` flows. Unreached types (`obj.GetType()`), non-public ref-assembly fields, fixed/ref fields, `FieldHandle`, `MakeByRefType`, and `Reflection.Emit` throw `NotSupportedException`. |
 | Debug info | Supported | `-g` emits DWARF 4 for source files and portable PDBs, covering enums, `Span<T>`, `Nullable<T>`, named `ValueTuple`, `decimal`, `List<T>`, closures, and static fields. Ships with GDB/LLDB pretty-printers and DAP configs ([debugging.md](debugging.md)). |
 | Collections, Regex & JSON | Supported | Compiles from framework IL: `System.Collections*`, `MemoryExtensions.SplitAny`/`Count`, `Array.FindIndex`, `BitConverter` `Half`, `Math.BigMul` `Int128`/`UInt128`, `INumberBase<decimal>` predicates, `Console` window/cursor/`CancelKeyPress`, `Regex` (including `[GeneratedRegex]`), `System.Text.Json`, and SIMD `Vector<T>` / `Vector128<T>` / `Vector256<T>` / `Vector512<T>` (including `NarrowWithSaturation` and AVX2/AVX-512 `PermuteVar*`, plus runtime-dispatched AVX-512BW/AVX2/SSSE3/NEON/Wasm `PackedSimd` `+simd128` kernels for `span.c`, ASCII/UTF-8, `OrdinalCasing`, `HexConverter`, and ARM64 `Sha3`/`Sm4`). Source-gen JSON is the AOT default, and reflection JSON is opt-in like NativeAOT. |
@@ -72,7 +73,7 @@ Like NativeAOT, `csharpc` uses a closed-world compilation model ([ADR 0006](adr/
 | `CSLLVM0002` | Missing library member across intrinsics, corelib contracts, and framework IL. |
 | `CSLLVM0006` | A stack-trace frame inside corelib internals was omitted. |
 | `CSLLVM0011` | Invalid `[UnmanagedCallersOnly(EntryPoint)]` declaration (must be `static` and non-generic). |
-| `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, or cross-process named `Mutex`. |
+| `NotSupportedException` | Unreached reflection targets (`obj.GetType()`), `MakeByRefType`, `Reflection.Emit`, HTTP/3/QUIC, NTLM/Negotiate, or cross-process named `Mutex` on Unix. |
 | `PlatformNotSupportedException` | OS-unavailable APIs such as `JavaMarshal` off Android, and threads, sockets, TLS, OS crypto, `FileSystemWatcher`, signals, or processes on WASI (`tests/platform-skips.txt`). |
 
 ## How csharpc Compares

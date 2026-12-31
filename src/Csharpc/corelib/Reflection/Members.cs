@@ -1778,14 +1778,17 @@ namespace CsharpcCoreLib
             new NotSupportedException("The custom attributes of this member are not supported by csharpc yet: it can't reproduce the attributes " +
                 "the C# compiler synthesizes for it (nullable annotations, state machines, readonly members, ...).");
 
-        internal static object[] CreateAttributes(byte* records, int raw, Type attributeType, bool extensionKnown = false)
+        private static bool IsUnionAttributeType(Type attributeType) =>
+            attributeType.Name == "UnionAttribute" && attributeType.Namespace == "System.Runtime.CompilerServices";
+
+        internal static object[] CreateAttributes(byte* records, int raw, Type attributeType, bool extensionKnown = false, bool unionKnown = false)
         {
             ArgumentNullException.ThrowIfNull(attributeType);
             int count = raw & 0xFFFFFF;
             bool all = attributeType == typeof(object);
             if (!all && attributeType != typeof(Attribute) && !attributeType.IsSubclassOf(typeof(Attribute)) && !attributeType.IsInterface)
                 throw new ArgumentException("Type passed in must be derived from System.Attribute or System.Attribute itself.");
-            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType) && !(extensionKnown && attributeType == typeof(ExtensionAttribute))) throw UnknownAttributes();
+            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType) && !(extensionKnown && attributeType == typeof(ExtensionAttribute)) && !(unionKnown && IsUnionAttributeType(attributeType))) throw UnknownAttributes();
             List<object> list = null;
             for (int i = 0; i < count; i++)
             {
@@ -1810,13 +1813,13 @@ namespace CsharpcCoreLib
             return result;
         }
 
-        internal static bool IsDefined(byte* records, int raw, Type attributeType, bool extensionKnown = false)
+        internal static bool IsDefined(byte* records, int raw, Type attributeType, bool extensionKnown = false, bool unionKnown = false)
         {
             ArgumentNullException.ThrowIfNull(attributeType);
             int count = raw & 0xFFFFFF;
             for (int i = 0; i < count; i++)
                 if (attributeType.IsAssignableFrom(TypeOf(ReflectionRecords.AttributeType(records + i * ReflectionRecords.AttributeSize)))) return true;
-            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType) && !(extensionKnown && attributeType == typeof(ExtensionAttribute))) throw UnknownAttributes();
+            if ((raw & AttributesUnknown) != 0 && s_partialReads == 0 && MaybeSynthesized(attributeType) && !(extensionKnown && attributeType == typeof(ExtensionAttribute)) && !(unionKnown && IsUnionAttributeType(attributeType))) throw UnknownAttributes();
             return false;
         }
 
@@ -2001,14 +2004,15 @@ namespace CsharpcCoreLib
             ArgumentNullException.ThrowIfNull(attributeType);
             if (CannotCarry(type, attributeType)) return CreateAttributes(null, 0, attributeType);
             byte* info = TypeAttributeInfo(type);
+            bool unionKnown = !type.IsGenericParameter && IsProgramAssembly(type);
             // inherit: true lists the base classes' inheritable attributes too, which the compiler worked out for the class.
             if (inherit && info != null && ReflectionRecords.InfoInheritedKnown(info))
-                return CreateAttributes(ReflectionRecords.InfoInheritedAttributes(info), ReflectionRecords.InfoInheritedAttributeCount(info), attributeType);
+                return CreateAttributes(ReflectionRecords.InfoInheritedAttributes(info), ReflectionRecords.InfoInheritedAttributeCount(info), attributeType, unionKnown: unionKnown);
             if (inherit && info == null && HasEmptyInheritedAttributes(type))
                 return CreateAttributes(null, 0, attributeType);
             CheckInherited(type, inherit);
             return info == null ? CreateAttributes(null, 0, attributeType)
-                : CreateAttributes(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType);
+                : CreateAttributes(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType, unionKnown: unionKnown);
         }
 
         /// <summary>
@@ -2107,11 +2111,12 @@ namespace CsharpcCoreLib
             ArgumentNullException.ThrowIfNull(attributeType);
             if (CannotCarry(type, attributeType)) return false;
             byte* info = TypeAttributeInfo(type);
+            bool unionKnown = !type.IsGenericParameter && IsProgramAssembly(type);
             if (inherit && info != null && ReflectionRecords.InfoInheritedKnown(info))
-                return IsDefined(ReflectionRecords.InfoInheritedAttributes(info), ReflectionRecords.InfoInheritedAttributeCount(info), attributeType);
+                return IsDefined(ReflectionRecords.InfoInheritedAttributes(info), ReflectionRecords.InfoInheritedAttributeCount(info), attributeType, unionKnown: unionKnown);
             if (inherit && info == null && HasEmptyInheritedAttributes(type)) return false;
             CheckInherited(type, inherit);
-            return info != null && IsDefined(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType);
+            return info != null && IsDefined(ReflectionRecords.InfoAttributes(info), ReflectionRecords.InfoAttributeCount(info), attributeType, unionKnown: unionKnown);
         }
 
         /// <summary>Type.GetCustomAttributesData() called from the framework's IL: the attributes csharpc models where it cannot complete the list.</summary>
