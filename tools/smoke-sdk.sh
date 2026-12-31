@@ -4,13 +4,19 @@
 #   2. UseCsharpc=true and PublishCsharpc=true from an isolated local-only feed
 #   3. NativeLib=Shared via PublishCsharpc=true
 #   4. PublishAot=true + UseCsharpcPublishAot=true (set CSHARPC_SMOKE_SKIP_PUBLISHAOT=1 to skip)
+#   5. Optional host LibLLVM pack (runtime.<rid>.Csharpc.LibLLVM.<ver>.nupkg): layout, explicit PackageReference, and auto-provisioning
 #
 # Usage:
-#   tools/smoke-sdk.sh <path/to/Csharpc.Sdk.<version>.nupkg>
+#   tools/smoke-sdk.sh <path/to/Csharpc.Sdk.<version>.nupkg> [path/to/runtime.<rid>.Csharpc.LibLLVM.<version>.nupkg]
 set -euo pipefail
-NUPKG="${1:?usage: smoke-sdk.sh <path/to/Csharpc.Sdk.<version>.nupkg>}"
+NUPKG="${1:?usage: smoke-sdk.sh <path/to/Csharpc.Sdk.<version>.nupkg> [llvm-nupkg]}"
+LLVM_NUPKG="${2:-${CSHARPC_SMOKE_LLVM_NUPKG:-}}"
 test -f "$NUPKG" || { echo "smoke-sdk: missing package '$NUPKG'" >&2; exit 1; }
 NUPKG="$(cd "$(dirname "$NUPKG")" && pwd)/$(basename "$NUPKG")"
+if [[ -n "$LLVM_NUPKG" ]]; then
+  test -f "$LLVM_NUPKG" || { echo "smoke-sdk: missing LibLLVM package '$LLVM_NUPKG'" >&2; exit 1; }
+  LLVM_NUPKG="$(cd "$(dirname "$LLVM_NUPKG")" && pwd)/$(basename "$LLVM_NUPKG")"
+fi
 PKG_NAME="$(basename "$NUPKG")"
 if [[ ! $PKG_NAME =~ ^Csharpc\.Sdk\.(.+)\.nupkg$ ]]; then
   echo "smoke-sdk: unexpected package filename '$PKG_NAME' (expected Csharpc.Sdk.<version>.nupkg)" >&2
@@ -61,6 +67,7 @@ required = [
     "build/Csharpc.Common.targets",
     "build/Csharpc.Sdk.props",
     "build/Csharpc.Sdk.targets",
+    "build/Csharpc.Sdk.Version.props",
     "build/Csharpc.PublishAot.targets",
     "build/Csharpc.PublishAot.Overrides.targets",
     "build/Csharpc.PublishAot.Implementation.targets",
@@ -100,6 +107,7 @@ else
     "build/Csharpc.Common.targets" \
     "build/Csharpc.Sdk.props" \
     "build/Csharpc.Sdk.targets" \
+    "build/Csharpc.Sdk.Version.props" \
     "build/Csharpc.PublishAot.targets" \
     "build/Csharpc.PublishAot.Overrides.targets" \
     "build/Csharpc.PublishAot.Implementation.targets" \
@@ -130,6 +138,33 @@ fi
 
 mkdir -p "$WORK/feed" "$WORK/pkgs-local" "$WORK/pkgs-aot"
 cp "$NUPKG" "$WORK/feed/"
+if [[ -n "$LLVM_NUPKG" ]]; then
+  echo "smoke-sdk: checking LibLLVM pack layout ($(basename "$LLVM_NUPKG"))"
+  python3 - "$LLVM_NUPKG" "$RID" <<'PY'
+import sys, zipfile
+path, rid = sys.argv[1], sys.argv[2]
+pkg_id = f"runtime.{rid}.Csharpc.LibLLVM"
+with zipfile.ZipFile(path, "r") as zf:
+    names = set(zf.namelist())
+    for req in (f"{pkg_id}.nuspec", f"buildTransitive/{pkg_id}.props", "licenses/LLVM-LICENSE.TXT", "README.md"):
+        if req not in names:
+            sys.exit(f"smoke-sdk: LibLLVM pack missing '{req}'")
+    native_prefix = f"runtimes/{rid}/native/"
+    natives = [n for n in names if n.startswith(native_prefix)]
+    if not natives:
+        sys.exit(f"smoke-sdk: LibLLVM pack missing files under '{native_prefix}'")
+    if any(n.lower().endswith(".pdb") for n in names):
+        sys.exit("smoke-sdk: unexpected PDB file in LibLLVM pack")
+    props = zf.read(f"buildTransitive/{pkg_id}.props").decode("utf-8")
+    if "IsOSPlatform" not in props or "ProcessArchitecture" not in props or "RuntimeIdentifier" in props:
+        sys.exit(f"smoke-sdk: LibLLVM props must guard strictly by host OS/arch (not RuntimeIdentifier): {props}")
+    nuspec = zf.read(f"{pkg_id}.nuspec").decode("utf-8")
+    if "Apache-2.0 WITH LLVM-exception" not in nuspec:
+        sys.exit("smoke-sdk: LibLLVM nuspec missing Apache-2.0 WITH LLVM-exception license")
+    print(f"smoke-sdk: LibLLVM pack layout OK ({natives})")
+PY
+  cp "$LLVM_NUPKG" "$WORK/feed/"
+fi
 feed_win="$(win_path "$WORK/feed")"
 pkgs_local_win="$(win_path "$WORK/pkgs-local")"
 pkgs_aot_win="$(win_path "$WORK/pkgs-aot")"
@@ -277,8 +312,10 @@ fi
 echo "smoke-sdk: [4/4] testing PublishAot=true + UseCsharpcPublishAot=true"
 cache_dir="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
 extra_cache_xml=""
+extra_cache_map=""
 if [[ -d "$cache_dir" ]]; then
   extra_cache_xml="<add key=\"local-cache\" value=\"$(win_path "$cache_dir")\" />"
+  extra_cache_map='<packageSource key="local-cache"><package pattern="*" /></packageSource>'
 fi
 cat > "$WORK/nuget-aot.config" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -289,6 +326,19 @@ cat > "$WORK/nuget-aot.config" <<XML
     $extra_cache_xml
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
   </packageSources>
+  <packageSourceMapping>
+    <packageSource key="csharpc-local">
+      <package pattern="Csharpc.Sdk" />
+      <package pattern="runtime.linux-x64.Csharpc.LibLLVM" />
+      <package pattern="runtime.linux-arm64.Csharpc.LibLLVM" />
+      <package pattern="runtime.osx-arm64.Csharpc.LibLLVM" />
+      <package pattern="runtime.win-x64.Csharpc.LibLLVM" />
+    </packageSource>
+    $extra_cache_map
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+  </packageSourceMapping>
 </configuration>
 XML
 
@@ -349,4 +399,57 @@ fi
 "$aot_bin" > "$WORK/aot.actual"
 diff -u "$WORK/aot.expected" "$WORK/aot.actual"
 echo "smoke-sdk: [4/4] PublishAot=true + UseCsharpcPublishAot=true OK"
+
+if [[ -n "$LLVM_NUPKG" ]]; then
+  echo "smoke-sdk: [5/5] testing bundled + auto-provisioned runtime.${RID}.Csharpc.LibLLVM"
+  # 5a: explicit PackageReference overrides system libLLVM via buildTransitive props.
+  mkdir -p "$WORK/llvm-explicit" "$WORK/pkgs-llvm-exp"
+  cp "$WORK/nuget-local.config" "$WORK/llvm-explicit/nuget.config"
+  cat > "$WORK/llvm-explicit/Explicit.csproj" <<XML
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Csharpc.Sdk" Version="$VERSION" PrivateAssets="all" />
+    <PackageReference Include="runtime.${RID}.Csharpc.LibLLVM" Version="$VERSION" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
+XML
+  printf 'Console.WriteLine("llvm-explicit-ok");\n' > "$WORK/llvm-explicit/Program.cs"
+  dotnet restore "$WORK/llvm-explicit/Explicit.csproj" --configfile "$(win_path "$WORK/nuget-local.config")" -p:RestorePackagesPath="$(win_path "$WORK/pkgs-llvm-exp")" -v:m
+  env -u CSHARPC_LIBLLVM dotnet publish "$WORK/llvm-explicit/Explicit.csproj" -c Release --no-restore \
+    -p:RestorePackagesPath="$(win_path "$WORK/pkgs-llvm-exp")" -p:PublishCsharpc=true -o "$(win_path "$WORK/llvm-exp-pub")" -v:n > "$WORK/llvm-exp.log" 2>&1
+  grep -F "(bundled-package)" "$WORK/llvm-exp.log" >/dev/null || { echo "smoke-sdk: expected bundled-package libLLVM resolution:" >&2; cat "$WORK/llvm-exp.log" >&2; exit 1; }
+  test "$("$WORK/llvm-exp-pub/Explicit${EXE_SUFFIX}" | tr -d '\r')" = "llvm-explicit-ok"
+
+  # 5b: zero-config auto-provision from isolated feed with clean HOME cache (even if host has libllvm20).
+  mkdir -p "$WORK/llvm-auto" "$WORK/pkgs-llvm-auto" "$WORK/clean-home"
+  cp "$WORK/nuget-local.config" "$WORK/llvm-auto/nuget.config"
+  cat > "$WORK/llvm-auto/Auto.csproj" <<XML
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Csharpc.Sdk" Version="$VERSION" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
+XML
+  printf 'Console.WriteLine("llvm-auto-ok");\n' > "$WORK/llvm-auto/Program.cs"
+  dotnet restore "$WORK/llvm-auto/Auto.csproj" --configfile "$(win_path "$WORK/nuget-local.config")" -p:RestorePackagesPath="$(win_path "$WORK/pkgs-llvm-auto")" -v:m
+  env -u CSHARPC_LIBLLVM HOME="$WORK/clean-home" dotnet publish "$WORK/llvm-auto/Auto.csproj" -c Release --no-restore \
+    -p:RestorePackagesPath="$(win_path "$WORK/pkgs-llvm-auto")" -p:PublishCsharpc=true -p:CsharpcForceAutoProvisionLibLLVM=true -o "$(win_path "$WORK/llvm-auto-pub")" -v:n > "$WORK/llvm-auto.log" 2>&1
+  grep -F "(auto-provisioned)" "$WORK/llvm-auto.log" >/dev/null || { echo "smoke-sdk: expected auto-provisioned libLLVM resolution:" >&2; cat "$WORK/llvm-auto.log" >&2; exit 1; }
+  test "$("$WORK/llvm-auto-pub/Auto${EXE_SUFFIX}" | tr -d '\r')" = "llvm-auto-ok"
+  echo "smoke-sdk: [5/5] bundled + auto-provisioned runtime.${RID}.Csharpc.LibLLVM OK"
+fi
 echo "smoke-sdk: all checks OK"

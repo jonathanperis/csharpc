@@ -3,8 +3,12 @@
     Shared MSBuild tasks, quoting properties, and validation helpers imported by
     Csharpc.Sdk.targets, Csharpc.PublishAot.Implementation.targets, and Csharpc.NativeAot.targets.
   -->
+  <Import Project="$(MSBuildThisFileDirectory)Csharpc.Sdk.Version.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)Csharpc.Sdk.Version.props')" />
+
   <PropertyGroup>
     <CsharpcUseCache Condition="'$(CsharpcUseCache)' == ''">true</CsharpcUseCache>
+    <CsharpcAutoProvisionLibLLVM Condition="'$(CsharpcAutoProvisionLibLLVM)' == ''">true</CsharpcAutoProvisionLibLLVM>
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == '' and '$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</CsharpcDotnetHost>
     <CsharpcDotnetHost Condition="'$(CsharpcDotnetHost)' == ''">dotnet</CsharpcDotnetHost>
     <_CsharpcSq>'</_CsharpcSq>
@@ -696,6 +700,290 @@ LibUnwindPath = found ?? "";
 ]]></Code>
     </Task>
   </UsingTask>
+
+  <UsingTask TaskName="CsharpcResolveLibLLVM" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ExplicitProperty ParameterType="System.String" />
+      <BundledPath ParameterType="System.String" />
+      <CompilerPath ParameterType="System.String" />
+      <SdkVersion ParameterType="System.String" />
+      <AutoProvision ParameterType="System.Boolean" />
+      <ForceAutoProvision ParameterType="System.Boolean" />
+      <ResolvedPath ParameterType="System.String" Output="true" />
+      <Source ParameterType="System.String" Output="true" />
+      <HostRid ParameterType="System.String" Output="true" />
+      <CacheDir ParameterType="System.String" Output="true" />
+      <NeedsAutoProvision ParameterType="System.Boolean" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Runtime.InteropServices" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+ResolvedPath = "";
+Source = "";
+NeedsAutoProvision = false;
+
+string hostOs = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "win"
+    : RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "osx"
+    : "linux";
+string hostArch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64"
+    : RuntimeInformation.ProcessArchitecture == Architecture.X64 ? "x64"
+    : "";
+HostRid = string.IsNullOrEmpty(hostArch) ? "" : hostOs + "-" + hostArch;
+
+string verKey = string.IsNullOrWhiteSpace(SdkVersion) ? "local" : SdkVersion.Trim();
+string cacheRoot = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "csharpc")
+    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache", "csharpc");
+CacheDir = string.IsNullOrEmpty(HostRid) ? "" : Path.Combine(cacheRoot, "libllvm", verKey, HostRid);
+
+if (!string.IsNullOrWhiteSpace(ExplicitProperty))
+{
+    ResolvedPath = ExplicitProperty;
+    Source = "property";
+    return true;
+}
+
+string envVal = Environment.GetEnvironmentVariable("CSHARPC_LIBLLVM");
+if (!string.IsNullOrWhiteSpace(envVal))
+{
+    ResolvedPath = envVal;
+    Source = "env";
+    return true;
+}
+
+if (!string.IsNullOrWhiteSpace(BundledPath) && File.Exists(BundledPath))
+{
+    ResolvedPath = Path.GetFullPath(BundledPath);
+    Source = "bundled-package";
+    return true;
+}
+
+string[] expectedNames = hostOs == "win"
+    ? new[] { "libLLVM-20.dll", "libLLVM-18.dll", "LLVM-C.dll" }
+    : hostOs == "osx"
+        ? new[] { "libLLVM.dylib" }
+        : new[] { "libLLVM.so.20.1", "libLLVM-20.so", "libLLVM.so.19.1", "libLLVM-19.so", "libLLVM.so.18.1", "libLLVM-18.so" };
+
+if (!string.IsNullOrEmpty(CacheDir) && Directory.Exists(CacheDir))
+{
+    foreach (string name in expectedNames)
+    {
+        string candidate = Path.Combine(CacheDir, name);
+        if (File.Exists(candidate))
+        {
+            ResolvedPath = candidate;
+            Source = "cache";
+            return true;
+        }
+    }
+}
+
+bool foundSystem = false;
+if (!ForceAutoProvision)
+{
+    var candidates = new List<string>();
+    if (!string.IsNullOrWhiteSpace(CompilerPath))
+    {
+        string dir = Path.GetDirectoryName(Path.GetFullPath(CompilerPath));
+        if (!string.IsNullOrEmpty(dir))
+        {
+            foreach (string name in expectedNames)
+            {
+                candidates.Add(Path.Combine(dir, "lib", name));
+                candidates.Add(Path.Combine(dir, name));
+            }
+        }
+    }
+    if (hostOs == "linux")
+    {
+        candidates.AddRange(new[]
+        {
+            "/usr/lib/llvm-20/lib/libLLVM.so",
+            "/usr/lib/llvm-20/lib/libLLVM.so.20.1",
+            "/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1",
+            "/usr/lib/aarch64-linux-gnu/libLLVM.so.20.1",
+            "/usr/lib/libLLVM.so.20.1",
+            "/usr/lib/llvm-18/lib/libLLVM.so",
+        });
+    }
+    else if (hostOs == "osx")
+    {
+        candidates.AddRange(new[]
+        {
+            "/opt/homebrew/opt/llvm@20/lib/libLLVM.dylib",
+            "/usr/local/opt/llvm@20/lib/libLLVM.dylib",
+            "/opt/homebrew/opt/llvm@18/lib/libLLVM.dylib",
+            "/usr/local/opt/llvm@18/lib/libLLVM.dylib",
+        });
+    }
+    else
+    {
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in pathEnv.Split(Path.PathSeparator))
+        {
+            string trimmed = dir.Trim();
+            if (trimmed.Length == 0 || trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0) continue;
+            foreach (string name in expectedNames)
+                candidates.Add(Path.Combine(trimmed, name));
+        }
+    }
+    foreach (string candidate in candidates)
+    {
+        if (File.Exists(candidate)) { foundSystem = true; break; }
+    }
+}
+
+if (foundSystem)
+{
+    Source = "system";
+    return true;
+}
+
+if (AutoProvision && !string.IsNullOrEmpty(HostRid) && !string.IsNullOrWhiteSpace(SdkVersion))
+    NeedsAutoProvision = true;
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <UsingTask TaskName="CsharpcCopyBundledLibLLVM" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <AssetsFile ParameterType="System.String" Required="true" />
+      <HostRid ParameterType="System.String" Required="true" />
+      <CacheDir ParameterType="System.String" Required="true" />
+      <GlobalPackagesFolder ParameterType="System.String" />
+      <ResolvedPath ParameterType="System.String" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+ResolvedPath = "";
+string pkgId = "runtime." + HostRid + ".csharpc.libllvm";
+string text = File.ReadAllText(AssetsFile);
+var pkgFolders = new System.Collections.Generic.List<string>();
+if (!string.IsNullOrWhiteSpace(GlobalPackagesFolder))
+    pkgFolders.Add(GlobalPackagesFolder);
+var mFolders = Regex.Matches(text, "\"packageFolders\"\\s*:\\s*\\{(?<body>[^}]+)\\}");
+if (mFolders.Count > 0)
+{
+    foreach (Match pm in Regex.Matches(mFolders[0].Groups["body"].Value, "\"(?<p>[^\"]+)\"\\s*:"))
+        pkgFolders.Add(pm.Groups["p"].Value.Replace("\\\\", "\\"));
+}
+var mKey = Regex.Match(text, "\"" + Regex.Escape(pkgId) + "/(?<ver>[^\"]+)\"\\s*:\\s*\\{(?<entry>[\\s\\S]{0,600})", RegexOptions.IgnoreCase);
+if (!mKey.Success)
+    return true;
+string ver = mKey.Groups["ver"].Value;
+foreach (string folder in pkgFolders)
+{
+    string nativeDir = Path.Combine(folder, pkgId, ver, "runtimes", HostRid, "native");
+    if (!Directory.Exists(nativeDir)) continue;
+    string[] files = Directory.GetFiles(nativeDir);
+    if (files.Length == 0) continue;
+    Array.Sort(files, StringComparer.Ordinal);
+    string src = files[0];
+    Directory.CreateDirectory(CacheDir);
+    string dst = Path.Combine(CacheDir, Path.GetFileName(src));
+    if (!File.Exists(dst))
+    {
+        string tmp = dst + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.Copy(src, tmp, true);
+            File.Move(tmp, dst);
+        }
+        catch (IOException)
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+            if (!File.Exists(dst)) throw;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+            if (!File.Exists(dst)) throw;
+        }
+    }
+    ResolvedPath = dst;
+    return true;
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="_CsharpcResolveLibLLVM"
+          BeforeTargets="CsharpcCompile;CsharpcPublish;LinkNative"
+          Condition="'$(UseCsharpc)' == 'true' or '$(PublishCsharpc)' == 'true' or '$(_CsharpcPublishAotActive)' == 'true' or '$(_CsharpcNativeAotActive)' == 'true'">
+    <PropertyGroup>
+      <_CsharpcForceAutoProvisionLibLLVM>$(CsharpcForceAutoProvisionLibLLVM)</_CsharpcForceAutoProvisionLibLLVM>
+      <_CsharpcForceAutoProvisionLibLLVM Condition="'$(_CsharpcForceAutoProvisionLibLLVM)' == ''">false</_CsharpcForceAutoProvisionLibLLVM>
+      <_CsharpcLibLLVMAutoProvision>false</_CsharpcLibLLVMAutoProvision>
+      <_CsharpcLibLLVMAutoProvision Condition="'$(CsharpcAutoProvisionLibLLVM)' != 'false'">true</_CsharpcLibLLVMAutoProvision>
+      <_CsharpcLibLLVMProvisionDir>$([MSBuild]::NormalizePath($(ProjectDir), $(IntermediateOutputPath)csharpc-libllvm))</_CsharpcLibLLVMProvisionDir>
+      <_CsharpcLibLLVMProvisionProj>$(_CsharpcLibLLVMProvisionDir)/restore.csproj</_CsharpcLibLLVMProvisionProj>
+    </PropertyGroup>
+    <CsharpcResolveLibLLVM ExplicitProperty="$(CsharpcLibLLVM)"
+                           BundledPath="$(CsharpcBundledLibLLVM)"
+                           CompilerPath="$(CsharpcCompilerPath)"
+                           SdkVersion="$(CsharpcSdkVersion)"
+                           AutoProvision="$(_CsharpcLibLLVMAutoProvision)"
+                           ForceAutoProvision="$(_CsharpcForceAutoProvisionLibLLVM)">
+      <Output TaskParameter="ResolvedPath" PropertyName="_CsharpcEffectiveLibLLVM" />
+      <Output TaskParameter="Source" PropertyName="_CsharpcLibLLVMSource" />
+      <Output TaskParameter="HostRid" PropertyName="_CsharpcHostRid" />
+      <Output TaskParameter="CacheDir" PropertyName="_CsharpcLibLLVMCacheDir" />
+      <Output TaskParameter="NeedsAutoProvision" PropertyName="_CsharpcNeedsLibLLVMProvision" />
+    </CsharpcResolveLibLLVM>
+    <PropertyGroup Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'">
+      <_CsharpcLibLLVMPkgId>runtime.$(_CsharpcHostRid).Csharpc.LibLLVM</_CsharpcLibLLVMPkgId>
+      <_CsharpcLibLLVMRestoreProjXml>&lt;Project Sdk=&quot;Microsoft.NET.Sdk&quot;&gt;
+  &lt;PropertyGroup&gt;
+    &lt;TargetFramework&gt;net11.0&lt;/TargetFramework&gt;
+    &lt;NuGetAudit&gt;false&lt;/NuGetAudit&gt;
+    &lt;RestoreConfigFile Condition=&quot;&#39;$(RestoreConfigFile)&#39; != &#39;&#39;&quot;&gt;$(RestoreConfigFile)&lt;/RestoreConfigFile&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;ItemGroup&gt;
+    &lt;PackageReference Include=&quot;$(_CsharpcLibLLVMPkgId)&quot; Version=&quot;$(CsharpcSdkVersion)&quot; /&gt;
+  &lt;/ItemGroup&gt;
+&lt;/Project&gt;</_CsharpcLibLLVMRestoreProjXml>
+      <_CsharpcRestorePkgArg Condition="'$(RestorePackagesPath)' != ''">-p:RestorePackagesPath=&quot;$(RestorePackagesPath)&quot;</_CsharpcRestorePkgArg>
+      <_CsharpcRestoreCfgArg Condition="'$(RestoreConfigFile)' != ''">-p:RestoreConfigFile=&quot;$(RestoreConfigFile)&quot;</_CsharpcRestoreCfgArg>
+    </PropertyGroup>
+    <MakeDir Directories="$(_CsharpcLibLLVMProvisionDir)" Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'" />
+    <WriteLinesToFile File="$(_CsharpcLibLLVMProvisionProj)"
+                      Lines="$(_CsharpcLibLLVMRestoreProjXml)"
+                      Overwrite="true"
+                      Encoding="UTF-8"
+                      Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'" />
+    <Exec Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          IgnoreExitCode="true"
+          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' restore '$(_CsharpcLibLLVMProvisionProj.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --nologo -v:q $(_CsharpcRestorePkgArg) $(_CsharpcRestoreCfgArg)">
+      <Output TaskParameter="ExitCode" PropertyName="_CsharpcLibLLVMRestoreRc" />
+    </Exec>
+    <Exec Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          IgnoreExitCode="true"
+          Command="&quot;$(CsharpcDotnetHost)&quot; restore &quot;$(_CsharpcLibLLVMProvisionProj)&quot; --nologo -v:q $(_CsharpcRestorePkgArg) $(_CsharpcRestoreCfgArg)">
+      <Output TaskParameter="ExitCode" PropertyName="_CsharpcLibLLVMRestoreRc" />
+    </Exec>
+    <CsharpcCopyBundledLibLLVM Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and '$(_CsharpcLibLLVMRestoreRc)' == '0' and Exists('$(_CsharpcLibLLVMProvisionDir)/obj/project.assets.json')"
+                              AssetsFile="$(_CsharpcLibLLVMProvisionDir)/obj/project.assets.json"
+                              HostRid="$(_CsharpcHostRid)"
+                              CacheDir="$(_CsharpcLibLLVMCacheDir)"
+                              GlobalPackagesFolder="$(RestorePackagesPath)">
+      <Output TaskParameter="ResolvedPath" PropertyName="_CsharpcEffectiveLibLLVM" />
+    </CsharpcCopyBundledLibLLVM>
+    <PropertyGroup>
+      <_CsharpcLibLLVMSource Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and '$(_CsharpcEffectiveLibLLVM)' != ''">auto-provisioned</_CsharpcLibLLVMSource>
+      <_CsharpcLibLLVMEnv Condition="'$(_CsharpcEffectiveLibLLVM)' != ''">CSHARPC_LIBLLVM=$(_CsharpcEffectiveLibLLVM)</_CsharpcLibLLVMEnv>
+    </PropertyGroup>
+    <Message Importance="normal"
+             Condition="'$(_CsharpcEffectiveLibLLVM)' != ''"
+             Text="csharpc: using libLLVM '$(_CsharpcEffectiveLibLLVM)' ($(_CsharpcLibLLVMSource))" />
+  </Target>
 
   <Target Name="_CsharpcValidateNet11Sdk">
     <PropertyGroup Condition="'$(NETCoreSdkVersion)' != ''">
