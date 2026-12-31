@@ -109,6 +109,11 @@ def main() -> int:
         ("docs/src/data/showcase.json", "0.1.0-alpha"),
         ("benchmarks/techempower/harness.py", "docs/06-roadmap.md"),
         ("benchmarks/techempower/run.sh", "docs/06-roadmap.md"),
+        ("docs/src/components/home/HonestLimits.astro", "Four ARM64 workloads currently trail NativeAOT"),
+        ("docs/benchmarks.md", "beats AOT **20/24** (4 losses"),
+        ("docs/capabilities.md", "4` losses: `asyncfanout`"),
+        ("benchmarks/RESULTS.md", "4 narrow losses vs NativeAOT"),
+        ("README.md", "51881642354"),
     ]
     for rel, needle in stale_checks:
         p = ROOT / rel

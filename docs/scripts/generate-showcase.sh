@@ -481,7 +481,7 @@ data = {
                     "label": "checksec",
                     "lang": "text",
                     "code": format_checksec(read_text(js_dir / "checksec.txt"), js_bytes),
-                    "caption": "Full System.Text.Json + decimal + MemoryStream in a single hardened ELF under 530 KiB.",
+                    "caption": f"Full System.Text.Json + decimal + MemoryStream in a single hardened ELF ({js_kib} KiB).",
                 },
             ],
         },
