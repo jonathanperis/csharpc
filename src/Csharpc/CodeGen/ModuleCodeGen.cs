@@ -2199,6 +2199,10 @@ public sealed partial class ModuleCodeGen
         // exist before EmitMetadataRound; FinishMethodTables emits the flat batch tables once all
         // variant interfaces/delegates reach their fixed point.
         FinishVariantInterfaces();
+        // On Windows ARM64, LLVM 20 libunwind's _Unwind_ForcedUnwind skips finally blocks because
+        // getInfoFromSEH only fills handler data for x86-64. An explicit catch-all in the entry frame
+        // forces NT's two-pass SEH dispatch to run filters and finally blocks before reporting.
+        var unhandledPad = separate ? default : BeginWindowsArm64UnhandledGuard(b, main);
         b.Call(_staticInit.Type, _staticInit.Fn, []);
         EmitDefaultEventSources(b);
 
@@ -2233,6 +2237,7 @@ public sealed partial class ModuleCodeGen
             var processMain = Module.AddFunction(name, Llvm.FunctionType(Llvm.I32, Llvm.I32, Llvm.Ptr));
             b.PositionAtEnd(b.AppendBlock(processMain, "entry"));
             Debug?.BeginSynthetic(processMain, name, entryPoint)?.SetLocation(b, 0, 0);
+            var processUnhandledPad = BeginWindowsArm64UnhandledGuard(b, processMain);
             b.Call(_runtimeInit.Type, _runtimeInit.Fn, [processMain.Param(0), processMain.Param(1)]);
             if (Hosting.SplitInit)
             {
@@ -2242,9 +2247,28 @@ public sealed partial class ModuleCodeGen
                 _hostEntrySymbols.Add(ManagedMainSymbol);
             }
             EmitMainCall(b, entryPoint, hostedShutdown: Hosting.SplitInit);
+            EndWindowsArm64UnhandledGuard(b, processUnhandledPad);
             return;
         }
         EmitMainCall(b, entryPoint!, hostedShutdown: false);
+        EndWindowsArm64UnhandledGuard(b, unhandledPad);
+    }
+
+    private LLVMBasicBlockRef BeginWindowsArm64UnhandledGuard(IrBuilder b, LLVMValueRef fn)
+    {
+        if (!Types.Target.IsWindows || !Types.Target.IsAArch64 || Module.GetFunction("csrt_personality").IsNull)
+            return default;
+        Llvm.AddFunctionAttribute(fn, "uwtable", 2);
+        Native.LLVMSetPersonalityFn(fn, Runtime("csrt_personality", Llvm.I32).Fn);
+        var pad = b.AppendBlock(fn, "unhandled.lpad");
+        b.UnwindDest = pad;
+        return pad;
+    }
+
+    private void EndWindowsArm64UnhandledGuard(IrBuilder b, LLVMBasicBlockRef pad)
+    {
+        if (pad.IsNull) return;
+        EmitNativeExceptionFencePad(b, pad, default);
     }
 
     private bool IsStartupHookSupported =>

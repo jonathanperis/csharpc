@@ -98,19 +98,26 @@ namespace CsharpcCoreLib
         /// </summary>
         public static byte* localtime_r(long* time, byte* tm)
         {
+            byte* zone = stackalloc byte[432];  // DYNAMIC_TIME_ZONE_INFORMATION
+            if (GetDynamicTimeZoneInformation(zone) == 0xFFFFFFFF) return null;
+            // Bias + StandardBias (minutes) is the zone's standard offset when no yearly rule applies (pre-1601).
+            long stdBase = -((long)*(int*)zone + *(int*)(zone + 84)) * 60;
             long fileTime;
             try { fileTime = checked(*time * 10000000L + FileTimeUnixEpoch); }
-            catch (OverflowException) { return null; }
+            catch (OverflowException) { fileTime = -1; }
             ushort* utc = stackalloc ushort[8];
             ushort* local = stackalloc ushort[8];
-            byte* zone = stackalloc byte[432];  // DYNAMIC_TIME_ZONE_INFORMATION
             byte* tzi = stackalloc byte[172];   // TIME_ZONE_INFORMATION
-            if (fileTime < 0 || FileTimeToSystemTime(&fileTime, utc) == 0) return null;
-            if (GetDynamicTimeZoneInformation(zone) == 0xFFFFFFFF) return null;
-            if (GetTimeZoneInformationForYear(utc[0], zone, tzi) == 0) return null;
-            if (SystemTimeToTzSpecificLocalTimeEx(zone, utc, local) == 0) return null;
-            long localTime;
-            if (SystemTimeToFileTime(local, &localTime) == 0) return null;
+            long localTime = 0;
+            if (fileTime < 0 || FileTimeToSystemTime(&fileTime, utc) == 0
+                || GetTimeZoneInformationForYear(utc[0], zone, tzi) == 0
+                || SystemTimeToTzSpecificLocalTimeEx(zone, utc, local) == 0
+                || SystemTimeToFileTime(local, &localTime) == 0)
+            {
+                *(int*)(tm + 32) = 0;
+                *(long*)(tm + 40) = stdBase;
+                return tm;
+            }
             long offset = (localTime - fileTime) / 10000000;
             long stdOffset = -((long)*(int*)tzi + *(int*)(tzi + 84)) * 60;  // Bias + StandardBias (minutes) for utc's year
             *(int*)(tm + 32) = offset != stdOffset ? 1 : 0;

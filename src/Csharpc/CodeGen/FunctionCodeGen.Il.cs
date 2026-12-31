@@ -919,6 +919,8 @@ public sealed partial class FunctionCodeGen
                     clauses.Add(LlvmContext.Null(L.Ptr));
                 else if (c.Kind == ExceptionRegionKind.Catch)
                     clauses.Add(IlCatchTypeInfo(c.CatchType!));
+        // A coroutine body catches everything at its outermost level (the exception goes into the task).
+        if (_coro is not null) clauses.Add(CoroutineCatchClause);
         var (savedBlock, savedUnwind, savedHook) = (_b.InsertBlock, _b.UnwindDest, _b.UnwindHook);
         (_b.UnwindDest, _b.UnwindHook) = (default, null);
         LLVMValueRef lp;
