@@ -26,14 +26,14 @@ public closed class Shape
 }
 
 #if NET11_0_OR_GREATER
-public closed record Expr
+public closed record ClosedExpr2107
 #else
-public abstract record Expr
+public abstract record ClosedExpr2107
 #endif
 {
-    public sealed record Lit(int Value) : Expr;
-    public sealed record Neg(Expr Inner) : Expr;
-    public sealed record Add(Expr Left, Expr Right) : Expr;
+    public sealed record Lit(int Value) : ClosedExpr2107;
+    public sealed record Neg(ClosedExpr2107 Inner) : ClosedExpr2107;
+    public sealed record Add(ClosedExpr2107 Left, ClosedExpr2107 Right) : ClosedExpr2107;
 }
 
 public record Rec(int X);
@@ -85,11 +85,11 @@ static class Program
         Shape.Rect r => r.Width * r.Height,
     };
 
-    static int Eval(Expr e) => e switch
+    static int Eval(ClosedExpr2107 e) => e switch
     {
-        Expr.Lit l => l.Value,
-        Expr.Neg n => -Eval(n.Inner),
-        Expr.Add a => Eval(a.Left) + Eval(a.Right),
+        ClosedExpr2107.Lit l => l.Value,
+        ClosedExpr2107.Neg n => -Eval(n.Inner),
+        ClosedExpr2107.Add a => Eval(a.Left) + Eval(a.Right),
     };
 
     static void Main()
@@ -109,7 +109,7 @@ static class Program
         Console.WriteLine($"RoS.IsDefined={typeof(RoS).IsDefined(typeof(UnionAttribute), false)}");
 
         Console.WriteLine($"area={Area(new Shape.Circle(4))},{Area(new Shape.Circle(12))},{Area(new Shape.Rect(3, 5))}");
-        Expr expr = new Expr.Add(new Expr.Lit(10), new Expr.Neg(new Expr.Lit(3)));
+        ClosedExpr2107 expr = new ClosedExpr2107.Add(new ClosedExpr2107.Lit(10), new ClosedExpr2107.Neg(new ClosedExpr2107.Lit(3)));
         Console.WriteLine($"eval={Eval(expr)}");
 
         var c = new Counter(3);
