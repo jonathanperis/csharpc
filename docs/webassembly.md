@@ -103,6 +103,8 @@ Measured at `-O2` (stripped) with WASI SDK 27 and `wasmtime 48.0.12` (`benchmark
 | `binarytrees` | `230,066 B` | `2,615,961 B` | `11.4×` smaller | `235.0` | `395.8` | `1.68×` faster | `198,039 B` (`254.6 ms`) |
 | `sieve` | `227,487 B` | `2,614,169 B` | `11.5×` smaller | `123.9` | `270.6` | `2.18×` faster | `195,462 B` (`181.3 ms`) |
 
+A separate `.NET 11.0.100` CoreCLR-on-Wasm track (`benchmarks/wasm/run.sh --coreclr-wasm`, Node.js `v26.15.1` running the IL interpreter/jiterpreter rather than Mono AOT, `PublishTrimmed=true`, `InvariantGlobalization=true`) is recorded in [`benchmarks/wasm/RESULTS.md`](../benchmarks/wasm/RESULTS.md): across the same 5 byte-identical workloads (`2026-12-31`, `3ecb5b9a`), `csharpc wasm32-wasip1 -O2` (`51–222 KiB`) ran **`18.8×–77.2×` faster** than CoreCLR `browser-wasm` (`4,754,941 B` `dotnet.native.wasm`, `6.82 MiB` combined JS+Wasm+DLL runtime payload).
+
 ## Current boundaries
 
 - **Single-threaded & invariant culture:** `Thread.Start` throws `PlatformNotSupportedException`, `Environment.ProcessorCount` is `1`, `Environment.ProcessId` is `42`, and `Environment.MachineName` is `"localhost"`.
