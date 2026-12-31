@@ -154,6 +154,7 @@ These variables adjust `csharpc` itself, override toolchain paths, or print deta
 | `CSHARPC_ORDERED_REDUCTIONS=0` | Disables default LLVM `-force-ordered-reductions` vectorization for ordered floating-point reductions. |
 | `CSHARPC_CACHE_DIR` | Default directory for `--cache-dir` (overrides the default project-local `obj/` cache). |
 | `CSHARPC_NO_CACHE=1` | Same as `--no-cache`. |
+| `CSHARPC_OPENSSL_PATH` | Same as `--openssl-path <dir>`. |
 | `CSHARPC_LLVM_PROFDATA` | Overrides the `llvm-profdata` binary path used by `--pgo-use` when indexing text `:ir` profiles. |
 | `CSHARPC_BOLT` | Overrides the `llvm-bolt` binary path used by `--bolt`. |
 

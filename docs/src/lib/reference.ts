@@ -533,7 +533,7 @@ export interface CliReference {
 
 function parseMarkdownTableRows(md: string, heading: string): string[][] {
   const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = md.match(new RegExp(`^##+\\s+${escaped}\\s*$([\\s\\S]*?)(?=^##+\\s|\\Z)`, 'm'));
+  const m = md.match(new RegExp(`^##+\\s+${escaped}\\s*$([\\s\\S]*?)(?=^##+\\s|(?![\\s\\S]))`, 'm'));
   if (!m) return [];
   const rows: string[][] = [];
   for (const line of m[1].split(/\r?\n/)) {
@@ -693,6 +693,7 @@ export function loadMsbuildReference(): MsbuildReference {
     { name: 'CsharpcLibLLVM', kind: 'Property', category: 'Toolchain', defaultVal: 'auto', cliEquivalent: 'CSHARPC_LIBLLVM', description: 'Explicit path to the host `libLLVM` shared library (overrides bundled, cached, and system resolution).', sourceFile: 'src/Csharpc.Sdk/build/Csharpc.Common.targets' },
     { name: 'CsharpcBundledLibLLVM', kind: 'Property', category: 'Toolchain', defaultVal: '(RID pack)', cliEquivalent: 'CSHARPC_LIBLLVM', description: 'Set by `runtime.<host-rid>.Csharpc.LibLLVM` `buildTransitive/*.props` strictly for matching host OS and architecture.', sourceFile: 'tools/pack-sdk-llvm.sh' },
     { name: 'CsharpcAutoProvisionLibLLVM', kind: 'Property', category: 'Toolchain', defaultVal: 'true', cliEquivalent: '—', description: 'Restores `runtime.<host-rid>.Csharpc.LibLLVM` from configured NuGet feeds when no explicit, bundled, cached, or system `libLLVM` exists.', sourceFile: 'src/Csharpc.Sdk/build/Csharpc.Common.targets' },
+    { name: 'CsharpcOpenSslPath', kind: 'Property', category: 'Interop', defaultVal: '—', cliEquivalent: '--openssl-path <dir>', description: 'Directory of bundled OpenSSL 3 static (`libssl.a`, `libcrypto.a`) or shared (`libssl.so.3`, `libcrypto.so.3`) libraries for Linux and Android targets (ADR 0022).', sourceFile: 'src/Csharpc.Sdk/build/Csharpc.NativeAot.targets' },
     { name: 'DirectPInvoke', kind: 'Item', category: 'Interop', defaultVal: '—', cliEquivalent: '--directpinvoke <name>', description: 'Links `[DllImport("name")]` or `name!entry` statically at link time instead of `dlopen`.', sourceFile: 'src/Csharpc.Sdk/build/Csharpc.NativeAot.targets' },
     { name: 'DirectPInvokeList', kind: 'Item', category: 'Interop', defaultVal: '—', cliEquivalent: '--directpinvokelist <file>', description: 'Text file containing one `DirectPInvoke` entry per line.', sourceFile: 'src/Csharpc.Sdk/build/Csharpc.NativeAot.targets' },
     { name: 'NativeLibrary', kind: 'Item', category: 'Interop', defaultVal: '—', cliEquivalent: '--native-library <file>', description: 'Adds static archives (`.a`/`.lib`) or object files to the native link line.', sourceFile: 'src/Csharpc.Sdk/build/Csharpc.NativeAot.targets' },

@@ -46,7 +46,7 @@ test oracle and a benchmark baseline. New driver/SDK options use NativeAOT's MSB
   beats `.NET 11 JIT` `23/24` (`exprtree` `49 vs 45 ms` CPU), sweeps **`24/24` raw wall wins** vs NativeAOT,
   and hits **`20` faster / `4` ties / `0` losses** on CPU vs NativeAOT (`asyncfanout`, `quicksort`,
   `spectralnorm`, `spectralnorm_parallel`).
-- **Differential & real-world parity:** `1,175` differential samples (`tests/samples/*.cs`), `453`
+- **Differential & real-world parity:** `1,188` differential samples (`tests/samples/*.cs`), `453`
   conformance tests (`195` + `258`), `15` larger programs, `247/249` (**99.2 %**) Microsoft compatibility
   corpus parity (remaining 2 resolved on `main` via #1171), and `-O0`/`-O2` self-hosting.
 
