@@ -25,7 +25,11 @@ public closed class Shape
     }
 }
 
+#if NET11_0_OR_GREATER
 public closed record Expr
+#else
+public abstract record Expr
+#endif
 {
     public sealed record Lit(int Value) : Expr;
     public sealed record Neg(Expr Inner) : Expr;

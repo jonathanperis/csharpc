@@ -72,14 +72,16 @@ public sealed class ClassAwaiter<T> : ICriticalNotifyCompletion
         _error = error;
     }
     public bool IsCompleted => _completed;
+    private static void RecordSafe() => SafeCalls++;
+    private static void RecordUnsafe() => UnsafeCalls++;
     public void OnCompleted(Action continuation)
     {
-        SafeCalls++;
+        RecordSafe();
         Pump.Post(continuation);
     }
     public void UnsafeOnCompleted(Action continuation)
     {
-        UnsafeCalls++;
+        RecordUnsafe();
         Pump.Post(continuation);
     }
     public T GetResult()
