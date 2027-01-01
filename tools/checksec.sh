@@ -122,7 +122,9 @@ if not has_und_canary and not und_fortify:
 # Executable and data/relro section address ranges.
 exec_ranges = []
 code_ranges = []
+plt_ranges = []
 data_rel_ranges = []
+got_ranges = []
 for line in sec_p.stdout.splitlines():
     m = re.match(r"\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)\s+\S+\s+(\S*)", line)
     if not m:
@@ -133,16 +135,28 @@ for line in sec_p.stdout.splitlines():
         continue
     if "X" in flags:
         exec_ranges.append((addr, addr + size, name))
-        if not name.startswith(".plt"):
+        if name.startswith(".plt"):
+            plt_ranges.append((addr, addr + size))
+        else:
             code_ranges.append((addr, addr + size))
     elif name in (".init_array", ".fini_array", ".preinit_array", ".data.rel.ro", ".data"):
         data_rel_ranges.append((addr, addr + size))
+    elif name in (".got", ".got.plt"):
+        got_ranges.append((addr, addr + size))
 
 def in_ranges(addr, ranges):
     return any(lo <= addr < hi for lo, hi, *_ in ranges)
 
-# Relocations: map GOT slots to imported symbol names; collect non-.eh_frame RELATIVE code roots.
+def parse_imm(s):
+    s = s.strip().lstrip("#")
+    if s.lower().startswith(("0x", "-0x")):
+        return int(s, 16)
+    return int(s, 10)
+
+# Relocations: map GOT slots to imported symbol names; collect non-.eh_frame RELATIVE code roots
+# and GOT RELATIVE entries (so AArch64 _start loading main via adrp+ldr from .got reaches main).
 got_sym = {}
+got_rel = {}
 roots = []
 if entry:
     roots.append(entry)
@@ -158,15 +172,22 @@ for line in rel_p.stdout.splitlines():
     rtype = m.group(2)
     rest = m.group(3)
     if rtype.endswith("_JUMP_SLOT") or rtype.endswith("_GLOB_DAT"):
-        sm = re.search(r"([A-Za-z0-9_.]+)(?:@\S+)?(?:\s*[+-]\s*[0-9a-fA-F]+)?$", rest.strip())
+        # Prefer the symbol column right after the leading sym-value hex field so trailing `+ 0`
+        # never obscures the imported symbol name on AArch64/x86-64.
+        sm = re.match(r"^\s*[0-9a-fA-F]+\s+([A-Za-z0-9_.]+)(?:@\S+)?", rest)
+        if not sm:
+            sm = re.search(r"([A-Za-z0-9_.]+)(?:@\S+)?(?:\s*[+-]\s*[0-9a-fA-F]+)?$", rest.strip())
         if sm:
             got_sym[off] = sm.group(1).split("@", 1)[0]
-    elif rtype.endswith("_RELATIVE") and in_ranges(off, data_rel_ranges):
+    elif rtype.endswith("_RELATIVE"):
         am = re.search(r"([0-9a-fA-F]+)\s*$", rest)
         if am:
             tgt = int(am.group(1), 16)
             if in_ranges(tgt, code_ranges):
-                roots.append(tgt)
+                if in_ranges(off, data_rel_ranges):
+                    roots.append(tgt)
+                elif in_ranges(off, got_ranges):
+                    got_rel[off] = tgt
     elif rtype.endswith("_ABS64") and in_ranges(off, data_rel_ranges):
         am = re.search(r"\+\s*([0-9a-fA-F]+)\s*$", rest)
         if am and "0000000000000000" in rest:
@@ -179,7 +200,7 @@ insns = {}
 addrs_sorted = []
 plt_sym = {}
 cur_plt_addr = None
-cur_plt_name = None
+cur_plt_adrp = {}
 for line in dis_p.stdout.splitlines():
     sm = re.match(r"^([0-9a-fA-F]+)\s+<([^>]+)>:\s*$", line)
     if sm:
@@ -188,9 +209,14 @@ for line in dis_p.stdout.splitlines():
         if "@plt" in label and "+" not in label and "-" not in label:
             sym = label.split("@", 1)[0]
             plt_sym[addr] = sym
-            cur_plt_addr, cur_plt_name = addr, sym
+            cur_plt_addr = addr
+            cur_plt_adrp = {}
+        elif in_ranges(addr, plt_ranges):
+            cur_plt_addr = addr
+            cur_plt_adrp = {}
         else:
-            cur_plt_addr, cur_plt_name = None, None
+            cur_plt_addr = None
+            cur_plt_adrp = {}
         continue
     im = re.match(r"^\s*([0-9a-fA-F]+):\s+[^\t]*\t(.+)$", line)
     if not im:
@@ -201,10 +227,29 @@ for line in dis_p.stdout.splitlines():
         continue
     insns[addr] = text
     addrs_sorted.append(addr)
-    if cur_plt_addr is not None:
-        hm = re.search(r"#\s*([0-9a-fA-F]+)", text)
-        if hm and int(hm.group(1), 16) in got_sym:
-            plt_sym[cur_plt_addr] = got_sym[int(hm.group(1), 16)]
+    if in_ranges(addr, plt_ranges):
+        if is_arm64:
+            parts = text.split(None, 1)
+            mnem = parts[0].lower()
+            ops = parts[1] if len(parts) > 1 else ""
+            if mnem == "adrp":
+                am = re.match(r"([wx]\d+),\s*(?:0x)?([0-9a-fA-F]+)", ops)
+                if am:
+                    # On stripped AArch64 .plt stubs, treat each adrp as starting a stub when no label split it.
+                    if cur_plt_addr is None or cur_plt_adrp:
+                        cur_plt_addr = addr
+                        cur_plt_adrp = {}
+                    cur_plt_adrp[am.group(1)] = int(am.group(2), 16)
+            elif cur_plt_addr is not None and mnem == "ldr":
+                lm = re.match(r"([wx]\d+),\s*\[([wx]\d+)(?:,\s*#(-?(?:0x)?[0-9a-fA-F]+))?\]", ops)
+                if lm and lm.group(2) in cur_plt_adrp:
+                    slot = cur_plt_adrp[lm.group(2)] + (parse_imm(lm.group(3)) if lm.group(3) else 0)
+                    if slot in got_sym:
+                        plt_sym[cur_plt_addr] = got_sym[slot]
+        elif cur_plt_addr is not None:
+            hm = re.search(r"#\s*([0-9a-fA-F]+)", text)
+            if hm and int(hm.group(1), 16) in got_sym:
+                plt_sym[cur_plt_addr] = got_sym[int(hm.group(1), 16)]
 
 if not insns:
     print("unknown unknown")
@@ -264,18 +309,40 @@ while queue:
             if in_ranges(tgt, code_ranges):
                 enqueue(tgt)
 
-    # On AArch64, track `adrp xN, page` + `add xN, xN, #off` so _start -> main is always followed.
+    # On AArch64, track `adrp xN, page` + `add`/`ldr` (hex or decimal immediates) and `adr`
+    # so _start -> main (via .got RELATIVE), __stack_chk_guard (via .got GLOB_DAT), and
+    # function-pointer loads are followed accurately.
     if is_arm64:
         if mnem == "adrp":
             am = re.match(r"([wx]\d+),\s*(?:0x)?([0-9a-fA-F]+)", ops)
             if am:
                 adrp_pages[am.group(1)] = int(am.group(2), 16)
-        elif mnem == "add":
-            am = re.match(r"([wx]\d+),\s*([wx]\d+),\s*#0x([0-9a-fA-F]+)", ops)
-            if am and am.group(2) in adrp_pages:
-                tgt = adrp_pages[am.group(2)] + int(am.group(3), 16)
+        elif mnem == "adr":
+            am = re.match(r"([wx]\d+),\s*(?:0x)?([0-9a-fA-F]+)", ops)
+            if am:
+                tgt = int(am.group(2), 16)
                 if in_ranges(tgt, code_ranges):
                     enqueue(tgt)
+                note_target(tgt)
+        elif mnem == "add":
+            am = re.match(r"([wx]\d+),\s*([wx]\d+),\s*#(-?(?:0x)?[0-9a-fA-F]+)", ops)
+            if am and am.group(2) in adrp_pages:
+                tgt = adrp_pages[am.group(2)] + parse_imm(am.group(3))
+                if got_sym.get(tgt) == "__stack_chk_guard":
+                    saw_stack_guard = True
+                note_target(tgt)
+                if in_ranges(tgt, code_ranges):
+                    enqueue(tgt)
+        elif mnem == "ldr":
+            lm = re.match(r"([wx]\d+),\s*\[([wx]\d+)(?:,\s*#(-?(?:0x)?[0-9a-fA-F]+))?\]", ops)
+            if lm and lm.group(2) in adrp_pages:
+                slot = adrp_pages[lm.group(2)] + (parse_imm(lm.group(3)) if lm.group(3) else 0)
+                if got_sym.get(slot) == "__stack_chk_guard":
+                    saw_stack_guard = True
+                else:
+                    note_target(slot)
+                if slot in got_rel:
+                    enqueue(got_rel[slot])
     # Comment-resolved address (GOT indirect call/jmp or RIP-relative lea of main/callbacks).
     cm = re.search(r"#\s*([0-9a-fA-F]+)", ops)
     if cm:
