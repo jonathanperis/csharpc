@@ -55,6 +55,8 @@ internal sealed record IlEntryExtras
     public IReadOnlyList<ITypeSymbol>? CandidateTypes { get; init; }
     /// <summary>The field a keyed collection of System.Type values was loaded from (ModuleCodeGen.KeyedTypeFlow.cs).</summary>
     public IFieldSymbol? TypeCollectionField { get; init; }
+    /// <summary>Original unsigned integer entry behind <c>conv.r.un</c>, so a following <c>conv.r4</c> performs a single rounding.</summary>
+    public IlEntry? UnsignedSource { get; init; }
 }
 
 /// <summary>One evaluation-stack entry. Types are the generic definition's (substituted with S()).</summary>
@@ -179,6 +181,11 @@ internal record struct IlEntry(IlKind Kind, LLVMValueRef Value, ITypeSymbol? Typ
     {
         readonly get => _extras?.TypeCollectionField;
         init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { TypeCollectionField = value } : _extras with { TypeCollectionField = value }; }
+    }
+    public IlEntry? UnsignedSource
+    {
+        readonly get => _extras?.UnsignedSource;
+        init { if (value is not null || _extras is not null) _extras = _extras is null ? new() { UnsignedSource = value } : _extras with { UnsignedSource = value }; }
     }
 }
 

@@ -132,7 +132,7 @@ public sealed partial class ModuleCodeGen
                     args.Add(value);
                     break;
                 case ParamKind.Bool:
-                    args.Add(b.Cast(LLVMOpcode.ZExt, value, p.NativeTypes[0]));
+                    args.Add(b.Cast(p.BoolSize == 2 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, value, p.NativeTypes[0]));
                     break;
                 case ParamKind.Struct:
                 {
@@ -301,7 +301,24 @@ public sealed partial class ModuleCodeGen
     {
         method = method.OriginalDefinition;
         if (_nativeEntryThunks.TryGetValue(method, out var existing)) return existing;
-        var shape = NativeShapeOf(method);
+        NativeShape? shape;
+        try { shape = NativeShapeOf(method); }
+        catch (MarshalDirectivePInvokeException md)
+        {
+            var errThunk = Module.AddFunction(Mangler.Method(method) + "$native", target.Type);
+            Native.LLVMSetLinkage(errThunk, LLVMLinkage.Internal);
+            _nativeEntryThunks[method] = errThunk;
+            using var eb = new IrBuilder(Llvm);
+            eb.MayThrow = MayThrowDelegate;
+            eb.PositionAtEnd(eb.AppendBlock(errThunk, "entry"));
+            EmitNativeThreadAttach(eb);
+            var (errPad, errBarrier) = BeginNativeExceptionFence(eb, errThunk);
+            var throwHelper = CoreLibHelperMethod("ThrowHelper", "MarshalDirective");
+            eb.Call(throwHelper.Type, throwHelper.Fn, [StringLiteral(md.Message)]);
+            eb.Unreachable();
+            EmitNativeExceptionFencePad(eb, errPad, errBarrier);
+            return errThunk;
+        }
         var nativeType = shape is null ? target.Type : NativeFunctionType(shape);
         var thunk = Module.AddFunction(Mangler.Method(method) + "$native", nativeType);
         Native.LLVMSetLinkage(thunk, LLVMLinkage.Internal);
@@ -377,7 +394,7 @@ public sealed partial class ModuleCodeGen
                 b.Ret(result);
                 break;
             case ParamKind.Bool:
-                b.Ret(b.Cast(LLVMOpcode.ZExt, result, shape.NativeReturn));
+                b.Ret(b.Cast(shape.NativeReturn.IntWidth == 16 ? LLVMOpcode.SExt : LLVMOpcode.ZExt, result, shape.NativeReturn));
                 break;
             case ParamKind.Struct:
                 b.Store(result, retSlot);

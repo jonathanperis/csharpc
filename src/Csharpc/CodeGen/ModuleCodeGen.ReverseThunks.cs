@@ -217,6 +217,8 @@ public sealed partial class ModuleCodeGen
         List<DelegateParam> paramSpecs = [];
         List<LLVMTypeRef> native = [];
 
+        try
+        {
         for (var i = 0; i < invoke.Parameters.Length; i++)
         {
             var p = invoke.Parameters[i];
@@ -241,7 +243,7 @@ public sealed partial class ModuleCodeGen
                     }
                     else
                     {
-                        var bs = BoolMarshalSize(marshalAs);
+                        var bs = BoolMarshalSize(marshalAs, i);
                         paramSpecs.Add(new DelegateParam(ParamKind.Bool, pType, Llvm.Ptr, p.RefKind, effIn, effOut, BoolSize: bs));
                     }
                     native.Add(Llvm.Ptr);
@@ -277,7 +279,7 @@ public sealed partial class ModuleCodeGen
             {
                 case { SpecialType: SpecialType.System_Boolean }:
                 {
-                    var size = disableMarshalling ? 1 : BoolMarshalSize(marshalAs);
+                    var size = disableMarshalling ? 1 : BoolMarshalSize(marshalAs, i);
                     var nt = Llvm.IntType(size * 8);
                     paramSpecs.Add(new DelegateParam(ParamKind.Bool, pType, nt, BoolSize: size));
                     native.Add(nt);
@@ -348,7 +350,7 @@ public sealed partial class ModuleCodeGen
         else if (retType.SpecialType == SpecialType.System_Boolean)
         {
             retKind = ParamKind.Bool;
-            boolReturnSize = disableMarshalling ? 1 : BoolMarshalSize(retMarshal);
+            boolReturnSize = disableMarshalling ? 1 : BoolMarshalSize(retMarshal, -1);
             ret = Llvm.IntType(boolReturnSize * 8);
         }
         else if (retType.SpecialType == SpecialType.System_Char)
@@ -382,6 +384,13 @@ public sealed partial class ModuleCodeGen
         shape = new MarshalledShape([.. paramSpecs], [.. native], ret, retKind, boolReturnSize, returnUnicode, returnEncoding, setLastError, invoke);
         error = null;
         return true;
+        }
+        catch (MarshalDirectivePInvokeException md)
+        {
+            shape = null;
+            error = md.Message;
+            return false;
+        }
     }
 
     private static bool HasStructByValue(IMethodSymbol invoke) =>

@@ -151,6 +151,30 @@ public sealed partial class FunctionCodeGen
     /// the program update the field inline, but interface slots and virtual calls (an event that
     /// implements INotifyPropertyChanged.PropertyChanged) need the accessor itself.
     /// </summary>
+    private void UpdateEventFieldAtomic(LLVMValueRef address, LLVMValueRef handler, bool add)
+    {
+        var entry = _b.InsertBlock;
+        var loop = NewBlock("event.cas");
+        var done = NewBlock("event.done");
+        var initial = _b.Load(L.Ptr, address);
+        Native.LLVMSetOrdering(initial, LLVMAtomicOrdering.Acquire);
+        _b.Br(loop);
+
+        _b.PositionAtEnd(loop);
+        var expected = _b.Phi(L.Ptr, "event.old");
+        var updated = add ? CombineDelegates(expected, handler) : RemoveDelegate(expected, handler);
+        var pair = Native.LLVMBuildAtomicCmpXchg(_b.Ref, address, expected, updated,
+            LLVMAtomicOrdering.SequentiallyConsistent, LLVMAtomicOrdering.Acquire, 0);
+        var observed = _b.ExtractValue(pair, 0);
+        var swapped = _b.ExtractValue(pair, 1);
+        var loopEnd = _b.InsertBlock;
+        IrBuilder.AddIncoming(expected, initial, entry);
+        IrBuilder.AddIncoming(expected, observed, loopEnd);
+        _b.CondBr(swapped, done, loop);
+
+        _b.PositionAtEnd(done);
+    }
+
     public void EmitFieldLikeEventAccessor()
     {
         var e = (IEventSymbol)_method!.AssociatedSymbol!;
@@ -158,8 +182,7 @@ public sealed partial class FunctionCodeGen
             ? EventStaticBackingAddress(e, ensureCctor: false)
             : EventInstanceBackingAddress(e, _this, null);
         var handler = _fn.Fn.Param(e.IsStatic ? 0u : 1u);
-        var old = _b.Load(L.Ptr, address);
-        _b.Store(_method.MethodKind == MethodKind.EventAdd ? CombineDelegates(old, handler) : RemoveDelegate(old, handler), address);
+        UpdateEventFieldAtomic(address, handler, _method.MethodKind == MethodKind.EventAdd);
         _b.RetVoid();
         Finish();
     }
@@ -188,8 +211,7 @@ public sealed partial class FunctionCodeGen
         {
             var address = EventFieldAddress(reference);
             var handler = EmitValue(assignment.HandlerValue);
-            var old = _b.Load(L.Ptr, address);
-            _b.Store(assignment.Adds ? CombineDelegates(old, handler) : RemoveDelegate(old, handler), address);
+            UpdateEventFieldAtomic(address, handler, assignment.Adds);
             return default;
         }
         // A corelib shadow's event (FileSystemWatcher.Created) binds to the shadow's accessor.

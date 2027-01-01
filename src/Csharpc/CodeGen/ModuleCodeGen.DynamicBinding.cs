@@ -570,7 +570,22 @@ public sealed partial class ModuleCodeGen
         string Arguments(int start, int end) => ArgumentList(start, end, false);
         var hasReceiver = operands.Count > 0 && operands[0].Role is DynamicRole.Receiver or DynamicRole.IndexReceiver or DynamicRole.InvokeReceiver;
         var argStart = hasReceiver ? 1 : 0;
-        var typeArguments = site.TypeArguments.Length == 0 ? "" : "<" + string.Join(", ", site.TypeArguments.Select(t => TypeText(t) ?? "object")) + ">";
+        string typeArguments = "";
+        if (site.TypeArguments.Length != 0)
+        {
+            var typeArgTexts = new string[site.TypeArguments.Length];
+            for (var i = 0; i < site.TypeArguments.Length; i++)
+            {
+                var typeArg = site.TypeArguments[i];
+                if ((TypeText(typeArg) ?? (site.FromIl ? IlUnspeakableTypeText(typeArg) : null)) is not { } argText)
+                {
+                    unsupported = new DynamicLeaf { Unsupported = $"a dynamic call with generic type argument '{typeArg.ToDisplayString()}' (a type csharpc can't name) is not supported by csharpc yet" };
+                    return null;
+                }
+                typeArgTexts[i] = argText;
+            }
+            typeArguments = "<" + string.Join(", ", typeArgTexts) + ">";
+        }
         string Receiver() => site.StaticReceiver is { } s ? TypeText(s)! + "."
             : !site.SimpleName ? Parenthesized(texts[0]) + "."
             : simpleReceiver switch

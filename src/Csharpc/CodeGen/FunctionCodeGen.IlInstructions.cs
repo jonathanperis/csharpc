@@ -288,9 +288,28 @@ public sealed partial class FunctionCodeGen
             case ILOpCode.Conv_u8: Push(IlConvert(Pop(), SpecialType.System_UInt64, false, true)); return false;
             case ILOpCode.Conv_i: Push(IlConvert(Pop(), SpecialType.System_IntPtr, false, false)); return false;
             case ILOpCode.Conv_u: Push(IlConvert(Pop(), SpecialType.System_UIntPtr, false, true)); return false;
-            case ILOpCode.Conv_r4: Push(IlConvert(Pop(), SpecialType.System_Single, false, false)); return false;
+            case ILOpCode.Conv_r4:
+            {
+                var src = Pop();
+                Push(src.UnsignedSource is { } unsignedSrc
+                    ? IlConvert(unsignedSrc, SpecialType.System_Single, false, true)
+                    : IlConvert(src, SpecialType.System_Single, false, false));
+                return false;
+            }
             case ILOpCode.Conv_r8: Push(IlConvert(Pop(), SpecialType.System_Double, false, false)); return false;
-            case ILOpCode.Conv_r_un: Push(IlConvert(Pop(), SpecialType.System_Double, false, true)); return false;
+            case ILOpCode.Conv_r_un:
+            {
+                // Preserve the original unsigned integer entry so `conv.r.un; conv.r4` lowers to a single
+                // `uitofp iN -> float` instead of double-rounding through `double` (IEEE-754).
+                var src = Pop();
+                var converted = IlConvert(src, SpecialType.System_Double, false, true);
+                if (src.Kind is IlKind.ByRef or IlKind.Pointer or IlKind.Ref)
+                    src = new IlEntry(IlKind.NativeInt, _b.Cast(LLVMOpcode.PtrToInt, src.Value, T.NativeInt), Special(SpecialType.System_UIntPtr));
+                if (src.Kind is IlKind.Int32 or IlKind.Int64 or IlKind.NativeInt)
+                    converted = converted with { UnsignedSource = src };
+                Push(converted);
+                return false;
+            }
             case ILOpCode.Conv_ovf_i1: Push(IlConvert(Pop(), SpecialType.System_SByte, true, false)); return false;
             case ILOpCode.Conv_ovf_i2: Push(IlConvert(Pop(), SpecialType.System_Int16, true, false)); return false;
             case ILOpCode.Conv_ovf_i4: Push(IlConvert(Pop(), SpecialType.System_Int32, true, false)); return false;
@@ -1645,7 +1664,7 @@ public sealed partial class FunctionCodeGen
             Native.LLVMBuildFence(_b.Ref, LLVMAtomicOrdering.Acquire, 0, "");
         }
         else TagDataAccess(load, address);
-        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, load, L.I1) : load;
+        return BoolFromStorageIfNeeded(load, type);
     }
 
     private void IlStoreMemory(LLVMValueRef value, LLVMValueRef address, ITypeSymbol type, bool isVolatile, byte? unaligned)

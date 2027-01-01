@@ -172,7 +172,7 @@ public sealed partial class FunctionCodeGen
         var value = _b.Load(T.Storage(type), address);
         // Alignment 1 keeps LLVM from assuming (and vectorizing on) the natural alignment.
         if (unaligned) Native.LLVMSetAlignment(value, 1);
-        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, value, L.I1) : value;
+        return BoolFromStorageIfNeeded(value, type);
     }
 
     private void UnsafeStore(LLVMValueRef address, LLVMValueRef value, ITypeSymbol type, bool unaligned)

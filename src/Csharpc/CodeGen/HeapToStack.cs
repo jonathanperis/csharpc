@@ -340,6 +340,8 @@ internal static class HeapToStack
     /// and nearly every managed method null-checks its reference arguments. For a lifetime question a comparison is harmless: it
     /// never makes a copy of the pointer.
     /// </summary>
+    internal const int MaxEscapeDepth = 8;
+
     private sealed class Escapes(uint nocapture, LLVMValueRef writeBarrier, LLVMValueRef dirtyBarrier)
     {
         private readonly bool _hasNurseryBarriers = !writeBarrier.IsNull || !dirtyBarrier.IsNull;
@@ -355,7 +357,7 @@ internal static class HeapToStack
         /// <summary>Whether <paramref name="value"/> stays in the frame; calls that receive it go to <paramref name="receivers"/>.</summary>
         public bool Contained(LLVMValueRef value, List<LLVMValueRef>? receivers, int depth, bool inCallee, bool viaSelect = false)
         {
-            if (depth > 8) return false;
+            if (depth > MaxEscapeDepth) return false;
             for (var use = LLVMGetFirstUse(value); use != 0; use = LLVMGetNextUse(use))
             {
                 var user = LLVMGetUser(use);

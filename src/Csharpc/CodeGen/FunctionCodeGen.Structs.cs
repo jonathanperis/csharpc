@@ -79,7 +79,9 @@ public sealed partial class FunctionCodeGen
         if (!member.ContainingType.IsValueType) return EmitValue(instance);
         // `in` / `ref readonly` receivers are readonly too: a non-readonly member works on a copy.
         if (!member.IsReadOnly && instance is IParameterReferenceOperation { Parameter.RefKind: RefKind.In or RefKind.RefReadOnlyParameter }
-            or ILocalReferenceOperation { Local.RefKind: RefKind.RefReadOnly })
+            or ILocalReferenceOperation { Local.RefKind: RefKind.RefReadOnly }
+            or IInvocationOperation { TargetMethod.RefKind: RefKind.RefReadOnly }
+            or IPropertyReferenceOperation { Property.RefKind: RefKind.RefReadOnly })
             return Spill(EmitValue(instance));
         // C# makes a defensive copy when a non-readonly member is invoked on a readonly field.
         if (instance is IFieldReferenceOperation { Field.IsReadOnly: true } f && !member.IsReadOnly
@@ -92,7 +94,7 @@ public sealed partial class FunctionCodeGen
         instance is IInstanceReferenceOperation or IlValueOperation { NonNull: true } || member.ContainingType.IsValueType;
 
     internal LLVMValueRef FromStorage(LLVMValueRef value, ITypeSymbol type) =>
-        type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, value, L.I1) : value;
+        BoolFromStorageIfNeeded(value, type);
 
     // ======================================================================================
     // Creation

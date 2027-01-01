@@ -432,3 +432,4 @@ windows interpolation/007_multiline_verbatim_interp  live: the verbatim string c
 windows misc2/007_string_builder_corners  live: AppendLine adds two characters on Windows and the program prints the resulting Length
 wasi 2106_windows_parity_signals_and_variant_bool  WASI has no signals: PosixSignalRegistration throws PlatformNotSupportedException
 windows-arm64 1328_convert_to_integer_native  live: ConvertToIntegerNative of NaN and out-of-range values is the CPU's instruction (Arm64 fcvtzs saturates, NaN as 0), not the x64 recording's
+wasi 2154_event_atomic_add_remove  needs threads: Thread.Start throws PlatformNotSupportedException on WebAssembly

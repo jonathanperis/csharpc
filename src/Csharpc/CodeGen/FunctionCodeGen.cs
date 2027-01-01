@@ -989,11 +989,16 @@ public sealed partial class FunctionCodeGen
     // Storage helpers
     // ======================================================================================
 
+    internal LLVMValueRef BoolFromStorageIfNeeded(LLVMValueRef value, ITypeSymbol type) =>
+        type.SpecialType == SpecialType.System_Boolean && value.Type.IntWidth != 1
+            ? _b.ICmp(LLVMIntPredicate.NE, value, L.ConstInt(value.Type, 0))
+            : value;
+
     internal LLVMValueRef LoadValue(LLVMValueRef address, ITypeSymbol type)
     {
         var value = _b.Load(T.Storage(type), address);
         TagDataAccess(value, address);
-        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, value, L.I1) : value;
+        return BoolFromStorageIfNeeded(value, type);
     }
 
     /// <summary>Converts an SSA value to its storage representation (bool: i1 -> i8).</summary>
@@ -1011,7 +1016,7 @@ public sealed partial class FunctionCodeGen
         var value = _b.Load(T.Storage(type), address);
         Native.LLVMSetAlignment(value, PayloadAlignment(type));
         TagDataAccess(value, address);
-        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, value, L.I1) : value;
+        return BoolFromStorageIfNeeded(value, type);
     }
 
     internal void StorePayload(LLVMValueRef value, LLVMValueRef address, ITypeSymbol type)

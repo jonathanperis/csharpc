@@ -201,6 +201,14 @@ public sealed partial class FunctionCodeGen
         var array = NewArray(ObjectType, L.ConstInt(L.I64, invoke.Parameters.Length));
         foreach (var p in invoke.Parameters)
         {
+            // out parameters are definitely unassigned on entry; leave reference slots null (and value-type slots
+            // default-initialized) instead of reading stack garbage into the GC-traced object[] (matches LightLambda.Run).
+            if (p.RefKind == RefKind.Out)
+            {
+                if (p.Type.IsValueType)
+                    StoreObjectElement(array, p.Ordinal, ToReflectionResult(LlvmContext.Null(T.Value(S(p.Type))), p.Type, at));
+                continue;
+            }
             var value = ParamOf((uint)p.Ordinal + 1);
             if (p.RefKind != RefKind.None) value = LoadValue(value, S(p.Type));
             StoreObjectElement(array, p.Ordinal, ToReflectionResult(value, p.Type, at));

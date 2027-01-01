@@ -516,7 +516,7 @@ public sealed partial class FunctionCodeGen
         if (!IsAtomicCapable(storage)) return LoadValue(address, type);
         var load = _b.Load(storage, address);
         Native.LLVMSetOrdering(load, LLVMAtomicOrdering.Acquire);
-        return type.SpecialType == SpecialType.System_Boolean ? _b.Cast(LLVMOpcode.Trunc, load, L.I1) : load;
+        return BoolFromStorageIfNeeded(load, type);
     }
 
     /// Release store (Volatile.Write, `volatile` fields).
