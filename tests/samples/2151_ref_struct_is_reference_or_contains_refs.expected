@@ -1,0 +1,4 @@
+HasRef=True
+HasReadOnlyRef=True
+NestedRef=True
+PlainRefStruct=False

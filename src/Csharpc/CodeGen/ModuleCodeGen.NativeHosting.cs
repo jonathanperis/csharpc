@@ -410,7 +410,9 @@ public sealed partial class ModuleCodeGen
             {
                 var target = GetFunction(export.Method);
                 var inner = NativeEntryThunk(export.Method, target);
-                var shape = NativeShapeOf(export.Method.OriginalDefinition);
+                NativeShape? shape = null;
+                try { shape = NativeShapeOf(export.Method.OriginalDefinition); }
+                catch (MarshalDirectivePInvokeException) { }
                 var type = Native.LLVMGlobalGetValueType(inner);
                 if (!Module.GetFunction(export.Name).IsNull || !Native.LLVMGetNamedGlobal(Module.Ref, export.Name).IsNull)
                     throw new CompileError("CSLLVM0011", $"[UnmanagedCallersOnly(EntryPoint = \"{export.Name}\")] '{export.Method.ToDisplayString()}': the symbol '{export.Name}' is already defined by csharpc's output", export.Method.Locations.FirstOrDefault());

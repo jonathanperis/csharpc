@@ -207,8 +207,19 @@ public sealed partial class ModuleCodeGen
             _ => 2,
         });
 
-    internal static int BoolMarshalSize(MarshalSpec? spec) =>
-        spec?.UnmanagedType switch { 3 or 4 => 1, 0x25 => 2, _ => 4 };
+    internal int BoolMarshalSize(MarshalSpec? spec, int? paramIndex = null)
+    {
+        if (spec?.UnmanagedType == 0x25 /* VariantBool */)
+        {
+            if (!Types.Target.IsWindows)
+                throw new MarshalDirectivePInvokeException(
+                    paramIndex is >= 0
+                        ? $"Cannot marshal 'parameter #{paramIndex.Value + 1}': Invalid managed/unmanaged type combination (booleans must be paired with I1, U1, or Bool)."
+                        : "Cannot marshal 'return value': Invalid managed/unmanaged type combination (booleans must be paired with I1, U1, or Bool).");
+            return 2;
+        }
+        return spec?.UnmanagedType switch { 3 or 4 => 1, _ => 4 };
+    }
 
     internal static bool CharUnicodeFor(MarshalSpec? spec, bool unicodeDefault) =>
         spec?.UnmanagedType switch { 5 or 6 => true, 3 or 4 => false, _ => unicodeDefault };

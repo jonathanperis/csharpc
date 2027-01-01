@@ -577,6 +577,9 @@ public sealed partial class FunctionCodeGen
             case "AsSpan" or "AsMemory" when args.Length is >= 1 and <= 3 && args.Skip(1).All(a => S(a.Parameter!.Type).SpecialType == SpecialType.System_Int32):
             {
                 var source = args[0];
+                var isConstSpanString = method.Name == "AsSpan" && S(source.Parameter!.Type) is not IArrayTypeSymbol
+                    && source.Value.ConstantValue is { HasValue: true, Value: string litVal } && litVal.Length <= 512;
+                LLVMValueRef sourceVal = isConstSpanString ? default : EmitValue(source.Value);
                 LLVMValueRef? start = args.Length > 1 ? Coerce(EmitValue(args[1].Value), TypeOf(args[1].Value), S(args[1].Parameter!.Type)) : null;
                 LLVMValueRef? length = args.Length > 2 ? Coerce(EmitValue(args[2].Value), TypeOf(args[2].Value), S(args[2].Parameter!.Type)) : null;
                 if (S(source.Parameter!.Type) is IArrayTypeSymbol)
@@ -584,18 +587,19 @@ public sealed partial class FunctionCodeGen
                     var element = ((IArrayTypeSymbol)TypeOf(source.Value)!).ElementType;
                     // AsSpan<T>(T[]) / AsMemory<T>(T[]) are new Span<T>(array...) / new Memory<T>(array...).
                     if (method.TypeArguments is [var t]) element = S(t);
-                    return ArraySpan(EmitValue(source.Value), element, start, length, writable: true);
+                    return ArraySpan(sourceVal, element, start, length, writable: true);
                 }
                 LLVMValueRef str;
                 LLVMValueRef span;
-                if (method.Name == "AsSpan" && source.Value.ConstantValue is { HasValue: true, Value: string lit } && lit.Length <= 512)
+                if (isConstSpanString)
                 {
+                    var lit = (string)source.Value.ConstantValue.Value!;
                     str = _m.StringLiteral(lit);
                     span = MakeSpan(StringFirstChar(str), L.ConstInt(L.I32, lit.Length));
                 }
                 else
                 {
-                    str = EmitValue(source.Value);
+                    str = sourceVal;
                     span = StringSpan(str);
                 }
                 if (start is not null)

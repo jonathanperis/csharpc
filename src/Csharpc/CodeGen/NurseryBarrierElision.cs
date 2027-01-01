@@ -242,7 +242,7 @@ public static class NurseryBarrierElision
 
     private static (bool IsRoot, bool IsAlloca) ClassifyRootAddress(LLVMValueRef address, HashSet<IntPtr>? rootParams)
     {
-        for (var depth = 0; depth < 8; depth++)
+        for (var depth = 0; depth <= HeapToStack.MaxEscapeDepth; depth++)
         {
             if (!LLVMIsAAllocaInst(address).IsNull) return (true, true);
             if (!LLVMIsAGlobalValue(address).IsNull) return (true, false);
@@ -256,7 +256,7 @@ public static class NurseryBarrierElision
 
     private static LLVMValueRef PeelPointer(LLVMValueRef address)
     {
-        for (var depth = 0; depth < 8; depth++)
+        for (var depth = 0; depth <= HeapToStack.MaxEscapeDepth; depth++)
         {
             if (LLVMIsAInstruction(address).IsNull) return address;
             var op = LLVMGetInstructionOpcode(address);

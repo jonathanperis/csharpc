@@ -285,8 +285,15 @@ public static partial class NanFolding
         {
             pointer = Base(pointer);
             if (pointer == root) return true;
-            if (LLVMIsAInstruction(pointer).IsNull || LLVMGetInstructionOpcode(pointer) != LLVMOpcode.Load) return false;
-            return _holders.TryGetValue(root.Handle, out var holders) && holders.Contains(Base(LLVMGetOperand(pointer, 0)).Handle);
+            if (!_holders.TryGetValue(root.Handle, out var holders) || holders.Count == 0) return false;
+            for (var depth = 0; depth <= MaxDepth * 4 && !LLVMIsAInstruction(pointer).IsNull
+                && LLVMGetInstructionOpcode(pointer) == LLVMOpcode.Load; depth++)
+            {
+                var src = Base(LLVMGetOperand(pointer, 0));
+                if (holders.Contains(src.Handle)) return true;
+                pointer = src;
+            }
+            return !LLVMIsAInstruction(pointer).IsNull && LLVMGetInstructionOpcode(pointer) == LLVMOpcode.Load;
         }
 
         /// <summary>The object an address points into: through GEPs and address round trips (<see cref="RoundTrip"/>).</summary>
@@ -343,7 +350,10 @@ public static partial class NanFolding
                             break;
                         case LLVMOpcode.Store when LLVMGetOperand(user, 1) != value:
                             // Its address stored into another local: that local's loads carry it.
-                            if (LLVMGetOperand(user, 1) is var target && !LLVMIsAAllocaInst(target).IsNull && target != alloca && !Escapes(target))
+                            // If that holder's own address is stored anywhere (multi-level indirection like `int** pp = &p`),
+                            // treat this local as escaped so neither aliasing stores nor escapes through `*pp` are missed.
+                            if (LLVMGetOperand(user, 1) is var target && !LLVMIsAAllocaInst(target).IsNull && target != alloca && !Escapes(target)
+                                && !(_holders.TryGetValue(target.Handle, out var nested) && nested.Count > 0))
                             {
                                 holders.Add(target.Handle);
                                 for (var u = LLVMGetFirstUse(target); u != 0; u = LLVMGetNextUse(u))

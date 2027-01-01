@@ -273,7 +273,7 @@ public sealed partial class ModuleCodeGen
         if (preserveSig && !method.ReturnsVoid && retKind is ParamKind.Direct or ParamKind.Bool or ParamKind.Char)
         {
             var rt = !nativeRet.IsNull ? nativeRet
-                : retKind == ParamKind.Bool ? Llvm.IntType(BoolMarshalSize(ParameterMarshalInfo(method, -1).MarshalAs) * 8)
+                : retKind == ParamKind.Bool ? Llvm.IntType(BoolMarshalSize(ParameterMarshalInfo(method, -1).MarshalAs, -1) * 8)
                 : Types.Value(method.ReturnType);
             if (rt is { IsInteger: true, IntWidth: < 32 })
             {
@@ -323,7 +323,7 @@ public sealed partial class ModuleCodeGen
             }
             if (type.SpecialType == SpecialType.System_Boolean)
             {
-                var bs = BoolMarshalSize(marshalAs);
+                var bs = BoolMarshalSize(marshalAs, ordinal);
                 return new NativeParam(ParamKind.Bool, type, [Llvm.Ptr], p.RefKind, effIn, effOut, BoolSize: bs);
             }
             if (type.SpecialType == SpecialType.System_Char)
@@ -362,7 +362,7 @@ public sealed partial class ModuleCodeGen
         {
             case { SpecialType: SpecialType.System_Boolean }:
             {
-                var size = BoolMarshalSize(marshalAs);
+                var size = BoolMarshalSize(marshalAs, ordinal);
                 return new NativeParam(ParamKind.Bool, type, [Llvm.IntType(size * 8)], BoolSize: size);
             }
             case { SpecialType: SpecialType.System_Char }:
@@ -487,7 +487,7 @@ public sealed partial class ModuleCodeGen
         {
             case { SpecialType: SpecialType.System_Boolean }:
             {
-                var bs = BoolMarshalSize(marshalAs);
+                var bs = BoolMarshalSize(marshalAs, -1);
                 return (Llvm.IntType(bs * 8), ParamKind.Bool, default, false, bs, 0, false);
             }
             case { SpecialType: SpecialType.System_Char }:

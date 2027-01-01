@@ -562,7 +562,20 @@ public sealed partial class ModuleCodeGen
 
     private readonly Dictionary<LLVMValueRef[], LLVMValueRef> _dedupGenericDictionaries = new(HandleSequenceComparer.Instance);
     private readonly HashSet<IMethodSymbol> _depthExceededSharedTargets = new(SymbolEqualityComparer.Default);
+    private LLVMValueRef _depthExceededDictSentinel;
     private HashSet<nint>? _emptyMethodDictionaryPendings;
+
+    /// <summary>
+    /// Non-null sentinel dictionary passed solely by depth-exceeded shared-generic call sites so legitimate
+    /// 0-slot shared generic calls (which receive <c>null</c>) never trip the depth-exceeded guard.
+    /// </summary>
+    private LLVMValueRef DepthExceededDictionarySentinel()
+    {
+        if (!_depthExceededDictSentinel.IsNull) return _depthExceededDictSentinel;
+        _depthExceededDictSentinel = Module.AddGlobal("csharpc.depth_exceeded_dict", Llvm.I8, Llvm.ConstInt(Llvm.I8, 1), constant: true, linkage: LLVMLinkage.Private);
+        Native.LLVMSetUnnamedAddress(_depthExceededDictSentinel, 0);
+        return _depthExceededDictSentinel;
+    }
 
     private HashSet<nint> EmptyMethodDictionaryPendings()
     {
@@ -911,7 +924,7 @@ public sealed partial class ModuleCodeGen
                         {
                             _depthExceededSharedTargets.Add(canonicalExceeded);
                             GetFunction(canonicalExceeded);
-                            instance.Entries[slot] = LlvmContext.Null(Llvm.Ptr);
+                            instance.Entries[slot] = DepthExceededDictionarySentinel();
                             continue;
                         }
                     }
@@ -1118,7 +1131,7 @@ public sealed partial class ModuleCodeGen
             {
                 var throwBlock = g.NewBlock("depth.throw");
                 var callBlock = g.NewBlock("depth.call");
-                g.Builder.CondBr(g.Builder.ICmp(LLVMIntPredicate.EQ, args[count - 1], LlvmContext.Null(Llvm.Ptr)), throwBlock, callBlock);
+                g.Builder.CondBr(g.Builder.ICmp(LLVMIntPredicate.EQ, args[count - 1], DepthExceededDictionarySentinel()), throwBlock, callBlock);
                 g.Builder.PositionAtEnd(throwBlock);
                 g.ThrowNewLibraryException(Compilation.GetTypeByMetadataName("System.TypeLoadException")!,
                     $"Could not load type '{canonical.OriginalDefinition}' (generic instantiations nested more than {MaxGenericDepth} levels deep).");

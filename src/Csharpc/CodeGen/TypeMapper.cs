@@ -234,8 +234,8 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     public (LLVMTypeRef Slot, ulong Place, ulong Align) AutomaticLayoutSlot(ITypeSymbol type, int fieldClass, bool holdsReferences)
     {
         var storage = Storage(type);
-        if (type is INamedTypeSymbol n && SimdVectorBytes(n) is not null)
-            return n.Name == "Vector" ? (LlvmContext.Array(Llvm.I64, 2), 8, 8) : (storage, Target.AlignOf(storage), Target.AlignOf(storage));
+        if (type is INamedTypeSymbol n && SimdVectorBytes(n) is { } vecBytes)
+            return n.Name == "Vector" ? (LlvmContext.Array(Llvm.I64, vecBytes / 8), 8, 8) : (storage, Target.AlignOf(storage), Target.AlignOf(storage));
         if (!holdsReferences)
         {
             var natural = (ulong)Target.AlignOf(storage);
@@ -255,7 +255,7 @@ public sealed class TypeMapper(LlvmContext llvm, TargetMachine target)
     private LLVMTypeRef NullableValueSlot(ITypeSymbol type)
     {
         var storage = Storage(type);
-        if (type is INamedTypeSymbol { Name: "Vector", Arity: 1 } n && SimdVectorBytes(n) is not null) return LlvmContext.Array(Llvm.I64, 2);
+        if (type is INamedTypeSymbol { Name: "Vector", Arity: 1 } n && SimdVectorBytes(n) is { } vecBytes) return LlvmContext.Array(Llvm.I64, vecBytes / 8);
         return Optimizations.IsReferenceOrContainsReferences(type) && Target.AlignOf(storage) > NestedAlignLimit ? AlignedAtMost(storage, NestedAlignLimit) : storage;
     }
 

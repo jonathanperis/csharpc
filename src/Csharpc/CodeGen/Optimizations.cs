@@ -205,6 +205,6 @@ internal static class Optimizations
         if (type is ITypeParameterSymbol || !type.IsValueType || depth > 32) return true;
         if (TypeMapper.IsSpan(type) || TypeMapper.IsMemory(type)) return true; // { reference or pointer, length }; Memory<T> holds its owner object
         return type.GetMembers().OfType<IFieldSymbol>()
-            .Any(f => !f.IsStatic && !f.IsConst && (f.IsFixedSizeBuffer ? false : IsReferenceOrContainsReferences(f.Type, depth + 1)));
+            .Any(f => !f.IsStatic && !f.IsConst && (f.RefKind != RefKind.None || (!f.IsFixedSizeBuffer && IsReferenceOrContainsReferences(f.Type, depth + 1))));
     }
 }

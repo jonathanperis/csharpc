@@ -192,7 +192,7 @@ internal static unsafe class SelfRecursionOpt
             if (LLVMGetTypeKind(LLVMTypeOf(p)) != LLVMTypeKind.Pointer) continue;
 
             var plan = TryAnalyzeArrayParam(fn, dataLayout, p, i, paramCount, entry, bodyBB,
-                LLVMGetICmpPredicate(cond), lhsDesc, rhsDesc, guardTrueEntersBody, invLoadKind, oldBlocks);
+                LLVMGetICmpPredicate(cond), lhsDesc, rhsDesc, guardTrueEntersBody, assumeFn, invLoadKind, oldBlocks);
             if (plan is not null) return plan;
         }
         return null;
@@ -233,6 +233,7 @@ internal static unsafe class SelfRecursionOpt
         OperandDesc entryLhs,
         OperandDesc entryRhs,
         bool guardTrueEntersBody,
+        LLVMValueRef assumeFn,
         uint invLoadKind,
         List<LLVMBasicBlockRef> oldBlocks)
     {
@@ -308,6 +309,33 @@ internal static unsafe class SelfRecursionOpt
         }
 
         if (lenLoads.Count == 0 || dataGeps.Count == 0 || firstLenLoad.IsNull) return null;
+
+        // Require an unconditional array-length load in bodyBB strictly before any call (other than llvm.assume),
+        // non-length load, memory write, or terminator. Otherwise hoisting `*(arrParam + 8)` into the wrapper could
+        // fault on null before a noreturn check, recursive call, or earlier fault/side effect.
+        LLVMValueRef earliestLenLoad = default;
+        var bodyTerm = LLVMGetBasicBlockTerminator(bodyBB);
+        for (var inst = LLVMGetFirstInstruction(bodyBB); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
+        {
+            if (lenLoads.Contains(inst.Handle))
+            {
+                earliestLenLoad = inst;
+                break;
+            }
+            var op = LLVMGetInstructionOpcode(inst);
+            if (op == LLVMOpcode.Call)
+            {
+                var callee = LLVMGetCalledValue(inst);
+                if (assumeFn.IsNull || callee.Handle != assumeFn.Handle) return null;
+                continue;
+            }
+            if (op is LLVMOpcode.Load or LLVMOpcode.Store or LLVMOpcode.AtomicRMW or LLVMOpcode.AtomicCmpXchg)
+                return null;
+            if (!bodyTerm.IsNull && inst.Handle == bodyTerm.Handle)
+                return null;
+        }
+        if (earliestLenLoad.IsNull) return null;
+        firstLenLoad = earliestLenLoad;
 
         return new SplitPlan
         {

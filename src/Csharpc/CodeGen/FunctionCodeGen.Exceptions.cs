@@ -459,10 +459,43 @@ public sealed partial class FunctionCodeGen
             if (argument.Parameter?.Name == "actualValue")
             {
                 // ArgumentOutOfRangeException(paramName, actualValue, message): keep the formatted value
-                // (null when the argument is null), shown by Message as "\nActual value was X.".
+                // (null when the argument is null at compile time or run time), shown by Message as "\nActual value was X.".
                 var raw = argument.Value;
                 while (raw is IConversionOperation { Type.SpecialType: SpecialType.System_Object } c) raw = c.Operand;
-                actualValue = raw.ConstantValue is { HasValue: true, Value: null } ? null : ToStringValue(argument.Value);
+                if (raw.ConstantValue is { HasValue: true, Value: null })
+                    actualValue = null;
+                else if (TypeOf(raw) is { } rawType && rawType.SpecialType == SpecialType.System_String)
+                    actualValue = EmitValue(raw);
+                else if (TypeOf(raw) is { } refType && refType.IsReferenceType)
+                {
+                    var val = EmitValue(raw);
+                    var slot = NewTemp(L.Ptr, "actual");
+                    _b.Store(LlvmContext.Null(L.Ptr), slot);
+                    var fmtBlock = NewBlock("actual.fmt");
+                    var doneBlock = NewBlock("actual.done");
+                    _b.CondBr(_b.ICmp(LLVMIntPredicate.NE, val, LlvmContext.Null(L.Ptr)), fmtBlock, doneBlock);
+                    _b.PositionAtEnd(fmtBlock);
+                    _b.Store(FormatValue(val, refType, raw), slot);
+                    _b.Br(doneBlock);
+                    _b.PositionAtEnd(doneBlock);
+                    actualValue = _b.Load(L.Ptr, slot);
+                }
+                else if (TypeOf(raw) is { } nullType && TypeMapper.IsNullable(nullType))
+                {
+                    var (has, payload, underlying) = NullableParts(EmitValue(raw), nullType);
+                    var slot = NewTemp(L.Ptr, "actual");
+                    _b.Store(LlvmContext.Null(L.Ptr), slot);
+                    var fmtBlock = NewBlock("actual.fmt");
+                    var doneBlock = NewBlock("actual.done");
+                    _b.CondBr(has, fmtBlock, doneBlock);
+                    _b.PositionAtEnd(fmtBlock);
+                    _b.Store(FormatValue(payload, underlying, raw), slot);
+                    _b.Br(doneBlock);
+                    _b.PositionAtEnd(doneBlock);
+                    actualValue = _b.Load(L.Ptr, slot);
+                }
+                else
+                    actualValue = ToStringValue(argument.Value);
                 continue;
             }
             var value = EmitValue(argument.Value);
