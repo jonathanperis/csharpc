@@ -335,23 +335,25 @@ namespace CsharpcCoreLib
             {
                 if (count == destination.Length - 1)
                 {
+                    int rs = start, re = source.Length;
                     if (trim)
                     {
-                        while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                        while (rs < re && char.IsWhiteSpace(source[rs])) rs++;
+                        while (re > rs && char.IsWhiteSpace(source[re - 1])) re--;
                     }
-                    if (!keepEmpty)
+                    if (!keepEmpty && destination.Length > 1)
                     {
-                        while (start < source.Length && source[start] == separator)
+                        while (rs < re && source[rs] == separator)
                         {
-                            start++;
+                            rs++;
                             if (trim)
                             {
-                                while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                                while (rs < re && char.IsWhiteSpace(source[rs])) rs++;
                             }
                         }
                     }
-                    if (keepEmpty || source.Length > start)
-                        destination[count++] = new Range(start, source.Length);
+                    if (keepEmpty || re > rs)
+                        destination[count++] = new Range(rs, re);
                     break;
                 }
                 int index = source.Slice(start).IndexOf(separator);
@@ -417,23 +419,25 @@ namespace CsharpcCoreLib
             {
                 if (separator.IsEmpty || count == destination.Length - 1)
                 {
+                    int rs = start, re = source.Length;
                     if (trim)
                     {
-                        while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                        while (rs < re && char.IsWhiteSpace(source[rs])) rs++;
+                        while (re > rs && char.IsWhiteSpace(source[re - 1])) re--;
                     }
-                    if (!keepEmpty && !separator.IsEmpty)
+                    if (!keepEmpty && !separator.IsEmpty && destination.Length > 1)
                     {
-                        while (start < source.Length && source.Slice(start).StartsWith(separator))
+                        while (rs < re && source.Slice(rs, re - rs).StartsWith(separator))
                         {
-                            start += separator.Length;
+                            rs += separator.Length;
                             if (trim)
                             {
-                                while (start < source.Length && char.IsWhiteSpace(source[start])) start++;
+                                while (rs < re && char.IsWhiteSpace(source[rs])) rs++;
                             }
                         }
                     }
-                    if (keepEmpty || source.Length > start)
-                        destination[count++] = new Range(start, source.Length);
+                    if (keepEmpty || re > rs)
+                        destination[count++] = new Range(rs, re);
                     break;
                 }
                 int index = source.Slice(start).IndexOf(separator);
@@ -635,7 +639,11 @@ namespace CsharpcCoreLib
                 for (; i < span.Length; i++)
                 {
                     T next = span[i];
-                    if (next != null && (comparer != null ? comparer.Compare(best, next) : CoreIntrinsics.Compare(best, next)) * sign > 0) best = next;
+                    if (next != null)
+                    {
+                        int c = comparer != null ? comparer.Compare(best, next) : CoreIntrinsics.Compare(best, next);
+                        if (sign > 0 ? c > 0 : c < 0) best = next;
+                    }
                 }
                 return best;
             }
@@ -647,7 +655,7 @@ namespace CsharpcCoreLib
             {
                 T v = span[i];
                 int c = comparer != null ? comparer.Compare(best, v) : CoreIntrinsics.Compare(best, v);
-                if (c * sign > 0) best = v;
+                if (sign > 0 ? c > 0 : c < 0) best = v;
             }
             return best;
         }
@@ -1972,9 +1980,16 @@ namespace CsharpcCoreLib
                 ignoreCase ? System.Globalization.CompareOptions.IgnoreCase : System.Globalization.CompareOptions.None);
         }
 
+        private const System.Globalization.CompareOptions ValidCultureCompareOptions =
+            System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreSymbols
+            | System.Globalization.CompareOptions.IgnoreNonSpace | System.Globalization.CompareOptions.IgnoreWidth
+            | System.Globalization.CompareOptions.IgnoreKanaType | System.Globalization.CompareOptions.StringSort
+            | System.Globalization.CompareOptions.NumericOrdering;
+
         public static StringComparerImpl Create(System.Globalization.CultureInfo culture, System.Globalization.CompareOptions options)
         {
             if (culture == null) throw new ArgumentNullException(nameof(culture));
+            if ((options & ~ValidCultureCompareOptions) != 0) throw new ArgumentException("Value of flags is invalid.", nameof(options));
             return new CultureAware(((System.Globalization.CultureInfo)(object)culture).CompareInfo, options);
         }
 
@@ -1990,7 +2005,7 @@ namespace CsharpcCoreLib
             const System.Globalization.CompareOptions valid = System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreSymbols
                 | System.Globalization.CompareOptions.IgnoreNonSpace | System.Globalization.CompareOptions.IgnoreWidth | System.Globalization.CompareOptions.IgnoreKanaType
                 | System.Globalization.CompareOptions.StringSort | System.Globalization.CompareOptions.NumericOrdering;
-            if ((options & ~valid) != 0) throw new ArgumentException("Value of flags is invalid.", nameof(options));
+            if ((options & ~ValidCultureCompareOptions) != 0) throw new ArgumentException("Value of flags is invalid.", nameof(options));
             return new CultureAware((System.Globalization.CompareInfo)(object)compareInfo, options);
         }
 
@@ -2025,7 +2040,13 @@ namespace CsharpcCoreLib
             if (x is string || y is string) throw new ArgumentException("Object must be of type String.");
             return ObjectComparison.Compare(x, y);
         }
-        public new bool Equals(object x, object y) => x == y || (x is string a && y is string b && Equals(a, b));
+        public new bool Equals(object x, object y)
+        {
+            if (x == y) return true;
+            if (x == null || y == null) return false;
+            if (x is string a && y is string b) return Equals(a, b);
+            return x.Equals(y);
+        }
         public int GetHashCode(object obj)
         {
             if (obj == null) throw new ArgumentNullException("obj");

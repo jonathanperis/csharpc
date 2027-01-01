@@ -579,6 +579,34 @@ namespace CsharpcCoreLib
                 int scale0 = Scale(a) > Scale(b) ? Scale(a) : Scale(b);
                 return CoreIntrinsics.MakeDecimal((scale0 << 16) | (CoreIntrinsics.DecimalFlags(a) & int.MinValue), 0, 0);
             }
+            int sa0 = Scale(a), sb0 = Scale(b);
+            uint hiA = CoreIntrinsics.DecimalHi(a), hiB = CoreIntrinsics.DecimalHi(b);
+            if (sa0 < sb0 && hiA != 0 && hiB != 0)
+            {
+                // Match dotnet/runtime DecCalc.VarDecMod / VarDecModFull: scale d1 within 96 bits first,
+                // then divide in Buf24 via Div128By96 (which throws OverflowException when a 32-bit quotient digit overflows).
+                UInt128 magA = Magnitude(a);
+                int diff = sa0 - sb0;
+                while (diff < 0)
+                {
+                    int limit = 28 + diff;
+                    if (limit > 9) limit = 9;
+                    int k = 0;
+                    for (int tryK = limit; tryK >= 1; tryK--)
+                    {
+                        UInt128 scaled = magA * PowersOf10[tryK];
+                        if ((scaled >> 96) == 0) { magA = scaled; k = tryK; break; }
+                    }
+                    if (k == 0) break;
+                    diff += k;
+                    if (k < 9) break;
+                }
+                if (diff < 0 && (uint)(magA >> 64) != 0)
+                {
+                    UInt128 modRem = VarDecModFull(magA, Magnitude(b), diff);
+                    return CoreIntrinsics.MakeDecimal((sb0 << 16) | (CoreIntrinsics.DecimalFlags(a) & int.MinValue), (uint)(modRem >> 64), (ulong)modRem);
+                }
+            }
             Span<uint> sa = stackalloc uint[Limbs];
             Span<uint> sb = stackalloc uint[Limbs];
             Span<uint> sq = stackalloc uint[Limbs];
@@ -591,6 +619,54 @@ namespace CsharpcCoreLib
             var rem = new BigNum(sr);
             DivMod(in ma, in mb, ref q, ref rem);
             return Fit(ref rem, scale, IsNegative(a));
+        }
+
+        private static UInt128 VarDecModFull(UInt128 a, UInt128 b, int scale)
+        {
+            uint hiB = (uint)(b >> 64);
+            int shift = System.Numerics.BitOperations.LeadingZeroCount(hiB);
+            UInt128 numShifted = a << shift;
+            UInt128 denShifted = b << shift;
+            uint den0 = (uint)denShifted;
+            uint den1 = (uint)(denShifted >> 32);
+            uint den2 = (uint)(denShifted >> 64);
+            Span<uint> buf = stackalloc uint[8];
+            buf[0] = (uint)numShifted;
+            buf[1] = (uint)(numShifted >> 32);
+            buf[2] = (uint)(numShifted >> 64);
+            buf[3] = (uint)(numShifted >> 96);
+            int iTop = 3;
+            while (scale < 0)
+            {
+                uint mul = scale <= -9 ? 1000000000u : PowersOf10[-scale];
+                ulong carry = (ulong)buf[0] * mul;
+                buf[0] = (uint)carry;
+                for (int i = 1; i <= iTop; i++)
+                {
+                    carry = (carry >> 32) + (ulong)buf[i] * mul;
+                    buf[i] = (uint)carry;
+                }
+                if (carry > int.MaxValue)
+                    buf[++iTop] = (uint)(carry >> 32);
+                scale += 9;
+            }
+            for (int j = iTop - 3; j >= 0; j--)
+            {
+                uint u0 = buf[j], u1 = buf[j + 1], u2 = buf[j + 2], u3 = buf[j + 3];
+                ulong high64 = ((ulong)u3 << 32) | u2;
+                if (high64 < den2) continue;
+                if (u3 >= den2) throw new OverflowException("Arithmetic operation resulted in an overflow.");
+                uint q = (uint)(high64 / den2);
+                UInt128 win = ((UInt128)u3 << 96) | ((UInt128)u2 << 64) | ((UInt128)u1 << 32) | u0;
+                UInt128 prod = denShifted * q;
+                while (prod > win) { q--; prod -= denShifted; }
+                UInt128 rem = win - prod;
+                buf[j] = (uint)rem;
+                buf[j + 1] = (uint)(rem >> 32);
+                buf[j + 2] = (uint)(rem >> 64);
+            }
+            UInt128 result = ((UInt128)buf[2] << 64) | ((UInt128)buf[1] << 32) | buf[0];
+            return result >> shift;
         }
 
         internal static int Compare(decimal a, decimal b)
@@ -661,6 +737,8 @@ namespace CsharpcCoreLib
             int scale = Scale(a);
             if (decimals < 0 || decimals > 28)
                 throw new ArgumentOutOfRangeException("decimals", "Decimal can only round to between 0 and 28 digits of precision.");
+            if ((uint)mode > 4u)
+                throw new ArgumentException("The value '" + mode + "' is not valid for this usage of the type MidpointRounding.", "mode");
             if (scale <= decimals) return a;
             Span<uint> sm = stackalloc uint[Limbs];
             Span<uint> sd = stackalloc uint[Limbs];

@@ -45,6 +45,10 @@ namespace CsharpcCoreLib
         private static object s_lock;
         private static object[] s_targets;
         private static int[] s_free;
+#if CSHARPC_TARGET_WASI
+        private static int[] s_retired;
+        private static int s_retiredHead, s_retiredCount;
+#endif
         // Per-slot state: (generation << 1) | liveBit. Generation advances on every Alloc so stale handle copies cannot touch reused slots.
         private static uint[] s_generations;
         private static int s_freeCount, s_used;
@@ -79,7 +83,15 @@ namespace CsharpcCoreLib
                 else
                 {
 #if CSHARPC_TARGET_WASI
-                    if ((uint)s_used >= IndexMask) throw new OutOfMemoryException();
+                    if ((uint)s_used >= IndexMask)
+                    {
+                        if (s_retiredCount == 0) throw new OutOfMemoryException();
+                        index = s_retired[s_retiredHead];
+                        s_retiredHead = (s_retiredHead + 1) % s_retired.Length;
+                        s_retiredCount--;
+                    }
+                    else
+                    {
 #endif
                     if (s_targets == null) { s_targets = new object[16]; s_free = new int[16]; s_generations = new uint[16]; }
                     else if (s_used == s_targets.Length)
@@ -95,8 +107,14 @@ namespace CsharpcCoreLib
                         s_generations = generations;
                     }
                     index = s_used++;
+#if CSHARPC_TARGET_WASI
+                    }
+#endif
                 }
                 gen = ((s_generations[index] >> 1) + 1u) & GenMask;
+#if CSHARPC_TARGET_WASI
+                if (gen == 0) gen = 1;
+#endif
                 s_generations[index] = (gen << 1) | 1u;
                 s_targets[index] = value;
             }
@@ -219,6 +237,25 @@ namespace CsharpcCoreLib
                 {
                     s_generations[i] = liveTag & ~1u;
                     s_targets[i] = null;
+#if CSHARPC_TARGET_WASI
+                    if ((liveTag >> 1) == GenMask)
+                    {
+                        // Retire exhausted slots until IndexMask is full so 511 reuses never wrap back to an old live generation.
+                        if (s_retired == null) s_retired = new int[16];
+                        else if (s_retiredCount == s_retired.Length)
+                        {
+                            int[] grownRetired = new int[s_retired.Length * 2];
+                            int first = s_retired.Length - s_retiredHead;
+                            Array.Copy(s_retired, s_retiredHead, grownRetired, 0, first);
+                            if (s_retiredHead > 0) Array.Copy(s_retired, 0, grownRetired, first, s_retiredHead);
+                            s_retired = grownRetired;
+                            s_retiredHead = 0;
+                        }
+                        s_retired[(s_retiredHead + s_retiredCount) % s_retired.Length] = i;
+                        s_retiredCount++;
+                    }
+                    else
+#endif
                     s_free[s_freeCount++] = i;
                 }
             }

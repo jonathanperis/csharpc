@@ -212,6 +212,8 @@ namespace CsharpcCoreLib
             string full = Path.GetFullPath(assemblyFile);
             if (!File.Exists(full))
             {
+                if (Directory.Exists(full))
+                    throw new UnauthorizedAccessException("Access to the path '" + full + "' is denied.", new IOException("Access to the path '" + full + "' is denied."));
                 // .NET opens the file: a missing directory is a DirectoryNotFoundException, a missing file a FileNotFoundException
                 // (the same on every OS; the OS error helpers differ per platform).
                 string dir = Path.GetDirectoryName(full);

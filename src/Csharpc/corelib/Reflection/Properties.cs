@@ -237,13 +237,28 @@ namespace CsharpcCoreLib
                 }
                 if (found != null)
                 {
-                    // .NET prefers the most derived declaration when several have the name (new slots).
-                    if (found.DeclaringType != p.DeclaringType && p.DeclaringType.IsAssignableFrom(found.DeclaringType)) continue;
-                    throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + p + "'.");
+                    // .NET hides a base property only when the derived declaration matches both PropertyType and indexer signature.
+                    if (found.DeclaringType != p.DeclaringType && found.PropertyType == p.PropertyType && SameIndexerTypes(found, p))
+                    {
+                        if (p.DeclaringType.IsAssignableFrom(found.DeclaringType)) continue;
+                        if (found.DeclaringType.IsAssignableFrom(p.DeclaringType)) { found = p; continue; }
+                    }
+                    PropertyInfo reported = found.DeclaringType != p.DeclaringType && found.DeclaringType.IsAssignableFrom(p.DeclaringType) ? p : found;
+                    throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + reported + "'.");
                 }
                 found = p;
             }
             return found;
+        }
+
+        private static bool SameIndexerTypes(PropertyInfo a, PropertyInfo b)
+        {
+            ParameterInfo[] ia = a.GetIndexParameters();
+            ParameterInfo[] ib = b.GetIndexParameters();
+            if (ia.Length != ib.Length) return false;
+            for (int i = 0; i < ia.Length; i++)
+                if (ia[i].ParameterType != ib[i].ParameterType) return false;
+            return true;
         }
     }
 }

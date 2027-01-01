@@ -46,6 +46,7 @@ namespace CsharpcCoreLib
             int bestScore = int.MinValue;
             bool ambiguous = false;
             bool bestNeedsDefaults = false;
+            bool optionalParamBinding = (bindingAttr & BindingFlags.OptionalParamBinding) != 0;
             for (int i = 0; i < match.Length; i++)
             {
                 MethodBase cand = match[i];
@@ -62,7 +63,7 @@ namespace CsharpcCoreLib
                     Type target = isByRef ? pt.GetElementType() : pt;
                     if (val == Type.Missing)
                     {
-                        if (!ps[p].HasDefaultValue) { ok = false; break; }
+                        if (!optionalParamBinding) { ok = false; break; }
                         score += 1;
                     }
                     else if (val == null)
@@ -109,14 +110,14 @@ namespace CsharpcCoreLib
                     ambiguous = true;
                 }
             }
-            if (best == null) throw new MissingMethodException("Method not found.");
+            if (best == null) throw new MissingMethodException("Member not found.");
             if (ambiguous) throw new AmbiguousMatchException("Ambiguous match found.");
             ParameterInfo[] bestParams = best.GetParameters();
             if (bestNeedsDefaults || (args == null && bestParams.Length == 0))
             {
                 object[] filled = bestParams.Length == 0 ? Array.Empty<object>() : new object[bestParams.Length];
                 for (int p = 0; p < argCount; p++)
-                    filled[p] = args[p] == Type.Missing ? bestParams[p].DefaultValue : args[p];
+                    filled[p] = args[p];
                 for (int p = argCount; p < bestParams.Length; p++)
                     filled[p] = bestParams[p].DefaultValue;
                 args = filled;
@@ -695,8 +696,11 @@ namespace CsharpcCoreLib
         public override CallingConventions CallingConvention => IsStatic ? 0 : CallingConventions.HasThis; // NativeAOT's (the JIT adds Standard)
         public override ParameterInfo[] GetParameters() => (ParameterInfo[])ReflectionRuntime.Parameters(_record, this, ref _parameters).Clone();
         internal ParameterInfo[] ParametersNoCopy => ReflectionRuntime.Parameters(_record, this, ref _parameters);
-        public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture) =>
+        public override object Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture)
+        {
+            if (!IsStatic && obj == null) throw new TargetException("Non-static method requires a target.");
             throw new NotSupportedException("Invoking a constructor on an existing object is not supported by csharpc yet.");
+        }
 
         public override object Invoke(BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture)
         {
@@ -1436,24 +1440,34 @@ namespace CsharpcCoreLib
                 if (count != _parameters.Length) throw new TargetParameterCountException("Parameter count mismatch.");
                 if (_kind == 2) throw new NotSupportedException("Invoking 'Address' through reflection is not supported by csharpc yet.");
                 Array arr = (Array)obj;
+                Type elem = _arrayType.GetElementType();
                 if (_rank == 1)
                 {
-                    if (!(parameters[0] is int idx0))
-                        throw new ArgumentException("Object of type '" + (parameters[0]?.GetType().ToString() ?? "null") + "' cannot be converted to type 'System.Int32'.");
+                    int idx0 = UnboxArrayIndex(parameters[0]);
                     if (_kind == 0) return arr.GetValue(idx0);
-                    arr.SetValue(parameters[1], idx0);
+                    arr.SetValue(WidenArrayValue(elem, parameters[1]), idx0);
                     return null;
                 }
                 int[] indices = new int[_rank];
                 for (int i = 0; i < _rank; i++)
-                {
-                    if (!(parameters[i] is int idx))
-                        throw new ArgumentException("Object of type '" + (parameters[i]?.GetType().ToString() ?? "null") + "' cannot be converted to type 'System.Int32'.");
-                    indices[i] = idx;
-                }
+                    indices[i] = UnboxArrayIndex(parameters[i]);
                 if (_kind == 0) return arr.GetValue(indices);
-                arr.SetValue(parameters[_rank], indices);
+                arr.SetValue(WidenArrayValue(elem, parameters[_rank]), indices);
                 return null;
+            }
+
+            private static int UnboxArrayIndex(object arg)
+            {
+                if (arg is int idx) return idx;
+                if (arg != null && TryWidenPrimitive(typeof(int), arg, out object widened)) return (int)widened;
+                throw new ArgumentException("Object of type '" + (arg?.GetType().ToString() ?? "null") + "' cannot be converted to type 'System.Int32'.");
+            }
+
+            private static object WidenArrayValue(Type elem, object value)
+            {
+                if (value != null && !elem.IsInstanceOfType(value) && !IsNullableOf(elem, value) && !elem.IsEnum && TryWidenPrimitive(elem, value, out object widened))
+                    return widened;
+                return value;
             }
         }
 
@@ -1506,6 +1520,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(name);
             ArgumentNullException.ThrowIfNull(types);
+            for (int i = 0; i < types.Length; i++) ArgumentNullException.ThrowIfNull(types[i], "types");
             if (TryGetSyntheticArrayAccessor(type, name, flags, types) is { } arrAccessor) return arrAccessor;
             if (TryGetKeptOperator(type, name, flags, types, out var op)) return op;
             foreach (var m in GetMethods(type, flags))
@@ -1613,19 +1628,19 @@ namespace CsharpcCoreLib
         internal static bool TryWidenPrimitive(Type targetType, object value, out object converted)
         {
             converted = null;
-            Type dst = Nullable.GetUnderlyingType(targetType) ?? targetType;
-            if (dst.IsEnum)
+            if (targetType.IsEnum)
             {
                 if (value.GetType().IsEnum) return false;
-                Type underlying = Enum.GetUnderlyingType(dst);
+                Type underlying = Enum.GetUnderlyingType(targetType);
                 object raw = value;
                 if (raw.GetType() == underlying || TryWidenPrimitive(underlying, raw, out raw))
                 {
-                    converted = Enum.ToObject(dst, raw);
+                    converted = Enum.ToObject(targetType, raw);
                     return true;
                 }
                 return false;
             }
+            Type dst = Nullable.GetUnderlyingType(targetType) ?? targetType;
             if (dst == typeof(short))
             {
                 if (value is sbyte sb) { converted = (short)sb; return true; }
@@ -2298,8 +2313,15 @@ namespace CsharpcCoreLib
         {
             for (int i = 0; i < count; i++)
             {
-                Type parameterType = WithoutByRef(parameters[i].ParameterType);
-                bool fits = args[i] == null ? !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) != null : parameterType.IsInstanceOfType(args[i]);
+                Type rawType = parameters[i].ParameterType;
+                bool isByRef = rawType.IsByRef;
+                Type parameterType = isByRef ? rawType.GetElementType() : rawType;
+                object val = args[i];
+                bool fits = val == null
+                    ? !parameterType.IsValueType || Nullable.GetUnderlyingType(parameterType) != null
+                    : parameterType.IsInstanceOfType(val)
+                        || IsNullableOf(parameterType, val)
+                        || (!isByRef && !parameterType.IsEnum && TryWidenPrimitive(parameterType, val, out _));
                 if (!fits) return false;
             }
             return true;
@@ -2338,28 +2360,11 @@ namespace CsharpcCoreLib
                     throw new MissingFieldException("Field '" + type.FullName + "." + name + "' not found.");
             }
             args ??= Array.Empty<object>();
+            if ((invokeAttr & BindingFlags.SetProperty) != 0 && (invokeAttr & BindingFlags.InvokeMethod) != 0)
+                throw new ArgumentException("Cannot specify Set on a property and Invoke on a method.", "bindingFlags");
             if ((invokeAttr & (BindingFlags.GetProperty | BindingFlags.SetProperty)) != 0 && (invokeAttr & BindingFlags.InvokeMethod) == 0)
             {
-                // A property's accessor takes the index arguments (an indexer is "Item"), and a setter the value last.
-                bool set = (invokeAttr & BindingFlags.SetProperty) != 0;
-                int indexCount = set ? args.Length - 1 : args.Length;
-                // The index arguments must fit the property's index parameters, as the method arguments do below; several properties that
-                // fit (overloaded indexers) need .NET's DefaultBinder to choose: an explicit error.
-                PropertyInfo chosenProperty = null;
-                foreach (PropertyInfo property in type.GetProperties(lookup))
-                {
-                    if (!string.Equals(property.Name, name, (lookup & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
-                    ParameterInfo[] indexes = property.GetIndexParameters();
-                    if (indexCount < 0 || indexes.Length != indexCount || !ArgumentsFit(indexes, args)) continue;
-                    if (chosenProperty != null)
-                        throw new NotSupportedException("Type.InvokeMember choosing between overloads of '" + name + "' is not supported by csharpc yet.");
-                    chosenProperty = property;
-                }
-                if (chosenProperty == null) throw new MissingMethodException("Method '" + type.FullName + "." + name + "' not found.");
-                object[] index = null;
-                if (indexCount > 0) { index = new object[indexCount]; Array.Copy(args, index, indexCount); }
-                if (set) { chosenProperty.SetValue(target, args[args.Length - 1], index); return null; }
-                return chosenProperty.GetValue(target, index);
+                return InvokeProperty(type, name, lookup, target, args, (invokeAttr & BindingFlags.SetProperty) != 0);
             }
             MethodInfo chosen = null;
             object[] chosenArgs = null;
@@ -2381,8 +2386,33 @@ namespace CsharpcCoreLib
                 chosen = method;
                 chosenArgs = callArgs;
             }
+            if (chosen == null && (invokeAttr & BindingFlags.GetProperty) != 0)
+                return InvokeProperty(type, name, lookup, target, args, false);
             if (chosen == null) throw new MissingMethodException("Method '" + type.FullName + "." + name + "' not found.");
             return chosen.Invoke(chosen.IsStatic ? null : target, chosenArgs);
+        }
+
+        private static object InvokeProperty(Type type, string name, BindingFlags lookup, object target, object[] args, bool set)
+        {
+            // A property's accessor takes the index arguments (an indexer is "Item"), and a setter the value last.
+            int indexCount = set ? args.Length - 1 : args.Length;
+            // The index arguments must fit the property's index parameters, as the method arguments do; several properties that
+            // fit (overloaded indexers) need .NET's DefaultBinder to choose: an explicit error.
+            PropertyInfo chosenProperty = null;
+            foreach (PropertyInfo property in type.GetProperties(lookup))
+            {
+                if (!string.Equals(property.Name, name, (lookup & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) continue;
+                ParameterInfo[] indexes = property.GetIndexParameters();
+                if (indexCount < 0 || indexes.Length != indexCount || !ArgumentsFit(indexes, args)) continue;
+                if (chosenProperty != null)
+                    throw new NotSupportedException("Type.InvokeMember choosing between overloads of '" + name + "' is not supported by csharpc yet.");
+                chosenProperty = property;
+            }
+            if (chosenProperty == null) throw new MissingMethodException("Method '" + type.FullName + "." + name + "' not found.");
+            object[] index = null;
+            if (indexCount > 0) { index = new object[indexCount]; Array.Copy(args, index, indexCount); }
+            if (set) { chosenProperty.SetValue(target, args[args.Length - 1], index); return null; }
+            return chosenProperty.GetValue(target, index);
         }
 
         private static object[] ExpandParamArray(ParameterInfo[] parameters, object[] args)
@@ -2551,6 +2581,8 @@ namespace CsharpcCoreLib
                 throw sameArity
                     ? new MissingMethodException("Constructor on type '" + type.FullName + "' not found.", new MissingMethodException("Member not found."))
                     : new MissingMethodException("Constructor on type '" + type.FullName + "' not found.");
+            if (type.IsAbstract)
+                throw new MissingMethodException("Cannot dynamically create an instance of type '" + type + "'. Reason: Cannot create an abstract class.");
             return match.Invoke(args);
         }
 

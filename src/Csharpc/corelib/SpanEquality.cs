@@ -65,10 +65,12 @@ namespace CsharpcCoreLib
         public static bool Overlaps<T>(ReadOnlySpan<T> span, ReadOnlySpan<T> other)
         {
             if (span.IsEmpty || other.IsEmpty) return false;
-            nint byteOffset = System.Runtime.CompilerServices.Unsafe.ByteOffset(
+            nuint byteOffset = (nuint)System.Runtime.CompilerServices.Unsafe.ByteOffset(
                 ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), ref System.Runtime.InteropServices.MemoryMarshal.GetReference(other));
-            nint size = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
-            return (nuint)byteOffset < (nuint)(span.Length * size) || (nuint)byteOffset > (nuint)(-(other.Length * size));
+            nuint size = (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+            nuint spanBytes = (nuint)(uint)span.Length * size;
+            nuint otherBytes = (nuint)(uint)other.Length * size;
+            return byteOffset < spanBytes || byteOffset > unchecked((nuint)0 - otherBytes);
         }
 
         public static bool Overlaps<T>(Span<T> span, ReadOnlySpan<T> other) => Overlaps((ReadOnlySpan<T>)span, other);
@@ -80,13 +82,15 @@ namespace CsharpcCoreLib
                 elementOffset = 0;
                 return false;
             }
-            nint byteOffset = System.Runtime.CompilerServices.Unsafe.ByteOffset(
+            nuint byteOffset = (nuint)System.Runtime.CompilerServices.Unsafe.ByteOffset(
                 ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), ref System.Runtime.InteropServices.MemoryMarshal.GetReference(other));
-            nint size = System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
-            if ((nuint)byteOffset < (nuint)(span.Length * size) || (nuint)byteOffset > (nuint)(-(other.Length * size)))
+            nuint size = (nuint)System.Runtime.CompilerServices.Unsafe.SizeOf<T>();
+            nuint spanBytes = (nuint)(uint)span.Length * size;
+            nuint otherBytes = (nuint)(uint)other.Length * size;
+            if (byteOffset < spanBytes || byteOffset > unchecked((nuint)0 - otherBytes))
             {
-                if (byteOffset % size != 0) throw new ArgumentException("Overlapping spans have mismatching alignment.");
-                elementOffset = (int)(byteOffset / size);
+                if ((nint)byteOffset % (nint)size != 0) throw new ArgumentException("Overlapping spans have mismatching alignment.");
+                elementOffset = (int)((nint)byteOffset / (nint)size);
                 return true;
             }
             elementOffset = 0;

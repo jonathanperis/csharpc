@@ -29,7 +29,8 @@ namespace CsharpcCoreLib.Globalization
                 Success = 0,
                 UnknownError = 1,
                 InsufficientBuffer = 2,
-                OutOfMemory = 3
+                OutOfMemory = 3,
+                InvalidCodePoint = 4
             }
 
             // csharpc: every import but the loader's own goes through a wrapper that loads ICU first

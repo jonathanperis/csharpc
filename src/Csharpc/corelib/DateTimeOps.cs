@@ -249,8 +249,9 @@ namespace CsharpcCoreLib
         /// <summary>AddDays/AddHours/...(double): integral and fractional parts separately (.NET 7+).</summary>
         internal static long AddUnits(long data, double value, long ticksPerUnit)
         {
-            double maxUnits = (double)MaxTicks / ticksPerUnit;
-            if (value != value || Math.Abs(value) > maxUnits)
+            if (double.IsNaN(value)) return data;
+            long maxUnits = MaxTicks / ticksPerUnit;
+            if (Math.Abs(value) > maxUnits)
                 throw new ArgumentOutOfRangeException("value", "Value to add was out of range.");
             double integral = Math.Truncate(value);
             double fractional = value - integral;

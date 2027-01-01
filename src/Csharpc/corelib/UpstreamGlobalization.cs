@@ -21,6 +21,7 @@ namespace CsharpcCoreLib
         UnknownError = 1,
         InsufficientBuffer = 2,
         OutOfMemory = 3,
+        InvalidCodePoint = 4,
     }
 
     /// <summary>Interop.Globalization.TimeZoneDisplayNameType (pal_timeZoneInfo.h's values): what TimeZoneInfo asks ICU to name (#98).</summary>

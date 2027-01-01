@@ -1,0 +1,27 @@
+attrFull: 1 True
+attrSetOnly: 1 True
+hideDiff: AmbiguousMatchException: Ambiguous match found for 'DerivedHide System.String H'.
+hideSame: Int32
+hideIdxDiff: AmbiguousMatchException: Ambiguous match found for 'HideIdxDerived System.String Item [Int32]'.
+hideRetInt: BaseHide
+bindNoOpt: MissingMethodException: Member not found.
+bindOpt: F System.Reflection.Missing:System.Reflection.Missing
+bindOpt1: F System.Reflection.Missing:d
+intToColorNull: ArgumentException: Object of type 'System.Int32' cannot be converted to type 'System.Nullable`1[Color]'.
+shortToColorNull: ArgumentException: Object of type 'System.Int16' cannot be converted to type 'System.Nullable`1[Color]'.
+colorToColorNull: Green
+intToColor: Green
+invGetPropInvoke: 99
+invSetPropInvoke: ArgumentException: Cannot specify Set on a property and Invoke on a method. (Parameter 'bindingFlags') param=bindingFlags
+invWiden: 9
+asmGetTypeBad: <null>
+asmGetTypeOwn: <null>
+asmGetTypeThrow: ArgumentException: Type names passed to Assembly.GetType() must not specify an assembly.
+asmGetTypeGen: Gen`2
+asmNameDir: UnauthorizedAccessException hasAccess=True
+getMethodNullElem: ArgumentNullException: Value cannot be null. (Parameter 'types') param=types
+arrSetShort: 5
+actAbsPub: MissingMethodException: Cannot dynamically create an instance of type 'AbsPub'. Reason: Cannot create an abstract class.
+actAbsNoPub: MissingMethodException: Constructor on type 'AbsNoPub' not found.
+actAbsPubNonPub: MissingMethodException: Constructor on type 'AbsPub' not found.
+methodInvCtorNull: TargetException: Non-static method requires a target.
