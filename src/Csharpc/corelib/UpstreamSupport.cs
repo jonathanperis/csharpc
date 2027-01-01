@@ -55,6 +55,7 @@ namespace CsharpcCoreLib
         /// </summary>
         public static unsafe int HashDefault(string value)
         {
+            if (value == null) throw new NullReferenceException();
             fixed (char* chars = CoreIntrinsics.StringChars(value))
             {
                 uint hash1 = (5381 << 16) + 5381;
@@ -103,7 +104,11 @@ namespace CsharpcCoreLib
         private sealed class IgnoreCase(System.Collections.Generic.IEqualityComparer<string> underlying) : UpstreamNonRandomizedStringEqualityComparer(underlying)
         {
             public override bool Equals(string x, string y) => string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
-            public override int GetHashCode(string obj) => NonRandomizedStringHash.HashOrdinalIgnoreCase(obj);
+            public override int GetHashCode(string obj)
+            {
+                if (obj == null) throw new NullReferenceException();
+                return NonRandomizedStringHash.HashOrdinalIgnoreCase(obj);
+            }
             public override bool Equals(ReadOnlySpan<char> alternate, string other) => other != null && alternate.Equals(other.AsSpan(), StringComparison.OrdinalIgnoreCase);
             public override int GetHashCode(ReadOnlySpan<char> alternate) => NonRandomizedStringHash.HashOrdinalIgnoreCase(alternate);
         }

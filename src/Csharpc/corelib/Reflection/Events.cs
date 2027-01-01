@@ -56,7 +56,7 @@ namespace CsharpcCoreLib
                 for (int i = 0; i < p.Length; i++)
                 {
                     Type c = p[i].ParameterType;
-                    if (c.IsSubclassOf(del)) return c;
+                    if (c == del || c.IsSubclassOf(del)) return c;
                 }
                 return null;
             }

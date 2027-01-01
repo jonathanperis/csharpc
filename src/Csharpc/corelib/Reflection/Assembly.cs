@@ -314,6 +314,19 @@ namespace CsharpcCoreLib
         public virtual Type GetType(string name, bool throwOnError, bool ignoreCase)
         {
             ArgumentNullException.ThrowIfNull(name);
+            int depth = 0;
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c == '[') depth++;
+                else if (c == ']') depth--;
+                else if (c == ',' && depth == 0)
+                {
+                    if (throwOnError)
+                        throw new ArgumentException("Type names passed to Assembly.GetType() must not specify an assembly.");
+                    return null;
+                }
+            }
             Type found;
             // The types only the assembly's list knows: a compiler-synthesized one (its name has '<': closures, state machines)
             // or a generic type definition by its metadata name (`Registry`1`, no type arguments).

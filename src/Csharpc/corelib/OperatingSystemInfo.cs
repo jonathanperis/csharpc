@@ -48,6 +48,7 @@ namespace CsharpcCoreLib
                     PlatformID.Unix => "Unix ",
                     PlatformID.Xbox => "Xbox ",
                     PlatformID.MacOSX => "Mac OS X ",
+                    PlatformID.Other => "Other ",
                     _ => "<unknown> ",
                 };
                 return _versionString = string.IsNullOrEmpty(_servicePack) ? os + _version.ToString() : os + _version.ToString(3) + " " + _servicePack;

@@ -21,7 +21,7 @@ namespace CsharpcCoreLib
         // equal keys is as unspecified as in .NET; System.Text.Json sorts on a unique (key, index) pair).
         public static void Sort<TKey, TValue>(Span<TKey> keys, Span<TValue> items)
         {
-            if (keys.Length != items.Length) throw new ArgumentException("Length of items must be at least the length of keys.", "items");
+            if (keys.Length != items.Length) throw new ArgumentException("Length of items must be same as length of keys.");
             SortHelper<TKey>.SortPairs(keys, items, null);
         }
 

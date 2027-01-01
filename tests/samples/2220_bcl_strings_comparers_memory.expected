@@ -1,0 +1,43 @@
+SplitC 1 comma RT: 1 [',']
+SplitC 1 comma R: 1 ['  ,  ']
+SplitC 1 comma T: 1 [',']
+SplitC 1 trailing T: 1 ['abc']
+SplitC 1 ws RT: 0 []
+SplitC 2 a,,ws RT: 1 ['a']
+SplitC 2 a, ,b, RT: 2 ['a', 'b,']
+SplitC 2 a,,, R: 1 ['a']
+SplitC 2 a, , , R: 2 ['a', ' , , ']
+SplitS 1 :: RT: 1 ['::']
+SplitS 2 a:::: RT: 1 ['a']
+SplitS 2 a:: :: RT: 1 ['a']
+SplitS 1 emptySep RT: 1 ['a']
+SplitS 2 emptySep ws RT: 0 []
+cov: True 0 2 String[]
+covSlice: True 1 1
+eq42: True
+eq42s: False
+eqNull: False
+eqBothNull: True
+sc Ordinal: ArgumentException: Value of flags is invalid. (Parameter 'options') param=options
+sc OrdinalIC: ArgumentException: Value of flags is invalid. (Parameter 'options') param=options
+sc bad: ArgumentException: Value of flags is invalid. (Parameter 'options') param=options
+sc Numeric: True
+maxMinVal: 5
+minMinVal: 1
+nmaxMinVal: 5
+comparerNull: ArgumentNullException: Value cannot be null. (Parameter 'comparison') param=comparison
+isOsDefault: ArgumentNullException: Value cannot be null. (Parameter 'platform') param=platform
+fmtHelloNull: ArgumentNullException: Value cannot be null. (Parameter 'args') param=args
+fmtItemNull: ArgumentNullException: Value cannot be null. (Parameter 'args') param=args
+fmtNullNull: ArgumentNullException: Value cannot be null. (Parameter 'format') param=format
+fmtProvNull: ArgumentNullException: Value cannot be null. (Parameter 'args') param=args
+nintHexLen: True
+nintFmt: 1A2B
+nintProv: -42
+ov1: True
+ov2: False
+ov3: True -2
+osOther: 'Other 1.0'
+sortMismatch: ArgumentException: Length of items must be same as length of keys.
+badWrittenNeg: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.
+badWrittenBig: ArgumentOutOfRangeException: Specified argument was out of the range of valid values.

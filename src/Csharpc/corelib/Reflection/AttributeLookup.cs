@@ -123,26 +123,39 @@ namespace CsharpcCoreLib
             ParameterInfo[] idx = property.GetIndexParameters();
             Type[] idxTypes = idx.Length == 0 ? Type.EmptyTypes : new Type[idx.Length];
             for (int i = 0; i < idx.Length; i++) idxTypes[i] = idx[i].ParameterType;
-            bool isPublic = (property.GetGetMethod(false) ?? property.GetSetMethod(false)) != null;
-            BindingFlags flags = BindingFlags.DeclaredOnly | BindingFlags.Instance | (isPublic ? BindingFlags.Public : BindingFlags.NonPublic);
+            MethodInfo ownGet = property.GetGetMethod(true);
+            MethodInfo ownSet = property.GetSetMethod(true);
             for (Type baseType = property.DeclaringType?.BaseType; baseType != null && baseType != typeof(object); baseType = baseType.BaseType)
             {
-                PropertyInfo[] candidates;
-                try { candidates = baseType.GetProperties(flags); }
-                catch (NotSupportedException) { continue; }
-                for (int i = 0; i < candidates.Length; i++)
-                {
-                    PropertyInfo cand = candidates[i];
-                    if (cand.Name != property.Name || cand.PropertyType != property.PropertyType) continue;
-                    ParameterInfo[] cIdx = cand.GetIndexParameters();
-                    if (cIdx.Length != idxTypes.Length) continue;
-                    bool sameIdx = true;
-                    for (int j = 0; j < idxTypes.Length; j++)
-                        if (cIdx[j].ParameterType != idxTypes[j]) { sameIdx = false; break; }
-                    if (!sameIdx) continue;
-                    MethodInfo cAcc = cand.GetGetMethod(true) ?? cand.GetSetMethod(true);
-                    if (cAcc != null && cAcc.IsVirtual && !cAcc.IsPrivate) return cand;
-                }
+                // Query Public and NonPublic separately: a base type may have only Public metadata kept, so combining both flags
+                // would throw NotSupportedException and skip a matching public virtual property (e.g. overridden protected set).
+                PropertyInfo match = FindParentProperty(baseType, property, idxTypes, ownGet, ownSet, BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.Public)
+                    ?? FindParentProperty(baseType, property, idxTypes, ownGet, ownSet, BindingFlags.DeclaredOnly | BindingFlags.Instance | BindingFlags.NonPublic);
+                if (match != null) return match;
+            }
+            return null;
+        }
+
+        private static PropertyInfo FindParentProperty(Type baseType, PropertyInfo property, Type[] idxTypes, MethodInfo ownGet, MethodInfo ownSet, BindingFlags flags)
+        {
+            PropertyInfo[] candidates;
+            try { candidates = baseType.GetProperties(flags); }
+            catch (NotSupportedException) { return null; }
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                PropertyInfo cand = candidates[i];
+                if (cand.Name != property.Name || cand.PropertyType != property.PropertyType) continue;
+                ParameterInfo[] cIdx = cand.GetIndexParameters();
+                if (cIdx.Length != idxTypes.Length) continue;
+                bool sameIdx = true;
+                for (int j = 0; j < idxTypes.Length; j++)
+                    if (cIdx[j].ParameterType != idxTypes[j]) { sameIdx = false; break; }
+                if (!sameIdx) continue;
+                MethodInfo cGet = cand.GetGetMethod(true);
+                MethodInfo cSet = cand.GetSetMethod(true);
+                bool matchGet = ownGet != null && cGet != null && cGet.IsVirtual && !cGet.IsPrivate && cGet.IsPublic == ownGet.IsPublic;
+                bool matchSet = ownSet != null && cSet != null && cSet.IsVirtual && !cSet.IsPrivate && cSet.IsPublic == ownSet.IsPublic;
+                if (matchGet || matchSet) return cand;
             }
             return null;
         }

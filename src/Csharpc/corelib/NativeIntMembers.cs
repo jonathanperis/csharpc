@@ -11,9 +11,9 @@ namespace CsharpcCoreLib
         // nint.MaxValue / MinValue: properties whose value is the target's pointer width (wasm32: int's), like nuint.MaxValue.
         public static nint MaxValue => (nint)(unchecked((nuint)(nint)(-1)) >> 1);
         public static nint MinValue => ~MaxValue;
-        [ShadowInstance] public static string ToString(nint value, string format) => ((long)value).ToString(format);
-        [ShadowInstance] public static string ToString(nint value, IFormatProvider provider) => ((long)value).ToString(provider);
-        [ShadowInstance] public static string ToString(nint value, string format, IFormatProvider provider) => ((long)value).ToString(format, provider);
+        [ShadowInstance] public static string ToString(nint value, string format) => nint.Size == 8 ? ((long)value).ToString(format) : ((int)value).ToString(format);
+        [ShadowInstance] public static string ToString(nint value, IFormatProvider provider) => nint.Size == 8 ? ((long)value).ToString(provider) : ((int)value).ToString(provider);
+        [ShadowInstance] public static string ToString(nint value, string format, IFormatProvider provider) => nint.Size == 8 ? ((long)value).ToString(format, provider) : ((int)value).ToString(format, provider);
         [ShadowInstance] public static long ToInt64(nint value) => value;
         [ShadowInstance] public static int ToInt32(nint value) => checked((int)value);
         [ShadowInstance] public static unsafe void* ToPointer(nint value) => (void*)value;

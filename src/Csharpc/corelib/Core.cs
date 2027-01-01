@@ -511,7 +511,11 @@ namespace CsharpcCoreLib
             }
         }
 
-        public static Comparer<T> Create(Comparison<T> comparison) => (Comparer<T>)(object)new ComparisonComparer<T>(comparison);
+        public static Comparer<T> Create(Comparison<T> comparison)
+        {
+            ArgumentNullException.ThrowIfNull(comparison);
+            return (Comparer<T>)(object)new ComparisonComparer<T>(comparison);
+        }
 
         public abstract int Compare(T x, T y);
 

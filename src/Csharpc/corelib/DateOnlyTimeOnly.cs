@@ -55,7 +55,7 @@ namespace CsharpcCoreLib
         public DateOnly AddDays(int value)
         {
             long n = (long)_dayNumber + value;
-            if (n < 0 || n > MaxDayNumber) throw new ArgumentOutOfRangeException("value", "The resulting DateOnly value is out of range.");
+            if (n < 0 || n > MaxDayNumber) throw new ArgumentOutOfRangeException("value", "Value to add was out of range.");
             return Make(n);
         }
 

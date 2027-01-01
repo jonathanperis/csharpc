@@ -29,8 +29,47 @@ namespace CsharpcCoreLib
         }
 
         /// <summary>CoreLib's internal Buffer.Memmove&lt;T&gt;(ref T destination, ref T source, nuint elementCount): overlapping ranges are allowed (issue #191 part B).</summary>
-        public static void Memmove<T>(ref T destination, ref T source, nuint elementCount) =>
-            System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref source, checked((int)elementCount)).CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref destination, checked((int)elementCount)));
+        public static void Memmove<T>(ref T destination, ref T source, nuint elementCount)
+        {
+            if (elementCount <= (nuint)int.MaxValue)
+            {
+                System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref source, (int)elementCount)
+                    .CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref destination, (int)elementCount));
+                return;
+            }
+            MemmoveLarge(ref destination, ref source, elementCount);
+        }
+
+        private static void MemmoveLarge<T>(ref T destination, ref T source, nuint elementCount)
+        {
+            const nuint Chunk = 0x40000000;
+            nuint byteOffset = (nuint)Unsafe.ByteOffset(ref source, ref destination);
+            nuint totalBytes = checked(elementCount * (nuint)Unsafe.SizeOf<T>());
+            if (byteOffset == 0) return;
+            if (byteOffset < totalBytes)
+            {
+                nuint remaining = elementCount;
+                while (remaining > 0)
+                {
+                    nuint take = remaining > Chunk ? Chunk : remaining;
+                    remaining -= take;
+                    System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref source, (nint)remaining), (int)take)
+                        .CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, (nint)remaining), (int)take));
+                }
+            }
+            else
+            {
+                nuint done = 0;
+                while (done < elementCount)
+                {
+                    nuint take = elementCount - done;
+                    if (take > Chunk) take = Chunk;
+                    System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref Unsafe.Add(ref source, (nint)done), (int)take)
+                        .CopyTo(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref Unsafe.Add(ref destination, (nint)done), (int)take));
+                    done += take;
+                }
+            }
+        }
 
         public static void MemoryCopy(void* source, void* destination, long destinationSizeInBytes, long sourceBytesToCopy)
         {

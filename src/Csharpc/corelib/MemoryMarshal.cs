@@ -41,12 +41,23 @@ namespace CsharpcCoreLib
             }
             byte* data = (byte*)CoreIntrinsics.SpanAddress(memory.Span);
             byte* start = (byte*)CoreIntrinsics.csrt_gc_object_base(data);
-            if (start != null && *(nint*)start == CoreIntrinsics.csrt_type_handle(typeof(T[])))
+            if (start != null && CoreIntrinsics.PointerToObject((nint)start) is T[] array)
             {
-                T[] array = CoreIntrinsics.ReinterpretAs<T[]>(CoreIntrinsics.PointerToObject((nint)start));
-                int offset = (int)((data - (start + 16)) / CoreIntrinsics.SizeOf<T>());
-                segment = new ArraySegment<T>(array, offset, memory.Length);
-                return true;
+                byte* elem0 = (byte*)Libc.csrt_array_data((nint)start);
+                nuint elemSize = (nuint)CoreIntrinsics.SizeOf<T>();
+                if (data >= elem0 && elemSize != 0)
+                {
+                    nuint byteOffset = (nuint)(data - elem0);
+                    if (byteOffset % elemSize == 0)
+                    {
+                        int offset = (int)(byteOffset / elemSize);
+                        if ((uint)offset <= (uint)array.Length && (uint)memory.Length <= (uint)(array.Length - offset))
+                        {
+                            segment = new ArraySegment<T>(array, offset, memory.Length);
+                            return true;
+                        }
+                    }
+                }
             }
             segment = default;
             return false;

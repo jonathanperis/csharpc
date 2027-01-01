@@ -339,8 +339,12 @@ namespace CsharpcCoreLib
         internal static string FormatComposite(string format, object[] args) => FormatCompositeWith(null, format, args);
 
         /// <summary>string.Format(provider, format, args); an ICustomFormatter from the provider formats each argument first.</summary>
-        internal static string FormatCompositeWith(IFormatProvider provider, string format, object[] args) =>
-            FormatCompositeCore(provider, format, args == null ? 0 : args.Length, null, null, null, args == null ? default : new ReadOnlySpan<object>(args));
+        internal static string FormatCompositeWith(IFormatProvider provider, string format, object[] args)
+        {
+            ArgumentNullException.ThrowIfNull(format);
+            ArgumentNullException.ThrowIfNull(args);
+            return FormatCompositeCore(provider, format, args.Length, null, null, null, new ReadOnlySpan<object>(args));
+        }
 
         internal static string FormatCompositeSpanWith(IFormatProvider provider, string format, ReadOnlySpan<object> args) =>
             FormatCompositeCore(provider, format, args.Length, null, null, null, args);
@@ -442,7 +446,7 @@ namespace CsharpcCoreLib
                 if ((leftJustify || width == 0) && arg is ISpanFormattable spanFormattable
                     && spanFormattable.TryFormat(sb.Remaining, out int charsWritten, spec, provider))
                 {
-                    if ((uint)charsWritten > (uint)sb.Remaining.Length) throw new FormatException("Input string was not in a correct format.");
+                    if ((uint)charsWritten > (uint)sb.Remaining.Length) throw new ArgumentOutOfRangeException();
                     sb.Advance(charsWritten);
                     if (leftJustify && width > charsWritten) sb.Append(' ', width - charsWritten);
                     return;
