@@ -32,3 +32,6 @@ Console.WriteLine($"concrete-derived: {cd.Describe(22, "ok")}|{cd.Pick(22)}|{cd.
 IGenericDerived<string> iface = new DerivedInterfaceImpl();
 Console.WriteLine($"iface-derived: {iface.Format(33, "yes")}|{iface.Own("yes")}");
 Console.WriteLine($"il-inherited: {IlCases.TestInheritedMemberRefs(gd, cd, iface, "hi")}");
+Console.WriteLine($"nan-dbl-a: 0x{IlCases.DoubleIndirectionStoreA():X8}");
+Console.WriteLine($"nan-dbl-b: 0x{IlCases.DoubleIndirectionStoreB():X8}");
+Console.WriteLine($"conv-r-un-r4: 0x{IlCases.UnsignedLongToFloatBits(0x0100000100000001UL):X8}");

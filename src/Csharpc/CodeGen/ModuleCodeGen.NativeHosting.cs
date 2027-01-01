@@ -224,6 +224,10 @@ public sealed partial class ModuleCodeGen
         _activeExportNames[candidate.Name] = candidate.Method;
         _nativeExports.Add(new NativeExport(candidate.Name, candidate.Hidden, candidate.Method));
         GetFunction(candidate.Method);
+        // Queue ThrowHelper.MarshalDirective before DrainWorklists ends if NativeEntryThunk will emit a runtime throw stub
+        // (e.g. UnmanagedType.VariantBool on non-Windows).
+        try { _ = NativeShapeOf(candidate.Method.OriginalDefinition); }
+        catch (MarshalDirectivePInvokeException) { CoreLibHelperMethod("ThrowHelper", "MarshalDirective"); }
     }
 
     private bool IsAssociatedSourceTypeActive(ITypeSymbol associatedType)
