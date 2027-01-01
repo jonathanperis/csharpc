@@ -1126,6 +1126,11 @@ namespace CsharpcCoreLib
             int fd = Fd(socket);
             if (IP_MULTICAST_IFINDEX >= 0 && name == IP_MULTICAST_IF)
             {
+                if (option[2] == 0 && option[1] != 0)
+                {
+                    uint addr = option[1];
+                    return setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &addr, 4) == 0 ? Error_SUCCESS : PalErrno();
+                }
                 uint index = option[2];
                 return setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IFINDEX, &index, 4) == 0 ? Error_SUCCESS : PalErrno();
             }

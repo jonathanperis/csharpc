@@ -47,23 +47,34 @@ namespace CsharpcCoreLib
             public int GetHashCode(string obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
         }
 
-        private static Dictionary<string, Dictionary<string, string>> s_sets;
-        private static HashSet<string> s_nonStringMarkers;
+        private sealed class TableData
+        {
+            public readonly Dictionary<string, Dictionary<string, string>> Sets;
+            public readonly HashSet<string> NonStringMarkers;
+
+            public TableData(Dictionary<string, Dictionary<string, string>> sets, HashSet<string> nonStringMarkers)
+            {
+                Sets = sets;
+                NonStringMarkers = nonStringMarkers;
+            }
+        }
+
+        private static TableData s_data;
 
         /// <summary>True when <paramref name="value"/> is an encoded non-string resource entry produced by the compiler, not a literal string.</summary>
         public static bool IsNonStringMarker(string value)
         {
-            var markers = Volatile.Read(ref s_nonStringMarkers);
-            return markers != null && markers.Contains(value);
+            var data = Volatile.Read(ref s_data);
+            return data != null && data.NonStringMarkers != null && data.NonStringMarkers.Contains(value);
         }
 
         /// <summary>The string resources of `baseName` (e.g. "FxResources.System.Collections.Immutable.SR"), or null.</summary>
         public static Dictionary<string, string> Find(string baseName)
         {
-            var sets = s_sets;
-            if (sets == null)
+            var data = Volatile.Read(ref s_data);
+            if (data == null)
             {
-                sets = new Dictionary<string, Dictionary<string, string>>();
+                var sets = new Dictionary<string, Dictionary<string, string>>();
                 HashSet<string> markers = null;
                 var fields = CompiledBlob.Fields(CoreIntrinsics.ResourceStrings());
                 for (var i = 0; i + 2 < fields.Count; i += 3)
@@ -76,10 +87,10 @@ namespace CsharpcCoreLib
                         (markers ??= new HashSet<string>(RefStringComparer.Instance)).Add(val);
                     set[fields[i + 1]] = val;
                 }
-                if (markers != null) Interlocked.CompareExchange(ref s_nonStringMarkers, markers, null);
-                sets = Interlocked.CompareExchange(ref s_sets, sets, null) ?? sets;
+                var created = new TableData(sets, markers);
+                data = Interlocked.CompareExchange(ref s_data, created, null) ?? created;
             }
-            return sets.TryGetValue(baseName, out var found) ? found : null;
+            return data.Sets.TryGetValue(baseName, out var found) ? found : null;
         }
     }
 
