@@ -119,7 +119,8 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
     if (len <= 0) return;
     const p = checkSlice(dv.getUint32(slot + 8, true), len * info.size);
     if (elemTag === TAG_BYTE && target instanceof Uint8Array) {
-      target.set(u8().subarray(p, p + len));
+      const n = Math.min(target.byteLength, len);
+      target.set(u8().subarray(p, p + n));
     } else if (elemTag === TAG_BYTE && ArrayBuffer.isView(target)) {
       new Uint8Array(target.buffer, target.byteOffset, Math.min(target.byteLength, len)).set(u8().subarray(p, p + Math.min(target.byteLength, len)));
     } else if (target instanceof info.Ctor) {
@@ -187,7 +188,10 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
   };
 
   const decodeSig = (sigPtr, sigLen) => {
-    const bytes = u8().subarray(sigPtr, sigPtr + sigLen);
+    if (sigLen < 0) throw new RangeError("invalid wasm signature length");
+    if (sigLen === 0) return [];
+    const p = checkSlice(sigPtr, sigLen);
+    const bytes = u8().subarray(p, p + sigLen);
     const out = [];
     for (let i = 0; i + 2 < bytes.length; i += 3)
       out.push({ tag: bytes[i], elem: bytes[i + 1], sub: bytes[i + 2] });
@@ -251,9 +255,11 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         const ptr = dv.getUint32(base + 8, true);
         const len = dv.getInt32(base + 16, true);
         const elemTag = dv.getInt32(base + 20, true);
-        const res = elemTag === TAG_STR ? readStringArray(ptr, len) : readTypedArray(ptr, len, elemTag, true);
-        freeSlot(base);
-        return res;
+        try {
+          return elemTag === TAG_STR ? readStringArray(ptr, len) : readTypedArray(ptr, len, elemTag, true);
+        } finally {
+          freeSlot(base);
+        }
       }
       case TAG_SPAN: {
         const ptr = dv.getUint32(base + 8, true);
@@ -271,16 +277,22 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         if ((flags & FLAG_TASK_REJECTED) !== 0) {
           const ptr = dv.getUint32(base + 8, true);
           const len = dv.getInt32(base + 16, true);
-          const msg = readUtf16(ptr, len);
-          freeSlot(base);
-          return Promise.reject(new Error(msg || "Task faulted"));
+          try {
+            const msg = readUtf16(ptr, len);
+            return Promise.reject(new Error(msg || "Task faulted"));
+          } finally {
+            freeSlot(base);
+          }
         }
         if ((flags & FLAG_TASK_RESOLVED) !== 0) {
           const len = dv.getInt32(base + 16, true);
           const ptr = dv.getUint32(base + 8, true);
-          const val = (len > 0 && ptr !== 0) ? readSlot(ptr) : undefined;
-          freeSlot(base);
-          return Promise.resolve(val);
+          try {
+            const val = (len > 0 && ptr !== 0) ? readSlot(ptr) : undefined;
+            return Promise.resolve(val);
+          } finally {
+            freeSlot(base);
+          }
         }
         return undefined;
       }
@@ -471,9 +483,12 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
       proc_exit: (code) => { exitCode = code; throw { __wasiExit: true, code }; },
       sched_yield: () => 0,
       random_get: (ptr, len) => {
-        const buf = u8().subarray(ptr, ptr + len);
-        for (let i = 0; i < len; i += 65536)
-          globalThis.crypto.getRandomValues(buf.subarray(i, Math.min(i + 65536, len)));
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        if (p + n > memory.buffer.byteLength) return 21;
+        const buf = u8().subarray(p, p + n);
+        for (let i = 0; i < n; i += 65536)
+          globalThis.crypto.getRandomValues(buf.subarray(i, Math.min(i + 65536, n)));
         return 0;
       },
     },
@@ -535,12 +550,17 @@ export async function instantiate(source = new URL("./{{encoded}}", import.meta.
         const entry = pendingExports.get(id);
         if (!entry) return;
         pendingExports.delete(id);
-        if (isReject !== 0) {
-          const msg = slotPtr ? readSlot(slotPtr) : undefined;
-          entry.reject(new Error(msg !== undefined ? String(msg) : "Task faulted"));
-        } else {
-          const val = slotPtr ? readSlot(slotPtr) : undefined;
-          entry.resolve(val);
+        try {
+          if (isReject !== 0) {
+            const msg = slotPtr ? readSlot(slotPtr) : undefined;
+            entry.reject(new Error(msg !== undefined ? String(msg) : "Task faulted"));
+          } else {
+            const val = slotPtr ? readSlot(slotPtr) : undefined;
+            entry.resolve(val);
+          }
+        } catch (err) {
+          if (slotPtr) freeSlot(slotPtr);
+          entry.reject(err);
         }
       },
       csharpc_js_attach_task: (jsHandle, managedId) => {

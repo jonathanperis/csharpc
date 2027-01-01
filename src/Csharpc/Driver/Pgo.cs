@@ -130,9 +130,10 @@ public static class Pgo
                 error = $"--pgo-use: failed to start '{profdata}'";
                 return null;
             }
-            var stderr = proc.StandardError.ReadToEnd();
-            proc.StandardOutput.ReadToEnd();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            _ = proc.StandardOutput.ReadToEnd();
             proc.WaitForExit();
+            var stderr = stderrTask.GetAwaiter().GetResult();
             if (proc.ExitCode != 0)
             {
                 try { File.Delete(tmpPath); }
@@ -260,9 +261,10 @@ public static class Pgo
             psi.ArgumentList.Add(usePath);
             using var proc = Process.Start(psi);
             if (proc is null) return null;
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             var output = proc.StandardOutput.ReadToEnd();
-            var stderr = proc.StandardError.ReadToEnd();
             proc.WaitForExit();
+            var stderr = stderrTask.GetAwaiter().GetResult();
             if (proc.ExitCode != 0)
             {
                 log?.Invoke($"PGO: llvm-profdata show failed ({proc.ExitCode}): {stderr.Trim()}");
@@ -282,7 +284,7 @@ public static class Pgo
         return null;
     }
 
-    private static string? FindLlvmProfdata(string cc)
+    internal static string? FindLlvmProfdata(string cc)
     {
         if (Environment.GetEnvironmentVariable("CSHARPC_LLVM_PROFDATA") is { Length: > 0 } explicitTool && File.Exists(explicitTool))
             return explicitTool;
@@ -298,6 +300,40 @@ public static class Pgo
             if (File.Exists(candidate)) return candidate;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Computes the object-cache fingerprint for a PGO/sample profile input, covering both the raw
+    /// profile bytes and whether <see cref="LoadProfile"/> produced parsed counts (plus their digest),
+    /// so installing or pointing <c>CSHARPC_LLVM_PROFDATA</c> at <c>llvm-profdata</c> invalidates stale objects.
+    /// </summary>
+    internal static byte[] ComputeCacheFingerprint(string profilePath, PgoProfile? profile)
+    {
+        using var hasher = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        hasher.AppendData(ObjectCache.HashFile(profilePath));
+        hasher.AppendData([profile is null ? (byte)0 : (byte)1]);
+        if (profile is not null)
+        {
+            static void AppendStr(System.Security.Cryptography.IncrementalHash h, string s)
+            {
+                var bytes = Encoding.UTF8.GetBytes(s);
+                Span<byte> len = stackalloc byte[4];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(len, bytes.Length);
+                h.AppendData(len);
+                h.AppendData(bytes);
+            }
+            Span<byte> u64 = stackalloc byte[8];
+            AppendStr(hasher, profile.Format);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(u64, profile.MaxCount);
+            hasher.AppendData(u64);
+            foreach (var (sym, count) in profile.CountsBySymbol.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                AppendStr(hasher, sym);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(u64, count);
+                hasher.AppendData(u64);
+            }
+        }
+        return hasher.GetHashAndReset();
     }
 
     private static bool IsTextInstrProfile(string path)
@@ -536,9 +572,10 @@ public static class Pgo
         psi.ArgumentList.Add("-split-eh");
         psi.ArgumentList.Add("-dyno-stats");
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"failed to start '{bolt}'");
+        var stderrTask = proc.StandardError.ReadToEndAsync();
         var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
         proc.WaitForExit();
+        var stderr = stderrTask.GetAwaiter().GetResult();
         if (proc.ExitCode != 0)
             throw new InvalidOperationException($"llvm-bolt failed (exit {proc.ExitCode}):\n{stderr}\n{stdout}".TrimEnd());
         log?.Invoke($"llvm-bolt optimized '{outputExe}' from '{boltProfile}'");

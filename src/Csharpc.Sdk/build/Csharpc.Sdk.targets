@@ -58,44 +58,48 @@
     </PropertyGroup>
     <ItemGroup>
       <_CsharpcRspArg Remove="@(_CsharpcRspArg)" />
-      <_CsharpcRspArg Include="&quot;$([MSBuild]::Escape($(MSBuildProjectFullPath)))&quot;" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape($(MSBuildProjectFullPath)))" />
       <_CsharpcRspArg Include="-c" />
-      <_CsharpcRspArg Include="&quot;$([MSBuild]::Escape($(CsharpcConfiguration)))&quot;" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape($(CsharpcConfiguration)))" />
       <_CsharpcRspArg Include="-O0" Condition="'$(CsharpcConfiguration)' == 'Debug'" />
       <_CsharpcRspArg Include="-g" Condition="'$(CsharpcConfiguration)' == 'Debug'" />
-      <_CsharpcRspArg Include="&quot;-p:TargetFramework=$([MSBuild]::Escape($(TargetFramework)))&quot;" />
+      <_CsharpcRspArg Include="-p:TargetFramework=$([MSBuild]::Escape($(TargetFramework)))" />
       <_CsharpcRspArg Include="--target" Condition="'$(_CsharpcTargetTriple)' != ''" />
       <_CsharpcRspArg Include="$(_CsharpcTargetTriple)" Condition="'$(_CsharpcTargetTriple)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:RuntimeIdentifier=$([MSBuild]::Escape($(RuntimeIdentifier)))&quot;" Condition="'$(RuntimeIdentifier)' != ''" />
+      <_CsharpcRspArg Include="-p:RuntimeIdentifier=$([MSBuild]::Escape($(RuntimeIdentifier)))" Condition="'$(RuntimeIdentifier)' != ''" />
       <_CsharpcRspArg Include="--allow-unsupported" Condition="'$(CsharpcAllowUnsupported)' == 'true'" />
-      <_CsharpcRspArg Include="&quot;-p:NativeLib=$([MSBuild]::Escape($(NativeLib)))&quot;" Condition="'$(NativeLib)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:OptimizationPreference=$([MSBuild]::Escape($(OptimizationPreference)))&quot;" Condition="'$(OptimizationPreference)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:IlcInstructionSet=$([MSBuild]::Escape($(IlcInstructionSet)))&quot;" Condition="'$(IlcInstructionSet)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:StackTraceSupport=$([MSBuild]::Escape($(StackTraceSupport)))&quot;" Condition="'$(StackTraceSupport)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:StripSymbols=$([MSBuild]::Escape($(StripSymbols)))&quot;" Condition="'$(StripSymbols)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:IlcFrameworkNativePath=$([MSBuild]::Escape($(_CsharpcTrimmedFrameworkNativePath)))&quot;" Condition="'$(IlcFrameworkNativePath)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:CsharpcOpenSslPath=$([MSBuild]::Escape($(_CsharpcTrimmedOpenSslPath)))&quot;" Condition="'$(CsharpcOpenSslPath)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:AutoreleasePoolSupport=$([MSBuild]::Escape($(AutoreleasePoolSupport)))&quot;" Condition="'$(AutoreleasePoolSupport)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:IlcExportUnmanagedEntrypoints=$([MSBuild]::Escape($(IlcExportUnmanagedEntrypoints)))&quot;" Condition="'$(IlcExportUnmanagedEntrypoints)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:IlcOrderFile=$([MSBuild]::Escape($(IlcOrderFile)))&quot;" Condition="'$(IlcOrderFile)' != ''" />
+      <_CsharpcRspArg Include="-p:NativeLib=$([MSBuild]::Escape($(NativeLib)))" Condition="'$(NativeLib)' != ''" />
+      <_CsharpcRspArg Include="-p:OptimizationPreference=$([MSBuild]::Escape($(OptimizationPreference)))" Condition="'$(OptimizationPreference)' != ''" />
+      <_CsharpcRspArg Include="-p:IlcInstructionSet=$([MSBuild]::Escape($(IlcInstructionSet)))" Condition="'$(IlcInstructionSet)' != ''" />
+      <_CsharpcRspArg Include="-p:StackTraceSupport=$([MSBuild]::Escape($(StackTraceSupport)))" Condition="'$(StackTraceSupport)' != ''" />
+      <_CsharpcRspArg Include="-p:StackTraceLineNumberSupport=$([MSBuild]::Escape($(StackTraceLineNumberSupport)))" Condition="'$(StackTraceLineNumberSupport)' != ''" />
+      <_CsharpcRspArg Include="-p:StripSymbols=$([MSBuild]::Escape($(StripSymbols)))" Condition="'$(StripSymbols)' != ''" />
+      <_CsharpcRspArg Include="-p:IlcTrimMetadata=$([MSBuild]::Escape($(IlcTrimMetadata)))" Condition="'$(IlcTrimMetadata)' != ''" />
+      <_CsharpcRspArg Include="-p:IlcGenerateDgmlFile=$([MSBuild]::Escape($(IlcGenerateDgmlFile)))" Condition="'$(IlcGenerateDgmlFile)' != ''" />
+      <_CsharpcRspArg Include="-p:TypeMapEntryAssembly=$([MSBuild]::Escape($(TypeMapEntryAssembly)))" Condition="'$(TypeMapEntryAssembly)' != ''" />
+      <_CsharpcRspArg Include="-p:IlcFrameworkNativePath=$([MSBuild]::Escape($(_CsharpcTrimmedFrameworkNativePath)))" Condition="'$(IlcFrameworkNativePath)' != ''" />
+      <_CsharpcRspArg Include="-p:CsharpcOpenSslPath=$([MSBuild]::Escape($(_CsharpcTrimmedOpenSslPath)))" Condition="'$(CsharpcOpenSslPath)' != ''" />
+      <_CsharpcRspArg Include="-p:AutoreleasePoolSupport=$([MSBuild]::Escape($(AutoreleasePoolSupport)))" Condition="'$(AutoreleasePoolSupport)' != ''" />
+      <_CsharpcRspArg Include="-p:IlcExportUnmanagedEntrypoints=$([MSBuild]::Escape($(IlcExportUnmanagedEntrypoints)))" Condition="'$(IlcExportUnmanagedEntrypoints)' != ''" />
+      <_CsharpcRspArg Include="-p:IlcOrderFile=$([MSBuild]::Escape($(IlcOrderFile)))" Condition="'$(IlcOrderFile)' != ''" />
       <_CsharpcRspArg Include="--pgo-gen" Condition="'$(CsharpcPgoGenerate)' == 'true'" />
-      <_CsharpcRspArg Include="&quot;--pgo-gen=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcPgoGenerate)))))&quot;" Condition="'$(CsharpcPgoGenerate)' != '' and '$(CsharpcPgoGenerate)' != 'true' and '$(CsharpcPgoGenerate)' != 'false'" />
-      <_CsharpcRspArg Include="&quot;--pgo-use=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(PgoDataFile)))))&quot;" Condition="'$(PgoDataFile)' != ''" />
-      <_CsharpcRspArg Include="&quot;--pgo-use=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcPgoUse)))))&quot;" Condition="'$(PgoDataFile)' == '' and '$(CsharpcPgoUse)' != ''" />
-      <_CsharpcRspArg Include="&quot;--sample-profile=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcSampleProfile)))))&quot;" Condition="'$(CsharpcSampleProfile)' != ''" />
-      <_CsharpcRspArg Include="&quot;--bolt=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcBoltProfile)))))&quot;" Condition="'$(CsharpcBoltProfile)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:ServerGarbageCollection=$([MSBuild]::Escape($(ServerGarbageCollection)))&quot;" Condition="'$(ServerGarbageCollection)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:UseSystemResourceKeys=$([MSBuild]::Escape($(UseSystemResourceKeys)))&quot;" Condition="'$(UseSystemResourceKeys)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:InvariantGlobalization=$([MSBuild]::Escape($(InvariantGlobalization)))&quot;" Condition="'$(InvariantGlobalization)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:PredefinedCulturesOnly=$([MSBuild]::Escape($(PredefinedCulturesOnly)))&quot;" Condition="'$(PredefinedCulturesOnly)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:EventSourceSupport=$([MSBuild]::Escape($(EventSourceSupport)))&quot;" Condition="'$(EventSourceSupport)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:UseSizeOptimizedLinq=$([MSBuild]::Escape($(UseSizeOptimizedLinq)))&quot;" Condition="'$(UseSizeOptimizedLinq)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:JsonSerializerIsReflectionEnabledByDefault=$([MSBuild]::Escape($(JsonSerializerIsReflectionEnabledByDefault)))&quot;" Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:DebuggerSupport=$([MSBuild]::Escape($(DebuggerSupport)))&quot;" Condition="'$(DebuggerSupport)' != ''" />
-      <_CsharpcRspArg Include="&quot;-p:NullabilityInfoContextSupport=$([MSBuild]::Escape($(NullabilityInfoContextSupport)))&quot;" Condition="'$(NullabilityInfoContextSupport)' != ''" />
+      <_CsharpcRspArg Include="--pgo-gen=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcPgoGenerate)))))" Condition="'$(CsharpcPgoGenerate)' != '' and '$(CsharpcPgoGenerate)' != 'true' and '$(CsharpcPgoGenerate)' != 'false'" />
+      <_CsharpcRspArg Include="--pgo-use=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(PgoDataFile)))))" Condition="'$(PgoDataFile)' != ''" />
+      <_CsharpcRspArg Include="--pgo-use=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcPgoUse)))))" Condition="'$(PgoDataFile)' == '' and '$(CsharpcPgoUse)' != ''" />
+      <_CsharpcRspArg Include="--sample-profile=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcSampleProfile)))))" Condition="'$(CsharpcSampleProfile)' != ''" />
+      <_CsharpcRspArg Include="--bolt=$([MSBuild]::Escape($([MSBuild]::NormalizePath($(MSBuildProjectDirectory), $(CsharpcBoltProfile)))))" Condition="'$(CsharpcBoltProfile)' != ''" />
+      <_CsharpcRspArg Include="-p:ServerGarbageCollection=$([MSBuild]::Escape($(ServerGarbageCollection)))" Condition="'$(ServerGarbageCollection)' != ''" />
+      <_CsharpcRspArg Include="-p:UseSystemResourceKeys=$([MSBuild]::Escape($(UseSystemResourceKeys)))" Condition="'$(UseSystemResourceKeys)' != ''" />
+      <_CsharpcRspArg Include="-p:InvariantGlobalization=$([MSBuild]::Escape($(InvariantGlobalization)))" Condition="'$(InvariantGlobalization)' != ''" />
+      <_CsharpcRspArg Include="-p:PredefinedCulturesOnly=$([MSBuild]::Escape($(PredefinedCulturesOnly)))" Condition="'$(PredefinedCulturesOnly)' != ''" />
+      <_CsharpcRspArg Include="-p:EventSourceSupport=$([MSBuild]::Escape($(EventSourceSupport)))" Condition="'$(EventSourceSupport)' != ''" />
+      <_CsharpcRspArg Include="-p:UseSizeOptimizedLinq=$([MSBuild]::Escape($(UseSizeOptimizedLinq)))" Condition="'$(UseSizeOptimizedLinq)' != ''" />
+      <_CsharpcRspArg Include="-p:JsonSerializerIsReflectionEnabledByDefault=$([MSBuild]::Escape($(JsonSerializerIsReflectionEnabledByDefault)))" Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' != ''" />
+      <_CsharpcRspArg Include="-p:DebuggerSupport=$([MSBuild]::Escape($(DebuggerSupport)))" Condition="'$(DebuggerSupport)' != ''" />
+      <_CsharpcRspArg Include="-p:NullabilityInfoContextSupport=$([MSBuild]::Escape($(NullabilityInfoContextSupport)))" Condition="'$(NullabilityInfoContextSupport)' != ''" />
       <_CsharpcRspArg Include="--no-cache" Condition="'$(CsharpcUseCache)' == 'false'" />
       <_CsharpcRspArg Include="--cache-dir" Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" />
-      <_CsharpcRspArg Include="&quot;$([MSBuild]::Escape($(_CsharpcEffectiveCacheDir)))&quot;" Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" />
+      <_CsharpcRspArg Include="$([MSBuild]::Escape($(_CsharpcEffectiveCacheDir)))" Condition="'$(CsharpcUseCache)' != 'false' and '$(_CsharpcEffectiveCacheDir)' != ''" />
     </ItemGroup>
   </Target>
 
@@ -120,10 +124,10 @@
       <_CsharpcCompileRspArg Remove="@(_CsharpcCompileRspArg)" />
       <_CsharpcCompileRspArg Include="@(_CsharpcRspArg)" />
       <_CsharpcCompileRspArg Include="-o" />
-      <_CsharpcCompileRspArg Include="&quot;$([MSBuild]::Escape($(_CsharpcIntermediateOutput)))&quot;" />
+      <_CsharpcCompileRspArg Include="$([MSBuild]::Escape($(_CsharpcIntermediateOutput)))" />
     </ItemGroup>
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName($(_CsharpcCompileRspFile)))" />
-    <CsharpcWriteRspLines FilePath="$(_CsharpcCompileRspFile)" Lines="@(_CsharpcCompileRspArg)" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcCompileRspFile)" Lines="@(_CsharpcCompileRspArg)" QuoteTokens="true" />
     <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcCompileArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
     <PropertyGroup>
       <_CsharpcCompileArgsFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcCompileArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcCompileArgsFlagUnix>
@@ -159,10 +163,10 @@
       <_CsharpcPublishRspArg Remove="@(_CsharpcPublishRspArg)" />
       <_CsharpcPublishRspArg Include="@(_CsharpcRspArg)" />
       <_CsharpcPublishRspArg Include="-o" />
-      <_CsharpcPublishRspArg Include="&quot;$([MSBuild]::Escape($(_CsharpcPublishOutput)))&quot;" />
+      <_CsharpcPublishRspArg Include="$([MSBuild]::Escape($(_CsharpcPublishOutput)))" />
     </ItemGroup>
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName($(_CsharpcPublishRspFile)))" />
-    <CsharpcWriteRspLines FilePath="$(_CsharpcPublishRspFile)" Lines="@(_CsharpcPublishRspArg)" />
+    <CsharpcWriteRspLines FilePath="$(_CsharpcPublishRspFile)" Lines="@(_CsharpcPublishRspArg)" QuoteTokens="true" />
     <CsharpcWriteArgsRsp Condition="'$(CsharpcArgs)' != ''" FilePath="$(_CsharpcPublishArgsRspFile)" RawArgs="$(CsharpcArgs)" UnixQuotes="$(_CsharpcUnixQuotes)" />
     <PropertyGroup>
       <_CsharpcPublishArgsFlagUnix Condition="'$(CsharpcArgs)' != ''"> '@$(_CsharpcPublishArgsRspFile.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))'</_CsharpcPublishArgsFlagUnix>

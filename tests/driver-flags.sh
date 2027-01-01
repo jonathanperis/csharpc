@@ -175,6 +175,64 @@ else
   fi
 fi
 
+# 12. SDK provisioning is injection-proof (DRV-1/DRV-2): RestorePackagesPath / RestoreConfigFile / CsharpcSdkVersion
+#     reach `dotnet restore` as argv entries and an XmlWriter-built project, never through /bin/sh or raw XML.
+if [[ $HOST_OS == linux ]]; then
+  sdk_targets="$ROOT/src/Csharpc.Sdk/build/Csharpc.Sdk.targets"
+  mkdir -p "$WORK/inj"
+  cat > "$WORK/inj/app.csproj" <<XML
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <UseCsharpc>true</UseCsharpc>
+    <CsharpcCompilerPath>$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll</CsharpcCompilerPath>
+    <CsharpcSdkVersion>0.1.0</CsharpcSdkVersion>
+    <CsharpcForceAutoProvisionLibLLVM>true</CsharpcForceAutoProvisionLibLLVM>
+    <RestorePackagesPath>$WORK/x%24(touch $WORK/pwned1)</RestorePackagesPath>
+    <RestoreConfigFile>$WORK/y\`touch $WORK/pwned2\`&amp;b</RestoreConfigFile>
+  </PropertyGroup>
+  <Import Project="$sdk_targets" />
+</Project>
+XML
+  echo 'System.Console.WriteLine("hi");' > "$WORK/inj/Program.cs"
+  "$DOTNET" msbuild "$WORK/inj/app.csproj" -t:_CsharpcResolveLibLLVM -v:minimal > "$WORK/inj.log" 2>&1
+  "$DOTNET" msbuild "$WORK/inj/app.csproj" -t:_CsharpcResolveLibLLVM "-p:RestorePackagesPath=$WORK/x\`touch $WORK/pwned3\`" -v:minimal > "$WORK/inj2.log" 2>&1
+  inj_proj="$(find "$WORK/inj" -name restore.csproj | head -n 1)"
+  if [[ ! -e "$WORK/pwned1" && ! -e "$WORK/pwned2" && ! -e "$WORK/pwned3" && -n "$inj_proj" ]] \
+     && grep -q 'Version="0.1.0"' "$inj_proj" && ! grep -q "MSB4025" "$WORK/inj.log"; then
+    ok "SDK libLLVM provisioning resists shell/XML injection"
+  else
+    bad "SDK libLLVM provisioning injection" "$(ls "$WORK"/pwned* 2>/dev/null | tr '\n' ' ') $(head -5 "$WORK/inj.log" | tr '\n' ' ')"
+  fi
+
+  # 13. DRV-4: a quote in CsharpcCacheDir survives the response file byte-for-byte.
+  mkdir -p "$WORK/rsp"
+  cat > "$WORK/rsp/app.csproj" <<XML
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <UseCsharpc>true</UseCsharpc>
+    <CsharpcCompilerPath>$ROOT/src/Csharpc/bin/Release/net11.0/csharpc.dll</CsharpcCompilerPath>
+    <CsharpcCacheDir>$WORK/c &quot;q&quot;</CsharpcCacheDir>
+    <IlcTrimMetadata>false</IlcTrimMetadata>
+    <StackTraceLineNumberSupport>false</StackTraceLineNumberSupport>
+    <IlcGenerateDgmlFile>true</IlcGenerateDgmlFile>
+  </PropertyGroup>
+  <Import Project="$sdk_targets" />
+</Project>
+XML
+  echo 'System.Console.WriteLine("quote-ok");' > "$WORK/rsp/Program.cs"
+  if "$DOTNET" build "$WORK/rsp/app.csproj" -c Release -m:1 > "$WORK/rsp.log" 2>&1 \
+     && [[ -d "$WORK/c \"q\"" && ! -e "$WORK/c q" ]] \
+     && [[ -s "$WORK/rsp/obj/Release/net11.0/csharpc/app.codegen.dgml.xml" ]]; then
+    ok "SDK response file preserves quotes; IlcTrimMetadata/StackTraceLineNumberSupport/IlcGenerateDgmlFile honored"
+  else
+    bad "SDK response file quoting / NativeAOT property forwarding" "$(tail -8 "$WORK/rsp.log" | tr '\n' ' ')"
+  fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

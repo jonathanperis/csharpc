@@ -70,7 +70,11 @@ public sealed record ProjectInfo
     public string? OptimizationPreference { get; init; }
     public string? InstructionSet { get; init; }
     public string? StackTraceSupport { get; init; }
+    public string? StackTraceLineNumberSupport { get; init; }
     public string? StripSymbols { get; init; }
+    public string? IlcTrimMetadata { get; init; }
+    public string? IlcGenerateDgmlFile { get; init; }
+    public string? TypeMapEntryAssembly { get; init; }
     public string? FrameworkNativePath { get; init; }
     public string? OpenSslPath { get; init; }
     public string? AutoreleasePoolSupport { get; init; }
@@ -100,7 +104,8 @@ public static class ProjectLoader
         "Optimize", "DebugType", "DebugSymbols", "PathMap", "CopyDebugSymbolFilesFromPackages", "RuntimeIdentifier",
         "TargetFrameworkMoniker", "TargetFrameworkMonikerDisplayName", "GenerateTargetFrameworkAttribute",
         "NativeLib", "ExportsFile", "CustomNativeMain", "DisableTransitiveProjectReferences",
-        "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StripSymbols",
+        "OptimizationPreference", "IlcInstructionSet", "StackTraceSupport", "StackTraceLineNumberSupport", "StripSymbols",
+        "IlcTrimMetadata", "IlcGenerateDgmlFile", "TypeMapEntryAssembly",
         "IlcFrameworkNativePath", "CsharpcOpenSslPath", "AutoreleasePoolSupport", "IlcExportUnmanagedEntrypoints", "IlcOrderFile",
         "ServerGarbageCollection", "DebuggerSupport",
         "MSBuildProjectExtensionsPath", "MSBuildAllProjects", "IntermediateOutputPath", "BaseIntermediateOutputPath",
@@ -641,7 +646,11 @@ public static class ProjectLoader
             OptimizationPreference = Prop("OptimizationPreference")?.Trim(),
             InstructionSet = Prop("IlcInstructionSet")?.Trim(),
             StackTraceSupport = Prop("StackTraceSupport")?.Trim(),
+            StackTraceLineNumberSupport = Prop("StackTraceLineNumberSupport")?.Trim(),
             StripSymbols = Prop("StripSymbols")?.Trim(),
+            IlcTrimMetadata = Prop("IlcTrimMetadata")?.Trim(),
+            IlcGenerateDgmlFile = Prop("IlcGenerateDgmlFile")?.Trim(),
+            TypeMapEntryAssembly = Prop("TypeMapEntryAssembly")?.Trim(),
             FrameworkNativePath = Prop("IlcFrameworkNativePath")?.Trim() is { Length: > 0 } nativePath
                 ? Path.GetFullPath(nativePath, Path.GetDirectoryName(projectPath)!)
                 : null,

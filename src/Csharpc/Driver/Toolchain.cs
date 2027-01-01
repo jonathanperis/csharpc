@@ -401,7 +401,7 @@ public sealed class Toolchain(CompilerOptions options, Csharpc.Llvm.TargetMachin
         var merged = Path.Combine(Path.GetDirectoryName(parts[0])!, "runtime-merged-" + mergedHash + ".bc");
         if (!File.Exists(merged))
         {
-            var tmp = merged + "." + Environment.ProcessId + ".tmp";
+            var tmp = merged + "." + Environment.ProcessId + "." + Environment.CurrentManagedThreadId + "." + Guid.NewGuid().ToString("N") + ".tmp";
             RuntimeLto.Merge(parts, tmp);
             PublishCached(tmp, merged);
         }
