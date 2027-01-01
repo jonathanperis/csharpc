@@ -4,6 +4,8 @@ import { repoMeta } from '../lib/codebase';
 import { loadEvidence } from '../lib/evidence';
 import { navigation, titleOf } from '../lib/nav';
 
+import { loadRuntimeAbiReference } from '../lib/reference';
+
 export const prerender = true;
 
 /**
@@ -18,6 +20,7 @@ export const GET: APIRoute = async ({ site }) => {
 
   const [docs, groups] = await Promise.all([getCollection('docs'), navigation()]);
   const ev = loadEvidence();
+  const abi = loadRuntimeAbiReference();
   const meta = repoMeta();
   const hw = ev.helloWorld;
   const bench = ev.benchmarks;
@@ -45,7 +48,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     'License: `MIT`.',
     '',
-    'Targets (9 target triples): Linux (`x86_64`, `aarch64`), macOS (`arm64`), Windows (`x86_64`), WebAssembly (`wasm32-wasip1`, `wasm32-wasip2`, `browser-wasm` with `[JSImport]`/`[JSExport]`, plus `--nativelib` WASI reactors), and Android (`x86_64-linux-android` KVM emulator in CI running `tests/android-emulator.sh` and `tests/android-workload-apk.sh` with `JavaMarshal` GC bridge + `aarch64-linux-android` cross-compilation).',
+    `Targets (${abi.targets.length} target triples): Linux (\`x86_64\`, \`aarch64\`), macOS (\`arm64\`), Windows (\`x86_64\`, \`aarch64\`), WebAssembly (\`wasm32-wasip1\`, \`wasm32-wasip2\`, \`browser-wasm\` with \`[JSImport]\`/\`[JSExport]\`, plus \`--nativelib\` WASI reactors), and Android (\`x86_64-linux-android\` KVM emulator in CI running \`tests/android-emulator.sh\` and \`tests/android-workload-apk.sh\` with \`JavaMarshal\` GC bridge + \`aarch64-linux-android\` cross-compilation).`,
     '',
     '## Key Verified Metrics',
     '',
@@ -75,13 +78,14 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     '## Key Links',
     '',
-    `- [Website](${rootUrl}/): interactive compiler IR/ASM workbench, pipeline diagram, benchmarks, and quick start`,
+    `- [Website](${rootUrl}/): interactive compiler studio, pipeline diagram, benchmarks, and quick start`,
+    `- [Samples Gallery](${rootUrl}/samples/): 6 real C# 15 & .NET 11 specimens with line-linked LLVM IR, x86-64 ASM, ELF section breakdowns, and checksec verification`,
     `- [Reference Portal](${rootUrl}/reference/): source-generated .NET 11 BCL/intrinsics API, CSLLVM diagnostics, CLI/ilc flags, MSBuild properties, target matrix, and csrt.h ABI`,
     `- [BCL & Intrinsics API](${rootUrl}/reference/bcl/): searchable upstream IL types, corelib shadows, compiler intrinsics, and framework IL assemblies`,
     `- [Diagnostics Catalog](${rootUrl}/reference/diagnostics/): CSLLVM0001–CSLLVM9999 reference with causes and fixes`,
     `- [CLI & Env Reference](${rootUrl}/reference/cli/): all flags, --ilc compatibility options, and CSHARPC_*/CSRT_* variables`,
     `- [MSBuild & SDK Reference](${rootUrl}/reference/msbuild/): PublishAot, Csharpc.Sdk, NativeLib, trimming, and PGO properties/items`,
-    `- [Targets & csrt ABI](${rootUrl}/reference/runtime-abi/): 9-target matrix, hosting contracts, and csrt.h C runtime declarations`,
+    `- [Targets & csrt ABI](${rootUrl}/reference/runtime-abi/): ${abi.targets.length}-target matrix, hosting contracts, and csrt.h C runtime declarations`,
     `- [Documentation](${rootUrl}/docs/): architecture guides, CLI reference, testing, and ADRs`,
     `- [Codebase Map](${rootUrl}/codebase/): interactive treemap of compiler, runtime, corelib, and tests`,
     `- [Sitemap](${rootUrl}/sitemap-index.xml): XML sitemap of all documentation pages`,

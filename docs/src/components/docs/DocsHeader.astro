@@ -10,6 +10,7 @@ interface Props {
 const { base, totalDocs, activeId } = Astro.props;
 
 const quickLinks = [
+  { id: 'samples', label: 'Samples', href: `${base}/samples/` },
   { id: 'ref:bcl', label: 'API', href: `${base}/reference/bcl/` },
   { id: 'ref:cli', label: 'CLI', href: `${base}/reference/cli/` },
   { id: 'ref:diagnostics', label: 'Diagnostics', href: `${base}/reference/diagnostics/` },

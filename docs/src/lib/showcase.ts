@@ -3,8 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export type ShowcaseTabId = 'ir' | 'asm' | 'checksec' | 'csproj';
+export type ShowcaseTabId = 'ir' | 'asm' | 'elf' | 'checksec' | 'csproj';
 export type ShowcaseLang = 'llvm' | 'asm' | 'text' | 'xml';
+
+export type ElfSection = {
+  name: string;
+  bytes: number;
+  pct: number;
+  role: string;
+};
+
+export type ShowcaseCallout = {
+  id: string;
+  label: string;
+  detail: string;
+  csLines: number[];
+  irLines: number[];
+  asmLines: number[];
+};
 
 export type ShowcaseTab = {
   id: ShowcaseTabId;
@@ -18,6 +34,8 @@ export type ShowcaseTab = {
 export type ShowcaseExample = {
   id: string;
   label: string;
+  category: string;
+  featured: boolean;
   title: string;
   summary: string;
   fileName: string;
@@ -29,6 +47,8 @@ export type ShowcaseExample = {
   binaryKiB: number;
   aotCompareLabel: string;
   highlightMetric: string;
+  elfSections: ElfSection[];
+  callouts: ShowcaseCallout[];
   views: ShowcaseTab[];
 };
 
@@ -81,12 +101,15 @@ const CS_KEYWORDS = new Set([
   'case',
   'checked',
   'class',
+  'closed',
   'const',
   'continue',
   'default',
   'else',
   'enum',
+  'extension',
   'false',
+  'file',
   'for',
   'foreach',
   'get',
@@ -111,9 +134,11 @@ const CS_KEYWORDS = new Set([
   'record',
   'ref',
   'return',
+  'scoped',
   'sealed',
   'set',
   'sizeof',
+  'stackalloc',
   'static',
   'struct',
   'switch',
@@ -727,6 +752,24 @@ function highlightText(code: string): string {
     .join('\n');
 }
 
+function wrapNumberedLines(html: string): string {
+  const rawLines = html.split('\n');
+  const openTags: string[] = [];
+  const wrapped = rawLines.map((line, idx) => {
+    const prefix = openTags.join('');
+    // Track open/close <span> tags across multiline tokens so every line stays valid HTML.
+    const tagRe = /<\/?span(?:\s+class="[^"]*")?>/g;
+    for (const m of line.matchAll(tagRe)) {
+      if (m[0] === '</span>') openTags.pop();
+      else openTags.push(m[0]);
+    }
+    const suffix = '</span>'.repeat(openTags.length);
+    const ln = idx + 1;
+    return `<span class="sc-line" data-line="${ln}"><span class="sc-ln" aria-hidden="true">${ln}</span><span class="sc-src">${prefix}${line || ' '}${suffix}</span></span>`;
+  });
+  return wrapped.join('');
+}
+
 export function highlightCode(code: string, lang: 'cs' | ShowcaseLang): string {
   let body: string;
   switch (lang) {
@@ -746,7 +789,7 @@ export function highlightCode(code: string, lang: 'cs' | ShowcaseLang): string {
       body = highlightText(code);
       break;
   }
-  return `<pre class="sc-pre"><code>${body}</code></pre>`;
+  return `<pre class="sc-pre"><code class="sc-code">${wrapNumberedLines(body)}</code></pre>`;
 }
 
 function assertString(val: unknown, label: string): string {
@@ -796,6 +839,8 @@ export async function loadShowcase(): Promise<ShowcaseData> {
     return {
       id,
       label: assertString(ex.label, `${id}.label`),
+      category: assertString(ex.category, `${id}.category`),
+      featured: Boolean(ex.featured),
       title: assertString(ex.title, `${id}.title`),
       summary: assertString(ex.summary, `${id}.summary`),
       fileName: assertString(ex.fileName, `${id}.fileName`),
@@ -807,6 +852,8 @@ export async function loadShowcase(): Promise<ShowcaseData> {
       binaryKiB: assertNumber(ex.binaryKiB, `${id}.binaryKiB`),
       aotCompareLabel: assertString(ex.aotCompareLabel, `${id}.aotCompareLabel`),
       highlightMetric: assertString(ex.highlightMetric, `${id}.highlightMetric`),
+      elfSections: Array.isArray(ex.elfSections) ? ex.elfSections : [],
+      callouts: Array.isArray(ex.callouts) ? ex.callouts : [],
       views,
     };
   });

@@ -1,5 +1,8 @@
 ---
+import { loadRuntimeAbiReference } from '../../lib/reference';
+
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const abi = loadRuntimeAbiReference();
 
 const stages = [
   {
@@ -73,7 +76,7 @@ const stages = [
     label: 'Native / Wasm',
     sub: 'Hardened ELF',
     title: 'Hardened Native Binary or Wasm Component',
-    summary: 'Final link via clang/lld emits PIE, full RELRO, NX, stack canaries, stack-clash probes, _FORTIFY_SOURCE=3, and optional CET/BTI+PAC across 9 target triples.',
+    summary: `Final link via clang/lld emits PIE, full RELRO, NX, stack canaries, stack-clash probes, _FORTIFY_SOURCE=3, and optional CET/BTI+PAC across ${abi.targets.length} target triples.`,
     paths: ['src/Csharpc/Driver/Toolchain.cs', 'tools/checksec/'],
     docHref: `${base}/docs/security/`,
     docLabel: 'Security & hardening',

@@ -1,14 +1,17 @@
 :root,
 [data-theme='dark'] {
   /* Precision instrument obsidian surfaces */
-  --bg-canvas: #0b0d10;
-  --bg-elevated: #11141a;
-  --bg-card: #141820;
-  --bg-card-hover: #1a1f2a;
-  --bg-code: #0d1016;
-  --bg-code-elevated: #131822;
-  --bg-nav: rgba(11, 13, 16, 0.96);
-  --bg-backdrop: rgba(7, 9, 12, 0.74);
+  --bg-canvas: #090b0f;
+  --bg-elevated: #0f131a;
+  --bg-card: #131822;
+  --bg-card-hover: #181f2c;
+  --band-tinted: #0d1016;
+  --bg-code: #0b0e14;
+  --bg-code-elevated: #121722;
+  --bg-nav: rgba(9, 11, 15, 0.92);
+  --bg-backdrop: rgba(6, 8, 11, 0.76);
+  --grid-line: rgba(238, 240, 244, 0.042);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.055);
 
   /* Ink */
   --text-main: #eef0f4;
@@ -93,15 +96,18 @@
 }
 
 [data-theme='light'] {
-  /* Swiss technical print light surfaces (Shiki markdown panes keep #0f1218; .workbench & .terminal-slab use warm paper tokens) */
-  --bg-canvas: #f7f6f2;
-  --bg-elevated: #efede7;
+  /* Swiss technical print light surfaces */
+  --bg-canvas: #f8f7f3;
+  --bg-elevated: #efede6;
   --bg-card: #ffffff;
-  --bg-card-hover: #f3f1eb;
+  --bg-card-hover: #f4f2ec;
+  --band-tinted: #f1efe8;
   --bg-code: #0f1218;
   --bg-code-elevated: #161b24;
-  --bg-nav: rgba(247, 246, 242, 0.97);
+  --bg-nav: rgba(248, 247, 243, 0.94);
   --bg-backdrop: rgba(17, 19, 21, 0.42);
+  --grid-line: rgba(17, 19, 21, 0.048);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
   --text-main: #111315;
   --text-muted: #4b5260;

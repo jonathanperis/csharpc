@@ -1,0 +1,241 @@
+---
+import type { ShowcaseExample } from '../lib/showcase';
+
+interface Props {
+  examples: ShowcaseExample[];
+  mode: 'workbench' | 'specimen';
+  totalCount?: number;
+  base?: string;
+}
+
+const {
+  examples,
+  mode,
+  totalCount = examples.length,
+  base = import.meta.env.BASE_URL.replace(/\/$/, ''),
+} = Astro.props;
+
+const isWorkbench = mode === 'workbench';
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+const sectionColor = (name: string): string => {
+  if (name === '.text') return 'var(--brand)';
+  if (name === '.rodata') return 'var(--cyan-fg)';
+  if (name === '.data.rel.ro') return 'var(--violet-fg)';
+  if (name.startsWith('.eh_frame')) return 'var(--amber-signal)';
+  if (name === '.gcc_except_table') return '#ec4899';
+  return 'var(--baseline-bar)';
+};
+---
+
+<div
+  class:list={['studio', isWorkbench ? 'studio--workbench' : 'studio--specimen']}
+  id={isWorkbench ? 'showcase' : undefined}
+  data-studio={isWorkbench ? 'workbench' : 'specimen'}
+  aria-label={isWorkbench ? 'Interactive compiler studio' : undefined}
+>
+  {isWorkbench && (
+    <div class="studio-toolbar">
+      <div class="studio-prog-tabs" role="tablist" aria-label="Featured C# 15 & .NET 11 specimens">
+        {examples.map((ex, idx) => (
+          <button
+            type="button"
+            role="tab"
+            id={`sc-tab-${ex.id}`}
+            class:list={['studio-prog-tab', { active: idx === 0 }]}
+            aria-selected={idx === 0 ? 'true' : 'false'}
+            aria-controls={`sc-panel-${ex.id}`}
+            tabindex={idx === 0 ? 0 : -1}
+            data-studio-tab={ex.id}
+          >
+            <span class="studio-prog-file">{ex.fileName}</span>
+            <span class="studio-prog-size tabular">{ex.binaryKiB} KiB</span>
+          </button>
+        ))}
+      </div>
+      <a class="studio-all-link" href={`${base}/samples/`}>
+        All {totalCount} samples →
+      </a>
+    </div>
+  )}
+
+  {examples.map((ex, idx) => {
+    const outLines = ex.stdout.trim().split('\n').filter(Boolean);
+    const firstCallout = ex.callouts[0];
+    return (
+      <article
+        role={isWorkbench ? 'tabpanel' : undefined}
+        id={isWorkbench ? `sc-panel-${ex.id}` : `sample-${ex.id}`}
+        aria-labelledby={isWorkbench ? `sc-tab-${ex.id}` : `sample-title-${ex.id}`}
+        class="studio-panel"
+        data-studio-panel={ex.id}
+        data-category={ex.category}
+        hidden={isWorkbench && idx !== 0}
+      >
+        <div class="studio-head">
+          <div class="studio-head-main">
+            <div class="studio-badges">
+              <span class="studio-cat-badge">{ex.category}</span>
+              <span class="studio-metric-badge tabular">{ex.highlightMetric}</span>
+              {!isWorkbench && <span class="studio-file-badge">{ex.fileName}</span>}
+            </div>
+            <h3 class="studio-title" id={!isWorkbench ? `sample-title-${ex.id}` : undefined}>
+              {ex.title}
+            </h3>
+            <p class="studio-summary">{ex.summary}</p>
+          </div>
+          <div class="studio-head-stats tabular">
+            <div class="studio-stat-num">{ex.binaryKiB}<span> KiB</span></div>
+            <div class="studio-stat-label">{fmt(ex.binaryBytes)} B stripped ELF</div>
+          </div>
+        </div>
+
+        {ex.callouts.length > 0 && (
+          <div class="studio-callouts" data-callouts>
+            <div class="studio-callout-row">
+              <span class="studio-callout-kicker">Inspect pass</span>
+              <div class="studio-callout-pills" role="group" aria-label={`Compiler passes for ${ex.fileName}`}>
+                {ex.callouts.map((c) => (
+                  <button
+                    type="button"
+                    class="studio-callout-pill"
+                    aria-pressed="false"
+                    data-callout-btn={c.id}
+                    data-cs-lines={c.csLines.join(',')}
+                    data-ir-lines={c.irLines.join(',')}
+                    data-asm-lines={c.asmLines.join(',')}
+                    data-detail={c.detail}
+                  >
+                    <span class="callout-dot" aria-hidden="true"></span>
+                    <span>{c.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p class="studio-callout-detail" data-callout-detail>
+              {firstCallout
+                ? `Click a compiler pass above to highlight matching C# source, LLVM IR, and x86-64 lines.`
+                : ''}
+            </p>
+          </div>
+        )}
+
+        <div class="studio-split">
+          <div class="studio-pane studio-pane--cs" data-cs-pane>
+            <div class="studio-pane-head">
+              <div class="studio-pane-title">
+                <span class="code-file-name">{ex.fileName}</span>
+                <span class="studio-pane-lang">C# 15 · .NET 11</span>
+              </div>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-text={ex.csharpCode}
+                aria-label={`Copy ${ex.fileName} source code`}
+              >
+                Copy
+              </button>
+            </div>
+            <div class="studio-pane-body">
+              <Fragment set:html={ex.csharpHtml} />
+            </div>
+          </div>
+
+          <div class="studio-pane studio-pane--out" data-view-tabs>
+            <div class="studio-pane-head">
+              <div class="view-tabs" role="tablist" aria-label={`Compiled output views for ${ex.fileName}`}>
+                {ex.views.map((v, vIdx) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    id={`view-tab-${mode}-${ex.id}-${v.id}`}
+                    class:list={['view-tab', { active: vIdx === 0 }]}
+                    aria-selected={vIdx === 0 ? 'true' : 'false'}
+                    aria-controls={`view-panel-${mode}-${ex.id}-${v.id}`}
+                    tabindex={vIdx === 0 ? 0 : -1}
+                    data-view-tab={v.id}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                class="copy-btn js-only"
+                data-copy-active-view
+                aria-label={`Copy active compiled output for ${ex.fileName}`}
+              >
+                Copy
+              </button>
+            </div>
+            <div class="studio-pane-body">
+              {ex.views.map((v, vIdx) => (
+                <div
+                  role="tabpanel"
+                  id={`view-panel-${mode}-${ex.id}-${v.id}`}
+                  aria-labelledby={`view-tab-${mode}-${ex.id}-${v.id}`}
+                  class="view-panel"
+                  data-view-panel={v.id}
+                  data-code={v.code}
+                  hidden={vIdx !== 0}
+                >
+                  {v.id === 'elf' && ex.elfSections.length > 0 && (
+                    <div class="elf-viz">
+                      <div class="elf-bar" role="img" aria-label={`ELF section proportions for ${ex.fileName}`}>
+                        {ex.elfSections.map((sec) => (
+                          <span
+                            class="elf-bar-seg"
+                            style={`flex-grow:${Math.max(sec.bytes, 1)};background:${sectionColor(sec.name)}`}
+                            title={`${sec.name}: ${fmt(sec.bytes)} B (${sec.pct}%)`}
+                          ></span>
+                        ))}
+                      </div>
+                      <div class="elf-legend">
+                        {ex.elfSections.map((sec) => (
+                          <span class="elf-legend-item tabular">
+                            <i style={`background:${sectionColor(sec.name)}`} aria-hidden="true"></i>
+                            <code>{sec.name}</code>
+                            <span>{sec.pct}%</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <Fragment set:html={v.html} />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div class="studio-terminal">
+          <div class="studio-terminal-run">
+            <div class="studio-term-line studio-term-cmd">
+              <span class="studio-term-prompt" aria-hidden="true">$</span>
+              <code>{ex.command}</code>
+            </div>
+            {outLines.map((line) => (
+              <div class="studio-term-line studio-term-out">
+                <span class="studio-term-arrow" aria-hidden="true">→</span>
+                <code>{line}</code>
+              </div>
+            ))}
+          </div>
+          <div class="studio-proof-pills">
+            <span class="proof-pill proof-pill--ok">dotnet run match</span>
+            <span class="proof-pill">PIE · RELRO · NX · Canary · FORTIFY</span>
+          </div>
+        </div>
+
+        <div class="studio-caption-bar">
+          {ex.views.map((v, vIdx) => (
+            <span class="studio-caption" data-view-caption={v.id} hidden={vIdx !== 0}>
+              {v.caption}
+            </span>
+          ))}
+          <span class="studio-compare tabular">{ex.aotCompareLabel}</span>
+        </div>
+      </article>
+    );
+  })}
+</div>

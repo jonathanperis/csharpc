@@ -13,6 +13,8 @@
 [data-theme='dark'] :is(.kind-abi) { --k-fg: #fbbf24; --k-bg: rgba(251, 191, 36, 0.14); }
 :is(.kind-ref) { --k-fg: #0369a1; --k-bg: rgba(3, 105, 161, 0.11); }
 [data-theme='dark'] :is(.kind-ref) { --k-fg: #38bdf8; --k-bg: rgba(56, 189, 248, 0.14); }
+:is(.kind-ex) { --k-fg: #0b6e46; --k-bg: rgba(14, 124, 79, 0.12); }
+[data-theme='dark'] :is(.kind-ex) { --k-fg: #4ade80; --k-bg: rgba(34, 197, 94, 0.16); }
 
 .docs-shell[data-wide='true'] {
   grid-template-columns: var(--sw) minmax(0, 1fr);
@@ -290,7 +292,13 @@
 }
 
 #bclTable tbody td:nth-child(2) {
-  min-width: 260px;
+  min-width: 280px;
+}
+
+#bclTable tbody td:nth-child(2) code.bcl-type-name {
+  overflow-wrap: break-word;
+  word-break: normal;
+  font-weight: 500;
 }
 
 .ref-badge {

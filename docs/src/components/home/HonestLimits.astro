@@ -8,38 +8,42 @@ const compat = ev.compatibility;
 
 const limits = [
   {
+    index: '01',
     area: 'Cold build time',
-    metric: `${tfb.publishAot.buildTime} CI / 80.6 s 3-core · ${compat.medianCompileSec} vs ${compat.aotMedianCompileSec} median`,
+    metric: `${tfb.publishAot.buildTime} CI · ${compat.medianCompileSec} vs ${compat.aotMedianCompileSec} median`,
     why: 'LLVM 20 full-IR optimization trades compile throughput for tighter codegen and LTO-linked runtime hardening.',
-    mitigation: 'Project and MSBuild builds default to a project-local obj/ two-tier cache (ADR 0028; 1.1–1.7 s warm standalone / 0.85 s --ilc on Platform; self-host -O2 6m13s; --no-cache opts out); PGO adds a second instrumented pass.',
+    mitigation: 'Project builds default to a local obj/ two-tier cache (ADR 0028; 1.1–1.7 s warm standalone, 0.85 s --ilc on Platform; --no-cache opts out).',
     href: `${base}/docs/benchmarks/`,
     linkLabel: 'Tuning & cache',
   },
   {
+    index: '02',
     area: 'Multi-GiB GC defaults',
-    metric: '64 GiB arena · 1.33 ms nursery minor / 0.4 ms 1T concurrent at 4 GiB',
-    why: 'Default STW stays lean (1.23×–8.97× lower peak RSS on TechEmpower), and opt-in concurrent/nursery modes scale cleanly to 4–6 GiB; there is no generational compacting server GC yet, and Wasm remains STW-only.',
-    mitigation: 'Enable --gc-concurrent (4T 4 GiB: 7.3 ms pause) or --gc-nursery for multi-GiB pause budgets, and inspect with CSRT_GC_STATS=1.',
+    metric: '1.33 ms nursery · 0.4 ms 1T concurrent @ 4 GiB',
+    why: 'Default STW stays lean (1.23×–8.97× lower peak RSS on TechEmpower), and opt-in modes scale cleanly to 4–6 GiB; there is no generational compacting server GC yet, and Wasm is STW-only.',
+    mitigation: 'Opt into --gc-concurrent (4T 4 GiB: 7.3 ms pause) or --gc-nursery, and inspect pauses with CSRT_GC_STATS=1.',
     href: `${base}/docs/runtime/`,
     linkLabel: 'GC internals',
   },
   {
+    index: '03',
     area: 'ARM64 microbenchmark tail',
     metric: ev.benchmarks.arm64SlowerNames.length === 0
-      ? `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} ahead/tied vs NativeAOT (${ev.benchmarks.arm64BeatsAot} faster, ${ev.benchmarks.arm64TiesAot} ties, 0 losses) · ${ev.benchmarks.arm64BeatsJit}/${ev.benchmarks.total} vs JIT`
-      : `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} ahead/tied vs NativeAOT · ${ev.benchmarks.arm64BeatsJit}/${ev.benchmarks.total} vs JIT`,
+      ? `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} vs AOT (0 losses) · ${ev.benchmarks.arm64BeatsJit}/${ev.benchmarks.total} vs JIT`
+      : `${ev.benchmarks.arm64BeatsAot + ev.benchmarks.arm64TiesAot}/${ev.benchmarks.total} vs AOT · ${ev.benchmarks.arm64BeatsJit}/${ev.benchmarks.total} vs JIT`,
     why: ev.benchmarks.arm64SlowerNames.length === 0
-      ? 'Zero ARM64 benchmarks trail NativeAOT (24/24 raw wall wins); exprtree (49 vs 45 ms CPU) is the single remaining workload trailing .NET 11 JIT while still beating NativeAOT (49 vs 68 ms).'
-      : `${ev.benchmarks.arm64SlowerNames.length} ARM64 workload(s) currently trail NativeAOT (${ev.benchmarks.arm64SlowerNames.join(', ')}), mainly scheduler and loop-layout sensitivity.`,
-    mitigation: 'Checked on every PR CI run across Linux ARM64 and macOS ARM64; regressions fail the quality bar.',
+      ? 'Zero ARM64 benchmarks trail NativeAOT (24/24 raw wall wins); exprtree (49 vs 45 ms CPU) is the single workload trailing .NET 11 JIT while beating NativeAOT (49 vs 68 ms).'
+      : `${ev.benchmarks.arm64SlowerNames.length} ARM64 workload(s) trail NativeAOT (${ev.benchmarks.arm64SlowerNames.join(', ')}).`,
+    mitigation: 'Enforced on every PR CI run across Linux ARM64, macOS ARM64, and Windows ARM64.',
     href: `${base}/docs/benchmarks/`,
     linkLabel: 'ARM64 table',
   },
   {
+    index: '04',
     area: 'Closed-world AOT boundary',
-    metric: 'No Reflection.Emit, Assembly.Load, wasm64, or COM',
+    metric: 'No Reflection.Emit · Assembly.Load · wasm64 · COM',
     why: 'Identical static compilation contract to .NET NativeAOT: all reachable IL must be known ahead of time.',
-    mitigation: 'Unsupported calls fail loudly with CSLLVM0001/CSLLVM0002 rather than guessing or emitting broken machine code.',
+    mitigation: 'Unsupported paths fail loudly with explicit CSLLVM0001/CSLLVM0002 diagnostics instead of guessing.',
     href: `${base}/reference/diagnostics/`,
     linkLabel: 'CSLLVM catalog',
   },
@@ -47,37 +51,30 @@ const limits = [
 ---
 
 <section class="section" id="tradeoffs" aria-labelledby="tradeoffs-title">
-  <div class="section-head">
-    <p class="section-eyebrow">Known Limits</p>
-    <h2 class="section-title" id="tradeoffs-title">Measured trade-offs, no fine print</h2>
-    <p class="section-sub">
-      Where csharpc currently trails NativeAOT or refuses dynamic .NET behaviors, we publish the exact numbers and mitigations alongside the wins.
-    </p>
-  </div>
+  <div class="section-inner">
+    <div class="section-head">
+      <p class="section-eyebrow">Known Limits</p>
+      <h2 class="section-title" id="tradeoffs-title">Measured trade-offs, no fine print</h2>
+      <p class="section-sub">
+        Where csharpc currently trails NativeAOT or refuses dynamic .NET behaviors, exact numbers and mitigations live right beside the wins.
+      </p>
+    </div>
 
-  <div class="table-wrap limits-wrap">
-    <table class="data-table limits-table">
-      <thead>
-        <tr>
-          <th>Constraint</th>
-          <th>Current reality</th>
-          <th>Root reason</th>
-          <th>Mitigation / status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {limits.map((l) => (
-          <tr>
-            <td class="limits-area">{l.area}</td>
-            <td class="limits-metric tabular">{l.metric}</td>
-            <td class="limits-text">{l.why}</td>
-            <td class="limits-text">
-              {l.mitigation}{' '}
-              <a class="limits-link" href={l.href}>{l.linkLabel} →</a>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div class="limits-grid">
+      {limits.map((l) => (
+        <article class="limit-card">
+          <div class="limit-card-head">
+            <span class="limit-index tabular">{l.index}</span>
+            <h3 class="limit-title">{l.area}</h3>
+          </div>
+          <p class="limit-metric-pill tabular">{l.metric}</p>
+          <p class="limit-body">{l.why}</p>
+          <p class="limit-mitigation">
+            <strong>Mitigation:</strong> {l.mitigation}{' '}
+            <a class="limits-link" href={l.href}>{l.linkLabel} →</a>
+          </p>
+        </article>
+      ))}
+    </div>
   </div>
 </section>

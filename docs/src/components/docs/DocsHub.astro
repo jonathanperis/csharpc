@@ -58,7 +58,7 @@ const referenceLinks = [
     badgeClass: 'kind-abi',
     count: `${abi.targets.length} targets · ${abi.functions.length} fns`,
     title: 'Targets & csrt.h ABI',
-    desc: '9-target triple matrix (EH, GC, crypto, linker), native hosting contracts, and C runtime declarations.',
+    desc: `${abi.targets.length}-target triple matrix (EH, GC, crypto, linker), native hosting contracts, and C runtime declarations.`,
     href: `${base}/reference/runtime-abi/`,
   },
   {
@@ -73,6 +73,11 @@ const referenceLinks = [
 
 const startLinks = [
   {
+    title: 'Samples Gallery',
+    desc: 'Inspect 6 real C# 15 & .NET 11 specimens with line-linked LLVM IR, x86-64 ASM, and ELF section breakdowns.',
+    href: `${base}/samples/`,
+  },
+  {
     title: 'Quick Start',
     desc: 'Install csharpc and compile your first C# file, project, or WebAssembly module.',
     href: `${base}/docs/getting-started/`,
@@ -81,11 +86,6 @@ const startLinks = [
     title: 'Drop-in .NET & PublishAot',
     desc: 'Build existing .NET projects with Csharpc.Sdk, PublishAot, or the zero-ILCompiler fork SDK.',
     href: `${base}/docs/drop-in/`,
-  },
-  {
-    title: 'Architecture & Lowering',
-    desc: 'How Roslyn CFGs and .NET IL lower through LLVM 20 and the csrt runtime.',
-    href: `${base}/docs/architecture/`,
   },
   {
     title: 'WebAssembly (WASI & Browser)',
