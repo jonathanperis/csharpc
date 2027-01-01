@@ -88,8 +88,14 @@ public static unsafe class EmulatedTlsLowering
         {
             if (tlsHandles.Contains(g.Handle) || LLVMIsDeclaration(g) != 0) continue;
             var init = LLVMGetInitializer(g);
-            if (!init.IsNull && ReferencesTls(init, tlsHandles, refsMemo))
-                throw new InvalidOperationException($"non-TLS global '{TakeName(g)}' initializer references a thread_local global, which Android emulated TLS cannot represent");
+            if (init.IsNull || !ReferencesTls(init, tlsHandles, refsMemo)) continue;
+            var globalName = TakeName(g);
+            if (globalName is "llvm.used" or "llvm.compiler.used")
+            {
+                RewriteUsedGlobal(g, init, tlsMap, tlsHandles, refsMemo);
+                continue;
+            }
+            throw new InvalidOperationException($"non-TLS global '{globalName}' initializer references a thread_local global, which Android emulated TLS cannot represent");
         }
 
         ReadOnlySpan<string> staleAttrNames = ["memory", "nofree", "nosync", "norecurse", "speculatable"];
@@ -255,9 +261,54 @@ public static unsafe class EmulatedTlsLowering
         var ce = LLVMIsAConstantExpr(value);
         if (ce.IsNull)
         {
-            if (ReferencesTls(value, tlsHandles, refsMemo))
-                throw new InvalidOperationException($"unsupported constant value referencing a thread_local global in Android emulated TLS lowering");
-            return value;
+            if (!ReferencesTls(value, tlsHandles, refsMemo)) return value;
+            var ty = LLVMTypeOf(value);
+            if (LLVMIsConstant(value) != 0)
+            {
+                if (ty.Kind == LLVMTypeKind.Struct)
+                {
+                    var count = LLVMCountStructElementTypes(ty);
+                    var agg = LLVMGetUndef(ty);
+                    for (var i = 0u; i < count; i++)
+                    {
+                        var elem = LLVMGetAggregateElement(value, i);
+                        if (elem.IsNull)
+                            throw new InvalidOperationException("unsupported constant struct element referencing a thread_local global in Android emulated TLS lowering");
+                        agg = builder.InsertValue(agg, Materialize(elem, builder, cache, tlsMap, getAddrTy, getAddr, tlsHandles, refsMemo), i);
+                    }
+                    return agg;
+                }
+                if (ty.Kind == LLVMTypeKind.Array)
+                {
+                    var len = LLVMGetArrayLength2(ty);
+                    if (len <= uint.MaxValue)
+                    {
+                        var agg = LLVMGetUndef(ty);
+                        for (var i = 0u; i < (uint)len; i++)
+                        {
+                            var elem = LLVMGetAggregateElement(value, i);
+                            if (elem.IsNull)
+                                throw new InvalidOperationException("unsupported constant array element referencing a thread_local global in Android emulated TLS lowering");
+                            agg = builder.InsertValue(agg, Materialize(elem, builder, cache, tlsMap, getAddrTy, getAddr, tlsHandles, refsMemo), i);
+                        }
+                        return agg;
+                    }
+                }
+                if (ty.Kind == LLVMTypeKind.Vector)
+                {
+                    var len = LLVMGetVectorSize(ty);
+                    var vec = LLVMGetUndef(ty);
+                    for (var i = 0u; i < len; i++)
+                    {
+                        var elem = LLVMGetAggregateElement(value, i);
+                        if (elem.IsNull)
+                            throw new InvalidOperationException("unsupported constant vector element referencing a thread_local global in Android emulated TLS lowering");
+                        vec = builder.InsertElement(vec, Materialize(elem, builder, cache, tlsMap, getAddrTy, getAddr, tlsHandles, refsMemo), builder.Context.ConstUInt(builder.Context.I32, i));
+                    }
+                    return vec;
+                }
+            }
+            throw new InvalidOperationException("unsupported constant value referencing a thread_local global in Android emulated TLS lowering");
         }
         if (!ReferencesTls(ce, tlsHandles, refsMemo)) return value;
 
@@ -276,6 +327,42 @@ public static unsafe class EmulatedTlsLowering
             LLVMOpcode.Select => builder.Select(Op(0), Op(1), Op(2)),
             _ => throw new InvalidOperationException($"unsupported ConstantExpr opcode '{op}' referencing a thread_local global in Android emulated TLS lowering"),
         };
+    }
+
+    private static void RewriteUsedGlobal(
+        LLVMValueRef global,
+        LLVMValueRef init,
+        Dictionary<nint, LLVMValueRef> tlsMap,
+        HashSet<nint> tlsHandles,
+        Dictionary<nint, bool> refsMemo)
+    {
+        var arrTy = LLVMTypeOf(init);
+        if (arrTy.Kind != LLVMTypeKind.Array)
+            throw new InvalidOperationException($"non-array global '{TakeName(global)}' initializer references a thread_local global");
+        var elemTy = LLVMGetElementType(arrTy);
+        var len = LLVMGetArrayLength2(arrTy);
+        if (len > int.MaxValue)
+            throw new InvalidOperationException($"global '{TakeName(global)}' initializer is too large to rewrite for Android emulated TLS");
+        var elems = new LLVMValueRef[(int)len];
+        for (var i = 0; i < elems.Length; i++)
+        {
+            var elem = LLVMGetAggregateElement(init, (uint)i);
+            if (elem.IsNull)
+                throw new InvalidOperationException($"unsupported element in '{TakeName(global)}' referencing a thread_local global");
+            if (!ReferencesTls(elem, tlsHandles, refsMemo))
+            {
+                elems[i] = elem;
+                continue;
+            }
+            var cur = elem;
+            while (!LLVMIsAConstantExpr(cur).IsNull
+                && LLVMGetConstOpcode(cur) is LLVMOpcode.BitCast or LLVMOpcode.AddrSpaceCast)
+                cur = LLVMGetOperand(cur, 0);
+            if (!tlsMap.TryGetValue(cur.Handle, out var ctrl))
+                throw new InvalidOperationException($"unsupported expression in '{TakeName(global)}' referencing a thread_local global");
+            elems[i] = LLVMTypeOf(ctrl) == elemTy ? ctrl : LLVMConstBitCast(ctrl, elemTy);
+        }
+        LLVMSetInitializer(global, LlvmContext.ConstArray(elemTy, elems));
     }
 
     private static LLVMValueRef MaterializeGep(

@@ -282,24 +282,60 @@ Updated = result;
     <ParameterGroup>
       <FilePath ParameterType="System.String" Required="true" />
       <Lines ParameterType="System.String[]" />
+      <QuoteTokens ParameterType="System.Boolean" />
     </ParameterGroup>
     <Task>
       <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
       <Using Namespace="System.IO" />
       <Using Namespace="System.Text" />
       <Code Type="Fragment" Language="cs"><![CDATA[
 var items = Lines ?? Array.Empty<string>();
-foreach (var line in items)
+var outLines = new List<string>(items.Length);
+foreach (var raw in items)
 {
-    if (line != null && (line.IndexOf('\r') >= 0 || line.IndexOf('\n') >= 0))
+    var line = raw ?? "";
+    if (line.IndexOf('\r') >= 0 || line.IndexOf('\n') >= 0)
     {
         Log.LogError("csharpc: response-file entry for '{0}' contains a line break, which is not allowed.", FilePath);
         return false;
     }
+    if (!QuoteTokens)
+    {
+        outLines.Add(raw);
+        continue;
+    }
+    bool needsQuote = line.Length == 0 || line[0] == '#';
+    if (!needsQuote)
+    {
+        foreach (var ch in line)
+            if (char.IsWhiteSpace(ch) || ch == '"' || ch == '\\') { needsQuote = true; break; }
+    }
+    if (!needsQuote)
+    {
+        outLines.Add(line);
+        continue;
+    }
+    var q = new StringBuilder(line.Length + 4).Append('"');
+    for (int j = 0; j < line.Length; )
+    {
+        if (line[j] == '\\')
+        {
+            int bs = 0;
+            while (j + bs < line.Length && line[j + bs] == '\\') bs++;
+            if (j + bs == line.Length) q.Append('\\', bs * 2);
+            else if (line[j + bs] == '"') { q.Append('\\', bs * 2 + 1).Append('"'); j++; }
+            else q.Append('\\', bs);
+            j += bs;
+        }
+        else if (line[j] == '"') { q.Append("\\\""); j++; }
+        else { q.Append(line[j]); j++; }
+    }
+    outLines.Add(q.Append('"').ToString());
 }
 var dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-var content = items.Length == 0 ? "" : string.Join(Environment.NewLine, items) + Environment.NewLine;
+var content = outLines.Count == 0 ? "" : string.Join(Environment.NewLine, outLines) + Environment.NewLine;
 if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != content)
     File.WriteAllText(FilePath, content, new UTF8Encoding(false));
 ]]></Code>
@@ -310,7 +346,10 @@ if (!File.Exists(FilePath) || File.ReadAllText(FilePath, Encoding.UTF8) != conte
     <ParameterGroup>
       <Tool ParameterType="System.String" Required="true" />
       <Arguments ParameterType="System.String[]" />
+      <WorkingDirectory ParameterType="System.String" />
       <IgnoreStderrWarnings ParameterType="System.Boolean" />
+      <IgnoreExitCode ParameterType="System.Boolean" />
+      <ExitCode ParameterType="System.Int32" Output="true" />
     </ParameterGroup>
     <Task>
       <Using Namespace="System" />
@@ -322,6 +361,8 @@ var psi = new ProcessStartInfo(Tool)
     RedirectStandardOutput = true,
     RedirectStandardError = true,
 };
+if (!string.IsNullOrEmpty(WorkingDirectory))
+    psi.WorkingDirectory = WorkingDirectory;
 var argListProp = typeof(ProcessStartInfo).GetProperty("ArgumentList");
 var argList = argListProp != null ? argListProp.GetValue(psi, null) as System.Collections.Generic.IList<string> : null;
 if (Arguments != null)
@@ -358,10 +399,27 @@ if (Arguments != null)
         psi.Arguments = sb.ToString();
     }
 }
-using (var p = Process.Start(psi))
+Process p;
+try
+{
+    p = Process.Start(psi);
+}
+catch (Exception ex) when (IgnoreExitCode && (ex is System.IO.IOException || ex is System.ComponentModel.Win32Exception))
+{
+    ExitCode = 1;
+    Log.LogMessage(Microsoft.Build.Framework.MessageImportance.Normal, "csharpc: failed to start '{0}': {1}", Tool, ex.Message);
+    return true;
+}
+using (p)
 {
     if (p == null)
     {
+        ExitCode = 1;
+        if (IgnoreExitCode)
+        {
+            Log.LogMessage(Microsoft.Build.Framework.MessageImportance.Normal, "csharpc: failed to start '{0}'.", Tool);
+            return true;
+        }
         Log.LogError("csharpc: failed to start '{0}'.", Tool);
         return false;
     }
@@ -369,18 +427,19 @@ using (var p = Process.Start(psi))
     var stdout = p.StandardOutput.ReadToEnd();
     p.WaitForExit();
     var stderr = stderrTask.Result;
+    ExitCode = p.ExitCode;
     if (!string.IsNullOrEmpty(stdout))
         Log.LogMessage(Microsoft.Build.Framework.MessageImportance.Normal, "{0}", stdout.TrimEnd());
     if (!string.IsNullOrEmpty(stderr))
     {
-        if (p.ExitCode != 0)
+        if (p.ExitCode != 0 && !IgnoreExitCode)
             Log.LogError("{0}", stderr.TrimEnd());
-        else if (IgnoreStderrWarnings)
+        else if (IgnoreStderrWarnings || IgnoreExitCode)
             Log.LogMessage(Microsoft.Build.Framework.MessageImportance.Normal, "{0}", stderr.TrimEnd());
         else
             Log.LogWarning("{0}", stderr.TrimEnd());
     }
-    if (p.ExitCode != 0)
+    if (p.ExitCode != 0 && !IgnoreExitCode)
     {
         Log.LogError("csharpc: '{0}' exited with code {1}.", Tool, p.ExitCode);
         return false;
@@ -913,6 +972,62 @@ foreach (string folder in pkgFolders)
     </Task>
   </UsingTask>
 
+  <UsingTask TaskName="CsharpcWriteLibLLVMRestoreProj" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <FilePath ParameterType="System.String" Required="true" />
+      <HostRid ParameterType="System.String" Required="true" />
+      <SdkVersion ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Using Namespace="System.Xml" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+if (string.IsNullOrEmpty(HostRid) || !Regex.IsMatch(HostRid, @"^[A-Za-z0-9._-]+$"))
+{
+    Log.LogError("csharpc: invalid host RID '{0}' for libLLVM auto-provisioning.", HostRid);
+    return false;
+}
+if (string.IsNullOrEmpty(SdkVersion) || !Regex.IsMatch(SdkVersion, @"^[0-9A-Za-z.-]+(\+[0-9A-Za-z.-]+)?$"))
+{
+    Log.LogError("csharpc: invalid CsharpcSdkVersion '{0}' for libLLVM auto-provisioning.", SdkVersion);
+    return false;
+}
+string pkgId = "runtime." + HostRid + ".Csharpc.LibLLVM";
+string dir = Path.GetDirectoryName(Path.GetFullPath(FilePath));
+if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+var settings = new XmlWriterSettings
+{
+    OmitXmlDeclaration = true,
+    Indent = true,
+    Encoding = new UTF8Encoding(false),
+};
+using (var sw = new StringWriter())
+{
+    using (var xw = XmlWriter.Create(sw, settings))
+    {
+        xw.WriteStartElement("Project");
+        xw.WriteAttributeString("Sdk", "Microsoft.NET.Sdk");
+        xw.WriteStartElement("PropertyGroup");
+        xw.WriteElementString("TargetFramework", "net11.0");
+        xw.WriteElementString("NuGetAudit", "false");
+        xw.WriteEndElement();
+        xw.WriteStartElement("ItemGroup");
+        xw.WriteStartElement("PackageReference");
+        xw.WriteAttributeString("Include", pkgId);
+        xw.WriteAttributeString("Version", SdkVersion);
+        xw.WriteEndElement();
+        xw.WriteEndElement();
+        xw.WriteEndElement();
+    }
+    File.WriteAllText(FilePath, sw.ToString() + Environment.NewLine, new UTF8Encoding(false));
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
   <Target Name="_CsharpcResolveLibLLVM"
           BeforeTargets="CsharpcCompile;CsharpcPublish;LinkNative"
           Condition="'$(UseCsharpc)' == 'true' or '$(PublishCsharpc)' == 'true' or '$(_CsharpcPublishAotActive)' == 'true' or '$(_CsharpcNativeAotActive)' == 'true'">
@@ -936,39 +1051,28 @@ foreach (string folder in pkgFolders)
       <Output TaskParameter="CacheDir" PropertyName="_CsharpcLibLLVMCacheDir" />
       <Output TaskParameter="NeedsAutoProvision" PropertyName="_CsharpcNeedsLibLLVMProvision" />
     </CsharpcResolveLibLLVM>
-    <PropertyGroup Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'">
-      <_CsharpcLibLLVMPkgId>runtime.$(_CsharpcHostRid).Csharpc.LibLLVM</_CsharpcLibLLVMPkgId>
-      <_CsharpcLibLLVMRestoreProjXml>&lt;Project Sdk=&quot;Microsoft.NET.Sdk&quot;&gt;
-  &lt;PropertyGroup&gt;
-    &lt;TargetFramework&gt;net11.0&lt;/TargetFramework&gt;
-    &lt;NuGetAudit&gt;false&lt;/NuGetAudit&gt;
-    &lt;RestoreConfigFile Condition=&quot;&#39;$(RestoreConfigFile)&#39; != &#39;&#39;&quot;&gt;$(RestoreConfigFile)&lt;/RestoreConfigFile&gt;
-  &lt;/PropertyGroup&gt;
-  &lt;ItemGroup&gt;
-    &lt;PackageReference Include=&quot;$(_CsharpcLibLLVMPkgId)&quot; Version=&quot;$(CsharpcSdkVersion)&quot; /&gt;
-  &lt;/ItemGroup&gt;
-&lt;/Project&gt;</_CsharpcLibLLVMRestoreProjXml>
-      <_CsharpcRestorePkgArg Condition="'$(RestorePackagesPath)' != ''">-p:RestorePackagesPath=&quot;$(RestorePackagesPath)&quot;</_CsharpcRestorePkgArg>
-      <_CsharpcRestoreCfgArg Condition="'$(RestoreConfigFile)' != ''">-p:RestoreConfigFile=&quot;$(RestoreConfigFile)&quot;</_CsharpcRestoreCfgArg>
-    </PropertyGroup>
-    <MakeDir Directories="$(_CsharpcLibLLVMProvisionDir)" Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'" />
-    <WriteLinesToFile File="$(_CsharpcLibLLVMProvisionProj)"
-                      Lines="$(_CsharpcLibLLVMRestoreProjXml)"
-                      Overwrite="true"
-                      Encoding="UTF-8"
-                      Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'" />
-    <Exec Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and !$([MSBuild]::IsOSPlatform('Windows'))"
-          WorkingDirectory="$(MSBuildProjectDirectory)"
-          IgnoreExitCode="true"
-          Command="'$(CsharpcDotnetHost.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' restore '$(_CsharpcLibLLVMProvisionProj.Replace($(_CsharpcSq), $(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)$(_CsharpcDq)$(_CsharpcSq)))' --nologo -v:q $(_CsharpcRestorePkgArg) $(_CsharpcRestoreCfgArg)">
+    <CsharpcWriteLibLLVMRestoreProj Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'"
+                                    FilePath="$(_CsharpcLibLLVMProvisionProj)"
+                                    HostRid="$(_CsharpcHostRid)"
+                                    SdkVersion="$(CsharpcSdkVersion)" />
+    <ItemGroup Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'">
+      <_CsharpcLibLLVMRestoreArg Remove="@(_CsharpcLibLLVMRestoreArg)" />
+      <_CsharpcLibLLVMRestoreArg Include="restore" />
+      <_CsharpcLibLLVMRestoreArg Include="$([MSBuild]::Escape($(_CsharpcLibLLVMProvisionProj)))" />
+      <_CsharpcLibLLVMRestoreArg Include="--nologo" />
+      <_CsharpcLibLLVMRestoreArg Include="-v:q" />
+      <_CsharpcLibLLVMRestoreArg Include="--packages" Condition="'$(RestorePackagesPath)' != ''" />
+      <_CsharpcLibLLVMRestoreArg Include="$([MSBuild]::Escape($(RestorePackagesPath)))" Condition="'$(RestorePackagesPath)' != ''" />
+      <_CsharpcLibLLVMRestoreArg Include="--configfile" Condition="'$(RestoreConfigFile)' != ''" />
+      <_CsharpcLibLLVMRestoreArg Include="$([MSBuild]::Escape($(RestoreConfigFile)))" Condition="'$(RestoreConfigFile)' != ''" />
+    </ItemGroup>
+    <CsharpcExecTool Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true'"
+                     Tool="$(CsharpcDotnetHost)"
+                     Arguments="@(_CsharpcLibLLVMRestoreArg)"
+                     WorkingDirectory="$(MSBuildProjectDirectory)"
+                     IgnoreExitCode="true">
       <Output TaskParameter="ExitCode" PropertyName="_CsharpcLibLLVMRestoreRc" />
-    </Exec>
-    <Exec Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and $([MSBuild]::IsOSPlatform('Windows'))"
-          WorkingDirectory="$(MSBuildProjectDirectory)"
-          IgnoreExitCode="true"
-          Command="&quot;$(CsharpcDotnetHost)&quot; restore &quot;$(_CsharpcLibLLVMProvisionProj)&quot; --nologo -v:q $(_CsharpcRestorePkgArg) $(_CsharpcRestoreCfgArg)">
-      <Output TaskParameter="ExitCode" PropertyName="_CsharpcLibLLVMRestoreRc" />
-    </Exec>
+    </CsharpcExecTool>
     <CsharpcCopyBundledLibLLVM Condition="'$(_CsharpcNeedsLibLLVMProvision)' == 'true' and '$(_CsharpcLibLLVMRestoreRc)' == '0' and Exists('$(_CsharpcLibLLVMProvisionDir)/obj/project.assets.json')"
                               AssetsFile="$(_CsharpcLibLLVMProvisionDir)/obj/project.assets.json"
                               HostRid="$(_CsharpcHostRid)"

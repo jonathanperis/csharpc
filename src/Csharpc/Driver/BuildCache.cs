@@ -40,6 +40,7 @@ internal static class BuildCache
         "CSHARPC_LD",
         "CSHARPC_DSYMUTIL",
         "CSHARPC_LINUX_NATIVE_TLS",
+        "CSHARPC_LLVM_PROFDATA",
         "CSHARPC_WASM_EH",
         "CSHARPC_NO_GENERATORS",
         "CSHARPC_NO_CORELIB",
@@ -361,6 +362,17 @@ internal static class BuildCache
         AppendOptionalFile(hash, o.PgoUseProfile, fileDigests);
         AppendOptionalFile(hash, inputs.EffectivePgoUsePath, fileDigests);
         AppendOptionalFile(hash, o.SampleProfile, fileDigests);
+        if (o.PgoUseProfile is not null)
+        {
+            var profdata = Pgo.FindLlvmProfdata(inputs.Toolchain.CC) ?? "";
+            AppendString(hash, profdata);
+            if (profdata.Length > 0)
+            {
+                var info = new FileInfo(profdata);
+                AppendInt64(hash, info.Exists ? info.Length : -1);
+                AppendInt64(hash, info.Exists ? info.LastWriteTimeUtc.Ticks : -1);
+            }
+        }
         AppendStringList(hash, inputs.LinkedShims.Order(StringComparer.Ordinal).ToList());
 
         // Environment variables that affect generated output or toolchain behavior.

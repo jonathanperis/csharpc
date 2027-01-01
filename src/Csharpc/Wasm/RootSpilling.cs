@@ -275,7 +275,15 @@ public static class RootSpilling
         Stack<LLVMValueRef> backwardEscape = new();
         HashSet<nint> escapes = [];
 
-        // Seed forward taint from ptrtoint and collect backward seeds for inttoptr / escapes.
+        // Seed forward taint from ptrtoint, i64+ parameters / non-benign call results (ABI-coerced
+        // 8-byte { ptr, i32 } values such as Span<T> on wasm32), and collect backward seeds for
+        // inttoptr / escapes.
+        for (var i = 0u; i < LLVMCountParams(fn); i++)
+        {
+            var param = LLVMGetParam(fn, i);
+            if (!TypeMayHoldReference(LLVMTypeOf(param)) && TypeCanHoldCoalescedSpan(LLVMTypeOf(param)))
+                tainted.Add(param.Handle);
+        }
         foreach (var bb in blocks)
         {
             for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
@@ -312,6 +320,10 @@ public static class RootSpilling
                         if (LLVMGetNumOperands(inst) > 0) backwardEscape.Push(LLVMGetOperand(inst, 0));
                         break;
                     case LLVMOpcode.Call or LLVMOpcode.Invoke:
+                        if (!TypeMayHoldReference(LLVMTypeOf(inst))
+                            && TypeCanHoldCoalescedSpan(LLVMTypeOf(inst))
+                            && !IsBenignScalarIntrinsic(inst))
+                            tainted.Add(inst.Handle);
                         if (!Ir.IsInlineAsmCall(inst))
                         {
                             var argCount = LLVMGetNumArgOperands(inst);
@@ -515,6 +527,26 @@ public static class RootSpilling
             || name.StartsWith("llvm.objectsize.", StringComparison.Ordinal);
     }
 
+    private static bool IsBenignScalarIntrinsic(LLVMValueRef call)
+    {
+        var callee = Ir.DirectCallee(call);
+        if (callee.IsNull) return false;
+        var name = Ir.Name(callee);
+        return name.StartsWith("llvm.ctlz.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.cttz.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.ctpop.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.fptosi.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.fptoui.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.abs.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.smax.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.smin.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.umax.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.umin.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.readcyclecounter", StringComparison.Ordinal)
+            || name.StartsWith("llvm.is.constant.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.objectsize.", StringComparison.Ordinal);
+    }
+
     private static bool OriginsAreOnlyAllocas(LLVMValueRef ptr, Dictionary<nint, List<nint>> ptrToAllocas, out List<nint> allocas)
     {
         allocas = [];
@@ -550,11 +582,14 @@ public static class RootSpilling
 
     private static bool IsPointerFreeGlobal(LLVMValueRef ptr)
     {
+        // Only immutable globals with pointer-free value types are guaranteed never to hold a
+        // runtime-stored GC reference; opaque-pointer mutable globals (e.g. [8 x i8] or i64) can
+        // receive a pointer store in another instruction or function.
         var cur = ptr;
         for (var depth = 0; depth < 8; depth++)
         {
             if (!LLVMIsAGlobalVariable(cur).IsNull)
-                return !TypeMayHoldReference(LLVMGlobalGetValueType(cur));
+                return LLVMIsGlobalConstant(cur) != 0 && !TypeMayHoldReference(LLVMGlobalGetValueType(cur));
             if (LLVMIsAInstruction(cur).IsNull) return false;
             var op = Ir.Opcode(cur);
             if (op is LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast or LLVMOpcode.Freeze)

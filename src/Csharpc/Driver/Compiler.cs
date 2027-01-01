@@ -297,7 +297,7 @@ public sealed class Compiler(CompilerOptions options)
             string? singleModuleCacheKey = null;
             var canSingleModuleCache = options.Emit == EmitKind.Exe && !options.Debug && !wasm && options.CacheDir is not null;
             byte[]? pgoCacheFingerprint = options.CacheDir is not null && (options.PgoUseProfile ?? options.SampleProfile) is { } pgoProfPath
-                ? ObjectCache.HashFile(pgoProfPath)
+                ? Pgo.ComputeCacheFingerprint(pgoProfPath, pgoProfile)
                 : null;
             if (options.OptLevel > 0)
             {
@@ -729,7 +729,10 @@ public sealed class Compiler(CompilerOptions options)
             if (ApplyProjectProperties(Path.GetFileName(project), root.ProjectDirectory, triple,
                 root.OptimizationPreference, root.InstructionSet, root.StackTraceSupport, root.StripSymbols,
                 root.FrameworkNativePath, root.AutoreleasePoolSupport, root.ExportUnmanagedEntrypoints,
-                projectSettings.RuntimeConfig, root.OpenSslPath) is { } propError)
+                projectSettings.RuntimeConfig, root.OpenSslPath,
+                root.StackTraceLineNumberSupport, root.IlcTrimMetadata, root.IlcGenerateDgmlFile, root.TypeMapEntryAssembly,
+                dgmlBasePath: Path.Combine(root.IntermediateOutputPath ?? Path.Combine(root.ProjectDirectory, "obj"), "csharpc", root.AssemblyName),
+                scanDgml: root.Symbols?.Optimize == true) is { } propError)
             {
                 exitCode = Fail(propError);
                 return null;
@@ -819,7 +822,10 @@ public sealed class Compiler(CompilerOptions options)
                 if (ApplyProjectProperties(Path.GetFileName(entryPath), Path.GetDirectoryName(entryPath)!, triple,
                     FileProp("OptimizationPreference"), FileProp("IlcInstructionSet"), FileProp("StackTraceSupport"),
                     FileProp("StripSymbols"), FileProp("IlcFrameworkNativePath"), FileProp("AutoreleasePoolSupport"),
-                    FileProp("IlcExportUnmanagedEntrypoints"), settings.RuntimeConfig, FileProp("CsharpcOpenSslPath")) is { } filePropError)
+                    FileProp("IlcExportUnmanagedEntrypoints"), settings.RuntimeConfig, FileProp("CsharpcOpenSslPath"),
+                    FileProp("StackTraceLineNumberSupport"), FileProp("IlcTrimMetadata"), FileProp("IlcGenerateDgmlFile"), FileProp("TypeMapEntryAssembly"),
+                    dgmlBasePath: Path.Combine(Path.GetDirectoryName(entryPath)!, Path.GetFileNameWithoutExtension(entryPath)),
+                    scanDgml: options.OptLevel > 0) is { } filePropError)
                 {
                     exitCode = Fail(filePropError);
                     return null;
@@ -1335,7 +1341,13 @@ public sealed class Compiler(CompilerOptions options)
         string? autoreleasePoolSupport,
         string? exportUnmanagedEntrypoints,
         IReadOnlyList<KeyValuePair<string, string>> runtimeConfig,
-        string? openSslPath = null)
+        string? openSslPath = null,
+        string? stackTraceLineNumberSupport = null,
+        string? ilcTrimMetadata = null,
+        string? ilcGenerateDgmlFile = null,
+        string? typeMapEntryAssembly = null,
+        string? dgmlBasePath = null,
+        bool scanDgml = false)
     {
         if (optimizationPreference is { Length: > 0 })
         {
@@ -1355,6 +1367,18 @@ public sealed class Compiler(CompilerOptions options)
         if (!TryParseBoolProperty(sourceName, "StackTraceSupport", stackTraceSupport, out var stackTrace, out boolError)) return boolError;
         if (stackTrace == false || SwitchValue(runtimeConfig, "System.Diagnostics.StackTrace.IsSupported") == false)
             options.StackTraces ??= false;
+        if (!TryParseBoolProperty(sourceName, "StackTraceLineNumberSupport", stackTraceLineNumberSupport, out var stackTraceLines, out boolError)) return boolError;
+        if (stackTraceLines is { } explicitLines) options.StackTraceLines = explicitLines;
+        if (!TryParseBoolProperty(sourceName, "IlcTrimMetadata", ilcTrimMetadata, out var trimMetadata, out boolError)) return boolError;
+        if (trimMetadata == false) options.ReflectionDataAll = true;
+        if (!TryParseBoolProperty(sourceName, "IlcGenerateDgmlFile", ilcGenerateDgmlFile, out var generateDgml, out boolError)) return boolError;
+        if (generateDgml == true && dgmlBasePath is not null)
+        {
+            options.DgmlLogPath ??= dgmlBasePath + ".codegen.dgml.xml";
+            if (scanDgml) options.ScanDgmlLogPath ??= dgmlBasePath + ".scan.dgml.xml";
+        }
+        if (options.TypeMapEntryAssembly is null && typeMapEntryAssembly is { Length: > 0 })
+            options.TypeMapEntryAssembly = typeMapEntryAssembly;
         if (!TryParseBoolProperty(sourceName, "AutoreleasePoolSupport", autoreleasePoolSupport, out _, out boolError)) return boolError;
         if (!TryParseBoolProperty(sourceName, "IlcExportUnmanagedEntrypoints", exportUnmanagedEntrypoints, out var exportEntrypoints, out boolError)) return boolError;
         if (exportEntrypoints is { } explicitExport) options.ExportUnmanagedEntryPoints ??= explicitExport;

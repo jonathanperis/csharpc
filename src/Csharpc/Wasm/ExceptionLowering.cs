@@ -54,7 +54,7 @@ public static class ExceptionLowering
 
         var graph = new Ir.CallGraph(m);
         var mayThrow = graph.Reaching(throwers, except: catching);
-        uint[] stalePreAttrs = [.. new[] { "nounwind", "noreturn" }.Select(Ir.KindOf).Where(k => k != 0)];
+        uint[] stalePreAttrs = [.. new[] { "nounwind", "noreturn", "speculatable" }.Select(Ir.KindOf).Where(k => k != 0)];
         if (stalePreAttrs.Length > 0)
         {
             foreach (var fn in Ir.DefinedFunctions(m))
@@ -114,7 +114,7 @@ public static class ExceptionLowering
         // may throw (and their call sites): Propagate() returns a zero/null value on an exceptional
         // exit, which would violate `nonnull`/`dereferenceable`/`range`/`noundef`/`returned` and let
         // post-lowering -O2 (IPSCCP/SimplifyCFG) treat exceptional propagation as UB.
-        uint[] staleFn = [.. new[] { "noreturn", "memory" }.Select(Ir.KindOf).Where(k => k != 0)];
+        uint[] staleFn = [.. new[] { "noreturn", "memory", "speculatable" }.Select(Ir.KindOf).Where(k => k != 0)];
         uint[] staleRet = [.. new[] { "noundef", "nonnull", "dereferenceable", "dereferenceable_or_null", "range" }.Select(Ir.KindOf).Where(k => k != 0)];
         var returnedKind = Ir.KindOf("returned");
         var nounwindKind = Ir.KindOf("nounwind");
@@ -177,11 +177,68 @@ public static class ExceptionLowering
 
     private static bool StoresException(LLVMValueRef fn, LLVMValueRef pending)
     {
-        foreach (var bb in Ir.Blocks(fn))
-            for (var inst = LLVMGetFirstInstruction(bb); !inst.IsNull; inst = LLVMGetNextInstruction(inst))
-                if (Ir.Opcode(inst) == LLVMOpcode.Store && LLVMGetOperand(inst, 1) == pending && LLVMIsNull(LLVMGetOperand(inst, 0)) == 0)
-                    return true;
+        // Track aliases of csrt_pending_exception within `fn` so stores through select/phi/gep/cast
+        // or helper pointers are still recognized as exception throws.
+        HashSet<nint> aliases = [];
+        Stack<LLVMValueRef> work = new();
+        void AddAlias(LLVMValueRef v)
+        {
+            if (aliases.Add(v.Handle)) work.Push(v);
+        }
+        AddAlias(pending);
+        while (work.TryPop(out var cur))
+        {
+            for (var use = LLVMGetFirstUse(cur); use != 0; use = LLVMGetNextUse(use))
+            {
+                var user = LLVMGetUser(use);
+                if (!LLVMIsAConstantExpr(user).IsNull)
+                {
+                    AddAlias(user);
+                    continue;
+                }
+                if (LLVMIsAInstruction(user).IsNull) continue;
+                var bb = LLVMGetInstructionParent(user);
+                if (bb.IsNull || LLVMGetBasicBlockParent(bb) != fn) continue;
+                switch (Ir.Opcode(user))
+                {
+                    case LLVMOpcode.GetElementPtr or LLVMOpcode.BitCast or LLVMOpcode.AddrSpaceCast
+                        or LLVMOpcode.Freeze or LLVMOpcode.PHI:
+                        AddAlias(user);
+                        break;
+                    case LLVMOpcode.Select when LLVMGetOperand(user, 1) == cur || LLVMGetOperand(user, 2) == cur:
+                        AddAlias(user);
+                        break;
+                    case LLVMOpcode.Store:
+                        if (LLVMGetOperand(user, 0) == cur) return true;
+                        if (LLVMGetOperand(user, 1) == cur && LLVMIsNull(LLVMGetOperand(user, 0)) == 0) return true;
+                        break;
+                    case LLVMOpcode.AtomicRMW or LLVMOpcode.AtomicCmpXchg:
+                        if (LLVMGetOperand(user, 0) == cur) return true;
+                        break;
+                    case LLVMOpcode.Ret:
+                        return true;
+                    case LLVMOpcode.Call or LLVMOpcode.Invoke:
+                        if (!IsBenignPendingUse(user)) return true;
+                        break;
+                    case LLVMOpcode.Load or LLVMOpcode.ICmp:
+                        break;
+                    default:
+                        return true;
+                }
+            }
+        }
         return false;
+    }
+
+    private static bool IsBenignPendingUse(LLVMValueRef call)
+    {
+        if (Ir.IsInlineAsmCall(call)) return false;
+        var callee = Ir.DirectCallee(call);
+        if (callee.IsNull) return false;
+        var name = Ir.Name(callee);
+        return name.StartsWith("llvm.dbg.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.lifetime.", StringComparison.Ordinal)
+            || name.StartsWith("llvm.invariant.", StringComparison.Ordinal);
     }
 
     private sealed class FunctionLowering(LLVMValueRef fn, LlvmContext llvm, IrBuilder b, LLVMValueRef pending, Func<LLVMValueRef, bool> mayThrow, bool catching, HashSet<nint> propagated)
