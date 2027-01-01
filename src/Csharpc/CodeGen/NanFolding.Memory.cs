@@ -286,14 +286,27 @@ public static partial class NanFolding
             pointer = Base(pointer);
             if (pointer == root) return true;
             if (!_holders.TryGetValue(root.Handle, out var holders) || holders.Count == 0) return false;
-            for (var depth = 0; depth <= MaxDepth * 4 && !LLVMIsAInstruction(pointer).IsNull
-                && LLVMGetInstructionOpcode(pointer) == LLVMOpcode.Load; depth++)
+            for (var depth = 0; depth <= MaxDepth * 4 && !LLVMIsAInstruction(pointer).IsNull; depth++)
             {
+                var op = LLVMGetInstructionOpcode(pointer);
+                if (op == LLVMOpcode.IntToPtr)
+                {
+                    var inner = LLVMGetOperand(pointer, 0);
+                    if (!LLVMIsAInstruction(inner).IsNull && LLVMGetInstructionOpcode(inner) == LLVMOpcode.Load)
+                    {
+                        pointer = Base(LLVMGetOperand(inner, 0));
+                        if (holders.Contains(pointer.Handle)) return true;
+                        continue;
+                    }
+                    // Non-round-trip inttoptr (e.g. pointer arithmetic on a loaded integer address): conservative.
+                    return true;
+                }
+                if (op != LLVMOpcode.Load) return false;
                 var src = Base(LLVMGetOperand(pointer, 0));
                 if (holders.Contains(src.Handle)) return true;
                 pointer = src;
             }
-            return !LLVMIsAInstruction(pointer).IsNull && LLVMGetInstructionOpcode(pointer) == LLVMOpcode.Load;
+            return !LLVMIsAInstruction(pointer).IsNull && LLVMGetInstructionOpcode(pointer) is LLVMOpcode.Load or LLVMOpcode.IntToPtr;
         }
 
         /// <summary>The object an address points into: through GEPs and address round trips (<see cref="RoundTrip"/>).</summary>
@@ -313,6 +326,50 @@ public static partial class NanFolding
             !LLVMIsAInstruction(value).IsNull && LLVMGetInstructionOpcode(value) == LLVMOpcode.IntToPtr
             && LLVMGetOperand(value, 0) is var integer && !LLVMIsAInstruction(integer).IsNull
             && LLVMGetInstructionOpcode(integer) == LLVMOpcode.PtrToInt ? LLVMGetOperand(integer, 0) : null;
+
+        /// <summary>
+        /// Collects every load of <paramref name="target"/> (following GEPs and <c>ptrtoint -&gt; inttoptr</c> round trips) onto
+        /// <paramref name="work"/>. Returns false if any load reads a non-pointer (e.g. <c>ldind.i</c> reading a held pointer as
+        /// an integer) or any address use cannot be followed.
+        /// </summary>
+        private bool CollectHolderLoads(LLVMValueRef target, HashSet<nint> seen, Stack<LLVMValueRef> work)
+        {
+            var stack = new Stack<LLVMValueRef>([target]);
+            var visited = new HashSet<nint> { target.Handle };
+            while (stack.Count > 0)
+            {
+                var cur = stack.Pop();
+                for (var u = LLVMGetFirstUse(cur); u != 0; u = LLVMGetNextUse(u))
+                {
+                    var user = LLVMGetUser(u);
+                    if (LLVMIsAInstruction(user).IsNull) return false;
+                    switch (LLVMGetInstructionOpcode(user))
+                    {
+                        case LLVMOpcode.Load when LLVMGetOperand(user, 0) == cur:
+                            if (user.Type.Kind != LLVMTypeKind.Pointer) return false;
+                            if (seen.Add(user.Handle)) work.Push(user);
+                            break;
+                        case LLVMOpcode.PtrToInt:
+                            for (var p = LLVMGetFirstUse(user); p != 0; p = LLVMGetNextUse(p))
+                                if (LLVMGetUser(p) is var back && !LLVMIsAInstruction(back).IsNull && LLVMGetInstructionOpcode(back) == LLVMOpcode.IntToPtr)
+                                {
+                                    if (visited.Add(back.Handle)) stack.Push(back);
+                                }
+                                else return false;
+                            break;
+                        case LLVMOpcode.GetElementPtr when LLVMGetOperand(user, 0) == cur && GepOffset(user) is not null:
+                            if (visited.Add(user.Handle)) stack.Push(user);
+                            break;
+                        case LLVMOpcode.Store when LLVMGetOperand(user, 1) == cur && LLVMGetOperand(user, 0) != cur:
+                        case LLVMOpcode.Call:
+                            break;
+                        default:
+                            return false;
+                    }
+                }
+            }
+            return true;
+        }
 
         /// <summary>
         /// Whether a local's address escapes: anything but a load from it, a store to it, a GEP of it with constant indices, a
@@ -351,14 +408,12 @@ public static partial class NanFolding
                         case LLVMOpcode.Store when LLVMGetOperand(user, 1) != value:
                             // Its address stored into another local: that local's loads carry it.
                             // If that holder's own address is stored anywhere (multi-level indirection like `int** pp = &p`),
-                            // treat this local as escaped so neither aliasing stores nor escapes through `*pp` are missed.
+                            // or if its loads cannot all be tracked as pointer loads (e.g. `ldind.i` -> `inttoptr`),
+                            // treat this local as escaped so neither aliasing stores nor escapes are missed.
                             if (LLVMGetOperand(user, 1) is var target && !LLVMIsAAllocaInst(target).IsNull && target != alloca && !Escapes(target)
-                                && !(_holders.TryGetValue(target.Handle, out var nested) && nested.Count > 0))
-                            {
+                                && !(_holders.TryGetValue(target.Handle, out var nested) && nested.Count > 0)
+                                && CollectHolderLoads(target, seen, work))
                                 holders.Add(target.Handle);
-                                for (var u = LLVMGetFirstUse(target); u != 0; u = LLVMGetNextUse(u))
-                                    if (LLVMGetUser(u) is var l && LLVMGetInstructionOpcode(l) == LLVMOpcode.Load && seen.Add(l.Handle)) work.Push(l);
-                            }
                             else escapes = true;
                             break;
                         case LLVMOpcode.GetElementPtr when LLVMGetOperand(user, 0) == value && GepOffset(user) is not null:

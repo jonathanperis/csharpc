@@ -285,5 +285,30 @@ namespace IlCorrectness
         // 11. Inherited generic and interface MemberRef resolution inside compiled IL.
         public static string TestInheritedMemberRefs<A>(GenericDerived<A> gd, ConcreteDerived cd, IGenericDerived<A> id, A value)
             => $"{gd.Describe(11, value)}|{gd.Pick(11)}|{gd.Pick(value, 2)}|{gd.First}:{gd.Second}|{cd.Describe(22, "ok")}|{id.Format(33, value)}|{id.Own(value)}";
+
+        // 12. Double-indirection store in compiled IL (Release folds `pp` into ldind.i + inttoptr).
+        public static unsafe uint DoubleIndirectionStoreA()
+        {
+            int i = unchecked((int)0x7F800001);
+            int* p = &i;
+            int** pp = &p;
+            **pp = 0x3F800000;
+            float f = *(float*)&i;
+            return BitConverter.SingleToUInt32Bits(f);
+        }
+
+        public static unsafe uint DoubleIndirectionStoreB()
+        {
+            int i = unchecked((int)0x7F800001);
+            int* p = &i;
+            int** pp = &p;
+            int* q = *pp;
+            *q = 0x3F800000;
+            float f = *(float*)&i;
+            return BitConverter.SingleToUInt32Bits(f);
+        }
+
+        // 13. conv.r.un; conv.r4 single rounding (IEEE-754).
+        public static uint UnsignedLongToFloatBits(ulong v) => BitConverter.SingleToUInt32Bits((float)v);
     }
 }
