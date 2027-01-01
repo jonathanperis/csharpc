@@ -1,0 +1,8 @@
+bcl4-sem-full: 0
+bcl5-non-sticky: True
+bcl5-still-abandoned: AbandonedMutexException
+bcl14-wrT: Handle is not initialized.
+bcl14-wr: Handle is not initialized.
+bcl45-same: same=True disposed=0
+bcl45-diff: kept=True disposedAfter=1
+bcl45-throw: disposed=1

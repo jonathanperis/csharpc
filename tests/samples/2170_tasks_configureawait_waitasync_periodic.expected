@@ -1,0 +1,15 @@
+bcl1-vals: 42 hello 12345678-1234-1234-1234-123456789abc 42,99
+bcl1-none: 99
+bcl1-fault: boom
+bcl1-cancel: True
+bcl1-ctx: 7 posts=0 | 8 posted=True
+bcl1-null: NullReferenceException
+bcl1-suppress: options True
+bcl1-bad: options
+bcl6-ct-bounded: True
+bcl6-tp-bounded: True
+bcl7: void=True int=True cont=True
+bcl8-live: True False OperationCanceledException True
+bcl8-pre: True False TaskCanceledException True
+bcl9: True True True True True True True True True True
+bcl43: for=100 foreach=100

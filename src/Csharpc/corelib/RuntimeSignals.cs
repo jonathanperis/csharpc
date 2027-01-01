@@ -191,10 +191,11 @@ namespace CsharpcCoreLib
                 if (s_reader != null) return 0;
                 int fd = SignalPipe();
                 if (fd < 0) return -fd;
-                s_reader = new Thread(() => ReadSignals(fd));
-                s_reader.IsBackground = true;
-                s_reader.Name = ".NET Signal Handler";
-                s_reader.Start();
+                var reader = new Thread(() => ReadSignals(fd));
+                reader.IsBackground = true;
+                reader.Name = ".NET Signal Handler";
+                reader.Start();
+                s_reader = reader;
                 return 0;
             }
         }

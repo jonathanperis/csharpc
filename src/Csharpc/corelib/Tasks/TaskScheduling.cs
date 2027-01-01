@@ -288,6 +288,8 @@ namespace CsharpcCoreLib
             {
                 TaskSchedulerImpl savedScheduler = t_currentScheduler;
                 ParentScope savedParent = t_parent;
+                IntPtr savedFlow = ExecutionFlow.RawCurrent;
+                SynchronizationContext savedContext = SynchronizationContext.Current;
                 t_currentScheduler = (options & TaskCreationOptions.HideScheduler) != 0 || scheduler is ThreadPoolTaskSchedulerImpl ? null : scheduler;
                 TResult result = default;
                 ParentScope scope = (options & TaskCreationOptions.DenyChildAttach) == 0
@@ -313,6 +315,8 @@ namespace CsharpcCoreLib
                     t_currentScheduler = savedScheduler;
                     t_parent = savedParent;
                     ColdTasks.SwapCurrent(savedTask);
+                    if (ExecutionFlow.RawCurrent != savedFlow) ExecutionFlow.RawCurrent = savedFlow;
+                    if (SynchronizationContext.Current != savedContext) SynchronizationContext.SetSynchronizationContext(savedContext);
                 }
                 if (scope != null) scope.BodyDone(error, canceled);
                 else finish(error == null ? null : new List<Exception>(1) { error }, canceled, result);
@@ -579,6 +583,7 @@ namespace CsharpcCoreLib
             TaskSupport.ParentScope savedParent = TaskSupport.t_parent;
             TaskSupport.t_currentScheduler = (_creationOptions & TaskCreationOptions.HideScheduler) != 0 || _scheduler is ThreadPoolTaskSchedulerImpl ? null : _scheduler;
             IntPtr savedFlow = ExecutionFlow.RawCurrent;
+            SynchronizationContext savedContext = SynchronizationContext.Current;
             if (_hasFlow)
             {
                 IntPtr desired = _flow == null ? IntPtr.Zero : CoreIntrinsics.ObjectToPointer(_flow);
@@ -608,6 +613,7 @@ namespace CsharpcCoreLib
                 TaskSupport.t_parent = savedParent;
                 ColdTasks.SwapCurrent(savedTask);
                 if (ExecutionFlow.RawCurrent != savedFlow) ExecutionFlow.RawCurrent = savedFlow;
+                if (SynchronizationContext.Current != savedContext) SynchronizationContext.SetSynchronizationContext(savedContext);
             }
             if (scope != null) scope.BodyDone(error, canceled);
             else Complete(error, null, canceled);
@@ -893,7 +899,7 @@ namespace CsharpcCoreLib
             if (task.IsCompleted)
             {
                 if (task.IsCompletedSuccessfully) return task.Result ?? Canceled<object>();
-                if (task.IsCanceled) return Canceled<object>();
+                if (task.IsCanceled) return CanceledWithToken<object>(task);
                 var faulted = new TaskCompletionSource<object>();
                 faulted.SetException(task.Exception.InnerExceptions);
                 return faulted.Task;
@@ -917,7 +923,7 @@ namespace CsharpcCoreLib
             if (task.IsCompleted)
             {
                 if (task.IsCompletedSuccessfully) return task.Result ?? Canceled<TResult>();
-                if (task.IsCanceled) return Canceled<TResult>();
+                if (task.IsCanceled) return CanceledWithToken<TResult>(task);
                 var faulted = new TaskCompletionSource<TResult>();
                 faulted.SetException(task.Exception.InnerExceptions);
                 return faulted.Task;
@@ -939,8 +945,14 @@ namespace CsharpcCoreLib
         private static bool Forward<T>(Task task, TaskCompletionSource<T> proxy)
         {
             if (task.IsFaulted) { proxy.TrySetException(task.Exception.InnerExceptions); return true; }
-            if (task.IsCanceled) { proxy.TrySetCanceled(); return true; }
+            if (task.IsCanceled) { proxy.TrySetCanceled(TaskCompletionFrom.TokenOf(task)); return true; }
             return false;
+        }
+
+        private static Task<T> CanceledWithToken<T>(Task task)
+        {
+            CancellationToken token = TaskCompletionFrom.TokenOf(task);
+            return token.CanBeCanceled ? Task.FromCanceled<T>(token) : Canceled<T>();
         }
 
         private static class CanceledCache<T>
@@ -1178,7 +1190,7 @@ namespace CsharpcCoreLib
                 if (task.IsCompleted)
                 {
                     if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
-                    else if (task.IsCanceled) tcs.TrySetCanceled();
+                    else if (task.IsCanceled) tcs.TrySetCanceled(TaskCompletionFrom.TokenOf(task));
                     else tcs.TrySetResult();
                 }
                 else if (cancellationToken.IsCancellationRequested) tcs.TrySetCanceled(cancellationToken);
@@ -1206,7 +1218,7 @@ namespace CsharpcCoreLib
                 if (reason == 0)
                 {
                     if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
-                    else if (task.IsCanceled) tcs.TrySetCanceled();
+                    else if (task.IsCanceled) tcs.TrySetCanceled(TaskCompletionFrom.TokenOf(task));
                     else tcs.TrySetResult();
                 }
                 else if (reason == 1) tcs.TrySetCanceled(cancellationToken);
@@ -1348,7 +1360,7 @@ namespace CsharpcCoreLib
                 if (task.IsCompleted)
                 {
                     if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
-                    else if (task.IsCanceled) tcs.TrySetCanceled();
+                    else if (task.IsCanceled) tcs.TrySetCanceled(TaskCompletionFrom.TokenOf(task));
                     else tcs.TrySetResult(task.Result);
                 }
                 else if (cancellationToken.IsCancellationRequested) tcs.TrySetCanceled(cancellationToken);
@@ -1373,7 +1385,7 @@ namespace CsharpcCoreLib
                 if (reason == 0)
                 {
                     if (task.IsFaulted) tcs.TrySetException(task.Exception.InnerExceptions);
-                    else if (task.IsCanceled) tcs.TrySetCanceled();
+                    else if (task.IsCanceled) tcs.TrySetCanceled(TaskCompletionFrom.TokenOf(task));
                     else tcs.TrySetResult(task.Result);
                 }
                 else if (reason == 1) tcs.TrySetCanceled(cancellationToken);
@@ -1452,6 +1464,7 @@ namespace CsharpcCoreLib
         private static readonly TimerCallback s_onTimer = static state => ((TimeProviderWaitState)state).Complete(2);
         private static readonly Action<object> s_onCancel = static state => ((TimeProviderWaitState)state).Complete(1);
 
+        private readonly TaskCompletionSource _signal = new TaskCompletionSource();
         private readonly CancellationToken _token;
         private readonly Action<int> _complete;
         private CancellationTokenRegistration _registration;
@@ -1491,13 +1504,20 @@ namespace CsharpcCoreLib
                 Interlocked.Exchange(ref _timer, null)?.Dispose();
             if (Volatile.Read(ref _completed) == 0)
             {
-                task.ContinueWith(_ => Complete(0), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                // WhenAny detaches K_WHEN_ANY from `task` as soon as `_signal` wins on timer/cancellation.
+                ((Task)Task.WhenAny(task, _signal.Task)).ContinueWith(static (winner, state) =>
+                {
+                    var self = (TimeProviderWaitState)state;
+                    if (Volatile.Read(ref self._completed) == 0 && !ReferenceEquals(((Task<Task>)winner).Result, self._signal.Task))
+                        self.Complete(0);
+                }, this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
 
         private void Complete(int reason)
         {
             if (Interlocked.Exchange(ref _completed, 1) != 0) return;
+            _signal.TrySetResult();
             Interlocked.Exchange(ref _timer, null)?.Dispose();
             _registration.Unregister();
             _complete(reason);
@@ -1508,9 +1528,9 @@ namespace CsharpcCoreLib
     {
         private static readonly Action<object> s_onCancel = static state => ((WaitAsyncTokenState)state).Complete();
 
+        private readonly TaskCompletionSource _signal = new TaskCompletionSource();
         private readonly CancellationToken _token;
         private readonly Action _complete;
-        private readonly Action _onTask;
         private CancellationTokenRegistration _registration;
         private int _completed;
 
@@ -1518,7 +1538,6 @@ namespace CsharpcCoreLib
         {
             _token = token;
             _complete = complete;
-            _onTask = Complete;
         }
 
         internal void Start(Task task)
@@ -1533,12 +1552,17 @@ namespace CsharpcCoreLib
                 }
             }
             if (Volatile.Read(ref _completed) == 0)
-                task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(_onTask);
+            {
+                // WhenAny detaches K_WHEN_ANY from `task` as soon as `_signal` wins on cancellation.
+                ((Task)Task.WhenAny(task, _signal.Task)).ContinueWith(static (_, state) =>
+                    ((WaitAsyncTokenState)state).Complete(), this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
         }
 
         private void Complete()
         {
             if (Interlocked.Exchange(ref _completed, 1) != 0) return;
+            _signal.TrySetResult();
             _registration.Unregister();
             _complete();
         }

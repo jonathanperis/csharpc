@@ -102,8 +102,9 @@ namespace CsharpcCoreLib
         {
             if (scheduler != null && scheduler.MaximumConcurrencyLevel > 0 && scheduler.MaximumConcurrencyLevel < degree)
                 degree = scheduler.MaximumConcurrencyLevel;
-            int cap = Math.Max(64, Environment.ProcessorCount * 4);
-            return degree > cap ? cap : Math.Max(1, degree);
+            if (degree == int.MaxValue)
+                return Math.Max(64, Environment.ProcessorCount * 4);
+            return Math.Max(1, degree);
         }
 
         internal static Task StartWorker(Action worker, TaskScheduler scheduler)
@@ -158,28 +159,49 @@ namespace CsharpcCoreLib
                     }
                 }
             };
-            // The calling thread takes part, as .NET's loop runs its first task inline.
-            if (degree <= 1)
+            bool customScheduler = scheduler != null && !ReferenceEquals(scheduler, TaskScheduler.Default);
+            if (!customScheduler)
             {
-                worker();
+                // The calling thread takes part, as .NET's loop runs its first task inline.
+                if (degree <= 1)
+                {
+                    worker();
+                }
+                else
+                {
+                    var helpers = new Task[degree - 1];
+                    int started = 0;
+                    try
+                    {
+                        for (; started < helpers.Length; started++) helpers[started] = StartWorker(worker, scheduler);
+                    }
+                    catch (Exception e)
+                    {
+                        exceptions.Enqueue(e);
+                        Volatile.Write(ref stop, 1);
+                        DrainStartedWorkers(helpers, started, exceptions);
+                        throw new AggregateException(exceptions);
+                    }
+                    worker();
+                    Task.WaitAll(helpers);
+                }
             }
             else
             {
-                var helpers = new Task[degree - 1];
+                var workers = new Task[degree];
                 int started = 0;
                 try
                 {
-                    for (; started < helpers.Length; started++) helpers[started] = StartWorker(worker, scheduler);
+                    for (; started < workers.Length; started++) workers[started] = StartWorker(worker, scheduler);
                 }
                 catch (Exception e)
                 {
                     exceptions.Enqueue(e);
                     Volatile.Write(ref stop, 1);
-                    DrainStartedWorkers(helpers, started, exceptions);
+                    DrainStartedWorkers(workers, started, exceptions);
                     throw new AggregateException(exceptions);
                 }
-                worker();
-                Task.WaitAll(helpers);
+                Task.WaitAll(workers);
             }
 
             if (!exceptions.IsEmpty) throw new AggregateException(exceptions);

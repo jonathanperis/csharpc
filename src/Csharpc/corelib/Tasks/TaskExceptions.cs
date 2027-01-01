@@ -47,7 +47,7 @@ namespace CsharpcCoreLib
             if (!completedTask.IsCompleted) throw new ArgumentException("The provided task must have already completed.", "completedTask");
         }
 
-        private static CancellationToken TokenOf(Task canceled)
+        internal static CancellationToken TokenOf(Task canceled)
         {
             try { canceled.GetAwaiter().GetResult(); }
             catch (OperationCanceledException e) { return e.CancellationToken; }

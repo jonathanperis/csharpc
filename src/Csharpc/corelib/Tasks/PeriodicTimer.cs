@@ -128,8 +128,8 @@ namespace CsharpcCoreLib
                 if (!_stopped) _signaled = false;
             }
             registration.Dispose();
-            // .NET 11 faults PeriodicTimer's ValueTaskSource with OperationCanceledException (not TaskCanceledException).
-            if (canceled) waiter.TrySetException(new OperationCanceledException(cancellationToken));
+            // .NET 11 reports IsCanceled=true, IsFaulted=false while throwing OperationCanceledException (not TaskCanceledException).
+            if (canceled) CoreIntrinsics.TryFaultAsyncTask(waiter.Task, new OperationCanceledException(cancellationToken));
             else waiter.TrySetResult(result);
         }
 
