@@ -1,0 +1,4 @@
+bstr null: ArgumentNullException(ptr)
+bstr ok: hello
+bstr neg: OutOfMemoryException
+unsafe addr(-1) match: True

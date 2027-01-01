@@ -1,0 +1,6 @@
+Load(null): ArgumentNullException(libraryPath)
+TryLoad(null): ArgumentNullException(libraryPath)
+GetExport(0,x): ArgumentNullException(handle)
+GetExport(1,null): ArgumentNullException(name)
+TryGetExport(0,x): ArgumentNullException(handle)
+TryGetExport(1,null): ArgumentNullException(name)

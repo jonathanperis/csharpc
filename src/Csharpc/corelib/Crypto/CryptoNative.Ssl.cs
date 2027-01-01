@@ -541,7 +541,7 @@ namespace CsharpcCoreLib
                     }
                 }
             }
-            int outcome = result > 0 ? result : leftover;
+            int outcome = result != 0 ? result : leftover;
             if (result == 0 && outputCap == 0 && leftover == 0 && (peekResult != 0 || SSL_pending(ssl) > 0))
                 *errorCode = peekResult < 0 ? SslGetError(ssl, peekResult) : SSL_ERROR_NONE;
             else
@@ -657,7 +657,7 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_SslCtxRemoveSession", Trigger + "CryptoNative_SslCtxRemoveSession")]
-        public static int SslCtxRemoveSession(IntPtr ctx, IntPtr session) => SSL_CTX_remove_session(ctx, session);
+        public static void SslCtxRemoveSession(IntPtr ctx, IntPtr session) => SSL_CTX_remove_session(ctx, session);
 
         [RuntimeExport("CryptoNative_SslGetServerName", Trigger + "CryptoNative_SslGetServerName")]
         public static byte* SslGetServerName(IntPtr ssl) => SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
@@ -790,10 +790,10 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_SslAddClientCAs", Trigger + "CryptoNative_SslAddClientCAs")]
-        public static int SslAddClientCAs(IntPtr ssl, IntPtr* x509s, uint count)
+        public static int SslAddClientCAs(IntPtr ssl, IntPtr* x509s, int count)
         {
-            if (x509s == null || ssl == IntPtr.Zero) return 0;
-            for (uint i = 0; i < count; i++)
+            if (count < 0 || (count > 0 && x509s == null) || ssl == IntPtr.Zero) return 0;
+            for (int i = 0; i < count; i++)
             {
                 int res = SSL_add_client_CA(ssl, x509s[i]);
                 if (res != 1) return res;
@@ -853,10 +853,11 @@ namespace CsharpcCoreLib
         public static IntPtr SslCtxGetData(IntPtr ctx) => SSL_CTX_get_ex_data(ctx, 0);
 
         [RuntimeExport("CryptoNative_SslSetAlpnProtos", Trigger + "CryptoNative_SslSetAlpnProtos")]
-        public static int SslSetAlpnProtos(IntPtr ssl, byte* protos, uint protosLen)
+        public static int SslSetAlpnProtos(IntPtr ssl, byte* protos, int protosLen)
         {
             ERR_clear_error();
-            return SSL_set_alpn_protos(ssl, protos, protosLen);
+            if (protosLen < 0 || (protosLen > 0 && protos == null)) return 1;
+            return SSL_set_alpn_protos(ssl, protos, (uint)protosLen);
         }
 
         [RuntimeExport("CryptoNative_SslGet0AlpnSelected", Trigger + "CryptoNative_SslGet0AlpnSelected")]

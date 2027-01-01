@@ -637,6 +637,7 @@ namespace CsharpcCoreLib
             return (IntPtr)NativeMemoryImpl.Realloc((void*)pv, (nuint)(nint)cb);
         }
         public static void FreeHGlobal(IntPtr hglobal) => Libc.free((void*)hglobal);
+        // Rejects negative sizes with OutOfMemoryException (safer than .NET 11 Linux, which casts -1 to (uint)-1 and allocates 4 GiB).
         public static IntPtr AllocCoTaskMem(int cb) => (IntPtr)Libc.Alloc((nuint)cb);
         public static IntPtr ReAllocCoTaskMem(IntPtr pv, int cb)
         {
@@ -686,7 +687,15 @@ namespace CsharpcCoreLib
 #endif
         }
 
-        public static string PtrToStringBSTR(IntPtr ptr) => ptr == IntPtr.Zero ? null : new string((char*)ptr, 0, *(int*)((byte*)ptr - 4) >> 1);
+        public static string PtrToStringBSTR(IntPtr ptr)
+        {
+            if (ptr == IntPtr.Zero) throw new ArgumentNullException("ptr");
+            uint byteLen = *(uint*)((byte*)ptr - 4);
+            uint charLen = byteLen >> 1;
+            if (byteLen > (uint)int.MaxValue || charLen > (uint)int.MaxValue)
+                throw NativeMemoryImpl.OutOfMemory();
+            return new string((char*)ptr, 0, (int)charLen);
+        }
 
         public static void FreeBSTR(IntPtr ptr)
         {
@@ -753,7 +762,7 @@ namespace CsharpcCoreLib
         {
             ArgumentNullException.ThrowIfNull(arr);
             return (IntPtr)((byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(arr))
-                + (nuint)index * (nuint)CoreIntrinsics.SizeOf<T>());
+                + (nuint)(uint)index * (nuint)CoreIntrinsics.SizeOf<T>());
         }
 
         // Marshal.Copy between arrays of primitives and native memory: the array range is checked like the span
@@ -945,7 +954,8 @@ namespace CsharpcCoreLib
     {
         public static IntPtr Load(string libraryPath)
         {
-            if (libraryPath != null && libraryPath.Length <= 80)
+            if (libraryPath == null) throw new ArgumentNullException("libraryPath");
+            if (libraryPath.Length <= 80)
             {
                 byte* buf = stackalloc byte[256];
                 bool ascii = true;
@@ -989,6 +999,7 @@ namespace CsharpcCoreLib
 
         public static bool TryLoad(string libraryPath, out IntPtr handle)
         {
+            if (libraryPath == null) throw new ArgumentNullException("libraryPath");
             byte* name = Utf8.ToNative(libraryPath);
             try { handle = (IntPtr)Libc.csrt_pinvoke_load_library(name, 0); }
             finally { Libc.free(name); }
@@ -1011,6 +1022,8 @@ namespace CsharpcCoreLib
 
         public static IntPtr GetExport(IntPtr handle, string name)
         {
+            if (handle == IntPtr.Zero) throw new ArgumentNullException("handle");
+            if (name == null) throw new ArgumentNullException("name");
             byte* entry = Utf8.ToNative(name);
             try { return (IntPtr)Libc.csrt_native_library_get_export((void*)handle, entry, 1); }
             finally { Libc.free(entry); }
@@ -1018,12 +1031,15 @@ namespace CsharpcCoreLib
 
         public static bool TryGetExport(IntPtr handle, string name, out IntPtr address)
         {
+            if (handle == IntPtr.Zero) throw new ArgumentNullException("handle");
+            if (name == null) throw new ArgumentNullException("name");
             byte* entry = Utf8.ToNative(name);
             try { address = (IntPtr)Libc.csrt_native_library_get_export((void*)handle, entry, 0); }
             finally { Libc.free(entry); }
             return address != IntPtr.Zero;
         }
 
+        // Handles are shared with the P/Invoke library cache (src/runtime/pinvoke.c), so Free is intentionally a no-op to avoid unloading active P/Invoke targets.
         public static void Free(IntPtr handle) { }
 
         public static IntPtr GetMainProgramHandle() => Posix.GetMainProgramHandle();
@@ -1343,12 +1359,18 @@ namespace CsharpcCoreLib
         /// <summary>PtrToStringAnsi: CP_ACP; <paramref name="length"/> &lt; 0 means NUL-terminated.</summary>
         public static string FromAnsi(byte* p, int length)
         {
+            if (p == null) return null;
             if (length < 0) { length = 0; while (p[length] != 0) length++; }
             if (length == 0) return "";
             int n = MultiByteToWideChar(CP_ACP, 0, p, length, null, 0);
+            if (n <= 0) return "";
             char[] chars = new char[n];
-            fixed (char* c = chars) MultiByteToWideChar(CP_ACP, 0, p, length, c, n);
-            return new string(chars);
+            fixed (char* c = chars)
+            {
+                int written = MultiByteToWideChar(CP_ACP, 0, p, length, c, n);
+                if (written <= 0) return "";
+                return new string(chars, 0, written);
+            }
         }
 
         /// <summary>.NET's Interop.Kernel32.GetMessage: FormatMessage text with trailing whitespace and
@@ -1376,13 +1398,20 @@ namespace CsharpcCoreLib
 
         public static void FromNative(System.Text.StringBuilder sb, byte* buf, int encoding)
         {
-            if (sb != null && buf != null)
+            if (buf == null) return;
+            try
             {
-                string s = CoreIntrinsics.csrt_pinvoke_string_from_native(buf, encoding, false);
-                sb.Clear();
-                if (s != null) sb.Append(s);
+                if (sb != null)
+                {
+                    string s = CoreIntrinsics.csrt_pinvoke_string_from_native(buf, encoding, false);
+                    sb.Clear();
+                    if (s != null) sb.Append(s);
+                }
             }
-            if (buf != null) CoreIntrinsics.csrt_pinvoke_free(buf);
+            finally
+            {
+                CoreIntrinsics.csrt_pinvoke_free(buf);
+            }
         }
 
         public static void Free(byte* buf)

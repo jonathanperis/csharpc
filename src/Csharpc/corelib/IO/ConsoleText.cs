@@ -171,19 +171,65 @@ namespace CsharpcCoreLib
         public static void Write(char[] buffer) => Console.Write(new string(buffer));
         public static void WriteLine(char[] buffer) => Console.WriteLine(new string(buffer));
 
-        // CancelKeyPress registration surface (live SIGINT dispatch requires a dedicated signal-pipe thread;
-        // never invoke managed delegates inside a signal handler or touch GC signals).
         private static readonly object s_cancelLock = new object();
         private static ConsoleCancelEventHandler s_cancelKeyPress;
+#if !CSHARPC_TARGET_WASI
+        private static System.Runtime.InteropServices.PosixSignalRegistration s_sigIntReg;
+        private static System.Runtime.InteropServices.PosixSignalRegistration s_sigQuitReg;
+
+        private static void OnCancelSignal(System.Runtime.InteropServices.PosixSignalContext context)
+        {
+            ConsoleCancelEventHandler handlers;
+            lock (s_cancelLock) handlers = s_cancelKeyPress;
+            if (handlers == null) return;
+            var key = context.Signal == System.Runtime.InteropServices.PosixSignal.SIGQUIT
+                ? ConsoleSpecialKey.ControlBreak
+                : ConsoleSpecialKey.ControlC;
+            var args = (ConsoleCancelEventArgs)(object)new ConsoleCancelEventArgsImpl(key);
+            handlers(null, args);
+            if (args.Cancel) context.Cancel = true;
+        }
+#endif
 
         public static void add_CancelKeyPress(ConsoleCancelEventHandler value)
         {
-            lock (s_cancelLock) s_cancelKeyPress = (ConsoleCancelEventHandler)Delegate.Combine(s_cancelKeyPress, value);
+            if (value == null) return;
+            lock (s_cancelLock)
+            {
+                bool wasEmpty = s_cancelKeyPress == null;
+                s_cancelKeyPress = (ConsoleCancelEventHandler)Delegate.Combine(s_cancelKeyPress, value);
+#if !CSHARPC_TARGET_WASI
+                if (wasEmpty && s_cancelKeyPress != null)
+                {
+                    s_sigIntReg = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+                        System.Runtime.InteropServices.PosixSignal.SIGINT, OnCancelSignal);
+                    try
+                    {
+                        s_sigQuitReg = System.Runtime.InteropServices.PosixSignalRegistration.Create(
+                            System.Runtime.InteropServices.PosixSignal.SIGQUIT, OnCancelSignal);
+                    }
+                    catch (PlatformNotSupportedException) { }
+                }
+#endif
+            }
         }
 
         public static void remove_CancelKeyPress(ConsoleCancelEventHandler value)
         {
-            lock (s_cancelLock) s_cancelKeyPress = (ConsoleCancelEventHandler)Delegate.Remove(s_cancelKeyPress, value);
+            if (value == null) return;
+            lock (s_cancelLock)
+            {
+                s_cancelKeyPress = (ConsoleCancelEventHandler)Delegate.Remove(s_cancelKeyPress, value);
+#if !CSHARPC_TARGET_WASI
+                if (s_cancelKeyPress == null)
+                {
+                    s_sigIntReg?.Dispose();
+                    s_sigIntReg = null;
+                    s_sigQuitReg?.Dispose();
+                    s_sigQuitReg = null;
+                }
+#endif
+            }
         }
     }
 

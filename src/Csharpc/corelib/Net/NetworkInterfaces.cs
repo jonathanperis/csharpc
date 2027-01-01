@@ -107,14 +107,16 @@ namespace CsharpcCoreLib
         {
             const int AF_INET6 = 30;
             byte* list;
-            if (SystemNative.getifaddrs((void**)&list) != 0) throw new InvalidOperationException("getifaddrs failed (errno " + Marshal.GetLastSystemError() + ").");
+            if (SystemNative.getifaddrs((void**)&list) != 0) throw new NetworkInformationException(Marshal.GetLastSystemError());
             try
             {
                 var byName = new Dictionary<string, UnicastIPAddressInformationCollectionImpl>();
                 var collections = new List<UnicastIPAddressInformationCollectionImpl>();
                 for (byte* entry = list; entry != null; entry = *(byte**)entry)
                 {
-                    string name = Marshal.PtrToStringUTF8((IntPtr)(*(byte**)(entry + 8)));
+                    byte* namePtr = *(byte**)(entry + 8);
+                    if (namePtr == null) continue;
+                    string name = Marshal.PtrToStringUTF8((IntPtr)namePtr);
                     if (!byName.TryGetValue(name, out var collection))
                     {
                         collection = new UnicastIPAddressInformationCollectionImpl();
@@ -123,19 +125,32 @@ namespace CsharpcCoreLib
                     }
                     byte* sockaddr = *(byte**)(entry + 24);
                     if (sockaddr == null) continue;
+                    int saLen = sockaddr[0];
                     int family = sockaddr[1];
                     IPAddress address = null;
-                    if (family == 2)
+                    if (family == 2 && saLen >= 8)
                     {
                         Span<byte> v4 = stackalloc byte[4];
                         v4[0] = sockaddr[4]; v4[1] = sockaddr[5]; v4[2] = sockaddr[6]; v4[3] = sockaddr[7];
                         address = new IPAddress(v4);
                     }
-                    else if (family == AF_INET6)
+                    else if (family == AF_INET6 && saLen >= 28)
                     {
                         Span<byte> v6 = stackalloc byte[16];
                         for (int i = 0; i < 16; i++) v6[i] = sockaddr[8 + i];
-                        address = new IPAddress(v6, *(uint*)(sockaddr + 24));
+                        uint scopeId = *(uint*)(sockaddr + 24);
+                        // BSD/macOS KAME embeds the interface index in bytes 2..3 of link-local and interface/link-local multicast addresses.
+                        if ((v6[0] == 0xFE && (v6[1] & 0xC0) == 0x80) || (v6[0] == 0xFF && (v6[1] & 0x0F) <= 2))
+                        {
+                            uint embedded = ((uint)v6[2] << 8) | v6[3];
+                            if (embedded != 0)
+                            {
+                                if (scopeId == 0) scopeId = embedded;
+                                v6[2] = 0;
+                                v6[3] = 0;
+                            }
+                        }
+                        address = new IPAddress(v6, scopeId);
                     }
                     if (address != null) collection.AddInternal((UnicastIPAddressInformation)(object)new AdapterAddress(address));
                 }

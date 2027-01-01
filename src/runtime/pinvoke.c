@@ -127,6 +127,7 @@ static bool ends_with(const char* s, const char* suffix) {
 }
 
 static void* load_library_win32(const char* name, uint8_t throw_on_error, bool app_first) {
+    if (!name) return NULL;
     pthread_mutex_lock(&s_library_lock);
     for (int i = 0; i < s_library_count; i++)
         if (strcmp(s_libraries[i].name, name) == 0 && s_libraries[i].app_first == app_first) { void* h = s_libraries[i].handle; pthread_mutex_unlock(&s_library_lock); return h; }
@@ -259,6 +260,7 @@ static void* open_variants(const char* directory, const char* name) {
 }
 
 static void* load_library(const char* name, bool throw_on_error, bool app_first) {
+    if (!name) return NULL;
     pthread_mutex_lock(&s_library_lock);
     for (int i = 0; i < s_library_count; i++)
         if (strcmp(s_libraries[i].name, name) == 0 && s_libraries[i].app_first == app_first) { void* h = s_libraries[i].handle; pthread_mutex_unlock(&s_library_lock); return h; }
@@ -345,10 +347,10 @@ CSRT_THROWS void csrt_pinvoke_missing_entry(const char* library, const char* ent
 }
 
 void* csrt_native_library_get_export(void* handle, const char* entry, uint8_t throw_on_error) {
-    void* symbol = handle ? find_symbol(handle, entry) : NULL;
+    void* symbol = (handle && entry) ? find_symbol(handle, entry) : NULL;
     if (!symbol && throw_on_error)
         csrt_throw(&csrt_MT_System_EntryPointNotFoundException.header,
-                   message("Unable to find an entry point named '%s' in " LIBRARY_KIND ".%s", entry, ""));
+                   message("Unable to find an entry point named '%s' in " LIBRARY_KIND ".%s", entry ? entry : "", ""));
     return symbol;
 }
 

@@ -69,7 +69,7 @@ namespace CsharpcCoreLib
             else s.Append(" (").Append(HResultValue.ToString("X8", System.Globalization.CultureInfo.InvariantCulture)).Append(", ").Append(native).Append(')');
             string message = Message;
             if (!string.IsNullOrEmpty(message)) s.Append(": ").Append(message);
-            if (InnerException != null) s.Append(Environment.NewLine).Append(" ---> ").Append(InnerException.ToString());
+            if (InnerException != null) s.Append(" ---> ").Append(InnerException.ToString());
             string stackTrace = StackTrace;
             if (stackTrace != null) s.Append(Environment.NewLine).Append(stackTrace);
             return s.ToString();

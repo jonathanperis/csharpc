@@ -956,6 +956,7 @@ namespace CsharpcCoreLib
 #else
             const int F_SETFD = 2;
             int native = ConvertOpenFlags(flags);
+            if (native == -1) return Fail(EINVAL);
             int r;
             while ((r = fcntl_int(Fd(fd), F_SETFD, native)) < 0 && Errno == EINTR) { }
             return r;

@@ -62,7 +62,7 @@ namespace CsharpcCoreLib
 
         private const int GSS_C_INITIATE = 1, GSS_C_ACCEPT = 2, GSS_C_GSS_CODE = 1, GSS_C_MECH_CODE = 2;
         private const uint GSS_C_INDEFINITE = 0xFFFFFFFF, GSS_C_QOP_DEFAULT = 0, GSS_S_COMPLETE = 0, GSS_S_BAD_NAME = 2u << 16,
-            GSS_S_BAD_BINDINGS = 4u << 16, GSS_S_FAILURE = 13u << 16, GSS_S_UNAVAILABLE = 16u << 16, GSS_C_IDENTIFY_FLAG = 0x2000;
+            GSS_S_BAD_BINDINGS = 4u << 16, GSS_S_DEFECTIVE_TOKEN = 9u << 16, GSS_S_FAILURE = 13u << 16, GSS_S_UNAVAILABLE = 16u << 16, GSS_C_IDENTIFY_FLAG = 0x2000;
         private const uint PAL_GSS_NEGOTIATE = 0, PAL_GSS_NTLM = 1, PAL_GSS_KERBEROS = 2;
 
         // MIT krb5 has no GSS_SPNEGO_MECHANISM: the shim's own SPNEGO (RFC 4178), NTLM and krb5 principal-name OIDs.
@@ -205,36 +205,48 @@ namespace CsharpcCoreLib
             DisplayStatus(minorStatus, statusValue, GSS_C_GSS_CODE, outBuffer);
 
         [RuntimeExport("NetSecurityNative_ImportUserName", Trigger + "NetSecurityNative_ImportUserName")]
-        public static uint ImportUserName(uint* minorStatus, byte* inputName, uint inputNameLen, void** outputName)
+        public static uint ImportUserName(uint* minorStatus, byte* inputName, int inputNameLen, void** outputName)
         {
-            var inputNameBuffer = new GssBufferDesc { Length = inputNameLen, Value = inputName };
+            if (inputNameLen < 0 || (inputName == null && inputNameLen > 0))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                if (outputName != null) *outputName = null;
+                return GSS_S_BAD_NAME;
+            }
+            var inputNameBuffer = new GssBufferDesc { Length = (nuint)inputNameLen, Value = inputName };
             return gss_import_name(minorStatus, &inputNameBuffer, GSS_C_NT_USER_NAME, outputName);
         }
 
         [RuntimeExport("NetSecurityNative_ImportPrincipalName", Trigger + "NetSecurityNative_ImportPrincipalName")]
-        public static uint ImportPrincipalName(uint* minorStatus, byte* inputName, uint inputNameLen, void** outputName)
+        public static uint ImportPrincipalName(uint* minorStatus, byte* inputName, int inputNameLen, void** outputName)
         {
+            if (inputNameLen < 0 || (inputName == null && inputNameLen > 0))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                if (outputName != null) *outputName = null;
+                return GSS_S_BAD_NAME;
+            }
             // SERVICE/HOST becomes GSS_C_NT_HOSTBASED_SERVICE's SERVICE@HOST; SERVICE/HOST@REALM is a full Kerberos principal, imported as is.
             long slash = -1, at = -1;
-            for (uint i = 0; i < inputNameLen; i++)
+            for (int i = 0; i < inputNameLen; i++)
             {
                 if (inputName[i] == (byte)'/' && slash < 0) slash = i;
                 if (inputName[i] == (byte)'@' && at < 0) at = i;
             }
             if (slash >= 0 && at >= 0)
             {
-                var principal = new GssBufferDesc { Length = inputNameLen, Value = inputName };
+                var principal = new GssBufferDesc { Length = (nuint)inputNameLen, Value = inputName };
                 return gss_import_name(minorStatus, &principal, s_krb5PrincipalNameOidDesc, outputName);
             }
             byte* inputNameCopy = null;
             if (slash >= 0)
             {
-                inputNameCopy = (byte*)NativeMemory.Alloc(inputNameLen);
+                inputNameCopy = (byte*)NativeMemory.Alloc((nuint)inputNameLen);
                 Buffer.MemoryCopy(inputName, inputNameCopy, inputNameLen, inputNameLen);
                 inputNameCopy[slash] = (byte)'@';
                 inputName = inputNameCopy;
             }
-            var inputNameBuffer = new GssBufferDesc { Length = inputNameLen, Value = inputName };
+            var inputNameBuffer = new GssBufferDesc { Length = (nuint)inputNameLen, Value = inputName };
             uint result = gss_import_name(minorStatus, &inputNameBuffer, GSS_C_NT_HOSTBASED_SERVICE, outputName);
             if (inputNameCopy != null) NativeMemory.Free(inputNameCopy);
             return result;
@@ -263,10 +275,16 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("NetSecurityNative_InitiateCredWithPassword", Trigger + "NetSecurityNative_InitiateCredWithPassword")]
-        public static uint InitiateCredWithPassword(uint* minorStatus, int packageType, void* desiredName, byte* password, uint passwdLen, void** outputCredHandle)
+        public static uint InitiateCredWithPassword(uint* minorStatus, int packageType, void* desiredName, byte* password, int passwdLen, void** outputCredHandle)
         {
+            if (passwdLen < 0 || (password == null && passwdLen > 0))
+            {
+                if (minorStatus != null) *minorStatus = 0;
+                if (outputCredHandle != null) *outputCredHandle = null;
+                return GSS_S_FAILURE;
+            }
             var set = new GssOidSetDesc { Count = 1, Elements = MechFor((uint)packageType) };
-            var passwordBuffer = new GssBufferDesc { Length = passwdLen, Value = password };
+            var passwordBuffer = new GssBufferDesc { Length = (nuint)passwdLen, Value = password };
             return gss_acquire_cred_with_password(minorStatus, desiredName, &passwordBuffer, 0, &set, GSS_C_INITIATE, outputCredHandle, null, null);
         }
 
@@ -275,16 +293,16 @@ namespace CsharpcCoreLib
 
         [RuntimeExport("NetSecurityNative_InitSecContext", Trigger + "NetSecurityNative_InitSecContext")]
         public static uint InitSecContext(uint* minorStatus, void* claimantCredHandle, void** contextHandle, uint packageType, void* targetName,
-            uint reqFlags, byte* inputBytes, uint inputLength, PalGssBuffer* outBuffer, uint* retFlags, int* isNtlmUsed) =>
+            uint reqFlags, byte* inputBytes, int inputLength, PalGssBuffer* outBuffer, uint* retFlags, int* isNtlmUsed) =>
             InitSecContextEx(minorStatus, claimantCredHandle, contextHandle, packageType, null, 0, targetName, reqFlags, inputBytes, inputLength,
                 outBuffer, retFlags, isNtlmUsed);
 
         [RuntimeExport("NetSecurityNative_InitSecContextEx", Trigger + "NetSecurityNative_InitSecContextEx")]
         public static uint InitSecContextEx(uint* minorStatus, void* claimantCredHandle, void** contextHandle, uint packageType, void* cbt, int cbtSize,
-            void* targetName, uint reqFlags, byte* inputBytes, uint inputLength, PalGssBuffer* outBuffer, uint* retFlags, int* isNtlmUsed)
+            void* targetName, uint reqFlags, byte* inputBytes, int inputLength, PalGssBuffer* outBuffer, uint* retFlags, int* isNtlmUsed)
         {
-            // A negative size would become a huge size_t that GSS reads past.
-            if (cbtSize < 0)
+            // A negative size would become a huge size_t that GSS reads past; a null buffer with positive size must not silently drop channel bindings.
+            if (cbtSize < 0 || (cbt == null && cbtSize > 0))
             {
                 *minorStatus = 0;
                 outBuffer->Length = 0;
@@ -293,9 +311,18 @@ namespace CsharpcCoreLib
                 *isNtlmUsed = 0;
                 return GSS_S_BAD_BINDINGS;
             }
+            if (inputLength < 0 || (inputBytes == null && inputLength > 0))
+            {
+                *minorStatus = 0;
+                outBuffer->Length = 0;
+                outBuffer->Data = null;
+                *retFlags = 0;
+                *isNtlmUsed = 0;
+                return GSS_S_DEFECTIVE_TOKEN;
+            }
             GssOidDesc* krbMech = gss_mech_krb5;
             GssOidDesc* desiredMech = MechFor(packageType);
-            var inputToken = new GssBufferDesc { Length = inputLength, Value = inputBytes };
+            var inputToken = new GssBufferDesc { Length = (nuint)inputLength, Value = inputBytes };
             var gssBuffer = new GssBufferDesc();
             GssOidDesc* outmech = null;
             var gssCbt = new GssChannelBindings();
@@ -310,9 +337,9 @@ namespace CsharpcCoreLib
 
         [RuntimeExport("NetSecurityNative_AcceptSecContext", Trigger + "NetSecurityNative_AcceptSecContext")]
         public static uint AcceptSecContext(uint* minorStatus, void* acceptorCredHandle, void** contextHandle, void* cbt, int cbtSize, byte* inputBytes,
-            uint inputLength, PalGssBuffer* outBuffer, uint* retFlags, int* isNtlmUsed)
+            int inputLength, PalGssBuffer* outBuffer, uint* retFlags, int* isNtlmUsed)
         {
-            if (cbtSize < 0)
+            if (cbtSize < 0 || (cbt == null && cbtSize > 0))
             {
                 *minorStatus = 0;
                 outBuffer->Length = 0;
@@ -321,7 +348,16 @@ namespace CsharpcCoreLib
                 *isNtlmUsed = 0;
                 return GSS_S_BAD_BINDINGS;
             }
-            var inputToken = new GssBufferDesc { Length = inputLength, Value = inputBytes };
+            if (inputLength < 0 || (inputBytes == null && inputLength > 0))
+            {
+                *minorStatus = 0;
+                outBuffer->Length = 0;
+                outBuffer->Data = null;
+                *retFlags = 0;
+                *isNtlmUsed = 0;
+                return GSS_S_DEFECTIVE_TOKEN;
+            }
+            var inputToken = new GssBufferDesc { Length = (nuint)inputLength, Value = inputBytes };
             var gssBuffer = new GssBufferDesc();
             var gssCbt = new GssChannelBindings();
             gssCbt.ApplicationData.Length = (nuint)cbtSize;

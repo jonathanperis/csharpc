@@ -568,7 +568,16 @@ namespace CsharpcCoreLib
                     }
                     try
                     {
-                        if (!_weakWatcher.TryGetTarget(out FileSystemWatcherImpl fsw)) return;
+                        if (!_weakWatcher.TryGetTarget(out FileSystemWatcherImpl fsw))
+                        {
+                            Stop();
+                            lock (_eventQueue)
+                            {
+                                _eventQueue.Clear();
+                                _draining = false;
+                            }
+                            return;
+                        }
                         if (ev.Type == WatcherEvent.ErrorType)
                         {
                             fsw.OnError(new ErrorEventArgs(ev.Exception));

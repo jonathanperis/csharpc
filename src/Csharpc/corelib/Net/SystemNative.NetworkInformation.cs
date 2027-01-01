@@ -40,18 +40,18 @@ namespace CsharpcCoreLib
             _ => NitUnknown,
         };
 
-        /// <summary>mask2prefix over a copy of the netmask bytes: whole 0xff bytes, then the bits of the next byte shifted out until it is zero.</summary>
+        /// <summary>mask2prefix: whole 0xff bytes, then leading 1-bits of the next byte.</summary>
         private static byte MaskToPrefix(byte* mask, int length)
         {
             if (mask == null) return (byte)(length * 8);
-            byte* copy = stackalloc byte[16];
-            Buffer.MemoryCopy(mask, copy, 16, length);
             byte len = 0;
             int i = 0;
-            while (i < length && copy[i] == 0xff) { len += 8; i++; }
+            while (i < length && mask[i] == 0xff) { len += 8; i++; }
             if (i < length)
-                while (copy[i] != 0) { len++; copy[i] = (byte)(copy[i] << 1); }
-            if (len == 0 && length == 4) len = 32;
+            {
+                byte b = mask[i];
+                while ((b & 0x80) != 0) { len++; b <<= 1; }
+            }
             return len;
         }
 
@@ -61,7 +61,8 @@ namespace CsharpcCoreLib
         private static byte NetmaskPrefix(void* ifa, int family)
         {
             byte* netmask = IfaNetmask(ifa);
-            return family == AF_INET ? MaskToPrefix(netmask == null ? null : netmask + 4, 4) : MaskToPrefix(netmask == null ? null : netmask + 8, 16);
+            if (netmask == null || ReadFamily(netmask) != family) return (byte)(family == AF_INET ? 32 : 128);
+            return family == AF_INET ? MaskToPrefix(netmask + 4, 4) : MaskToPrefix(netmask + 8, 16);
         }
 
         // IpAddressInfo: InterfaceIndex, AddressBytes[16], NumAddressBytes, PrefixLength, padding (24 bytes).

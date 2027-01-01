@@ -132,9 +132,10 @@ namespace CsharpcCoreLib
         }
 
         [RuntimeExport("CryptoNative_X509ExtensionDestroy", Trigger + "CryptoNative_X509ExtensionDestroy")]
-        public static void X509ExtensionDestroy(IntPtr a)
+        public static int X509ExtensionDestroy(IntPtr a)
         {
             if (a != IntPtr.Zero) X509_EXTENSION_free(a);
+            return 1;
         }
 
         [RuntimeExport("CryptoNative_X509V3ExtPrint", Trigger + "CryptoNative_X509V3ExtPrint")]
