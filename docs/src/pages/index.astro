@@ -11,12 +11,13 @@ import SupportBlock from '../components/SupportBlock.astro';
 import SearchPalette from '../components/docs/SearchPalette.astro';
 import Footer from '../components/home/Footer.astro';
 import { corpusStats } from '../lib/nav';
+import { loadRuntimeAbiReference } from '../lib/reference';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-const stats = await corpusStats();
+const [stats, abi] = await Promise.all([corpusStats(), Promise.resolve(loadRuntimeAbiReference())]);
 
 const cliCommands = [
-  'csharpc Hello.cs -O2 -o hello',
+  'csharpc HttpLineScan.cs -O2 -o http-scan',
   'csharpc App.csproj -c Release -o app',
   'csharpc --target wasm32-wasip2 app.cs -o app.wasm',
 ];
@@ -27,130 +28,117 @@ const dropinCommands = [
   '  -p:PublishAot=true -p:UseCsharpcPublishAot=true',
 ];
 
-const guarantees = [
-  {
-    index: '01',
-    title: 'Real .NET 11 libraries',
-    text: 'Framework IL, NuGet packages, ASP.NET Core, System.Text.Json, HttpClient, TLS, and ICU with no JIT or CoreCLR.',
-  },
-  {
-    index: '02',
-    title: 'Hardened by default',
-    text: 'Full RELRO, NX, stack canaries, stack-clash probes, _FORTIFY_SOURCE=3, and reproducible builds on every release binary.',
-  },
-  {
-    index: '03',
-    title: 'Native FOSS debugging',
-    text: 'DWARF 4 symbols with bundled GDB and LLDB pretty-printers ready for Neovim, Zed, and VS Code.',
-  },
-  {
-    index: '04',
-    title: 'Byte-identical semantics',
-    text: 'Every differential test matches dotnet run byte for byte on stdout and exit code; unsupported paths emit CSLLVM diagnostics.',
-  },
-];
+const gateClass = (status: string) =>
+  status === 'PR gate' ? 'target-pill--gate' : status.includes('Emulator') ? 'target-pill--emu' : 'target-pill--cross';
 ---
 
 <BaseLayout pageKind="home">
   <Navbar />
-  <main id="main-content">
+  <main id="main-content" class="home-main">
     <HeroWorkbench />
-    <PipelineDiagram />
 
-    <section class="section" id="workflows" aria-labelledby="workflows-title">
-      <div class="section-head">
-        <p class="section-eyebrow">Workflows</p>
-        <h2 class="section-title" id="workflows-title">Two workflows, one compiler</h2>
-      </div>
+    <section class="section band--tinted" id="workflows" aria-labelledby="workflows-title">
+      <div class="section-inner">
+        <div class="section-head">
+          <p class="section-eyebrow">Workflows &amp; Targets</p>
+          <h2 class="section-title" id="workflows-title">Two workflows, {abi.targets.length} native targets</h2>
+        </div>
 
-      <div class="workflows-grid">
-        <article class="workflow-col">
-          <p class="workflow-index">01 · Standalone CLI</p>
-          <h3 class="workflow-title">Compile files and projects like <code>clang</code> or <code>rustc</code>.</h3>
-          <p class="workflow-desc">
-            Pass a single <code>.cs</code> file, a <code>.csproj</code> solution, or precompiled <code>.dll</code> assemblies straight to LLVM 20. Target Linux, macOS, Windows, Android, or WebAssembly without an installed .NET runtime.
-          </p>
-          <div class="terminal-slab">
-            <div class="terminal-slab-head">
-              <span>shell</span>
-              <button
-                type="button"
-                class="copy-btn js-only"
-                data-copy-text={cliCommands.join('\n')}
-                aria-label="Copy standalone CLI commands"
-              >
-                Copy
-              </button>
+        <div class="workflows-grid">
+          <article class="workflow-col">
+            <p class="workflow-index">01 · Standalone CLI</p>
+            <h3 class="workflow-title">Compile files and projects like <code>clang</code> or <code>rustc</code>.</h3>
+            <p class="workflow-desc">
+              Pass a single <code>.cs</code> file, a <code>.csproj</code> solution, or precompiled <code>.dll</code> assemblies straight to LLVM 20. Ship native binaries without an installed .NET runtime.
+            </p>
+            <div class="terminal-slab">
+              <div class="terminal-slab-head">
+                <span>shell</span>
+                <button
+                  type="button"
+                  class="copy-btn js-only"
+                  data-copy-text={cliCommands.join('\n')}
+                  aria-label="Copy standalone CLI commands"
+                >
+                  Copy
+                </button>
+              </div>
+              <div class="terminal-slab-body">
+                {cliCommands.map((cmd) => (
+                  <div class="terminal-line">
+                    <span class="terminal-prompt" aria-hidden="true">$</span>
+                    <code>{cmd}</code>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div class="terminal-slab-body">
-              {cliCommands.map((cmd) => (
-                <div class="terminal-line">
-                  <span class="terminal-prompt" aria-hidden="true">$</span>
-                  <code>{cmd}</code>
-                </div>
-              ))}
+          </article>
+
+          <article class="workflow-col">
+            <p class="workflow-index">02 · Drop-in .NET 11</p>
+            <h3 class="workflow-title">Plug straight behind <code>PublishAot</code>.</h3>
+            <p class="workflow-desc">
+              Use ordinary MSBuild properties through <code>Csharpc.Sdk</code> or the zero-ILCompiler .NET 11 fork SDK. Existing project graphs, trimming metadata, and publish targets keep working verbatim.
+            </p>
+            <div class="terminal-slab">
+              <div class="terminal-slab-head">
+                <span>shell</span>
+                <button
+                  type="button"
+                  class="copy-btn js-only"
+                  data-copy-text="dotnet build -p:UseCsharpc=true&#10;dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true"
+                  aria-label="Copy drop-in .NET publish commands"
+                >
+                  Copy
+                </button>
+              </div>
+              <div class="terminal-slab-body">
+                {dropinCommands.map((cmd, idx) => (
+                  <div class="terminal-line">
+                    <span class="terminal-prompt" aria-hidden="true">{idx === 2 ? ' ' : '$'}</span>
+                    <code>{cmd}</code>
+                  </div>
+                ))}
+              </div>
             </div>
+          </article>
+        </div>
+
+        <div class="targets-strip" aria-label="Supported target triples">
+          <div class="targets-strip-head">
+            <span class="targets-strip-kicker">{abi.targets.length} verified target triples</span>
+            <a href={`${base}/reference/runtime-abi/#targets`}>Full ABI &amp; linker matrix →</a>
           </div>
-        </article>
-
-        <article class="workflow-col">
-          <p class="workflow-index">02 · Drop-in .NET 11</p>
-          <h3 class="workflow-title">Plug straight behind <code>PublishAot</code>.</h3>
-          <p class="workflow-desc">
-            Use ordinary MSBuild properties through <code>Csharpc.Sdk</code> or the zero-ILCompiler .NET 11 fork SDK. Existing project graphs, trimming metadata, and publish targets keep working with zero source changes.
-          </p>
-          <div class="terminal-slab">
-            <div class="terminal-slab-head">
-              <span>shell</span>
-              <button
-                type="button"
-                class="copy-btn js-only"
-                data-copy-text="dotnet build -p:UseCsharpc=true&#10;dotnet publish -c Release -r linux-x64 -p:PublishAot=true -p:UseCsharpcPublishAot=true"
-                aria-label="Copy drop-in .NET publish commands"
-              >
-                Copy
-              </button>
-            </div>
-            <div class="terminal-slab-body">
-              {dropinCommands.map((cmd, idx) => (
-                <div class="terminal-line">
-                  <span class="terminal-prompt" aria-hidden="true">{idx === 2 ? ' ' : '$'}</span>
-                  <code>{cmd}</code>
+          <div class="targets-grid">
+            {abi.targets.map((t) => (
+              <div class="target-cell">
+                <div class="target-cell-top">
+                  <strong class="target-os">{t.os}</strong>
+                  <span class={`target-pill ${gateClass(t.ciStatus)}`}>{t.ciStatus}</span>
                 </div>
-              ))}
-            </div>
+                <code class="target-triple">{t.triple}</code>
+                <span class="target-meta">{t.eh} · {t.crypto}</span>
+              </div>
+            ))}
           </div>
-        </article>
+        </div>
       </div>
     </section>
 
-    <ReferenceDoorways />
+    <div class="section-band-wrap">
+      <PipelineDiagram />
+    </div>
+
     <PerformanceSection />
     <HonestLimits />
 
-    <section class="section" id="guarantees" aria-labelledby="guarantees-title">
-      <div class="section-head">
-        <p class="section-eyebrow">Guarantees</p>
-        <h2 class="section-title" id="guarantees-title">Engineered for production parity</h2>
+    <section class="section band--tinted" id="reference-band">
+      <div class="section-inner">
+        <ReferenceDoorways />
+        <div class="support-inline-divider">
+          <SupportBlock variant="compact" idPrefix="home-support" />
+        </div>
       </div>
-
-      <div class="guarantees-grid">
-        {guarantees.map((item) => (
-          <div class="guarantee-cell">
-            <span class="guarantee-index tabular">{item.index}</span>
-            <h3>{item.title}</h3>
-            <p>{item.text}</p>
-          </div>
-        ))}
-      </div>
-    </section>
-
-    <section class="section" id="support" aria-labelledby="support-title">
-      <div class="section-head">
-        <p class="section-eyebrow">Support</p>
-        <h2 class="section-title" id="support-title">Support csharpc</h2>
-      </div>
-      <SupportBlock variant="band" idPrefix="home-support" />
     </section>
   </main>
   <Footer />
@@ -158,8 +146,6 @@ const guarantees = [
 </BaseLayout>
 
 <script>
-  document.documentElement.classList.add('js-ready');
-
   async function copyText(text: string, btn: HTMLButtonElement) {
     const prev = btn.textContent ?? 'Copy';
     try {
@@ -172,9 +158,7 @@ const guarantees = [
       }, 1500);
     } catch {
       btn.textContent = 'Failed';
-      window.setTimeout(() => {
-        btn.textContent = prev;
-      }, 1500);
+      window.setTimeout(() => { btn.textContent = prev; }, 1500);
     }
   }
 
@@ -198,24 +182,48 @@ const guarantees = [
     });
   }
 
+  function applyLineHighlight(pane: Element | null, csv: string) {
+    if (!pane) return;
+    pane.querySelectorAll('.sc-line.is-hl').forEach((el) => el.classList.remove('is-hl'));
+    if (!csv) return;
+    const nums = csv.split(',').map((s) => s.trim()).filter(Boolean);
+    let first: HTMLElement | null = null;
+    for (const n of nums) {
+      const el = pane.querySelector<HTMLElement>(`.sc-line[data-line="${n}"]`);
+      if (el) {
+        el.classList.add('is-hl');
+        if (!first) first = el;
+      }
+    }
+    const body = pane.querySelector<HTMLElement>('.studio-pane-body')
+      ?? pane.closest('.studio-pane')?.querySelector<HTMLElement>('.studio-pane-body');
+    if (first && body) {
+      const top = body.scrollTop + (first.getBoundingClientRect().top - body.getBoundingClientRect().top) - body.clientHeight * 0.25;
+      body.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    }
+  }
+
   // Hero install method tabs
   document.querySelectorAll<HTMLElement>('[data-hero-install]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-hero-install-tab]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[data-hero-install-panel]')];
-
+    const copyBtn = root.querySelector<HTMLButtonElement>('[data-hero-install-copy]');
     const activate = (id: string, focusTab: boolean) => {
       tabs.forEach((t) => {
         const on = t.dataset.heroInstallTab === id;
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', on ? 'true' : 'false');
         t.tabIndex = on ? 0 : -1;
-        if (on && focusTab) t.focus();
+        if (on) {
+          if (focusTab) t.focus();
+          if (copyBtn && t.dataset.heroInstallCmd) {
+            copyBtn.dataset.copyText = t.dataset.heroInstallCmd;
+            copyBtn.setAttribute('aria-label', `Copy ${t.textContent?.trim() ?? ''} command`);
+          }
+        }
       });
-      panels.forEach((p) => {
-        p.hidden = p.dataset.heroInstallPanel !== id;
-      });
+      panels.forEach((p) => { p.hidden = p.dataset.heroInstallPanel !== id; });
     };
-
     wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.heroInstallTab ?? '', focus));
   });
 
@@ -223,7 +231,6 @@ const guarantees = [
   document.querySelectorAll<HTMLElement>('[data-pipeline]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-pipeline-tab]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[data-pipeline-panel]')];
-
     const activate = (id: string, focusTab: boolean) => {
       tabs.forEach((t) => {
         const on = t.dataset.pipelineTab === id;
@@ -232,83 +239,110 @@ const guarantees = [
         t.tabIndex = on ? 0 : -1;
         if (on && focusTab) t.focus();
       });
-      panels.forEach((p) => {
-        p.hidden = p.dataset.pipelinePanel !== id;
-      });
+      panels.forEach((p) => { p.hidden = p.dataset.pipelinePanel !== id; });
     };
-
     wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.pipelineTab ?? '', focus));
   });
 
-  // Compiler workbench program tabs & output view tabs
-  document.querySelectorAll<HTMLElement>('[data-showcase]').forEach((root) => {
-    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
-    const panels = [...root.querySelectorAll<HTMLElement>('[data-showcase-panel]')];
-
+  // Interactive CompilerStudio (program tabs, output view tabs, line-linked pass callouts)
+  document.querySelectorAll<HTMLElement>('[data-studio="workbench"]').forEach((root) => {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-studio-tab]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-studio-panel]')];
     const activate = (id: string, focusTab: boolean) => {
       tabs.forEach((t) => {
-        const on = t.dataset.showcaseTab === id;
+        const on = t.dataset.studioTab === id;
         t.classList.toggle('active', on);
         t.setAttribute('aria-selected', on ? 'true' : 'false');
         t.tabIndex = on ? 0 : -1;
         if (on && focusTab) t.focus();
       });
-      panels.forEach((p) => {
-        p.hidden = p.dataset.showcasePanel !== id;
+      panels.forEach((p) => { p.hidden = p.dataset.studioPanel !== id; });
+    };
+    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.studioTab ?? '', focus));
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-studio-panel]').forEach((panel) => {
+    const viewRoot = panel.querySelector<HTMLElement>('[data-view-tabs]');
+    const csPane = panel.querySelector<HTMLElement>('[data-cs-pane]');
+    const viewTabs = viewRoot ? [...viewRoot.querySelectorAll<HTMLButtonElement>('[data-view-tab]')] : [];
+    const viewPanels = viewRoot ? [...viewRoot.querySelectorAll<HTMLElement>('[data-view-panel]')] : [];
+    const captions = [...panel.querySelectorAll<HTMLElement>('[data-view-caption]')];
+
+    const activateView = (id: string, focusTab: boolean) => {
+      viewTabs.forEach((t) => {
+        const on = t.dataset.viewTab === id;
+        t.classList.toggle('active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        if (on && focusTab) t.focus();
       });
+      viewPanels.forEach((p) => { p.hidden = p.dataset.viewPanel !== id; });
+      captions.forEach((c) => { c.hidden = c.dataset.viewCaption !== id; });
+      const activeBtn = panel.querySelector<HTMLButtonElement>('[data-callout-btn][aria-pressed="true"]');
+      if (activeBtn) {
+        const csv = id === 'ir' ? activeBtn.dataset.irLines ?? '' : id === 'asm' ? activeBtn.dataset.asmLines ?? '' : '';
+        const targetPanel = viewPanels.find((p) => p.dataset.viewPanel === id) ?? null;
+        applyLineHighlight(targetPanel, csv);
+      }
     };
 
-    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.showcaseTab ?? '', focus));
+    wireTabGroup(viewTabs, (tab, focus) => activateView(tab.dataset.viewTab ?? '', focus));
 
-    panels.forEach((panel) => {
-      const pane = panel.querySelector<HTMLElement>('[data-view-tabs]');
-      if (!pane) return;
-      const viewTabs = [...pane.querySelectorAll<HTMLButtonElement>('[data-view-tab]')];
-      const viewPanels = [...pane.querySelectorAll<HTMLElement>('[data-view-panel]')];
-      const captions = [...panel.querySelectorAll<HTMLElement>('[data-view-caption]')];
-      const copyBtn = pane.querySelector<HTMLButtonElement>('[data-copy-active-view]');
-
-      const activateView = (id: string, focusTab: boolean) => {
-        viewTabs.forEach((t) => {
-          const on = t.dataset.viewTab === id;
-          t.classList.toggle('active', on);
-          t.setAttribute('aria-selected', on ? 'true' : 'false');
-          t.tabIndex = on ? 0 : -1;
-          if (on && focusTab) t.focus();
-        });
-        viewPanels.forEach((p) => {
-          p.hidden = p.dataset.viewPanel !== id;
-        });
-        captions.forEach((c) => {
-          c.hidden = c.dataset.viewCaption !== id;
-        });
-      };
-
-      wireTabGroup(viewTabs, (tab, focus) => activateView(tab.dataset.viewTab ?? '', focus));
-
-      copyBtn?.addEventListener('click', () => {
-        const active = viewPanels.find((p) => !p.hidden);
-        const code = active?.dataset.code;
-        if (code) copyText(code, copyBtn);
+    const calloutBtns = [...panel.querySelectorAll<HTMLButtonElement>('[data-callout-btn]')];
+    const detailEl = panel.querySelector<HTMLElement>('[data-callout-detail]');
+    const defaultDetail = detailEl?.textContent ?? '';
+    calloutBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const wasOn = btn.getAttribute('aria-pressed') === 'true';
+        calloutBtns.forEach((b) => b.setAttribute('aria-pressed', 'false'));
+        if (wasOn) {
+          applyLineHighlight(csPane, '');
+          viewRoot?.querySelectorAll('.sc-line.is-hl').forEach((el) => el.classList.remove('is-hl'));
+          if (detailEl) detailEl.textContent = defaultDetail;
+          return;
+        }
+        btn.setAttribute('aria-pressed', 'true');
+        if (detailEl) detailEl.textContent = btn.dataset.detail ?? '';
+        applyLineHighlight(csPane, btn.dataset.csLines ?? '');
+        const curView = viewTabs.find((t) => t.classList.contains('active'))?.dataset.viewTab ?? 'ir';
+        const hasIr = Boolean(btn.dataset.irLines);
+        const hasAsm = Boolean(btn.dataset.asmLines);
+        let desiredView = curView;
+        if (curView === 'ir' && !hasIr && hasAsm) desiredView = 'asm';
+        else if (curView === 'asm' && !hasAsm && hasIr) desiredView = 'ir';
+        else if (curView !== 'ir' && curView !== 'asm') desiredView = hasIr ? 'ir' : hasAsm ? 'asm' : curView;
+        if (desiredView !== curView) {
+          activateView(desiredView, false);
+        } else {
+          const targetPanel = viewPanels.find((p) => p.dataset.viewPanel === desiredView) ?? null;
+          const csv = desiredView === 'ir' ? btn.dataset.irLines ?? '' : desiredView === 'asm' ? btn.dataset.asmLines ?? '' : '';
+          applyLineHighlight(targetPanel, csv);
+        }
       });
+    });
+
+    panel.querySelector<HTMLButtonElement>('[data-copy-active-view]')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      const active = viewPanels.find((p) => !p.hidden);
+      if (active?.dataset.code) void copyText(active.dataset.code, btn);
     });
   });
 
-  // Performance section tabs + x86-64 / ARM64 table switcher
-  type PerfRow = {
+  // Benchmarks tabs + arch switcher + category filter + sort
+  type BenchRow = {
     name: string;
+    cat: string;
     csharpcO2Cpu: number;
-    jitCpu: number;
     aotCpu: number;
+    jitCpu: number;
     csharpcSizeKiB: number;
     aotSizeKiB: number;
     speedupVsAot: number;
     vsAot: 'faster' | 'tie' | 'slower';
   };
-
-  type PerfArchPayload = {
+  type ArchPayload = {
     label: string;
-    rows: PerfRow[];
+    rows: BenchRow[];
     beatsJit: number;
     beatsAot: number;
     tiesAot: number;
@@ -316,11 +350,21 @@ const guarantees = [
     note: string;
   };
 
+  function el<K extends keyof HTMLElementTagNameMap>(
+    tag: K,
+    cls?: string,
+    text?: string,
+  ): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
   document.querySelectorAll<HTMLElement>('[data-perf-section]').forEach((root) => {
     const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-perf-tab]')];
     const panels = [...root.querySelectorAll<HTMLElement>('[data-perf-panel]')];
-
-    const activate = (id: string, focusTab: boolean) => {
+    const activateTab = (id: string, focusTab: boolean) => {
       tabs.forEach((t) => {
         const on = t.dataset.perfTab === id;
         t.classList.toggle('active', on);
@@ -328,108 +372,115 @@ const guarantees = [
         t.tabIndex = on ? 0 : -1;
         if (on && focusTab) t.focus();
       });
-      panels.forEach((p) => {
-        p.hidden = p.dataset.perfPanel !== id;
-      });
+      panels.forEach((p) => { p.hidden = p.dataset.perfPanel !== id; });
     };
-
-    wireTabGroup(tabs, (tab, focus) => activate(tab.dataset.perfTab ?? '', focus));
+    wireTabGroup(tabs, (tab, focus) => activateTab(tab.dataset.perfTab ?? '', focus));
 
     const payloadEl = root.querySelector<HTMLScriptElement>('[data-perf-payload]');
-    const tbody = root.querySelector<HTMLTableSectionElement>('[data-perf-tbody]');
+    const tbody = root.querySelector<HTMLElement>('[data-perf-tbody]');
     const summaryEl = root.querySelector<HTMLElement>('[data-perf-summary]');
     const noteEl = root.querySelector<HTMLElement>('[data-perf-note]');
     const archBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-perf-arch]')];
+    const catBtns = [...root.querySelectorAll<HTMLButtonElement>('[data-perf-cat]')];
+    const sortSel = root.querySelector<HTMLSelectElement>('[data-perf-sort]');
+    if (!payloadEl || !tbody) return;
 
-    if (!payloadEl?.textContent || !tbody) return;
-    const data = JSON.parse(payloadEl.textContent) as { x64: PerfArchPayload; arm64: PerfArchPayload };
-    const fmt = (n: number) => n.toLocaleString('en-US');
+    const data = JSON.parse(payloadEl.textContent ?? '{}') as Record<string, ArchPayload>;
+    let curArch = 'x64';
+    let curCat = 'All';
+    let curSort = 'name';
 
-    const mkCell = (text: string, className?: string) => {
-      const td = document.createElement('td');
-      if (className) td.className = className;
-      td.textContent = text;
-      return td;
-    };
-
-    const renderArch = (arch: 'x64' | 'arm64') => {
-      const current = data[arch];
+    const renderBench = () => {
+      const set = data[curArch];
+      if (!set) return;
       archBtns.forEach((b) => {
-        const on = b.dataset.perfArch === arch;
+        const on = b.dataset.perfArch === curArch;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      catBtns.forEach((b) => {
+        const on = b.dataset.perfCat === curCat;
         b.classList.toggle('active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
 
+      const filtered = set.rows.filter((r) => curCat === 'All' || r.cat === curCat);
+      filtered.sort((a, b) => {
+        if (curSort === 'speedup') return b.speedupVsAot - a.speedupVsAot;
+        if (curSort === 'size') return a.csharpcSizeKiB - b.csharpcSizeKiB;
+        return a.name.localeCompare(b.name);
+      });
+
       if (summaryEl) {
-        const losses = current.total - current.beatsAot - current.tiesAot;
-        summaryEl.textContent =
-          `${current.label} · ${current.beatsJit}/${current.total} faster than .NET JIT · ${current.beatsAot + current.tiesAot}/${current.total} ahead or tied vs NativeAOT (${losses} loss${losses === 1 ? '' : 'es'})`;
+        const losses = set.total - set.beatsAot - set.tiesAot;
+        const lossText = losses === 0 ? '0 losses' : `${losses} behind`;
+        const scope = curCat === 'All' ? '' : ` · showing ${filtered.length} in ${curCat}`;
+        summaryEl.textContent = `${set.label} · ${set.beatsJit}/${set.total} faster than .NET JIT · ${set.beatsAot + set.tiesAot}/${set.total} ahead or tied vs NativeAOT (${lossText})${scope}`;
       }
-      if (noteEl) noteEl.textContent = current.note;
+      if (noteEl) noteEl.textContent = set.note;
 
-      tbody.replaceChildren();
-      for (const r of current.rows) {
+      const frag = document.createDocumentFragment();
+      for (const row of filtered) {
         const tr = document.createElement('tr');
-        const maxCpu = Math.max(r.csharpcO2Cpu, r.aotCpu, r.jitCpu, 1);
+        tr.appendChild(el('td', 'bench-cell-name', row.name));
 
-        const barTd = document.createElement('td');
-        barTd.className = 'bar-col';
-        const stack = document.createElement('div');
-        stack.className = 'mini-stack';
-        const addBar = (cls: string, val: number, title: string) => {
-          const span = document.createElement('span');
-          span.className = `mini-bar ${cls}`;
-          span.style.width = `${Math.max((val / maxCpu) * 100, 4).toFixed(1)}%`;
-          span.title = title;
-          stack.append(span);
+        const maxCpu = Math.max(row.csharpcO2Cpu, row.aotCpu, row.jitCpu, 1);
+        const barTd = el('td', 'bar-col');
+        const stack = el('div', 'mini-stack');
+        const addBar = (cls: string, val: number, label: string) => {
+          const bar = el('span', `mini-bar ${cls}`);
+          bar.style.width = `${Math.max((val / maxCpu) * 100, 4).toFixed(1)}%`;
+          bar.title = `${label}: ${val} ms`;
+          stack.appendChild(bar);
         };
-        addBar('mini-bar--brand', r.csharpcO2Cpu, `csharpc: ${r.csharpcO2Cpu} ms`);
-        addBar('mini-bar--base', r.aotCpu, `NativeAOT: ${r.aotCpu} ms`);
-        addBar('mini-bar--jit', r.jitCpu, `JIT: ${r.jitCpu} ms`);
-        barTd.append(stack);
+        addBar('mini-bar--brand', row.csharpcO2Cpu, 'csharpc');
+        addBar('mini-bar--base', row.aotCpu, 'NativeAOT');
+        addBar('mini-bar--jit', row.jitCpu, 'JIT');
+        barTd.appendChild(stack);
+        tr.appendChild(barTd);
+
+        tr.appendChild(el('td', 'num tabular', `${row.csharpcO2Cpu.toLocaleString('en-US')} ms`));
+        tr.appendChild(el('td', 'num tabular', `${row.aotCpu.toLocaleString('en-US')} ms`));
+        tr.appendChild(el('td', 'num tabular', `${row.jitCpu.toLocaleString('en-US')} ms`));
 
         let deltaLabel = 'tie';
         let deltaCls = 'delta-tie';
-        if (r.vsAot === 'faster') {
-          deltaLabel = `${r.speedupVsAot.toFixed(2)}× faster`;
+        if (row.vsAot === 'faster') {
+          deltaLabel = `${row.speedupVsAot.toFixed(2)}× faster`;
           deltaCls = 'delta-win';
-        } else if (r.vsAot === 'slower') {
-          deltaLabel = `${(r.csharpcO2Cpu / Math.max(r.aotCpu, 1)).toFixed(2)}× slower`;
+        } else if (row.vsAot === 'slower') {
+          deltaLabel = `${(row.csharpcO2Cpu / Math.max(row.aotCpu, 1)).toFixed(2)}× slower`;
           deltaCls = 'delta-loss';
         }
+        tr.appendChild(el('td', `num tabular ${deltaCls}`, deltaLabel));
 
-        const sizeTd = document.createElement('td');
-        sizeTd.className = 'num tabular size-pair';
-        sizeTd.textContent = `${fmt(r.csharpcSizeKiB)} `;
-        const sm = document.createElement('small');
-        sm.textContent = `(${fmt(r.aotSizeKiB)})`;
-        sizeTd.append(sm);
-
-        tr.append(
-          mkCell(r.name, 'bench-cell-name'),
-          barTd,
-          mkCell(`${fmt(r.csharpcO2Cpu)} ms`, 'num tabular'),
-          mkCell(`${fmt(r.aotCpu)} ms`, 'num tabular'),
-          mkCell(`${fmt(r.jitCpu)} ms`, 'num tabular'),
-          mkCell(deltaLabel, `num tabular ${deltaCls}`),
-          sizeTd,
-        );
-        tbody.append(tr);
+        const sizeTd = el('td', 'num tabular size-pair');
+        sizeTd.appendChild(document.createTextNode(`${row.csharpcSizeKiB.toLocaleString('en-US')} `));
+        sizeTd.appendChild(el('small', undefined, `(${row.aotSizeKiB.toLocaleString('en-US')})`));
+        tr.appendChild(sizeTd);
+        frag.appendChild(tr);
       }
+      tbody.replaceChildren(frag);
     };
 
-    archBtns.forEach((b) => {
-      b.addEventListener('click', () => {
-        const next = b.dataset.perfArch;
-        if (next === 'x64' || next === 'arm64') renderArch(next);
-      });
+    archBtns.forEach((btn) => btn.addEventListener('click', () => {
+      curArch = btn.dataset.perfArch ?? 'x64';
+      renderBench();
+    }));
+    catBtns.forEach((btn) => btn.addEventListener('click', () => {
+      curCat = btn.dataset.perfCat ?? 'All';
+      renderBench();
+    }));
+    sortSel?.addEventListener('change', () => {
+      curSort = sortSel.value;
+      renderBench();
     });
   });
 
+  // Copy buttons
   document.querySelectorAll<HTMLButtonElement>('[data-copy-text]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const text = btn.dataset.copyText;
-      if (text) copyText(text, btn);
+      if (btn.dataset.copyText) void copyText(btn.dataset.copyText, btn);
     });
   });
 </script>

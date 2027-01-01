@@ -1,10 +1,8 @@
 ---
-import { repoMeta } from '../../lib/codebase';
 import { loadEvidence } from '../../lib/evidence';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const ev = loadEvidence();
-const meta = repoMeta();
 const fmt = (n: number) => n.toLocaleString('en-US');
 
 const bench = ev.benchmarks;
@@ -23,15 +21,49 @@ const tfbRuns = [
   { label: 'PublishAot + 2-pass PGO', runId: pubPgo.runId, data: pubPgo },
 ];
 
+const tfbKpis = [
+  { value: pub.pct, label: 'Ahead / tied vs NativeAOT', sub: `${pub.better}/${pub.ties}/${pub.worse} of ${pub.total} metrics` },
+  { value: pub.peakRss.replace(' lower', ''), label: 'Lower load peak RSS', sub: '37/37 load levels won' },
+  { value: pub.idleRss.split(' vs ')[0] + ' MiB', label: 'Idle memory (PublishAot)', sub: `vs ${pub.idleRss.split(' vs ')[1]} NativeAOT` },
+  { value: '0 errors', label: 'Across 37/37 load levels', sub: 'JSON, Single, Updates & Cached sweeps' },
+];
+
+const BENCH_CATS: Record<string, string> = {
+  asyncfanout: 'Async',
+  asyncpool: 'Async',
+  binarytrees: 'GC & Alloc',
+  churn: 'GC & Alloc',
+  exprtree: 'Compute',
+  fannkuchredux: 'Compute',
+  fasta: 'Text & I/O',
+  fib: 'Compute',
+  fileio: 'Text & I/O',
+  linqagg: 'GC & Alloc',
+  listsort: 'GC & Alloc',
+  mandelbrot: 'Compute',
+  mandelbrot_parallel: 'Async',
+  matmul: 'Compute',
+  nbody: 'Compute',
+  output: 'Text & I/O',
+  quicksort: 'Compute',
+  sbops: 'Text & I/O',
+  shapes: 'GC & Alloc',
+  sieve: 'Compute',
+  spectralnorm: 'Compute',
+  spectralnorm_parallel: 'Async',
+  strbuild: 'Text & I/O',
+  wordfreq: 'Text & I/O',
+};
+
+const enrichWithCat = (rows: typeof bench.x64) =>
+  rows.map((r) => ({ ...r, cat: BENCH_CATS[r.name] ?? 'Compute' }));
+
 function formatSizeRatio(csharpcKiB: number, aotKiB: number): { label: string; cls: string } {
   const rel = (csharpcKiB - aotKiB) / Math.max(aotKiB, 1);
   if (Math.abs(rel) <= 0.02) return { label: '1.0×', cls: 'delta-tie' };
   if (csharpcKiB < aotKiB) {
     const ratio = aotKiB / Math.max(csharpcKiB, 1);
-    return {
-      label: `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}× smaller`,
-      cls: 'delta-win',
-    };
+    return { label: `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}× smaller`, cls: 'delta-win' };
   }
   return { label: `${(csharpcKiB / Math.max(aotKiB, 1)).toFixed(1)}× larger`, cls: 'delta-loss' };
 }
@@ -39,8 +71,7 @@ function formatSizeRatio(csharpcKiB: number, aotKiB: number): { label: string; c
 function formatCpuDelta(row: (typeof bench.x64)[number]): { label: string; cls: string } {
   if (row.vsAot === 'tie') return { label: 'tie', cls: 'delta-tie' };
   if (row.vsAot === 'faster') return { label: `${row.speedupVsAot.toFixed(2)}× faster`, cls: 'delta-win' };
-  const ratio = row.csharpcO2Cpu / Math.max(row.aotCpu, 1);
-  return { label: `${ratio.toFixed(2)}× slower`, cls: 'delta-loss' };
+  return { label: `${(row.csharpcO2Cpu / Math.max(row.aotCpu, 1)).toFixed(2)}× slower`, cls: 'delta-loss' };
 }
 
 function fmtBytesKiB(b: number): string {
@@ -58,378 +89,383 @@ function secTone(val: string, col: 'pie' | 'relro' | 'nx' | 'canary' | 'fortify'
 const payload = {
   x64: {
     label: 'x86-64',
-    rows: bench.x64,
+    rows: enrichWithCat(bench.x64),
     beatsJit: bench.beatsJit,
     beatsAot: bench.beatsAot,
     tiesAot: bench.tiesAot,
     total: bench.total,
-    note: 'CPU time (ms) and stripped binary size (KiB). Bars scale to the slowest runtime on each workload; tie is within ±2% of NativeAOT.',
+    note: 'CPU time (ms) and stripped binary size (KiB). Bars scale to the slowest runtime per workload; tie is within ±2% of NativeAOT.',
   },
   arm64: {
     label: 'ARM64',
-    rows: bench.arm64,
+    rows: enrichWithCat(bench.arm64),
     beatsJit: bench.arm64BeatsJit,
     beatsAot: bench.arm64BeatsAot,
     tiesAot: bench.arm64TiesAot,
     total: bench.arm64.length,
-    note: 'CPU time (ms) and stripped binary size (KiB). Bars scale to the slowest runtime on each workload; tie is within ±2% of NativeAOT.',
+    note: 'CPU time (ms) and stripped binary size (KiB). Bars scale to the slowest runtime per workload; tie is within ±2% of NativeAOT.',
   },
 };
+const benchCats = ['All', 'Compute', 'GC & Alloc', 'Async', 'Text & I/O'];
 ---
 
-<section class="section" id="benchmarks" aria-labelledby="benchmarks-title">
-  <div class="section-head">
-    <p class="section-eyebrow">Benchmarks &amp; Evidence</p>
-    <h2 class="section-title" id="benchmarks-title">Measured against NativeAOT, .NET 11 JIT, and NativeAOT-LLVM</h2>
-    <p class="section-sub">
-      Every figure below comes directly from machine-checked <code>benchmarks/latest.json</code> CI reports — wins, ties, and losses included.
+<section class="section band--tinted" id="benchmarks" aria-labelledby="benchmarks-title">
+  <div class="section-inner">
+    <div class="section-head">
+      <p class="section-eyebrow">Benchmarks &amp; Evidence</p>
+      <h2 class="section-title" id="benchmarks-title">Measured against NativeAOT, .NET 11 JIT, and NativeAOT-LLVM</h2>
+      <p class="section-sub">
+        Every figure comes directly from machine-checked <code>benchmarks/latest.json</code> CI reports — wins, ties, and losses included.
+      </p>
+    </div>
+
+    <div class="perf-shell" data-perf-section>
+      <div class="tab-strip" role="tablist" aria-label="Benchmark views">
+        <button type="button" role="tab" id="perf-tab-web" class="underline-tab active" aria-selected="true" aria-controls="perf-panel-web" tabindex="0" data-perf-tab="web">
+          TechEmpower &amp; Size
+        </button>
+        <button type="button" role="tab" id="perf-tab-micro" class="underline-tab" aria-selected="false" aria-controls="perf-panel-micro" tabindex="-1" data-perf-tab="micro">
+          {bench.total} Microbenchmarks
+        </button>
+        <button type="button" role="tab" id="perf-tab-wasm" class="underline-tab" aria-selected="false" aria-controls="perf-panel-wasm" tabindex="-1" data-perf-tab="wasm">
+          WebAssembly
+        </button>
+        <button type="button" role="tab" id="perf-tab-security" class="underline-tab" aria-selected="false" aria-controls="perf-panel-security" tabindex="-1" data-perf-tab="security">
+          Real-World &amp; Hardening
+        </button>
+      </div>
+
+      <!-- Tab 1: TechEmpower & Footprint -->
+      <div role="tabpanel" id="perf-panel-web" aria-labelledby="perf-tab-web" class="perf-panel" data-perf-panel="web">
+        <div class="kpi-strip" aria-label="TechEmpower PublishAot highlights">
+          {tfbKpis.map((k) => (
+            <div class="kpi-card">
+              <strong class="tabular delta-win">{k.value}</strong>
+              <span class="kpi-label">{k.label}</span>
+              <span class="kpi-sub">{k.sub}</span>
+            </div>
+          ))}
+        </div>
+
+        <div class="outcome-bars" aria-label="TechEmpower 456-metric outcome distribution vs NativeAOT">
+          {tfbRuns.map((r) => {
+            const bPct = (r.data.better / r.data.total) * 100;
+            const tPct = (r.data.ties / r.data.total) * 100;
+            const wPct = (r.data.worse / r.data.total) * 100;
+            return (
+              <div class="outcome-row">
+                <div class="outcome-meta">
+                  <strong>{r.label}</strong>
+                  <span class="tabular outcome-pct">{r.data.pct} ahead/tied</span>
+                </div>
+                <div class="outcome-track" role="img" aria-label={`${r.label}: ${r.data.better} better, ${r.data.ties} ties, ${r.data.worse} worse out of ${r.data.total}`}>
+                  <span class="outcome-seg outcome-seg--win" style={`width:${bPct.toFixed(2)}%`}></span>
+                  <span class="outcome-seg outcome-seg--tie" style={`width:${tPct.toFixed(2)}%`}></span>
+                  <span class="outcome-seg outcome-seg--loss" style={`width:${wPct.toFixed(2)}%`}></span>
+                </div>
+                <div class="outcome-legend tabular">
+                  <span class="delta-win">{r.data.better} better</span>
+                  <span>{r.data.ties} ties</span>
+                  <span class="delta-loss">{r.data.worse} worse</span>
+                  <span class="outcome-run">run {r.runId}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div class="perf-two-col">
+          <div class="perf-col">
+            <h3 class="perf-col-title">ASP.NET Core TechEmpower</h3>
+            <p class="perf-col-lead">
+              0 errors across 37/37 load levels. Clean sweeps on JSON, Single query, Data updates, and Cached queries under drop-in <code>PublishAot</code>.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Metric</th>
+                    <th class="num">CLI</th>
+                    <th class="num">PublishAot</th>
+                    <th class="num">PGO</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td>Cold start</td><td class="num tabular">{tfb.startup}</td><td class="num tabular">{pub.startup}</td><td class="num tabular">{pubPgo.startup}</td></tr>
+                  <tr><td>Idle RSS</td><td class="num tabular">{tfb.idleRss}</td><td class="num tabular">{pub.idleRss}</td><td class="num tabular">{pubPgo.idleRss}</td></tr>
+                  <tr><td>Executable</td><td class="num tabular">{tfb.exeSize}</td><td class="num tabular">{pub.exeSize}</td><td class="num tabular">{pubPgo.exeSize}</td></tr>
+                  <tr><td>Peak RSS</td><td class="num tabular delta-win">{tfb.peakRss}</td><td class="num tabular delta-win">{pub.peakRss}</td><td class="num tabular delta-win">{pubPgo.peakRss}</td></tr>
+                  <tr><td>Build time</td><td class="num tabular delta-loss">{tfb.buildTime}</td><td class="num tabular delta-loss">{pub.buildTime}</td><td class="num tabular delta-loss">{pubPgo.buildTime}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="perf-col">
+            <h3 class="perf-col-title">Footprint Scaling</h3>
+            <p class="perf-col-lead">
+              Stripped Linux x86-64 executables compared directly against default <code>PublishAot</code> output.
+            </p>
+            <div class="scale-bars">
+              {sizeScale.map((row) => {
+                const max = Math.max(row.csharpcKiB, row.aotKiB, 1);
+                const cPct = Math.max((row.csharpcKiB / max) * 100, 3);
+                const aPct = Math.max((row.aotKiB / max) * 100, 3);
+                const ratio = formatSizeRatio(row.csharpcKiB, row.aotKiB);
+                return (
+                  <div class="scale-item">
+                    <div class="scale-head">
+                      <span class="scale-name">{row.label}</span>
+                      <span class={`tabular scale-ratio ${ratio.cls}`}>{ratio.label}</span>
+                    </div>
+                    <div class="scale-bar-row">
+                      <span class="scale-tag">csharpc</span>
+                      <span class="inline-bar-track"><span class="inline-bar inline-bar--brand" style={`width:${cPct.toFixed(1)}%`}></span></span>
+                      <span class="tabular scale-val">{fmt(row.csharpcKiB)} KiB</span>
+                    </div>
+                    <div class="scale-bar-row">
+                      <span class="scale-tag">AOT</span>
+                      <span class="inline-bar-track"><span class="inline-bar inline-bar--base" style={`width:${aPct.toFixed(1)}%`}></span></span>
+                      <span class="tabular scale-val">{fmt(row.aotKiB)} KiB</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 24 Microbenchmarks -->
+      <div role="tabpanel" id="perf-panel-micro" aria-labelledby="perf-tab-micro" class="perf-panel" data-perf-panel="micro" hidden>
+        <div class="micro-toolbar">
+          <div class="arch-toggle" role="group" aria-label="Target architecture">
+            <button type="button" class="arch-btn active" data-perf-arch="x64" aria-pressed="true">x86-64</button>
+            <button type="button" class="arch-btn" data-perf-arch="arm64" aria-pressed="false">ARM64</button>
+          </div>
+          <div class="micro-cats" role="group" aria-label="Filter benchmarks by category">
+            {benchCats.map((cat, i) => (
+              <button type="button" class:list={['micro-cat-btn', { active: i === 0 }]} data-perf-cat={cat} aria-pressed={i === 0 ? 'true' : 'false'}>
+                {cat}
+              </button>
+            ))}
+          </div>
+          <label class="micro-sort-wrap">
+            <span class="sr-only">Sort benchmarks</span>
+            <select class="micro-sort" data-perf-sort aria-label="Sort benchmarks">
+              <option value="name">Sort: A–Z</option>
+              <option value="speedup">Sort: Speedup vs AOT</option>
+              <option value="size">Sort: Smallest binary</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="micro-meta-row">
+          <p class="micro-summary tabular" data-perf-summary>
+            x86-64 · {bench.beatsJit}/{bench.total} faster than .NET JIT · {bench.beatsAot + bench.tiesAot}/{bench.total}{' '}
+            ahead or tied vs NativeAOT (0 losses)
+          </p>
+          <div class="micro-legend">
+            <span><i class="legend-swatch legend-swatch--brand"></i>csharpc -O2</span>
+            <span><i class="legend-swatch legend-swatch--base"></i>NativeAOT</span>
+            <span><i class="legend-swatch legend-swatch--jit"></i>.NET 11 JIT</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table data-table--micro">
+            <thead>
+              <tr>
+                <th>Benchmark</th>
+                <th class="bar-col">Relative CPU time (shorter is faster)</th>
+                <th class="num">csharpc</th>
+                <th class="num">NativeAOT</th>
+                <th class="num">.NET JIT</th>
+                <th class="num">vs AOT</th>
+                <th class="num">Size (AOT)</th>
+              </tr>
+            </thead>
+            <tbody data-perf-tbody>
+              {bench.x64.map((row) => {
+                const delta = formatCpuDelta(row);
+                const maxCpu = Math.max(row.csharpcO2Cpu, row.aotCpu, row.jitCpu, 1);
+                return (
+                  <tr>
+                    <td class="bench-cell-name">{row.name}</td>
+                    <td class="bar-col">
+                      <div class="mini-stack">
+                        <span class="mini-bar mini-bar--brand" style={`width:${Math.max((row.csharpcO2Cpu / maxCpu) * 100, 4).toFixed(1)}%`} title={`csharpc: ${row.csharpcO2Cpu} ms`}></span>
+                        <span class="mini-bar mini-bar--base" style={`width:${Math.max((row.aotCpu / maxCpu) * 100, 4).toFixed(1)}%`} title={`NativeAOT: ${row.aotCpu} ms`}></span>
+                        <span class="mini-bar mini-bar--jit" style={`width:${Math.max((row.jitCpu / maxCpu) * 100, 4).toFixed(1)}%`} title={`JIT: ${row.jitCpu} ms`}></span>
+                      </div>
+                    </td>
+                    <td class="num tabular">{fmt(row.csharpcO2Cpu)} ms</td>
+                    <td class="num tabular">{fmt(row.aotCpu)} ms</td>
+                    <td class="num tabular">{fmt(row.jitCpu)} ms</td>
+                    <td class={`num tabular ${delta.cls}`}>{delta.label}</td>
+                    <td class="num tabular size-pair">{fmt(row.csharpcSizeKiB)} <small>({fmt(row.aotSizeKiB)})</small></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <p class="perf-note" data-perf-note>{payload.x64.note}</p>
+        <script type="application/json" data-perf-payload set:html={JSON.stringify(payload)} />
+      </div>
+
+      <!-- Tab 3: WebAssembly -->
+      <div role="tabpanel" id="perf-panel-wasm" aria-labelledby="perf-tab-wasm" class="perf-panel" data-perf-panel="wasm" hidden>
+        <div class="wasm-summary-strip">
+          <div class="wasm-kpi">
+            <strong class="tabular">31.9× smaller</strong>
+            <span>wasip2 hello · 79.9 KiB vs 2.49 MiB NativeAOT-LLVM</span>
+          </div>
+          <div class="wasm-kpi">
+            <strong class="tabular">4.7× faster build</strong>
+            <span>hello · 3.52 s vs 16.53 s NativeAOT-LLVM</span>
+          </div>
+          <div class="wasm-kpi">
+            <strong class="tabular">{fmt(wasm.browserHelloRawBytes)} B</strong>
+            <span>browser-wasm hello ({fmt(wasm.browserHelloWasmBytes)} B .wasm + {fmt(wasm.browserHelloJsBytes)} B .mjs)</span>
+          </div>
+        </div>
+
+        <p class="perf-col-lead">
+          Baseline: <code>{wasm.baselineLabel}</code> ({wasm.toolchain}). SIMD128 refresh from commit <code>{wasm.simdRefreshCommit}</code> ({wasm.simdRefreshDate}).
+        </p>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Workload</th>
+                <th class="bar-col">wasip2 Size (csharpc vs NativeAOT-LLVM)</th>
+                <th class="num">csharpc</th>
+                <th class="num">AOT-LLVM</th>
+                <th class="num">Build (s)</th>
+                <th class="num">Run (ms)</th>
+                <th class="num">SIMD128 (ms)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {wasm.workloads.map((w) => {
+                const maxB = Math.max(w.csharpcBytes, w.aotBytes, 1);
+                const cPct = Math.max((w.csharpcBytes / maxB) * 100, 3);
+                const aPct = Math.max((w.aotBytes / maxB) * 100, 3);
+                return (
+                  <tr>
+                    <td class="bench-cell-name">{w.name}</td>
+                    <td class="bar-col">
+                      <div class="mini-stack">
+                        <span class="mini-bar mini-bar--brand" style={`width:${cPct.toFixed(1)}%`} title={`csharpc: ${fmt(w.csharpcBytes)} B`}></span>
+                        <span class="mini-bar mini-bar--base" style={`width:${aPct.toFixed(1)}%`} title={`NativeAOT-LLVM: ${fmt(w.aotBytes)} B`}></span>
+                      </div>
+                    </td>
+                    <td class="num tabular delta-win">{fmtBytesKiB(w.csharpcBytes)}</td>
+                    <td class="num tabular">{fmtBytesKiB(w.aotBytes)}</td>
+                    <td class="num tabular">{w.csharpcBuildSec.toFixed(2)} <small>vs {w.aotBuildSec.toFixed(2)}</small></td>
+                    <td class="num tabular delta-win">{w.csharpcRunMs.toFixed(1)} <small>vs {w.aotRunMs.toFixed(1)}</small></td>
+                    <td class="num tabular">{w.wasip2SimdMs.toFixed(1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p class="perf-note">
+          Full WASI Preview 1/2, WIT reactors, and <code>[JSImport]/[JSExport]</code> browser interop documented in <a href={`${base}/docs/webassembly/`}>WebAssembly guide →</a>
+        </p>
+      </div>
+
+      <!-- Tab 4: Real-World & Hardening -->
+      <div role="tabpanel" id="perf-panel-security" aria-labelledby="perf-tab-security" class="perf-panel" data-perf-panel="security" hidden>
+        <div class="fork-suite-strip">
+          {apps.forkSdkSuites.map((s) => (
+            <div class="fork-suite-cell">
+              <strong class="tabular delta-win">{s.passed}/{s.total}</strong>
+              <span class="fork-suite-name">{s.suite}</span>
+              <span class="fork-suite-note">{s.note}</span>
+            </div>
+          ))}
+        </div>
+
+        <div class="perf-two-col">
+          <div class="perf-col">
+            <h3 class="perf-col-title">Real-World Applications</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Application</th>
+                    <th>Result</th>
+                    <th>Performance</th>
+                    <th>Size</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {apps.apps.map((a) => (
+                    <tr>
+                      <td>
+                        <strong class="app-name">{a.name}</strong>
+                        <span class="app-stack">{a.stack}</span>
+                      </td>
+                      <td class="delta-win">{a.result}</td>
+                      <td>{a.perf}</td>
+                      <td class="tabular">{a.size}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="perf-col">
+            <h3 class="perf-col-title">Hardened by Default (checksec)</h3>
+            <p class="perf-col-lead">
+              Full RELRO, NX, stack canaries, stack-clash probes, and <code>_FORTIFY_SOURCE=3</code> on by default.
+              <code>CET</code> / <code>BTI + PAC</code> opt-in via <code>--hardening max</code>.
+            </p>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Binary</th>
+                    <th>PIE</th>
+                    <th>RELRO</th>
+                    <th>NX</th>
+                    <th>Canary</th>
+                    <th>FORTIFY</th>
+                    <th>CET</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {secRows.map((row) => (
+                    <tr>
+                      <td class="bench-cell-name">{row.binary}</td>
+                      <td class={secTone(row.pie, 'pie')}>{row.pie}</td>
+                      <td class={secTone(row.relro, 'relro')}>{row.relro}</td>
+                      <td class={secTone(row.nx, 'nx')}>{row.nx}</td>
+                      <td class={secTone(row.canary, 'canary')}>{row.canary}</td>
+                      <td class={secTone(row.fortify, 'fortify')}>{row.fortify}</td>
+                      <td class={secTone(row.cet, 'cet')}>{row.cet}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p class="perf-note">
+              Parity corpus: <span class="tabular">{compat.passed}/{compat.denominator} ({compat.pct})</span> Microsoft apps,{' '}
+              <span class="tabular">{fmt(compat.passed)}</span> verified, 0 crashes.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="section-foot-link">
+      <a href={`${base}/docs/benchmarks/`}>Read the full benchmarks &amp; tuning methodology →</a>
     </p>
   </div>
-
-  <div class="perf-shell" data-perf-section>
-    <div class="tab-strip" role="tablist" aria-label="Benchmark views">
-      <button type="button" role="tab" id="perf-tab-web" class="underline-tab active" aria-selected="true" aria-controls="perf-panel-web" tabindex="0" data-perf-tab="web">
-        TechEmpower &amp; Size
-      </button>
-      <button type="button" role="tab" id="perf-tab-micro" class="underline-tab" aria-selected="false" aria-controls="perf-panel-micro" tabindex="-1" data-perf-tab="micro">
-        {bench.total} Microbenchmarks
-      </button>
-      <button type="button" role="tab" id="perf-tab-wasm" class="underline-tab" aria-selected="false" aria-controls="perf-panel-wasm" tabindex="-1" data-perf-tab="wasm">
-        WebAssembly
-      </button>
-      <button type="button" role="tab" id="perf-tab-security" class="underline-tab" aria-selected="false" aria-controls="perf-panel-security" tabindex="-1" data-perf-tab="security">
-        Real-World &amp; Hardening
-      </button>
-    </div>
-
-    <!-- Tab 1: TechEmpower & Footprint -->
-    <div role="tabpanel" id="perf-panel-web" aria-labelledby="perf-tab-web" class="perf-panel" data-perf-panel="web">
-      <div class="outcome-bars" aria-label="TechEmpower 456-metric outcome distribution vs NativeAOT">
-        {tfbRuns.map((r) => {
-          const bPct = (r.data.better / r.data.total) * 100;
-          const tPct = (r.data.ties / r.data.total) * 100;
-          const wPct = (r.data.worse / r.data.total) * 100;
-          return (
-            <div class="outcome-row">
-              <div class="outcome-meta">
-                <strong>{r.label}</strong>
-                <span class="tabular outcome-pct">{r.data.pct} ahead/tied</span>
-              </div>
-              <div class="outcome-track" role="img" aria-label={`${r.label}: ${r.data.better} better, ${r.data.ties} ties, ${r.data.worse} worse out of ${r.data.total}`}>
-                <span class="outcome-seg outcome-seg--win" style={`width:${bPct.toFixed(2)}%`}></span>
-                <span class="outcome-seg outcome-seg--tie" style={`width:${tPct.toFixed(2)}%`}></span>
-                <span class="outcome-seg outcome-seg--loss" style={`width:${wPct.toFixed(2)}%`}></span>
-              </div>
-              <div class="outcome-legend tabular">
-                <span class="delta-win">{r.data.better} better</span>
-                <span>{r.data.ties} ties</span>
-                <span class="delta-loss">{r.data.worse} worse</span>
-                <span class="outcome-run">run {r.runId}</span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      <div class="perf-two-col">
-        <div class="perf-col">
-          <h3 class="perf-col-title">ASP.NET Core TechEmpower</h3>
-          <p class="perf-col-lead">
-            0 errors across 37/37 load levels. Clean sweeps on JSON, Single query, Data updates, and Cached queries under drop-in <code>PublishAot</code>.
-          </p>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Metric</th>
-                  <th class="num">CLI</th>
-                  <th class="num">PublishAot</th>
-                  <th class="num">PGO</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Cold start</td>
-                  <td class="num tabular">{tfb.startup}</td>
-                  <td class="num tabular">{pub.startup}</td>
-                  <td class="num tabular">{pubPgo.startup}</td>
-                </tr>
-                <tr>
-                  <td>Idle RSS</td>
-                  <td class="num tabular">{tfb.idleRss}</td>
-                  <td class="num tabular">{pub.idleRss}</td>
-                  <td class="num tabular">{pubPgo.idleRss}</td>
-                </tr>
-                <tr>
-                  <td>Executable</td>
-                  <td class="num tabular">{tfb.exeSize}</td>
-                  <td class="num tabular">{pub.exeSize}</td>
-                  <td class="num tabular">{pubPgo.exeSize}</td>
-                </tr>
-                <tr>
-                  <td>Peak RSS</td>
-                  <td class="num tabular delta-win">{tfb.peakRss}</td>
-                  <td class="num tabular delta-win">{pub.peakRss}</td>
-                  <td class="num tabular delta-win">{pubPgo.peakRss}</td>
-                </tr>
-                <tr>
-                  <td>Build time</td>
-                  <td class="num tabular delta-loss">{tfb.buildTime}</td>
-                  <td class="num tabular delta-loss">{pub.buildTime}</td>
-                  <td class="num tabular delta-loss">{pubPgo.buildTime}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="perf-col">
-          <h3 class="perf-col-title">Footprint Scaling</h3>
-          <p class="perf-col-lead">
-            Stripped Linux x86-64 executables compared directly against default <code>PublishAot</code> output.
-          </p>
-          <div class="scale-bars">
-            {sizeScale.map((row) => {
-              const max = Math.max(row.csharpcKiB, row.aotKiB, 1);
-              const cPct = Math.max((row.csharpcKiB / max) * 100, 3);
-              const aPct = Math.max((row.aotKiB / max) * 100, 3);
-              const ratio = formatSizeRatio(row.csharpcKiB, row.aotKiB);
-              return (
-                <div class="scale-item">
-                  <div class="scale-head">
-                    <span class="scale-name">{row.label}</span>
-                    <span class={`tabular scale-ratio ${ratio.cls}`}>{ratio.label}</span>
-                  </div>
-                  <div class="scale-bar-row">
-                    <span class="scale-tag">csharpc</span>
-                    <span class="inline-bar-track"><span class="inline-bar inline-bar--brand" style={`width:${cPct.toFixed(1)}%`}></span></span>
-                    <span class="tabular scale-val">{fmt(row.csharpcKiB)} KiB</span>
-                  </div>
-                  <div class="scale-bar-row">
-                    <span class="scale-tag">AOT</span>
-                    <span class="inline-bar-track"><span class="inline-bar inline-bar--base" style={`width:${aPct.toFixed(1)}%`}></span></span>
-                    <span class="tabular scale-val">{fmt(row.aotKiB)} KiB</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Tab 2: 24 Microbenchmarks -->
-    <div role="tabpanel" id="perf-panel-micro" aria-labelledby="perf-tab-micro" class="perf-panel" data-perf-panel="micro" hidden>
-      <div class="micro-toolbar">
-        <div class="arch-toggle" role="group" aria-label="Target architecture">
-          <button type="button" class="arch-btn active" data-perf-arch="x64" aria-pressed="true">x86-64</button>
-          <button type="button" class="arch-btn" data-perf-arch="arm64" aria-pressed="false">ARM64</button>
-        </div>
-        <p class="micro-summary tabular" data-perf-summary>
-          x86-64 · {bench.beatsJit}/{bench.total} faster than .NET JIT · {bench.beatsAot + bench.tiesAot}/{bench.total}{' '}
-          ahead or tied vs NativeAOT (0 losses)
-        </p>
-        <div class="micro-legend">
-          <span><i class="legend-swatch legend-swatch--brand"></i>csharpc -O2</span>
-          <span><i class="legend-swatch legend-swatch--base"></i>NativeAOT</span>
-          <span><i class="legend-swatch legend-swatch--jit"></i>.NET 11 JIT</span>
-        </div>
-      </div>
-
-      <div class="table-wrap">
-        <table class="data-table data-table--micro">
-          <thead>
-            <tr>
-              <th>Benchmark</th>
-              <th class="bar-col">Relative CPU time (shorter is faster)</th>
-              <th class="num">csharpc</th>
-              <th class="num">NativeAOT</th>
-              <th class="num">.NET JIT</th>
-              <th class="num">vs AOT</th>
-              <th class="num">Size (AOT)</th>
-            </tr>
-          </thead>
-          <tbody data-perf-tbody>
-            {bench.x64.map((row) => {
-              const delta = formatCpuDelta(row);
-              const maxCpu = Math.max(row.csharpcO2Cpu, row.aotCpu, row.jitCpu, 1);
-              return (
-                <tr>
-                  <td class="bench-cell-name">{row.name}</td>
-                  <td class="bar-col">
-                    <div class="mini-stack">
-                      <span class="mini-bar mini-bar--brand" style={`width:${Math.max((row.csharpcO2Cpu / maxCpu) * 100, 4).toFixed(1)}%`} title={`csharpc: ${row.csharpcO2Cpu} ms`}></span>
-                      <span class="mini-bar mini-bar--base" style={`width:${Math.max((row.aotCpu / maxCpu) * 100, 4).toFixed(1)}%`} title={`NativeAOT: ${row.aotCpu} ms`}></span>
-                      <span class="mini-bar mini-bar--jit" style={`width:${Math.max((row.jitCpu / maxCpu) * 100, 4).toFixed(1)}%`} title={`JIT: ${row.jitCpu} ms`}></span>
-                    </div>
-                  </td>
-                  <td class="num tabular">{fmt(row.csharpcO2Cpu)} ms</td>
-                  <td class="num tabular">{fmt(row.aotCpu)} ms</td>
-                  <td class="num tabular">{fmt(row.jitCpu)} ms</td>
-                  <td class={`num tabular ${delta.cls}`}>{delta.label}</td>
-                  <td class="num tabular size-pair">{fmt(row.csharpcSizeKiB)} <small>({fmt(row.aotSizeKiB)})</small></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      <p class="perf-note" data-perf-note>{payload.x64.note}</p>
-      <script type="application/json" data-perf-payload set:html={JSON.stringify(payload)} />
-    </div>
-
-    <!-- Tab 3: WebAssembly -->
-    <div role="tabpanel" id="perf-panel-wasm" aria-labelledby="perf-tab-wasm" class="perf-panel" data-perf-panel="wasm" hidden>
-      <div class="wasm-summary-strip">
-        <div class="wasm-kpi">
-          <strong class="tabular">31.9× smaller</strong>
-          <span>wasip2 hello · 79.9 KiB vs 2.49 MiB NativeAOT-LLVM</span>
-        </div>
-        <div class="wasm-kpi">
-          <strong class="tabular">4.7× faster build</strong>
-          <span>hello · 3.52 s vs 16.53 s NativeAOT-LLVM</span>
-        </div>
-        <div class="wasm-kpi">
-          <strong class="tabular">{fmt(wasm.browserHelloRawBytes)} B</strong>
-          <span>browser-wasm hello ({fmt(wasm.browserHelloWasmBytes)} B .wasm + {fmt(wasm.browserHelloJsBytes)} B .mjs)</span>
-        </div>
-      </div>
-
-      <p class="perf-col-lead">
-        Baseline: <code>{wasm.baselineLabel}</code> ({wasm.toolchain}). SIMD128 refresh from commit <code>{wasm.simdRefreshCommit}</code> ({wasm.simdRefreshDate}).
-      </p>
-
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Workload</th>
-              <th class="bar-col">wasip2 Size (csharpc vs NativeAOT-LLVM)</th>
-              <th class="num">csharpc</th>
-              <th class="num">AOT-LLVM</th>
-              <th class="num">Build (s)</th>
-              <th class="num">Run (ms)</th>
-              <th class="num">SIMD128 (ms)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {wasm.workloads.map((w) => {
-              const maxB = Math.max(w.csharpcBytes, w.aotBytes, 1);
-              const cPct = Math.max((w.csharpcBytes / maxB) * 100, 3);
-              const aPct = Math.max((w.aotBytes / maxB) * 100, 3);
-              return (
-                <tr>
-                  <td class="bench-cell-name">{w.name}</td>
-                  <td class="bar-col">
-                    <div class="mini-stack">
-                      <span class="mini-bar mini-bar--brand" style={`width:${cPct.toFixed(1)}%`} title={`csharpc: ${fmt(w.csharpcBytes)} B`}></span>
-                      <span class="mini-bar mini-bar--base" style={`width:${aPct.toFixed(1)}%`} title={`NativeAOT-LLVM: ${fmt(w.aotBytes)} B`}></span>
-                    </div>
-                  </td>
-                  <td class="num tabular delta-win">{fmtBytesKiB(w.csharpcBytes)}</td>
-                  <td class="num tabular">{fmtBytesKiB(w.aotBytes)}</td>
-                  <td class="num tabular">{w.csharpcBuildSec.toFixed(2)} <small>vs {w.aotBuildSec.toFixed(2)}</small></td>
-                  <td class="num tabular delta-win">{w.csharpcRunMs.toFixed(1)} <small>vs {w.aotRunMs.toFixed(1)}</small></td>
-                  <td class="num tabular">{w.wasip2SimdMs.toFixed(1)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <p class="perf-note">
-        Full WASI Preview 1/2, WIT reactors, and <code>[JSImport]/[JSExport]</code> browser interop documented in <a href={`${base}/docs/webassembly/`}>WebAssembly guide →</a>
-      </p>
-    </div>
-
-    <!-- Tab 4: Real-World & Hardening -->
-    <div role="tabpanel" id="perf-panel-security" aria-labelledby="perf-tab-security" class="perf-panel" data-perf-panel="security" hidden>
-      <div class="fork-suite-strip">
-        {apps.forkSdkSuites.map((s) => (
-          <div class="fork-suite-cell">
-            <strong class="tabular delta-win">{s.passed}/{s.total}</strong>
-            <span class="fork-suite-name">{s.suite}</span>
-            <span class="fork-suite-note">{s.note}</span>
-          </div>
-        ))}
-      </div>
-
-      <div class="perf-two-col">
-        <div class="perf-col">
-          <h3 class="perf-col-title">Real-World Applications</h3>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Application</th>
-                  <th>Result</th>
-                  <th>Performance</th>
-                  <th>Size</th>
-                </tr>
-              </thead>
-              <tbody>
-                {apps.apps.map((a) => (
-                  <tr>
-                    <td>
-                      <strong class="app-name">{a.name}</strong>
-                      <span class="app-stack">{a.stack}</span>
-                    </td>
-                    <td class="delta-win">{a.result}</td>
-                    <td>{a.perf}</td>
-                    <td class="tabular">{a.size}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="perf-col">
-          <h3 class="perf-col-title">Hardened by Default (checksec)</h3>
-          <p class="perf-col-lead">
-            Full RELRO, NX, stack canaries, stack-clash probes, and <code>_FORTIFY_SOURCE=3</code> on by default.
-            <code>CET</code> / <code>BTI + PAC</code> opt-in via <code>--hardening max</code>.
-          </p>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Binary</th>
-                  <th>PIE</th>
-                  <th>RELRO</th>
-                  <th>NX</th>
-                  <th>Canary</th>
-                  <th>FORTIFY</th>
-                  <th>CET</th>
-                </tr>
-              </thead>
-              <tbody>
-                {secRows.map((row) => (
-                  <tr>
-                    <td class="bench-cell-name">{row.binary}</td>
-                    <td class={secTone(row.pie, 'pie')}>{row.pie}</td>
-                    <td class={secTone(row.relro, 'relro')}>{row.relro}</td>
-                    <td class={secTone(row.nx, 'nx')}>{row.nx}</td>
-                    <td class={secTone(row.canary, 'canary')}>{row.canary}</td>
-                    <td class={secTone(row.fortify, 'fortify')}>{row.fortify}</td>
-                    <td class={secTone(row.cet, 'cet')}>{row.cet}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p class="perf-note">
-            Parity corpus: <span class="tabular">{compat.passed}/{compat.denominator} ({compat.pct})</span> Microsoft apps,{' '}
-            <span class="tabular">{fmt(meta.samples)}</span> differential samples,{' '}
-            <span class="tabular">{meta.conformance1 + meta.conformance2}</span> conformance tests, and <code>-O0</code>/<code>-O2</code> self-hosting.
-          </p>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <p class="section-foot-link">
-    <a href={`${base}/docs/benchmarks/`}>Read the full benchmarks &amp; tuning methodology →</a>
-  </p>
 </section>

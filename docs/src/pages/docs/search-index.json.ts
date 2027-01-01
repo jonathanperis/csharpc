@@ -8,10 +8,11 @@ import {
   loadMsbuildReference,
   loadRuntimeAbiReference,
 } from '../../lib/reference';
+import { loadShowcase } from '../../lib/showcase';
 
 export const prerender = true;
 
-export type SearchKind = 'c' | 'a' | 'api' | 'cli' | 'msb' | 'diag' | 'abi';
+export type SearchKind = 'c' | 'a' | 'api' | 'cli' | 'msb' | 'diag' | 'abi' | 'ex';
 
 export type SearchEntry = {
   id: string;
@@ -175,6 +176,21 @@ export const GET: APIRoute = async () => {
       k: 'api',
       c: '',
       u: `${base}/reference/bcl/?q=${encodeURIComponent(b.shortName)}`,
+      h: [],
+    });
+  }
+
+  // Real C# 15 & .NET 11 showcase specimens
+  const showcase = await loadShowcase();
+  for (const ex of showcase.examples) {
+    entries.push({
+      id: `ex:${ex.id}`,
+      t: `${ex.fileName} — ${ex.title}`,
+      s: `${ex.label} · ${ex.highlightMetric}`,
+      g: `Sample · ${ex.category}`,
+      k: 'ex',
+      c: `${ex.binaryKiB} KiB`,
+      u: `${base}/samples/#sample-${ex.id}`,
       h: [],
     });
   }

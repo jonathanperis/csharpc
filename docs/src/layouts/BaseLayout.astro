@@ -168,6 +168,7 @@ const jsonLdString = JSON.stringify({ '@context': 'https://schema.org', '@graph'
               : 'light';
         }
         const root = document.documentElement;
+        root.classList.add('js-ready');
         root.dataset.theme = theme;
         root.style.colorScheme = theme;
         document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {

@@ -1,26 +1,22 @@
 ---
+import CompilerStudio from '../CompilerStudio.astro';
 import { loadEvidence } from '../../lib/evidence';
 import { loadShowcase } from '../../lib/showcase';
-import {
-  loadBclReference,
-  loadCliReference,
-  loadDiagnosticsReference,
-  loadRuntimeAbiReference,
-} from '../../lib/reference';
+import { loadRuntimeAbiReference } from '../../lib/reference';
 import { repoMeta } from '../../lib/codebase';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const ev = loadEvidence();
 const showcase = await loadShowcase();
-const bcl = loadBclReference();
-const diags = loadDiagnosticsReference();
-const cli = loadCliReference();
 const abi = loadRuntimeAbiReference();
 const meta = repoMeta();
 const hw = ev.helloWorld;
 const tfb = ev.techempower;
-const helloEx = showcase.examples.find((e) => e.id === 'hello') ?? showcase.examples[0];
-const helloKiB = helloEx?.binaryKiB ?? hw.sizeKiB;
+const helloEx = showcase.examples.find((e) => e.id === 'hello-elf') ?? showcase.examples[0];
+const helloKiB = helloEx?.binaryKiB ?? hw.budgetKiB;
+const helloRatio = Math.round(hw.aotSizeKiB / Math.max(helloKiB, 1));
+const startupRatio = (Number.parseFloat(hw.aotStartupMs) / Math.max(Number.parseFloat(hw.startupMs), 0.1)).toFixed(1);
+const featured = showcase.examples.filter((e) => e.featured);
 const fmt = (n: number) => n.toLocaleString('en-US');
 
 const installMethods = [
@@ -48,265 +44,131 @@ const installMethods = [
 
 const ledgerRows = [
   {
-    metric: `~${hw.sizeKiB} KiB`,
+    metric: `${helloKiB} KiB`,
     label: 'Hello World ELF',
-    delta: `vs ${fmt(hw.aotSizeKiB)} KiB NativeAOT · ${hw.budgetKiB} KiB budget`,
-    tone: 'win',
+    delta: `${helloRatio}× smaller vs ${fmt(hw.aotSizeKiB)} KiB NativeAOT`,
+    barPct: Math.max((helloKiB / hw.aotSizeKiB) * 100, 3),
+    barLabel: 'vs 1,302 KiB',
   },
   {
     metric: hw.startupMs,
     label: 'Cold startup',
-    delta: `vs ${hw.aotStartupMs} NativeAOT`,
-    tone: 'win',
+    delta: `${startupRatio}× faster vs ${hw.aotStartupMs} NativeAOT`,
+    barPct: Math.max((Number.parseFloat(hw.startupMs) / Number.parseFloat(hw.aotStartupMs)) * 100, 4),
+    barLabel: `vs ${hw.aotStartupMs}`,
   },
   {
     metric: tfb.publishAot.pct,
     label: 'TechEmpower PublishAot',
-    delta: `${tfb.publishAot.better}/${tfb.publishAot.ties}/${tfb.publishAot.worse} vs AOT`,
-    tone: 'win',
+    delta: `${tfb.publishAot.better} better · ${tfb.publishAot.ties} ties · ${tfb.publishAot.worse} worse`,
+    barPct: (tfb.publishAot.better + tfb.publishAot.ties) * 100 / tfb.publishAot.total,
+    barLabel: 'of 456 metrics',
   },
   {
     metric: `${ev.benchmarks.beatsAot + ev.benchmarks.tiesAot}/${ev.benchmarks.total}`,
     label: 'x86-64 microbenchmarks',
     delta: `0 losses vs NativeAOT · ${ev.benchmarks.beatsJit}/${ev.benchmarks.total} vs JIT`,
-    tone: 'win',
+    barPct: ((ev.benchmarks.beatsAot + ev.benchmarks.tiesAot) / ev.benchmarks.total) * 100,
+    barLabel: 'ahead / tied',
   },
-];
-
-const refShortcuts = [
-  { label: 'BCL & Intrinsics', count: fmt(bcl.counts.total), href: `${base}/reference/bcl/` },
-  { label: 'CSLLVM Diagnostics', count: String(diags.length), href: `${base}/reference/diagnostics/` },
-  { label: 'CLI & --ilc Flags', count: String(cli.flags.length + cli.ilcFlags.length), href: `${base}/reference/cli/` },
-  { label: 'csrt.h C ABI', count: `${abi.functions.length} fns`, href: `${base}/reference/runtime-abi/` },
 ];
 ---
 
 <section class="hero-section" aria-labelledby="hero-title">
-  <div class="hero-meta-strip">
-    <span class="hero-meta-item">C# 15 · .NET 11 · LLVM 20</span>
-    <span class="hero-meta-sep" aria-hidden="true">/</span>
-    <span class="hero-meta-item">HEAD <code class="tabular">{meta.gitSha}</code></span>
-    <span class="hero-meta-sep" aria-hidden="true">/</span>
-    <span class="hero-meta-item">MIT</span>
-    <span class="hero-meta-links">
-      <a href={`${base}/reference/`}>Reference portal</a>
-      <a href="https://github.com/jonathanperis/csharpc" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-    </span>
-  </div>
+  <div class="hero-blueprint" aria-hidden="true"></div>
+  <div class="hero-inner">
+    <div class="hero-status-line">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span>
+        C# 15 · .NET 11 · LLVM 20 · {abi.targets.length} targets · HEAD <code class="tabular">{meta.gitSha}</code> · MIT
+      </span>
+    </div>
 
-  <div class="hero-masthead">
-    <div class="hero-copy">
-      <h1 class="hero-title" id="hero-title">Compile C# straight to native.</h1>
-      <p class="hero-lead">
-        Roslyn front-end, ECMA-335 IL reader, and LLVM 20 backend. Build hardened executables standalone like{' '}
-        <code>rustc</code>, or plug behind <code>dotnet publish -p:PublishAot=true</code> with zero CoreCLR.
-      </p>
+    <div class="hero-masthead">
+      <div class="hero-copy">
+        <h1 class="hero-title" id="hero-title">Compile C# straight to native<span class="accent-dot">.</span></h1>
+        <p class="hero-lead">
+          Roslyn front-end, ECMA-335 IL reader, and LLVM 20 backend. Ship hardened executables standalone like{' '}
+          <code>rustc</code>, or drop straight behind <code>dotnet publish -p:PublishAot=true</code> with zero CoreCLR.
+        </p>
 
-      <div class="hero-actions">
-        <a href={`${base}/docs/getting-started/`} class="btn-primary">Get Started →</a>
-        <a href={`${base}/reference/bcl/`} class="btn-secondary">Browse API Reference</a>
-        <button type="button" class="btn-ghost hero-search-inline" data-open-search>
-          Search <kbd class="kbd">⌘K</kbd>
-        </button>
-      </div>
-
-      <div class="hero-install" data-hero-install>
-        <div class="hero-install-tabs" role="tablist" aria-label="Install method">
-          {installMethods.map((m, idx) => (
-            <button
-              type="button"
-              role="tab"
-              id={`hi-tab-${m.id}`}
-              class:list={['hero-install-tab', { active: idx === 0 }]}
-              aria-selected={idx === 0 ? 'true' : 'false'}
-              aria-controls={`hi-panel-${m.id}`}
-              tabindex={idx === 0 ? 0 : -1}
-              data-hero-install-tab={m.id}
-            >
-              {m.label}
-            </button>
-          ))}
+        <div class="hero-actions">
+          <a href={`${base}/docs/getting-started/`} class="btn-primary">Get Started →</a>
+          <a href={`${base}/samples/`} class="btn-secondary">Explore {showcase.examples.length} Samples</a>
+          <a href={`${base}/reference/`} class="btn-ghost">API Reference →</a>
         </div>
 
-        {installMethods.map((m, idx) => (
-          <div
-            role="tabpanel"
-            id={`hi-panel-${m.id}`}
-            aria-labelledby={`hi-tab-${m.id}`}
-            class="hero-install-row"
-            data-hero-install-panel={m.id}
-            hidden={idx !== 0}
-          >
-            <div class="hero-install-cmd">
-              <span class="hero-install-prompt" aria-hidden="true">$</span>
-              <code>{m.cmd}</code>
-            </div>
+        <div class="hero-install" data-hero-install>
+          <div class="hero-install-tabs" role="tablist" aria-label="Install method">
+            {installMethods.map((m, idx) => (
+              <button
+                type="button"
+                role="tab"
+                id={`hi-tab-${m.id}`}
+                class:list={['hero-install-tab', { active: idx === 0 }]}
+                aria-selected={idx === 0 ? 'true' : 'false'}
+                aria-controls={`hi-panel-${m.id}`}
+                tabindex={idx === 0 ? 0 : -1}
+                data-hero-install-tab={m.id}
+                data-hero-install-cmd={m.cmd}
+              >
+                {m.label}
+              </button>
+            ))}
             <button
               type="button"
-              class="copy-btn copy-btn--surface js-only"
-              data-copy-text={m.cmd}
-              aria-label={`Copy ${m.label} command`}
+              class="copy-btn copy-btn--surface hero-install-copy js-only"
+              data-copy-text={installMethods[0].cmd}
+              data-hero-install-copy
+              aria-label={`Copy ${installMethods[0].label} command`}
             >
               Copy
             </button>
           </div>
-        ))}
-      </div>
-    </div>
 
-    <aside class="hero-ledger" aria-label="Measured highlights and quick reference">
-      <div class="hero-ledger-head">
-        <span>Measured vs .NET 11 NativeAOT</span>
-        <a href={`${base}/docs/benchmarks/`}>Full report →</a>
-      </div>
-      <dl class="hero-ledger-list">
-        {ledgerRows.map((r) => (
-          <div class="hero-ledger-row">
-            <dt class="tabular">{r.metric}</dt>
-            <dd>
-              <strong>{r.label}</strong>
-              <span class={r.tone === 'win' ? 'ledger-delta-win' : ''}>{r.delta}</span>
-            </dd>
-          </div>
-        ))}
-      </dl>
-
-      <div class="hero-ref-index">
-        <span class="hero-ref-index-label">Source-generated reference</span>
-        <div class="hero-ref-links">
-          {refShortcuts.map((item) => (
-            <a href={item.href}>
-              <span>{item.label}</span>
-              <span class="tabular hero-ref-count">{item.count}</span>
-            </a>
+          {installMethods.map((m, idx) => (
+            <div
+              role="tabpanel"
+              id={`hi-panel-${m.id}`}
+              aria-labelledby={`hi-tab-${m.id}`}
+              class="hero-install-row"
+              data-hero-install-panel={m.id}
+              hidden={idx !== 0}
+            >
+              <div class="hero-install-cmd">
+                <span class="hero-install-prompt" aria-hidden="true">$</span>
+                <code>{m.cmd}</code>
+              </div>
+            </div>
           ))}
         </div>
       </div>
-    </aside>
-  </div>
 
-  <div class="workbench" id="showcase" data-showcase aria-label="Interactive compiler output workbench">
-    <div class="wb-toolbar">
-      <div class="wb-prog-tabs" role="tablist" aria-label="C# program examples">
-        {showcase.examples.map((ex, idx) => (
-          <button
-            type="button"
-            role="tab"
-            id={`sc-tab-${ex.id}`}
-            class:list={['wb-prog-tab', { active: idx === 0 }]}
-            aria-selected={idx === 0 ? 'true' : 'false'}
-            aria-controls={`sc-panel-${ex.id}`}
-            tabindex={idx === 0 ? 0 : -1}
-            data-showcase-tab={ex.id}
-          >
-            <span class="wb-prog-file">{ex.fileName}</span>
-            <span class="wb-prog-size tabular">· {ex.binaryKiB} KiB</span>
-          </button>
-        ))}
-      </div>
-      <p class="wb-toolbar-note">Real compiler artifacts · byte-identical to <code>dotnet run</code></p>
+      <aside class="hero-ledger" aria-label="Measured proof against .NET 11 NativeAOT">
+        <div class="hero-ledger-head">
+          <span>Measured proof · vs .NET 11 NativeAOT</span>
+          <a href={`${base}/docs/benchmarks/`}>Full report →</a>
+        </div>
+        <dl class="hero-ledger-list">
+          {ledgerRows.map((r) => (
+            <div class="hero-ledger-row">
+              <dt class="tabular">{r.metric}</dt>
+              <dd>
+                <strong>{r.label}</strong>
+                <span class="ledger-delta-win">{r.delta}</span>
+                <span class="ledger-meter" aria-hidden="true">
+                  <span class="ledger-meter-fill" style={`width:${r.barPct.toFixed(1)}%`}></span>
+                </span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <div class="hero-ledger-foot">
+          <span>Default ELF: PIE · Full RELRO · NX · Canary · FORTIFY=3</span>
+        </div>
+      </aside>
     </div>
 
-    {showcase.examples.map((ex, idx) => (
-      <div
-        role="tabpanel"
-        id={`sc-panel-${ex.id}`}
-        aria-labelledby={`sc-tab-${ex.id}`}
-        class="wb-panel"
-        data-showcase-panel={ex.id}
-        hidden={idx !== 0}
-      >
-        <div class="wb-split">
-          <div class="wb-pane">
-            <div class="wb-pane-head">
-              <div class="wb-pane-title">
-                <span class="code-file-name">{ex.fileName}</span>
-                <span class="wb-pane-lang">C# 14/15</span>
-              </div>
-              <button
-                type="button"
-                class="copy-btn js-only"
-                data-copy-text={ex.csharpCode}
-                aria-label={`Copy ${ex.fileName} source code`}
-              >
-                Copy
-              </button>
-            </div>
-            <div class="wb-pane-body">
-              <Fragment set:html={ex.csharpHtml} />
-            </div>
-          </div>
-
-          <div class="wb-pane" data-view-tabs>
-            <div class="wb-pane-head">
-              <div class="view-tabs" role="tablist" aria-label={`Compiled output views for ${ex.fileName}`}>
-                {ex.views.map((v, vIdx) => (
-                  <button
-                    type="button"
-                    role="tab"
-                    id={`view-tab-${ex.id}-${v.id}`}
-                    class:list={['view-tab', { active: vIdx === 0 }]}
-                    aria-selected={vIdx === 0 ? 'true' : 'false'}
-                    aria-controls={`view-panel-${ex.id}-${v.id}`}
-                    tabindex={vIdx === 0 ? 0 : -1}
-                    data-view-tab={v.id}
-                  >
-                    {v.label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                class="copy-btn js-only"
-                data-copy-active-view
-                aria-label="Copy active compiled output"
-              >
-                Copy
-              </button>
-            </div>
-            <div class="wb-pane-body">
-              {ex.views.map((v, vIdx) => (
-                <div
-                  role="tabpanel"
-                  id={`view-panel-${ex.id}-${v.id}`}
-                  aria-labelledby={`view-tab-${ex.id}-${v.id}`}
-                  class="view-panel"
-                  data-view-panel={v.id}
-                  data-code={v.code}
-                  hidden={vIdx !== 0}
-                >
-                  <Fragment set:html={v.html} />
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div class="wb-status">
-          <div class="wb-status-left">
-            <code class="wb-status-cmd">$ {ex.command}</code>
-            {ex.id === 'hello' ? (
-              <span class="wb-status-out" title={ex.stdout.trim()}>→ {ex.stdout.trim()}</span>
-            ) : (
-              ex.views.map((v, vIdx) => (
-                <span
-                  class="wb-status-caption"
-                  data-view-caption={v.id}
-                  title={v.caption}
-                  hidden={vIdx !== 0}
-                >
-                  {v.caption}
-                </span>
-              ))
-            )}
-          </div>
-          <span class="wb-status-meta tabular">
-            {ex.id === 'hello'
-              ? `${ex.binaryKiB} KiB · ${hw.startupMs} start · ${hw.peakRssMiB} RSS · ${ex.aotCompareLabel}`
-              : `${ex.binaryKiB} KiB · ${ex.aotCompareLabel}`}
-          </span>
-        </div>
-      </div>
-    ))}
+    <CompilerStudio examples={featured} mode="workbench" totalCount={showcase.examples.length} base={base} />
   </div>
 </section>

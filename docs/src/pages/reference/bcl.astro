@@ -82,7 +82,7 @@ const bcl = loadBclReference();
               <span class={`ref-badge ref-badge--${entry.layer}`}>{entry.layerLabel}</span>
             </td>
             <td>
-              <code>{entry.fullName}</code>
+              <code class="bcl-type-name">{entry.shortName}</code>
               <div style="font-size:0.74rem;color:var(--text-subtle);margin-top:0.15rem;">
                 {entry.namespace}{entry.platform ? ` · #if ${entry.platform}` : ''}
               </div>
