@@ -60,7 +60,8 @@ done
 check_one() {
   IFS=$'\t' read -r name dir file expected exitcode stdin <<< "$1"
   local safe="${name//\//_}"
-  check_test "$name" "$dir" "$file" "$expected" "$exitcode" "$stdin" > "$OUT/$safe.report" 2>&1
+  check_test "$name" "$dir" "$file" "$expected" "$exitcode" "$stdin" > "$OUT/$safe.report.tmp" 2>&1
+  mv "$OUT/$safe.report.tmp" "$OUT/$safe.report"
 }
 check_test() {
   local name="$1" dir="$2" file="$3" expected="$4" exitcode="$5" stdin="$6"
@@ -93,10 +94,28 @@ check_test() {
 platform_oracle_hook || exit 1
 export -f check_one check_test platform_expected platform_exit_code platform_skip platform_env platform_is_aot platform_aot_run
 export OUT DOTNET HOST_OS TARGET_OS TARGET_ARCH ROOT EXE_SUFFIX
-cut -f1 "$list" | wc -l | xargs echo "tests:"
-tr '\n' '\0' < "$list" | xargs -0 -P "$JOBS" -I{} bash -c 'check_one "$1"' _ {}
-while IFS=$'\t' read -r name _; do cat "$OUT/${name//\//_}.report"; done < "$list" > "$OUT/report"
+expected_count="$(wc -l < "$list" | tr -d ' ')"
+echo "tests: $expected_count"
+xargs_rc=0
+tr '\n' '\0' < "$list" | xargs -0 -P "$JOBS" -I{} bash -c 'check_one "$1"' _ {} || xargs_rc=$?
+missing=0
+: > "$OUT/report"
+while IFS=$'\t' read -r name _; do
+  rf="$OUT/${name//\//_}.report"
+  if [[ -s "$rf" ]]; then
+    cat "$rf" >> "$OUT/report"
+  else
+    echo "MISSING $name (worker died or wrote no report)" >> "$OUT/report"
+    missing=$((missing + 1))
+  fi
+done < "$list"
 grep -v -E '^(SAME|LISTED)' "$OUT/report" || true
 echo
-echo "$(grep -c '^SAME' "$OUT/report") same, $(grep -c '^DIFF' "$OUT/report") different, $(grep -c '^LISTED' "$OUT/report") listed in tests/platform-skips.txt"
-! grep -q '^DIFF' "$OUT/report"
+same="$(grep -c '^SAME' "$OUT/report" || true)"
+diff_cnt="$(grep -c '^DIFF' "$OUT/report" || true)"
+listed="$(grep -c '^LISTED' "$OUT/report" || true)"
+echo "$same same, $diff_cnt different, $listed listed in tests/platform-skips.txt, $missing missing"
+if (( xargs_rc != 0 )); then
+  echo "FAIL check-oracle: xargs exited with code $xargs_rc" >&2
+fi
+(( xargs_rc == 0 && missing == 0 && diff_cnt == 0 && same + listed == expected_count ))

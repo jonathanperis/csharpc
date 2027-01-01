@@ -130,6 +130,7 @@ FW_VER="$(pick_latest_semver "$SRC_SDK/shared/Microsoft.NETCore.App")"
 NUGET_ROOT="$(posix_path "${NUGET_PACKAGES:-$HOME/.nuget/packages}")"
 PAL_CANDIDATE="$NUGET_ROOT/microsoft.netcore.app.runtime.nativeaot.$RID/$FW_VER/runtimes/$RID/native"
 if [[ ! -d "$PAL_CANDIDATE" ]]; then
+  [[ -f "$ROOT/nuget.config" ]] || { echo "build-sdk: missing repository nuget.config at $ROOT/nuget.config" >&2; exit 1; }
   tmp_restore="$(mktemp -d)"
   cat > "$tmp_restore/restore.csproj" <<XML
 <Project Sdk="Microsoft.NET.Sdk">
@@ -141,7 +142,7 @@ if [[ ! -d "$PAL_CANDIDATE" ]]; then
   </ItemGroup>
 </Project>
 XML
-  if ! "$SRC_DOTNET" restore "$(win_path "$tmp_restore/restore.csproj")" -v quiet > "$tmp_restore/restore.log" 2>&1; then
+  if ! "$SRC_DOTNET" restore "$(win_path "$tmp_restore/restore.csproj")" --configfile "$(win_path "$ROOT/nuget.config")" -v quiet > "$tmp_restore/restore.log" 2>&1; then
     cat "$tmp_restore/restore.log" >&2
     rm -rf "$tmp_restore"
     echo "build-sdk: failed to restore Microsoft.NETCore.App.Runtime.NativeAOT.$RID ($FW_VER) for PAL shim archives" >&2

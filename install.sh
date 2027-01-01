@@ -8,7 +8,8 @@
 #   ./install.sh [--verify-attestation] [version]   # default: newest v* release (prereleases included)
 #
 # Env: CSHARPC_REQUIRE_ATTESTATION=1 (same as --verify-attestation), CSHARPC_SKIP_ATTESTATION=1
-# (cannot be combined with --verify-attestation).
+# (cannot be combined with --verify-attestation). When `gh` is installed it verifies build
+# provenance automatically; an unauthenticated `gh` fails closed unless CSHARPC_SKIP_ATTESTATION=1.
 # Prerequisites after install: clang (and ideally lld). libLLVM is in the archive.
 set -euo pipefail
 
@@ -58,6 +59,12 @@ if [[ "$REQUIRE_ATTESTATION" == "1" ]]; then
   fi
   if ! gh auth status >/dev/null 2>&1; then
     echo "install.sh: --verify-attestation requires an authenticated 'gh' session (run 'gh auth login')" >&2
+    exit 1
+  fi
+elif [[ "${CSHARPC_SKIP_ATTESTATION:-0}" != "1" ]] && command -v gh >/dev/null 2>&1; then
+  if ! gh auth status >/dev/null 2>&1; then
+    echo "install.sh: error: 'gh' is installed but not authenticated, so build provenance attestation cannot be verified" >&2
+    echo "install.sh: run 'gh auth login' to verify, or explicitly opt out with CSHARPC_SKIP_ATTESTATION=1" >&2
     exit 1
   fi
 fi
@@ -123,8 +130,12 @@ elif [[ "${CSHARPC_SKIP_ATTESTATION:-0}" != "1" ]] && command -v gh >/dev/null 2
     echo "install.sh: verifying GitHub build provenance attestation"
     gh attestation verify "$tmpdir/$asset" --repo "$REPO"
   else
-    echo "install.sh: note: gh is not authenticated; skipping Sigstore attestation check" >&2
+    echo "install.sh: error: 'gh' is installed but not authenticated, so build provenance attestation cannot be verified" >&2
+    echo "install.sh: run 'gh auth login' to verify, or explicitly opt out with CSHARPC_SKIP_ATTESTATION=1" >&2
+    exit 1
   fi
+elif [[ "${CSHARPC_SKIP_ATTESTATION:-0}" == "1" ]]; then
+  echo "install.sh: warning: skipping build provenance attestation (CSHARPC_SKIP_ATTESTATION=1)" >&2
 fi
 
 # Extract completely before touching an existing install, then swap atomically.

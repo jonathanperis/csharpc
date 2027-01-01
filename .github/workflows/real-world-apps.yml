@@ -76,9 +76,14 @@ jobs:
               $extra_props > "$WORK/logs/$id-csharpc.log" 2>&1; then
               local cs_bin
               cs_bin="$(find "$out_cs" -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.dbg' | head -n 1)"
-              [[ -n "$cs_bin" ]] && cs_bytes="$(wc -c < "$cs_bin" | tr -d ' ')"
-              if [[ "$run_smoke" == "true" && -n "$cs_bin" ]]; then
-                timeout 60 "$cs_bin" $smoke_args > "$WORK/logs/$id-cs.out" 2>&1 || { status="SMOKE_FAIL"; note="csharpc smoke exited $?"; }
+              if [[ -n "$cs_bin" ]]; then
+                cs_bytes="$(wc -c < "$cs_bin" | tr -d ' ')"
+                if [[ "$run_smoke" == "true" ]]; then
+                  timeout 60 "$cs_bin" $smoke_args > "$WORK/logs/$id-cs.out" 2>&1 || { status="SMOKE_FAIL"; note="csharpc smoke exited $?"; }
+                fi
+              else
+                status="BUILD_FAIL"
+                note="csharpc publish produced no executable"
               fi
             else
               status="BUILD_FAIL"
@@ -89,19 +94,25 @@ jobs:
               $extra_props > "$WORK/logs/$id-aot.log" 2>&1; then
               local aot_bin
               aot_bin="$(find "$out_aot" -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.dbg' | head -n 1)"
-              [[ -n "$aot_bin" ]] && aot_bytes="$(wc -c < "$aot_bin" | tr -d ' ')"
-              if [[ "$status" == "PASS" && "$run_smoke" == "true" && -n "$aot_bin" ]]; then
-                if timeout 60 "$aot_bin" $smoke_args > "$WORK/logs/$id-aot.out" 2>&1; then
-                  if ! cmp -s "$WORK/logs/$id-cs.out" "$WORK/logs/$id-aot.out"; then
-                    status="DIFF"
-                    note="stdout mismatch vs NativeAOT"
+              if [[ -n "$aot_bin" ]]; then
+                aot_bytes="$(wc -c < "$aot_bin" | tr -d ' ')"
+                if [[ "$status" == "PASS" && "$run_smoke" == "true" ]]; then
+                  if timeout 60 "$aot_bin" $smoke_args > "$WORK/logs/$id-aot.out" 2>&1; then
+                    if ! cmp -s "$WORK/logs/$id-cs.out" "$WORK/logs/$id-aot.out"; then
+                      status="DIFF"
+                      note="stdout mismatch vs NativeAOT"
+                    fi
+                  else
+                    status="AOT_SMOKE_FAIL"
+                    note="NativeAOT smoke exited $?"
                   fi
-                else
-                  status="AOT_SMOKE_FAIL"
-                  note="NativeAOT smoke exited $?"
                 fi
+              else
+                [[ "$status" == "PASS" ]] && status="AOT_BUILD_FAIL"
+                note="${note:+$note; }NativeAOT publish produced no executable"
               fi
             else
+              [[ "$status" == "PASS" ]] && status="AOT_BUILD_FAIL"
               note="${note:+$note; }NativeAOT publish failed"
             fi
 

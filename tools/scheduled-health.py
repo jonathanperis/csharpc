@@ -37,6 +37,9 @@ TRACKED_WORKFLOWS: list[tuple[str, str]] = [
     ("gc-concurrent.yml", "GC concurrent"),
     ("nursery.yml", "GC nursery"),
     ("fuzz.yml", "Fuzz & sanitizers"),
+    ("codeql.yml", "CodeQL"),
+    ("real-world-apps.yml", "Real-World Apps"),
+    ("release.yml", "Release"),
 ]
 
 OK_RUN_CONCLUSIONS = {"success"}

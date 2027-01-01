@@ -76,17 +76,44 @@ run_size_one() { # idx src
 }
 
 n=${#srcs[@]}
-running=0; next=0
+running=0; next=0; size_wait_err=0; size_synth_missing=0
 flush_size() {
   local rc chk
   while (( next < n )) && [[ -f "$OUT/$next.done" ]]; do
     cat "$OUT/$next.out"
-    read -r rc chk < "$OUT/$next.meta"
-    [[ "$rc" != 0 ]] && failed=1
-    checked=$((checked + chk))
+    if read -r rc chk < "$OUT/$next.meta" && [[ "$rc" =~ ^[0-9]+$ && "$chk" =~ ^[0-9]+$ ]]; then
+      [[ "$rc" != 0 ]] && failed=1
+      checked=$((checked + chk))
+    else
+      echo "FAIL $(basename "${srcs[next]}" .cs): missing or malformed worker metadata"
+      failed=1
+    fi
     [[ -f "$OUT/$next.exe" ]] && exes+=("$(<"$OUT/$next.exe")")
     next=$((next + 1))
   done
+}
+mark_missing_size() { # upper_idx_inclusive — call only when running == 0
+  local limit="$1" j name
+  for ((j = next; j <= limit; j++)); do
+    if [[ ! -f "$OUT/$j.done" ]]; then
+      name="$(basename "${srcs[j]}" .cs)"
+      echo "FAIL $name: worker died before writing result" > "$OUT/$j.out"
+      printf '1 0\n' > "$OUT/$j.meta"
+      : > "$OUT/$j.done"
+      failed=1
+      size_synth_missing=1
+    fi
+  done
+  flush_size
+}
+reap_size() {
+  if (( running > 0 )); then
+    local wrc=0
+    wait -n 2>/dev/null || wrc=$?
+    running=$((running - 1))
+    (( wrc != 0 )) && size_wait_err=1
+  fi
+  flush_size
 }
 for ((i = 0; i < n; i++)); do
   if (( JOBS <= 1 )); then
@@ -94,19 +121,26 @@ for ((i = 0; i < n; i++)); do
     : > "$OUT/$i.done"
     flush_size
   else
-    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_size; done
+    while (( running >= JOBS )); do reap_size; done
     (
       run_size_one "$i" "${srcs[i]}" > "$OUT/$i.out"
       : > "$OUT/$i.done"
     ) &
     running=$((running + 1))
     # First compile warms ~/.cache/csharpc once before the remaining jobs run in parallel.
-    if (( i == 0 )); then while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_size; done; fi
+    if (( i == 0 )); then
+      while (( running > 0 )); do reap_size; done
+      mark_missing_size 0
+    fi
     flush_size
   fi
 done
-while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_size; done
-flush_size
+while (( running > 0 )); do reap_size; done
+(( n > 0 )) && mark_missing_size $((n - 1))
+if (( size_wait_err != 0 && size_synth_missing == 0 )); then
+  echo "FAIL size: a worker exited abnormally"
+  failed=1
+fi
 
 [[ $PRINT == 1 ]] && exit 0
 echo "$checked budgets checked on $PLATFORM"

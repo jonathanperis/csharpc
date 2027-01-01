@@ -16,8 +16,8 @@ name: Release
 #     (recreated each time, so its tag follows main and old assets don't pile up), GitHub
 #     Packages and GHCR, package version <csproj Version>.<ci_run_number> (0.1.0-alpha.<n>); never
 #     nuget.org. Skips cleanly if `latest-main` already points at main's HEAD or if HEAD lacks a
-#     green full-gate CI run (tools/ci-plan.sh release-gate; an identical-tree skip has a `tree (`
-#     job instead of shards).
+#     green full-gate CI run (tools/ci-plan.sh release-gate; docs-only and identical-tree skips
+#     are never accepted for releases).
 #   - Push of v* tags: named release, GitHub Packages, GHCR and nuget.org (the only channel that
 #     publishes there; its packages can't be deleted). The tagged commit must be on main and
 #     already have a green full-gate CI run, or the release fails without publishing.
@@ -98,6 +98,8 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
       publish_nuget_org: ${{ steps.meta.outputs.publish_nuget_org }}
       matrix: ${{ steps.meta.outputs.matrix }}
+      dotnet_channel: ${{ steps.dotnet-sdk.outputs.channel }}
+      dotnet_version: ${{ steps.dotnet-sdk.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,7 +136,7 @@ jobs:
               matched_num=""
               while IFS=$'\t' read -r run_id run_num run_event; do
                 [[ -n $run_id ]] || continue
-                [[ $run_event == push || $run_event == schedule ]] || continue
+                [[ $run_event == push || $run_event == schedule || $run_event == workflow_dispatch ]] || continue
                 gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
                   --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv' > "$jobsfile" || continue
                 if bash tools/ci-plan.sh release-gate "$jobsfile"; then
@@ -187,11 +189,14 @@ jobs:
             gated=false
             if git merge-base --is-ancestor "$sha" origin/main 2>/dev/null; then
               jobsfile="${RUNNER_TEMP:-/tmp}/ci-jobs.tsv"
-              for run in $(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&status=success&per_page=20" --jq '.workflow_runs[].id'); do
-                gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100" \
+              while IFS=$'\t' read -r run_id run_event; do
+                [[ -n $run_id ]] || continue
+                [[ $run_event == push || $run_event == schedule || $run_event == workflow_dispatch ]] || continue
+                gh api --paginate "/repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" \
                   --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv' > "$jobsfile" || continue
-                if bash tools/ci-plan.sh release-gate "$jobsfile"; then gated=true; echo "CI run $run is a full gate for $sha"; break; fi
-              done
+                if bash tools/ci-plan.sh release-gate "$jobsfile"; then gated=true; echo "CI run $run_id ($run_event) is a full gate for $sha"; break; fi
+              done < <(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${sha}&status=success&per_page=20" \
+                --jq '.workflow_runs[] | [.id, .event] | @tsv')
             else
               echo "::error::$sha is not on main; tag or dispatch only commits merged to main"
             fi
@@ -246,6 +251,68 @@ jobs:
             echo "publish_nuget_org=$publish_nuget_org"
           } >> "$GITHUB_OUTPUT"
           echo "Publish setup: run=$should_run publish=$should_publish channel=$channel version=$version tag=$release_tag nuget.org=$publish_nuget_org sha=$sha"
+
+      - name: Resolve latest .NET 11 SDK patch from global.json
+        id: dotnet-sdk
+        if: steps.meta.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          python3 - global.json >> "$GITHUB_OUTPUT" <<'PY'
+          import json, pathlib, re, sys, time, urllib.request
+          cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).get("sdk", {})
+          ver = cfg.get("version", "")
+          allow_pre = bool(cfg.get("allowPrerelease", False))
+          roll = cfg.get("rollForward", "latestPatch")
+          m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", ver)
+          if not m:
+              raise SystemExit(f"unsupported global.json sdk.version: {ver!r}")
+          major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+          band = patch // 100
+          channel = f"{major}.{minor}.{band}xx"
+          url = f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{major}.{minor}/releases.json"
+          resolved = ""
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(url, timeout=15) as resp:
+                      data = json.load(resp)
+                  cands = []
+                  def consider(v):
+                      if not isinstance(v, str):
+                          return
+                      mv = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", v)
+                      if not mv:
+                          return
+                      if int(mv.group(1)) != major or int(mv.group(2)) != minor:
+                          return
+                      p = int(mv.group(3))
+                      pre = mv.group(4)
+                      if pre and not allow_pre:
+                          return
+                      if roll in ("latestPatch", "patch") and p // 100 != band:
+                          return
+                      if roll == "disable" and v != ver:
+                          return
+                      if p < patch:
+                          return
+                      cands.append(((p, 1 if not pre else 0, pre or ""), v))
+                  consider(data.get("latest-sdk"))
+                  for rel in data.get("releases", []):
+                      if isinstance(rel.get("sdk"), dict):
+                          consider(rel["sdk"].get("version"))
+                      for sdk in rel.get("sdks") or []:
+                          if isinstance(sdk, dict):
+                              consider(sdk.get("version"))
+                  if cands:
+                      resolved = max(cands)[1]
+                  break
+              except Exception as exc:
+                  if attempt == 2:
+                      print(f"warning: failed to resolve latest .NET SDK from {url}: {exc}", file=sys.stderr)
+                  else:
+                      time.sleep(2)
+          print(f"channel={channel}")
+          print(f"version={resolved}")
+          PY
 
   build:
     name: build (${{ matrix.rid }})
@@ -424,16 +491,27 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Cache .NET 11 SDK
+        if: needs.setup.outputs.dotnet_version != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.dotnet11
-          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-${{ needs.setup.outputs.dotnet_version }}-${{ hashFiles('global.json') }}
 
       - name: Install .NET 11 SDK
+        env:
+          DOTNET_CHANNEL: ${{ needs.setup.outputs.dotnet_channel }}
+          DOTNET_VERSION: ${{ needs.setup.outputs.dotnet_version }}
         run: |
-          if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+          if [[ -n "$DOTNET_VERSION" ]]; then
+            if [[ ! -x "$HOME/.dotnet11/dotnet" || ! -d "$HOME/.dotnet11/sdk/$DOTNET_VERSION" ]]; then
+              rm -rf "$HOME/.dotnet11"
+              curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+              bash dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet11"
+            fi
+          else
+            rm -rf "$HOME/.dotnet11"
             curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-            bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+            bash dotnet-install.sh --channel "$DOTNET_CHANNEL" --install-dir "$HOME/.dotnet11"
           fi
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
@@ -486,16 +564,27 @@ jobs:
           link-clang: "true"
 
       - name: Cache .NET 11 SDK
+        if: needs.setup.outputs.dotnet_version != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.dotnet11
-          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-${{ needs.setup.outputs.dotnet_version }}-${{ hashFiles('global.json') }}
 
       - name: Install .NET 11 SDK
+        env:
+          DOTNET_CHANNEL: ${{ needs.setup.outputs.dotnet_channel }}
+          DOTNET_VERSION: ${{ needs.setup.outputs.dotnet_version }}
         run: |
-          if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+          if [[ -n "$DOTNET_VERSION" ]]; then
+            if [[ ! -x "$HOME/.dotnet11/dotnet" || ! -d "$HOME/.dotnet11/sdk/$DOTNET_VERSION" ]]; then
+              rm -rf "$HOME/.dotnet11"
+              curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+              bash dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet11"
+            fi
+          else
+            rm -rf "$HOME/.dotnet11"
             curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-            bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+            bash dotnet-install.sh --channel "$DOTNET_CHANNEL" --install-dir "$HOME/.dotnet11"
           fi
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
@@ -545,16 +634,27 @@ jobs:
           merge-multiple: true
 
       - name: Cache .NET 11 SDK
+        if: needs.setup.outputs.dotnet_version != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.dotnet11
-          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+          key: dotnet11-${{ runner.os }}-${{ runner.arch }}-${{ needs.setup.outputs.dotnet_version }}-${{ hashFiles('global.json') }}
 
       - name: Install .NET 11 SDK
+        env:
+          DOTNET_CHANNEL: ${{ needs.setup.outputs.dotnet_channel }}
+          DOTNET_VERSION: ${{ needs.setup.outputs.dotnet_version }}
         run: |
-          if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+          if [[ -n "$DOTNET_VERSION" ]]; then
+            if [[ ! -x "$HOME/.dotnet11/dotnet" || ! -d "$HOME/.dotnet11/sdk/$DOTNET_VERSION" ]]; then
+              rm -rf "$HOME/.dotnet11"
+              curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+              bash dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet11"
+            fi
+          else
+            rm -rf "$HOME/.dotnet11"
             curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-            bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+            bash dotnet-install.sh --channel "$DOTNET_CHANNEL" --install-dir "$HOME/.dotnet11"
           fi
           echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
           echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"

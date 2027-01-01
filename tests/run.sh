@@ -327,6 +327,8 @@ record() { # rc label
   case "$1" in
     0) pass=$((pass + 1)) ;;
     1) fail=$((fail + 1)); failed+=("$2") ;;
+    2) ;;
+    *) fail=$((fail + 1)); failed+=("$2 [bad-rc:$1]") ;;
   esac
 }
 
@@ -448,6 +450,8 @@ PYCFG
   fi
   res="$OUT/pass.$rep.${opt#-}"
   mkdir -p "$res"
+  local saw_wait_error=0 synth_missing=0
+  local -A pid_of=()
   flush() { # print, in order, the samples that have finished
     while (( next < n )) && [[ -f "$res/$next.rc" ]]; do
       cat "$res/$next.out"
@@ -456,8 +460,25 @@ PYCFG
       next=$((next + 1))
     done
   }
+  mark_missing_after_drain() { # idx... — call only when running == 0
+    local midx mlabel
+    for midx in "$@"; do
+      (( midx >= next )) || continue
+      [[ -f "$res/$midx.rc" ]] && continue
+      mlabel="$(sample_label "${selected[midx]}" "$opt" "$rep")"
+      echo "FAIL $mlabel (worker died before writing result)" > "$res/$midx.out"
+      echo 1 > "$res/$midx.rc"
+      synth_missing=1
+    done
+    flush
+  }
   reap() {
-    if (( running > 0 )); then wait -n 2>/dev/null; running=$((running - 1)); fi
+    if (( running > 0 )); then
+      local wrc=0
+      wait -n 2>/dev/null || wrc=$?
+      running=$((running - 1))
+      (( wrc != 0 )) && saw_wait_error=1
+    fi
     flush
   }
   launch_idx() { # idx is_heavy_concurrent
@@ -473,12 +494,14 @@ PYCFG
       echo "$rc" > "$res/$idx.rc.tmp"
       mv "$res/$idx.out.tmp" "$res/$idx.out"; mv "$res/$idx.rc.tmp" "$res/$idx.rc"
     ) &
+    pid_of["$idx"]=$!
     running=$((running + 1))
   }
 
   # Sample 0 runs alone so the shared runtime/corelib cache in ~/.cache/csharpc is populated once.
   launch_idx 0 0
   while (( running > 0 )); do reap; done
+  mark_missing_after_drain 0
 
   # Partition the remaining samples into heavy (at most one active at a time, started early so
   # ordinary samples overlap with them instead of leaving a tail), ordinary, and serial (run alone
@@ -501,8 +524,8 @@ PYCFG
 
   local hi=0 oi=0 hn=${#h_q[@]} on=${#o_q[@]}
   while (( hi < hn || oi < on )); do
-    # flush() deletes $res/$heavy.rc once next advances past heavy, so check both conditions.
-    if [[ -n "$heavy" ]] && { (( heavy < next )) || [[ -f "$res/$heavy.rc" ]]; }; then heavy=""; fi
+    # flush() deletes $res/$heavy.rc once next advances past heavy; also release if the worker died.
+    if [[ -n "$heavy" ]] && { (( heavy < next )) || [[ -f "$res/$heavy.rc" ]] || (( running == 0 )) || ! kill -0 "${pid_of[$heavy]}" 2>/dev/null; }; then heavy=""; fi
     if (( running < JOBS )) && [[ -z "$heavy" ]] && (( hi < hn )); then
       heavy="${h_q[hi]}"
       launch_idx "$heavy" 1
@@ -515,12 +538,25 @@ PYCFG
     fi
   done
   while (( running > 0 )); do reap; done
+  if (( hn > 0 || on > 0 )); then
+    mark_missing_after_drain "${h_q[@]}" "${o_q[@]}"
+  fi
 
   for i in "${s_q[@]}"; do
     launch_idx "$i" 0
     while (( running > 0 )); do reap; done
+    mark_missing_after_drain "$i"
   done
   flush
+  if (( next < n )); then
+    local -a rem=()
+    for ((i = next; i < n; i++)); do rem+=("$i"); done
+    mark_missing_after_drain "${rem[@]}"
+  fi
+  if (( saw_wait_error != 0 && synth_missing == 0 )); then
+    echo "FAIL worker-pool [$opt] (a worker exited abnormally)"
+    record 1 "worker-pool [$opt]"
+  fi
 }
 
 for ((rep = 1; rep <= REPEAT; rep++)); do

@@ -52,7 +52,7 @@ for proj in "$WORK"/il/*/*.csproj; do
   grep -q '<OutputType>Exe' "$proj" && continue
   libs+=("$proj")
 done
-running=0
+running=0; lib_wait_err=0; lib_missing=0
 for ((i = 0; i < ${#libs[@]}; i++)); do
   proj="${libs[i]}"
   if (( JOBS <= 1 )); then
@@ -60,21 +60,38 @@ for ((i = 0; i < ${#libs[@]}; i++)); do
       echo "FAIL $(basename "$proj" .csproj): dotnet build of the library failed"; sed 's/^/     /' "$WORK/lib-$i.log" | grep -E "error" | head; fail=$((fail+1))
     fi
   else
-    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); done
+    while (( running >= JOBS )); do
+      wrc=0; wait -n 2>/dev/null || wrc=$?
+      running=$((running - 1))
+      (( wrc != 0 )) && lib_wait_err=1
+    done
     (
-      if ! "$DOTNET" build "$proj" -c Release -v quiet -nologo > "$WORK/lib-$i.log" 2>&1; then
+      if "$DOTNET" build "$proj" -c Release -v quiet -nologo > "$WORK/lib-$i.log" 2>&1; then
+        echo 1 > "$WORK/lib-$i.ok"
+      else
         echo 1 > "$WORK/lib-$i.fail"
       fi
     ) &
     running=$((running + 1))
   fi
 done
-while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); done
-for ((i = 0; i < ${#libs[@]}; i++)); do
-  if [[ -f "$WORK/lib-$i.fail" ]]; then
-    echo "FAIL $(basename "${libs[i]}" .csproj): dotnet build of the library failed"; sed 's/^/     /' "$WORK/lib-$i.log" | grep -E "error" | head; fail=$((fail+1))
-  fi
+while (( running > 0 )); do
+  wrc=0; wait -n 2>/dev/null || wrc=$?
+  running=$((running - 1))
+  (( wrc != 0 )) && lib_wait_err=1
 done
+if (( JOBS > 1 )); then
+  for ((i = 0; i < ${#libs[@]}; i++)); do
+    if [[ -f "$WORK/lib-$i.fail" ]]; then
+      echo "FAIL $(basename "${libs[i]}" .csproj): dotnet build of the library failed"; sed 's/^/     /' "$WORK/lib-$i.log" | grep -E "error" | head; fail=$((fail+1))
+    elif [[ ! -f "$WORK/lib-$i.ok" ]]; then
+      echo "FAIL $(basename "${libs[i]}" .csproj): library build worker died before writing result"; fail=$((fail+1)); lib_missing=1
+    fi
+  done
+  if (( lib_wait_err != 0 && lib_missing == 0 )); then
+    echo "FAIL library builds: a worker exited abnormally"; fail=$((fail+1))
+  fi
+fi
 
 # 2. Apps.
 apps=()
@@ -149,15 +166,28 @@ run_il_app() { # idx proj
 app_order=()
 for ((i = 0; i < ${#apps[@]}; i++)); do [[ "$(basename "${apps[i]}" .csproj)" == "IlKestrelErrorsApp" ]] && app_order+=("$i"); done
 for ((i = 0; i < ${#apps[@]}; i++)); do [[ "$(basename "${apps[i]}" .csproj)" != "IlKestrelErrorsApp" ]] && app_order+=("$i"); done
-running=0; next=0; n_apps=${#apps[@]}
+running=0; next=0; n_apps=${#apps[@]}; app_wait_err=0; app_synth_missing=0
 flush_apps() {
   local p f
   while (( next < n_apps )) && [[ -f "$WORK/app-$next.done" ]]; do
     cat "$WORK/app-$next.out"
-    read -r p f < "$WORK/app-$next.meta"
-    pass=$((pass + p)); fail=$((fail + f))
+    if read -r p f < "$WORK/app-$next.meta" && [[ "$p" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ ]]; then
+      pass=$((pass + p)); fail=$((fail + f))
+    else
+      echo "FAIL $(basename "${apps[next]}" .csproj): missing or malformed worker metadata"
+      fail=$((fail + 1))
+    fi
     next=$((next + 1))
   done
+}
+reap_apps() {
+  if (( running > 0 )); then
+    local wrc=0
+    wait -n 2>/dev/null || wrc=$?
+    running=$((running - 1))
+    (( wrc != 0 )) && app_wait_err=1
+  fi
+  flush_apps
 }
 for idx in "${app_order[@]}"; do
   if (( JOBS <= 1 )); then
@@ -165,7 +195,7 @@ for idx in "${app_order[@]}"; do
     : > "$WORK/app-$idx.done"
     flush_apps
   else
-    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_apps; done
+    while (( running >= JOBS )); do reap_apps; done
     (
       run_il_app "$idx" "${apps[idx]}" > "$WORK/app-$idx.out"
       : > "$WORK/app-$idx.done"
@@ -174,8 +204,20 @@ for idx in "${app_order[@]}"; do
     flush_apps
   fi
 done
-while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_apps; done
+while (( running > 0 )); do reap_apps; done
+for ((j = next; j < n_apps; j++)); do
+  if [[ ! -f "$WORK/app-$j.done" ]]; then
+    echo "FAIL $(basename "${apps[j]}" .csproj): worker died before writing result" > "$WORK/app-$j.out"
+    printf '0 1\n' > "$WORK/app-$j.meta"
+    : > "$WORK/app-$j.done"
+    app_synth_missing=1
+  fi
+done
 flush_apps
+if (( app_wait_err != 0 && app_synth_missing == 0 )); then
+  echo "FAIL il apps: a worker exited abnormally"
+  fail=$((fail + 1))
+fi
 
 # 3. Loose files + -r (the command-line form of an assembly reference).
 if [[ -z "$FILTER" || "IlApp" == *"$FILTER"* ]]; then

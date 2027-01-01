@@ -61,5 +61,6 @@ jobs:
         run: |
           export CSHARPC_IL_BUILD="$HOME/.cache/csharpc-il-build"
           mkdir -p "$CSHARPC_IL_BUILD"
-          tests/run.sh --via-il --all-opts --shard ${{ matrix.shard }}/4 | tee via-il.log || true
-          bash tests/il-main-check.sh via-il.log tests/il-main-known-failures.txt "${{ matrix.shard }}/4" >> "$GITHUB_STEP_SUMMARY"
+          run_rc=0
+          tests/run.sh --via-il --all-opts --shard ${{ matrix.shard }}/4 | tee via-il.log || run_rc=$?
+          bash tests/il-main-check.sh --run-exit "$run_rc" via-il.log tests/il-main-known-failures.txt "${{ matrix.shard }}/4" >> "$GITHUB_STEP_SUMMARY"
