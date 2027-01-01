@@ -101,16 +101,24 @@ void csrt_array_reverse_untyped(csrt_Array* a, int64_t index, int64_t length) {
     csrt_array_reverse(a, index, length, (int64_t)a->mt->reserved);
 }
 
-void csrt_array_clear(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
+/// Array.Clear(array, index, length) on a T[] of `elem`-byte elements: every argument as given, no sentinel (an
+/// explicit Array.Clear(a, 0, -1) throws like .NET's, rather than clearing the whole array).
+void csrt_array_clear_range(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
     need_array(a, "array");
     if (!a) return;
-    if (index == 0 && length == -1) length = a->length;
     // .NET: IndexOutOfRangeException, not an ArgumentException.
     if (index < 0 || length < 0 || length > a->length - index) {
         csrt_throw(&mt_index, ascii("Index was outside the bounds of the array."));
         return;
     }
     memset(a->data + index * elem, 0, (size_t)(length * elem));
+}
+
+/// The whole T[] (Array.Clear(array), the corelib's ClearTaggedArray): (index 0, length -1) stands for it. Only
+/// whole-array callers use this entry; Array.Clear(array, index, length) goes to csrt_array_clear_range.
+void csrt_array_clear(csrt_Array* a, int64_t index, int64_t length, int64_t elem) {
+    if (a && index == 0 && length == -1) length = a->length;
+    csrt_array_clear_range(a, index, length, elem);
 }
 
 void csrt_array_clear_untyped(csrt_Array* a, int64_t index, int64_t length) {

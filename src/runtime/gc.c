@@ -1158,14 +1158,18 @@ static inline Chunk* cache_word(const AllocCache* cache, size_t* word) {
 }
 
 /// Hands a thread's unused claimed slots back to their chunks (thread exit). Caller holds g.lock.
-static void release_cache(csrt_GcThread* t) {
+/// `touch_tls` is false when a foreign thread is detached from its pthread key destructor (clear_tl = false):
+/// there, reading any CSRT_TLS variable (tl_self, the per-thread allocation counter) re-allocates the thread's
+/// emulated TLS block on Android (emutls_get_slow) while bionic tears the keys down. The exiting thread's
+/// allocation counter dies with it, so nothing needs adjusting then.
+static void release_cache(csrt_GcThread* t, bool touch_tls) {
     AllocCache* cache = (AllocCache*)t->cache;
     for (size_t cls = 0; cls < NUM_CLASSES; cls++) {
         AllocCache* ac = &cache[cls];
         if (ac->word_base && ac->free_bits) {
             size_t w;
             Chunk* c = cache_word(ac, &w);
-            if (__builtin_expect(__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED), 0) && t == tl_self) {
+            if (touch_tls && __builtin_expect(__atomic_load_n(&thread_alloc_active, __ATOMIC_RELAXED), 0) && t == tl_self) {
                 thread_alloc_seed_if_needed();
                 size_t returned = (size_t)__builtin_popcountll(ac->free_bits) * c->object_size;
                 tl_allocated_claimed = tl_allocated_claimed > returned ? tl_allocated_claimed - returned : 0;
@@ -3534,7 +3538,7 @@ CSRT_MINSIZE static void gc_thread_detach_entry(csrt_GcThread* t, bool clear_tl)
     void* detached_emutls = NULL;
 #endif
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g_lock);
-    release_cache(t);
+    release_cache(t, clear_tl);
     unlink_thread(t);
     if (clear_tl) tl_self = NULL;
 #if CSRT_HAS_CONCURRENT
@@ -3574,7 +3578,7 @@ CSRT_MINSIZE static void detach_main_foreign_thread(csrt_GcThread* t, bool clear
     void* detached_emutls = NULL;
 #endif
     if (s_multithreaded) gc_lock_non_gc(); else pthread_mutex_lock(&g_lock);
-    release_cache(t);
+    release_cache(t, clear_tl);
     unlink_thread(t);
     if (clear_tl) tl_self = NULL;
 #if CSRT_HAS_CONCURRENT
@@ -4268,27 +4272,46 @@ static void weak_mark_ephemerons(void) {
     }
 }
 
+/// A slot whose target died is cleared. A reference-tracking slot (ObjectiveCMarshal.CreateReferenceTrackingHandle)
+/// keeps the object it was created for in `value` while that object lives, even after a retarget whose new target
+/// died: freeing the handle must still drop that object's handle count, or the count leaks and the native side is
+/// asked about the object forever. Once that object dies its ObjcEntry goes too (objc_sweep_entries), so forget it.
+static inline void weak_clear_dead(WeakSlot* s) {
+    if (s->target && !weak_is_marked(s->target)) {
+        s->target = 0;
+        if (!s->objc_tracked) s->value = 0;
+    }
+    if (s->objc_tracked && s->value && !weak_is_marked(s->value)) s->value = 0;
+}
+
 /// Runs with the world stopped, after the roots are drained and before the sweep.
+/// With finalizers, finalize_process may still resurrect an owner (a ConditionalWeakTable or WeakReference only a
+/// finalizable object reaches) or an ephemeron key, so, as .NET's GcWeakPtrScan after finalization, releasing
+/// the slots of dead owners and clearing ephemerons and long weak slots wait for weak_process_long; short weak
+/// slots are cleared now (their targets are not resurrected for them).
 static void weak_process(void) {
     if (!weak.any) return;
     weak_mark_ephemerons();
     for (size_t i = 0; i < weak.count; i++) {
         WeakSlot* s = &weak.slots[i];
         if (s->kind == 0) continue;
-        if (s->owner && !weak_is_marked(s->owner)) { weak_release(i); continue; }
-        if (s->kind == 3 && fin_active) continue;  // long weak: after finalization, see weak_process_long (nothing resurrects without finalizers)
-        if (s->target && !weak_is_marked(s->target)) { s->target = 0; s->value = 0; }
+        if (!fin_active && s->owner && !weak_is_marked(s->owner)) { weak_release(i); continue; }
+        if (s->kind != 1 && fin_active) continue;  // ephemeron / long weak: after finalization, see weak_process_long (nothing resurrects without finalizers)
+        weak_clear_dead(s);
     }
 }
 
-/// Weak slots that track resurrection (WeakReference(trackResurrection: true), GCHandleType.WeakTrackResurrection):
-/// cleared only when the object is gone for good, that is after finalization has resurrected what it will run on.
+/// After finalization has resurrected what it will run on: slots whose owner is gone for good are released,
+/// ephemerons whose key is gone and weak slots that track resurrection (WeakReference(trackResurrection: true),
+/// GCHandleType.WeakTrackResurrection) whose object is gone are cleared.
 static void weak_process_long(void) {
     if (!fin_active || !weak.any) return;
     for (size_t i = 0; i < weak.count; i++) {
         WeakSlot* s = &weak.slots[i];
-        if (s->kind != 3) continue;
-        if (s->target && !weak_is_marked(s->target)) { s->target = 0; s->value = 0; }
+        if (s->kind == 0) continue;
+        if (s->owner && !weak_is_marked(s->owner)) { weak_release(i); continue; }
+        if (s->kind == 1) continue;
+        weak_clear_dead(s);
     }
 }
 
@@ -4846,6 +4869,14 @@ void csrt_java_finish_cross_references(csrt_JavaMarkCrossRefArgs* args, size_t c
     size_t free_args_bytes = 0;
     gc_lock_non_gc();
     if (count > 0 && unreachable_handles) {
+        // A table at most half full, sized without overflow: `count * 2` and the doubling both stay in range
+        // (count above SIZE_MAX / 4 used to wrap into an undersized table or loop forever).
+        size_t limit = SIZE_MAX / (2 * sizeof(uintptr_t));
+        if (count > limit / 2) {
+            static const char m[] = "csrt: Java cross-reference count too large\n";
+            (void)!write(2, m, sizeof m - 1);
+            abort();
+        }
         size_t ht_cap = 64;
         while (ht_cap < count * 2) ht_cap *= 2;
         uintptr_t* ht = mmap_grow(NULL, 0, ht_cap * sizeof(uintptr_t));
@@ -4865,7 +4896,7 @@ void csrt_java_finish_cross_references(csrt_JavaMarkCrossRefArgs* args, size_t c
                 if ((ws->kind != 1 && ws->kind != 3) || !ws->target) continue;
                 size_t pos = (size_t)java_hash_ptr(ws->target) & mask;
                 while (ht[pos] && ht[pos] != ws->target) pos = (pos + 1) & mask;
-                if (ht[pos] == ws->target) { ws->target = 0; ws->value = 0; }
+                if (ht[pos] == ws->target) { ws->target = 0; if (!ws->objc_tracked) ws->value = 0; }
             }
         }
         mmap_free(ht, ht_cap * sizeof(uintptr_t));
@@ -5353,6 +5384,8 @@ static struct {
     size_t type_count, type_cap;
     int running;                    // the finalizer thread is inside a finalizer
     int thread;                     // 0 not started, 1 running, -1 unavailable (no threads)
+    pthread_t self;                 // the finalizer thread, once `has_self`
+    bool has_self;
     pthread_cond_t work, idle;
 } fin = { .work = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER };
 
@@ -5736,6 +5769,10 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static void fin_scrub_frame(void) 
 
 static void finalizer_loop(void) {
     gc_lock();
+#ifndef __wasi__
+    fin.self = pthread_self();
+    fin.has_self = true;
+#endif
 #if CSRT_HAS_RUNTIME_EVENTS
     uint32_t finalized = 0;  // in this pass: GCFinalizersBegin_V1 before its first finalizer, GCFinalizersEnd_V1 (with the count) once the queue is empty
     bool in_pass = false;
@@ -5795,6 +5832,11 @@ void csrt_gc_wait_for_pending_finalizers(void) {
     while (fin.thread == -1) pthread_cond_wait(&fin.idle, &g_lock);
 #endif
     if (fin.thread == 1) {
+        // .NET (FinalizerThread::FinalizerThreadWait): a finalizer that waits for pending finalizers returns at
+        // once; waiting for the thread it runs on to go idle would never end.
+#ifndef __wasi__
+        if (fin.has_self && pthread_equal(fin.self, pthread_self())) { gc_unlock(); return; }
+#endif
         while (fin.q_len || fin.running) pthread_cond_wait(&fin.idle, &g_lock);
         gc_unlock();
         return;
@@ -6161,6 +6203,77 @@ __attribute__((noinline, cold)) CSRT_PRESERVE_MOST void csrt_gc_log_range(void* 
     __atomic_store_n(&b->count, c + 2, __ATOMIC_RELEASE);
 }
 
+// Large objects allocated during a cycle (g.large[cm_large_count, g.large_count)) are born black and are
+// not in cm_large, the table the marker searches. They are never traced themselves, so what the mutators
+// store into them without a per-reference barrier (bulk copies logged as ranges, coroutine frames logged
+// whole) must still be scanned, or a white object reachable only from them is freed while referenced.
+// The marker can't read g.large outside the pause (mutators append to and regrow it under g.lock), so a
+// miss during concurrent marking is deferred (mmap'd: the marker must not take the allocator's lock),
+// and the remark resolves it against a sorted copy of those objects, taken with the world stopped.
+typedef struct { uintptr_t start; size_t bytes; } CmDeferredScan;  // bytes == 0: the whole object
+static CmDeferredScan* cm_deferred;
+static size_t cm_deferred_count, cm_deferred_capacity;
+static LargeObject* cm_tail;          // at the remark: the large objects allocated during the cycle, sorted
+static size_t cm_tail_count, cm_tail_capacity;
+static bool cm_remarking;             // the marker runs the remark (world stopped, g.lock held)
+
+CSRT_GC_NO_SANITIZE static void scan_tail_object(uintptr_t p, size_t bytes) {
+    size_t lo = 0, hi = cm_tail_count;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        const LargeObject* obj = &cm_tail[mid];
+        uintptr_t obj_start = (uintptr_t)obj->start;
+        uintptr_t obj_end = obj_start + obj->size;
+        if (p < obj_start) hi = mid;
+        else if (p >= obj_end) lo = mid + 1;
+        else {
+            if (!bytes) scan_range(obj->start + sizeof(void*), obj->start + obj->size);
+            else {
+                size_t len = bytes < obj_end - p ? bytes : obj_end - p;
+                scan_range((const uint8_t*)p, (const uint8_t*)p + len);
+            }
+            return;
+        }
+    }
+}
+
+/// `p` is in no chunk and in no large object of cm_large: it may be in one allocated during the cycle.
+CSRT_GC_NO_SANITIZE __attribute__((noinline, cold)) static void large_tail_miss(uintptr_t p, size_t bytes) {
+    if (cm_remarking) { scan_tail_object(p, bytes); return; }
+    if (cm_deferred_count == cm_deferred_capacity) {
+        size_t capacity = cm_deferred_capacity ? cm_deferred_capacity * 2 : 512;
+        cm_deferred = mmap_grow(cm_deferred, cm_deferred_capacity * sizeof *cm_deferred, capacity * sizeof *cm_deferred);
+        cm_deferred_capacity = capacity;
+    }
+    cm_deferred[cm_deferred_count++] = (CmDeferredScan){ p, bytes };
+}
+
+/// At the remark, world stopped: sorts the large objects allocated during the cycle and scans what the
+/// concurrent phase deferred into them. Later misses (the remark's own log entries, running frames)
+/// resolve against the same copy while cm_remarking holds.
+CSRT_GC_NO_SANITIZE static void remark_large_tail_begin(void) {
+    cm_tail_count = g.large_count > cm_large_count ? g.large_count - cm_large_count : 0;
+    if (cm_tail_count) {
+        if (cm_tail_capacity < cm_tail_count) {
+            size_t capacity = cm_tail_capacity ? cm_tail_capacity : 256;
+            while (capacity < cm_tail_count) capacity *= 2;
+            cm_tail = mmap_grow(cm_tail, cm_tail_capacity * sizeof *cm_tail, capacity * sizeof *cm_tail);
+            cm_tail_capacity = capacity;
+        }
+        memcpy(cm_tail, g.large + cm_large_count, cm_tail_count * sizeof *cm_tail);
+        sort_large(cm_tail, cm_tail_count);
+    }
+    cm_remarking = true;
+    for (size_t i = 0; i < cm_deferred_count; i++) scan_tail_object(cm_deferred[i].start, cm_deferred[i].bytes);
+    cm_deferred_count = 0;
+}
+
+static void remark_large_tail_end(void) {
+    cm_remarking = false;
+    cm_tail_count = 0;
+    cm_deferred_count = 0;
+}
+
 /// Scans the heap object `p` points into, whole (a coroutine frame, or the task holding one), if it is
 /// allocated; unmarked ones are scanned too (harmless: marking them later scans them again).
 CSRT_GC_NO_SANITIZE static void scan_object_at(uintptr_t p) {
@@ -6208,6 +6321,7 @@ CSRT_GC_NO_SANITIZE static void scan_object_at(uintptr_t p) {
         else if (p >= (uintptr_t)obj->start + obj->size) lo = mid + 1;
         else { scan_range(obj->start + sizeof(void*), obj->start + obj->size); return; }
     }
+    large_tail_miss(p, 0);
 }
 
 /// Scans a logged range only if `p` lies inside an allocated managed object, clamping `bytes` to
@@ -6268,6 +6382,7 @@ CSRT_GC_NO_SANITIZE static void scan_logged_range(uintptr_t p, size_t bytes) {
             return;
         }
     }
+    large_tail_miss(p, bytes);
 }
 
 CSRT_GC_NO_SANITIZE static void log_process(const LogBuffer* b, size_t from, size_t count) {
@@ -6584,6 +6699,16 @@ CSRT_MINSIZE static void cm_idle_trim_locked(void) {
         cm_presort = NULL;
         cm_presort_capacity = 0;
     }
+    if (cm_tail && cm_tail_capacity > 1024) {
+        mmap_free(cm_tail, cm_tail_capacity * sizeof *cm_tail);
+        cm_tail = NULL;
+        cm_tail_capacity = 0;
+    }
+    if (cm_deferred && !cm_deferred_count && cm_deferred_capacity > 4096) {
+        mmap_free(cm_deferred, cm_deferred_capacity * sizeof *cm_deferred);
+        cm_deferred = NULL;
+        cm_deferred_capacity = 0;
+    }
 }
 
 /// Under g.lock: the initial mark. Returns false (nothing started) if the marker thread can't run.
@@ -6602,6 +6727,12 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
         if (pthread_create(&thread, NULL, marker_main, NULL) != 0) return false;
         pthread_detach(thread);
         cm_marker_started = true;
+    }
+    // A cycle is a collection: one starting inside a no-GC region (the region's budget is spent) ends it, as
+    // csrt_gc_collect_now does, so GC.EndNoGCRegion reports it. Cycles only start from allocation (never induced).
+    if (g.no_gc_region == 1) {
+        g.no_gc_region = 2;
+        g.trigger = g.no_gc_saved_trigger;
     }
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -6635,6 +6766,7 @@ CSRT_GC_NO_SANITIZE __attribute__((noinline)) static bool cycle_begin(void) {
     cm_large_count = g.large_count;
     update_large_bounds(cm_large, cm_large_count);
     cm_old_count = 0;
+    cm_deferred_count = 0;
     __atomic_store_n(&csrt_gc_marking, 1, __ATOMIC_SEQ_CST);
     // The slots the threads' allocation words still hold are black too: they are handed out during the cycle.
     // The last one handed out is a root: a thread stopped in the inlined fast path may have taken its bit
@@ -6683,6 +6815,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     stop_world();
     struct timespec tp[6];
     clock_gettime(CLOCK_MONOTONIC, &tp[0]);
+    remark_large_tail_begin();
     // The threads' partial buffers and anything flushed since the marker last looked.
     // Advance b->scanned instead of zeroing b->count in place so a mutator suspended mid-barrier
     // cannot resurrect already-scanned entries when it completes its count store.
@@ -6753,6 +6886,7 @@ CSRT_GC_NO_SANITIZE static void cycle_finish(void) {
     size_t retired_free_count = 0;
     retired_chunk_sets_collect(retired_free, &retired_free_count);
     __atomic_store_n(&cm_active, false, __ATOMIC_RELEASE);
+    remark_large_tail_end();
     clock_gettime(CLOCK_MONOTONIC, &tp[5]);
     resume_world();
     emutls_gc_unlock();
@@ -7296,6 +7430,24 @@ CSRT_MINSIZE int32_t csrt_gc_start_no_gc_region(int64_t total_size, int32_t disa
             return -1;
         }
     }
+#if CSRT_HAS_CONCURRENT
+    // A background cycle still marking or sweeping would end inside the region: it would count as a collection
+    // and reset the trigger (sweep_end) while the region stays entered, so EndNoGCRegion could not tell. Finish it
+    // first, as .NET collects before entering the region (disallowFullBlockingGC included: this is no full
+    // blocking collection, only the end of the one already running). Waiting releases the lock: re-check.
+    if (__atomic_load_n(&cm_active, __ATOMIC_ACQUIRE) || cm_sweeping) {
+        concurrent_wait();
+        if (g.no_gc_region == 1) {
+            g.no_gc_region = 0;
+            g.trigger = g.no_gc_saved_trigger;
+#if CSRT_HAS_NURSERY
+            g.nursery_trigger = g.no_gc_saved_nursery_trigger;
+#endif
+            gc_unlock();
+            return -1;
+        }
+    }
+#endif
     size_t used = g.live_bytes + g.allocated_since_gc;
     if (req > max_budget || used > max_budget - req) {
         gc_unlock();

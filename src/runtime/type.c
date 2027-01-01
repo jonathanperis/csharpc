@@ -315,6 +315,7 @@ static const csrt_MethodTable mt_not_supported = { NULL, "System.NotSupportedExc
 static const csrt_MethodTable mt_invalid_operation = { NULL, "System.InvalidOperationException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_argument = { NULL, "System.ArgumentException", 0, 0, NULL, 0, 0 };
 static const csrt_MethodTable mt_argument_null = { NULL, "System.ArgumentNullException", 0, 0, NULL, 0, 0 };
+static const csrt_MethodTable mt_type_load = { NULL, "System.TypeLoadException", 0, 0, NULL, 0, 0 };
 
 // mt -> table entry, open addressing over pointers into the constant table. A program has at most
 // one table of each kind, so each index is built once.
@@ -1124,8 +1125,90 @@ csrt_Array* csrt_type_interfaces(TypeObject* t, const csrt_TypeInfoTable* table)
 
 static uint16_t fold_ascii(uint16_t c) { return c >= 'A' && c <= 'Z' ? (uint16_t)(c + 32) : c; }
 
+// Type.GetType(name, throwOnError, ignoreCase: true) compares names as StringComparison.OrdinalIgnoreCase does:
+// code points upper-cased with the invariant simple mapping. The BMP's mappings from U+0080 up, as runs (start,
+// end, stride, delta mod 2^16) derived from .NET 11's own Unicode data (corelib/UnicodeData.g.cs, the tables
+// corelib/OrdinalCasing.cs uses; U+017F is left alone there, as by .NET's ordinal casing).
+typedef struct { uint16_t start, end, stride, delta; } CaseRun;
+static const CaseRun k_upper_runs[] = {
+    { 0x00B5, 0x00B5, 1, 0x02E7 }, { 0x00E0, 0x00F6, 1, 0xFFE0 }, { 0x00F8, 0x00FE, 1, 0xFFE0 }, { 0x00FF, 0x00FF, 1, 0x0079 },
+    { 0x0101, 0x012F, 2, 0xFFFF }, { 0x0133, 0x0137, 2, 0xFFFF }, { 0x013A, 0x0148, 2, 0xFFFF }, { 0x014B, 0x0177, 2, 0xFFFF },
+    { 0x017A, 0x017E, 2, 0xFFFF }, { 0x0180, 0x0180, 1, 0x00C3 }, { 0x0183, 0x0185, 2, 0xFFFF }, { 0x0188, 0x018C, 4, 0xFFFF },
+    { 0x0192, 0x0192, 1, 0xFFFF }, { 0x0195, 0x0195, 1, 0x0061 }, { 0x0199, 0x0199, 1, 0xFFFF }, { 0x019A, 0x019A, 1, 0x00A3 },
+    { 0x019E, 0x019E, 1, 0x0082 }, { 0x01A1, 0x01A5, 2, 0xFFFF }, { 0x01A8, 0x01AD, 5, 0xFFFF }, { 0x01B0, 0x01B4, 4, 0xFFFF },
+    { 0x01B6, 0x01B9, 3, 0xFFFF }, { 0x01BD, 0x01BD, 1, 0xFFFF }, { 0x01BF, 0x01BF, 1, 0x0038 }, { 0x01C5, 0x01C5, 1, 0xFFFF },
+    { 0x01C6, 0x01C6, 1, 0xFFFE }, { 0x01C8, 0x01C8, 1, 0xFFFF }, { 0x01C9, 0x01C9, 1, 0xFFFE }, { 0x01CB, 0x01CB, 1, 0xFFFF },
+    { 0x01CC, 0x01CC, 1, 0xFFFE }, { 0x01CE, 0x01DC, 2, 0xFFFF }, { 0x01DD, 0x01DD, 1, 0xFFB1 }, { 0x01DF, 0x01EF, 2, 0xFFFF },
+    { 0x01F2, 0x01F2, 1, 0xFFFF }, { 0x01F3, 0x01F3, 1, 0xFFFE }, { 0x01F5, 0x01F9, 4, 0xFFFF }, { 0x01FB, 0x021F, 2, 0xFFFF },
+    { 0x0223, 0x0233, 2, 0xFFFF }, { 0x023C, 0x023C, 1, 0xFFFF }, { 0x023F, 0x0240, 1, 0x2A3F }, { 0x0242, 0x0247, 5, 0xFFFF },
+    { 0x0249, 0x024F, 2, 0xFFFF }, { 0x0250, 0x0250, 1, 0x2A1F }, { 0x0251, 0x0251, 1, 0x2A1C }, { 0x0252, 0x0252, 1, 0x2A1E },
+    { 0x0253, 0x0253, 1, 0xFF2E }, { 0x0254, 0x0254, 1, 0xFF32 }, { 0x0256, 0x0257, 1, 0xFF33 }, { 0x0259, 0x0259, 1, 0xFF36 },
+    { 0x025B, 0x025B, 1, 0xFF35 }, { 0x025C, 0x025C, 1, 0xA54F }, { 0x0260, 0x0260, 1, 0xFF33 }, { 0x0261, 0x0261, 1, 0xA54B },
+    { 0x0263, 0x0263, 1, 0xFF31 }, { 0x0265, 0x0265, 1, 0xA528 }, { 0x0266, 0x0266, 1, 0xA544 }, { 0x0268, 0x0268, 1, 0xFF2F },
+    { 0x0269, 0x0269, 1, 0xFF2D }, { 0x026A, 0x026A, 1, 0xA544 }, { 0x026B, 0x026B, 1, 0x29F7 }, { 0x026C, 0x026C, 1, 0xA541 },
+    { 0x026F, 0x026F, 1, 0xFF2D }, { 0x0271, 0x0271, 1, 0x29FD }, { 0x0272, 0x0272, 1, 0xFF2B }, { 0x0275, 0x0275, 1, 0xFF2A },
+    { 0x027D, 0x027D, 1, 0x29E7 }, { 0x0280, 0x0280, 1, 0xFF26 }, { 0x0282, 0x0282, 1, 0xA543 }, { 0x0283, 0x0283, 1, 0xFF26 },
+    { 0x0287, 0x0287, 1, 0xA52A }, { 0x0288, 0x0288, 1, 0xFF26 }, { 0x0289, 0x0289, 1, 0xFFBB }, { 0x028A, 0x028B, 1, 0xFF27 },
+    { 0x028C, 0x028C, 1, 0xFFB9 }, { 0x0292, 0x0292, 1, 0xFF25 }, { 0x029D, 0x029D, 1, 0xA515 }, { 0x029E, 0x029E, 1, 0xA512 },
+    { 0x0345, 0x0345, 1, 0x0054 }, { 0x0371, 0x0373, 2, 0xFFFF }, { 0x0377, 0x0377, 1, 0xFFFF }, { 0x037B, 0x037D, 1, 0x0082 },
+    { 0x03AC, 0x03AC, 1, 0xFFDA }, { 0x03AD, 0x03AF, 1, 0xFFDB }, { 0x03B1, 0x03C1, 1, 0xFFE0 }, { 0x03C2, 0x03C2, 1, 0xFFE1 },
+    { 0x03C3, 0x03CB, 1, 0xFFE0 }, { 0x03CC, 0x03CC, 1, 0xFFC0 }, { 0x03CD, 0x03CE, 1, 0xFFC1 }, { 0x03D0, 0x03D0, 1, 0xFFC2 },
+    { 0x03D1, 0x03D1, 1, 0xFFC7 }, { 0x03D5, 0x03D5, 1, 0xFFD1 }, { 0x03D6, 0x03D6, 1, 0xFFCA }, { 0x03D7, 0x03D7, 1, 0xFFF8 },
+    { 0x03D9, 0x03EF, 2, 0xFFFF }, { 0x03F0, 0x03F0, 1, 0xFFAA }, { 0x03F1, 0x03F1, 1, 0xFFB0 }, { 0x03F2, 0x03F2, 1, 0x0007 },
+    { 0x03F3, 0x03F3, 1, 0xFF8C }, { 0x03F5, 0x03F5, 1, 0xFFA0 }, { 0x03F8, 0x03FB, 3, 0xFFFF }, { 0x0430, 0x044F, 1, 0xFFE0 },
+    { 0x0450, 0x045F, 1, 0xFFB0 }, { 0x0461, 0x0481, 2, 0xFFFF }, { 0x048B, 0x04BF, 2, 0xFFFF }, { 0x04C2, 0x04CE, 2, 0xFFFF },
+    { 0x04CF, 0x04CF, 1, 0xFFF1 }, { 0x04D1, 0x052F, 2, 0xFFFF }, { 0x0561, 0x0586, 1, 0xFFD0 }, { 0x10D0, 0x10FA, 1, 0x0BC0 },
+    { 0x10FD, 0x10FF, 1, 0x0BC0 }, { 0x13F8, 0x13FD, 1, 0xFFF8 }, { 0x1C80, 0x1C80, 1, 0xE792 }, { 0x1C81, 0x1C81, 1, 0xE793 },
+    { 0x1C82, 0x1C82, 1, 0xE79C }, { 0x1C83, 0x1C84, 1, 0xE79E }, { 0x1C85, 0x1C85, 1, 0xE79D }, { 0x1C86, 0x1C86, 1, 0xE7A4 },
+    { 0x1C87, 0x1C87, 1, 0xE7DB }, { 0x1C88, 0x1C88, 1, 0x89C2 }, { 0x1D79, 0x1D79, 1, 0x8A04 }, { 0x1D7D, 0x1D7D, 1, 0x0EE6 },
+    { 0x1D8E, 0x1D8E, 1, 0x8A38 }, { 0x1E01, 0x1E95, 2, 0xFFFF }, { 0x1E9B, 0x1E9B, 1, 0xFFC5 }, { 0x1EA1, 0x1EFF, 2, 0xFFFF },
+    { 0x1F00, 0x1F07, 1, 0x0008 }, { 0x1F10, 0x1F15, 1, 0x0008 }, { 0x1F20, 0x1F27, 1, 0x0008 }, { 0x1F30, 0x1F37, 1, 0x0008 },
+    { 0x1F40, 0x1F45, 1, 0x0008 }, { 0x1F51, 0x1F57, 2, 0x0008 }, { 0x1F60, 0x1F67, 1, 0x0008 }, { 0x1F70, 0x1F71, 1, 0x004A },
+    { 0x1F72, 0x1F75, 1, 0x0056 }, { 0x1F76, 0x1F77, 1, 0x0064 }, { 0x1F78, 0x1F79, 1, 0x0080 }, { 0x1F7A, 0x1F7B, 1, 0x0070 },
+    { 0x1F7C, 0x1F7D, 1, 0x007E }, { 0x1F80, 0x1F87, 1, 0x0008 }, { 0x1F90, 0x1F97, 1, 0x0008 }, { 0x1FA0, 0x1FA7, 1, 0x0008 },
+    { 0x1FB0, 0x1FB1, 1, 0x0008 }, { 0x1FB3, 0x1FB3, 1, 0x0009 }, { 0x1FBE, 0x1FBE, 1, 0xE3DB }, { 0x1FC3, 0x1FC3, 1, 0x0009 },
+    { 0x1FD0, 0x1FD1, 1, 0x0008 }, { 0x1FE0, 0x1FE1, 1, 0x0008 }, { 0x1FE5, 0x1FE5, 1, 0x0007 }, { 0x1FF3, 0x1FF3, 1, 0x0009 },
+    { 0x214E, 0x214E, 1, 0xFFE4 }, { 0x2170, 0x217F, 1, 0xFFF0 }, { 0x2184, 0x2184, 1, 0xFFFF }, { 0x24D0, 0x24E9, 1, 0xFFE6 },
+    { 0x2C30, 0x2C5F, 1, 0xFFD0 }, { 0x2C61, 0x2C61, 1, 0xFFFF }, { 0x2C65, 0x2C65, 1, 0xD5D5 }, { 0x2C66, 0x2C66, 1, 0xD5D8 },
+    { 0x2C68, 0x2C6C, 2, 0xFFFF }, { 0x2C73, 0x2C76, 3, 0xFFFF }, { 0x2C81, 0x2CE3, 2, 0xFFFF }, { 0x2CEC, 0x2CEE, 2, 0xFFFF },
+    { 0x2CF3, 0x2CF3, 1, 0xFFFF }, { 0x2D00, 0x2D25, 1, 0xE3A0 }, { 0x2D27, 0x2D2D, 6, 0xE3A0 }, { 0xA641, 0xA66D, 2, 0xFFFF },
+    { 0xA681, 0xA69B, 2, 0xFFFF }, { 0xA723, 0xA72F, 2, 0xFFFF }, { 0xA733, 0xA76F, 2, 0xFFFF }, { 0xA77A, 0xA77C, 2, 0xFFFF },
+    { 0xA77F, 0xA787, 2, 0xFFFF }, { 0xA78C, 0xA791, 5, 0xFFFF }, { 0xA793, 0xA793, 1, 0xFFFF }, { 0xA794, 0xA794, 1, 0x0030 },
+    { 0xA797, 0xA7A9, 2, 0xFFFF }, { 0xA7B5, 0xA7C3, 2, 0xFFFF }, { 0xA7C8, 0xA7CA, 2, 0xFFFF }, { 0xA7D1, 0xA7D7, 6, 0xFFFF },
+    { 0xA7D9, 0xA7F6, 29, 0xFFFF }, { 0xAB53, 0xAB53, 1, 0xFC60 }, { 0xAB70, 0xABBF, 1, 0x6830 }, { 0xFF41, 0xFF5A, 1, 0xFFE0 },
+};
+
+/// The OrdinalIgnoreCase upper case of a code point (corelib/OrdinalCasing.cs ToUpper).
+CSRT_COLD static uint32_t ordinal_upper(uint32_t cp) {
+    if (cp < 0x80) return cp >= 'a' && cp <= 'z' ? cp - 32 : cp;
+    if (cp < 0x10000) {
+        size_t lo = 0, hi = sizeof k_upper_runs / sizeof k_upper_runs[0];
+        while (lo < hi) {
+            size_t mid = (lo + hi) / 2;
+            const CaseRun* r = &k_upper_runs[mid];
+            if (cp < r->start) hi = mid;
+            else if (cp > r->end) lo = mid + 1;
+            else return (cp - r->start) % r->stride == 0 ? (uint16_t)(cp + r->delta) : cp;
+        }
+        return cp;
+    }
+    // Supplementary-plane case pairs (Deseret, Osage, Vithkuqi, Old Hungarian, Garay, Warang Citi, Medefaidrin, Adlam).
+    if (cp >= 0x10428 && cp <= 0x1044F) return cp - 40;
+    if (cp >= 0x104D8 && cp <= 0x104FB) return cp - 40;
+    if (cp >= 0x10597 && cp <= 0x105BC && cp != 0x105A2 && cp != 0x105B2 && cp != 0x105BA) return cp - 39;
+    if (cp >= 0x10CC0 && cp <= 0x10CF2) return cp - 64;
+    if (cp >= 0x10D70 && cp <= 0x10D85) return cp - 32;
+    if (cp >= 0x118C0 && cp <= 0x118DF) return cp - 32;
+    if (cp >= 0x16E60 && cp <= 0x16E7F) return cp - 32;
+    if (cp >= 0x1E922 && cp <= 0x1E943) return cp - 34;
+    return cp;
+}
+
+/// The name index's hash unit: ASCII case-folded, every other code unit the same constant, so names that differ only
+/// in the case of non-ASCII letters land in one bucket (name_equals_n then compares them with ordinal_upper) while
+/// the hash needs no casing table.
 static inline uint32_t fnv_step(uint32_t h, uint16_t cu) {
-    return (h ^ fold_ascii(cu)) * 16777619u;
+    return (h ^ (cu < 0x80 ? fold_ascii(cu) : 0x80u)) * 16777619u;
 }
 
 static uint32_t hash_utf16_folded(const uint16_t* s, int32_t length) {
@@ -1176,7 +1259,7 @@ static uint32_t hash_lazy_name_folded(const csrt_TypeInfoTable* table, const csr
     return h;
 }
 
-/// Does the UTF-8 type name `n[0..n_len)` equal the UTF-16 `s` (ASCII case folded when `ignore_case`)?
+/// Does the UTF-8 type name `n[0..n_len)` equal the UTF-16 `s` (as OrdinalIgnoreCase when `ignore_case`)?
 static bool name_equals_n(const char* n, size_t n_len, const uint16_t* s, int32_t length, bool ignore_case) {
     int32_t i = 0;
     const unsigned char* p = (const unsigned char*)n;
@@ -1188,16 +1271,23 @@ static bool name_equals_n(const char* n, size_t n_len, const uint16_t* s, int32_
         else if ((*p & 0xF0) == 0xE0 && p + 2 < end && p[1] && p[2]) { cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
         else if (p + 3 < end && p[1] && p[2] && p[3]) { cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
         else return false;
-        if (cp >= 0x10000) {
-            if (i + 1 >= length) return false;
-            uint32_t hi = 0xD800 + ((cp - 0x10000) >> 10), lo = 0xDC00 + ((cp - 0x10000) & 0x3FF);
-            if (s[i] != hi || s[i + 1] != lo) return false;
-            i += 2;
+        if (i >= length) return false;
+        if (!ignore_case) {
+            if (cp >= 0x10000) {
+                if (i + 1 >= length) return false;
+                uint32_t hi = 0xD800 + ((cp - 0x10000) >> 10), lo = 0xDC00 + ((cp - 0x10000) & 0x3FF);
+                if (s[i] != hi || s[i + 1] != lo) return false;
+                i += 2;
+                continue;
+            }
+            if ((uint16_t)cp != s[i++]) return false;
             continue;
         }
-        if (i >= length) return false;
-        uint16_t c = (uint16_t)cp, d = s[i++];
-        if (ignore_case ? fold_ascii(c) != fold_ascii(d) : c != d) return false;
+        // OrdinalIgnoreCase: a valid surrogate pair is one code point; a lone surrogate compares as itself.
+        uint32_t d = s[i++];
+        if (d >= 0xD800 && d <= 0xDBFF && i < length && s[i] >= 0xDC00 && s[i] <= 0xDFFF)
+            d = 0x10000 + ((d - 0xD800) << 10) + (uint32_t)(s[i++] - 0xDC00);
+        if (cp != d && ordinal_upper(cp) != ordinal_upper(d)) return false;
     }
     return i == length;
 }
@@ -1472,6 +1562,20 @@ bool csrt_type_is_assignable_from(TypeObject* to, TypeObject* from, const csrt_T
     return source && assignable(target, source);
 }
 
+extern int32_t (*csrt_synth_assignable_fn)(const csrt_MethodTable*, const csrt_MethodTable*);  // csrt.c
+
+/// to.IsAssignableFrom(from) by method table, for the element checks of synthesized arrays (csrt.c): 1 or 0, and -1
+/// when `to` isn't described (nothing to check against). A `from` csharpc doesn't describe is not assignable to a
+/// described `to` (csrt.c asks only after the method tables' own cast test failed).
+CSRT_COLD static int32_t csrt_type_mt_assignable(const csrt_MethodTable* to, const csrt_MethodTable* from) {
+    if (!__atomic_load_n(&s_table, __ATOMIC_ACQUIRE)) return -1;
+    const csrt_TypeInfo* target = lookup_info(to);
+    if (!target) return -1;
+    if (to == from) return 1;
+    const csrt_TypeInfo* source = lookup_info(from);
+    return source && assignable(target, source) ? 1 : 0;
+}
+
 /// Type.IsAssignableTo(targetType): false for null.
 bool csrt_type_is_assignable_to(TypeObject* from, TypeObject* to, const csrt_TypeInfoTable* table) {
     const csrt_TypeInfo* source = info_of(from, table);
@@ -1720,7 +1824,7 @@ CSRT_ONCE_PER_TYPE static const char* byref_full_name(const csrt_MethodTable* mt
 CSRT_COLD static inline const char* full_name_of(TypeObject* t, const csrt_TypeNameTable* names, const char* what) {
     if (__atomic_load_n(&s_has_byref, __ATOMIC_ACQUIRE) && (t->target->flags & CSRT_MT_BYREF)) return byref_full_name(t->target, names, what);
     int64_t index = name_index(names, t->target);
-    if (index < 0 && __atomic_load_n(&s_lazy_mts, __ATOMIC_ACQUIRE) && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
+    if (index < 0 && (t->target->flags & CSRT_MT_SYNTHESIZED_INTERFACE) && ((const SynthesizedInterface*)t->target)->info.generic_count) {
         const char* composed = synthesized_full_name(names, (SynthesizedInterface*)t->target);
         if (!composed) throw_unsupported(t->target, what);
         return composed;
@@ -2127,7 +2231,15 @@ void csrt_run_class_constructor(TypeObject* t, const csrt_ClassInitTable* table)
 TypeObject* csrt_type_make_byref(TypeObject* t, const csrt_TypeInfoTable* table) {
     const csrt_TypeInfo* element = info_of(t, table);
     if (!element) return NULL;
-    if (element->flags & CSRT_TI_BYREF) { throw_unsupported(element->mt, "Type.MakeByRefType()"); return NULL; }
+    if (element->flags & CSRT_TI_BYREF) {
+        // .NET: TypeLoadException (a ByRef of a ByRef is no type), naming the ByRef type and its assembly.
+        char message[640];
+        const char* name = csrt_mt_name(element->mt);
+        snprintf(message, sizeof message, "Could not create a ByRef of a ByRef. Type: '%s'. Assembly: '%s'.",
+                 name ? name : "?", element->assembly ? element->assembly : "");
+        throw_utf8(&mt_type_load, message);
+        return NULL;
+    }
     SynthesizedByRef** bucket = &s_byrefs[((uintptr_t)element->mt >> 4) & 255];
     SynthesizedByRef* made = NULL;
     for (SynthesizedByRef* head = __atomic_load_n(bucket, __ATOMIC_ACQUIRE);;) {
@@ -2188,30 +2300,173 @@ static const csrt_TypeInfo* array_info_of(const csrt_MethodTable* element, const
     return synthesized_array_of(element, 1);
 }
 
+/// The described instantiation of the one-argument generic `definition` over `element` as an interface-list entry
+/// (a method table, or a tagged lazy interface: csrt.h), or NULL when the program describes none.
+static const csrt_MethodTable* described_instantiation(const csrt_TypeInfoTable* table, const csrt_MethodTable* definition,
+                                                        const csrt_MethodTable* element) {
+    uint32_t def_ref = definition ? ref_to(table, definition) : 0;
+    uint32_t elem_ref = ref_to(table, element);
+    if (!def_ref || !elem_ref) return NULL;
+    const csrt_TypeRecord* records = typeinfo_records(table);
+    const uint32_t* refs = typeinfo_refs(table);
+    for (uint32_t r = 0; r < table->count + table->lazy_count; r++) {
+        if (records[r].definition != def_ref) continue;
+        const uint32_t* args = refs + records[r].generic_args;
+        if (args[0] != 1 || args[1] != elem_ref) continue;
+        return r < table->count ? table->types[r] : (const csrt_MethodTable*)(((uintptr_t)(r - table->count) << 1) | 1);
+    }
+    return NULL;
+}
+
+/// Cached runtime-synthesized generic array interfaces (e.g. IList<T> for a synthesized T[] when the program never
+/// described IList<T>). Guarded by s_synth_arrays_mu so concurrent MakeArrayType calls reuse the same Type.
+typedef struct SynthArrayItf {
+    const csrt_MethodTable* model_itf;
+    const csrt_MethodTable* element;
+    SynthesizedInterface* iface;
+    struct SynthArrayItf* next;
+} SynthArrayItf;
+static SynthArrayItf* s_synth_array_itfs;
+
+static const csrt_MethodTable* synthesize_array_generic_interface(const csrt_MethodTable* model_itf,
+                                                                  const csrt_TypeInfo* model_info,
+                                                                  const csrt_TypeInfo* element_info) {
+    const csrt_MethodTable* element = element_info->mt;
+    pthread_mutex_lock(&s_synth_arrays_mu);
+    for (SynthArrayItf* n = s_synth_array_itfs; n; n = n->next)
+        if (n->model_itf == model_itf && n->element == element) {
+            pthread_mutex_unlock(&s_synth_arrays_mu);
+            return &n->iface->mt;
+        }
+    pthread_mutex_unlock(&s_synth_arrays_mu);
+
+    const char* model_name = csrt_mt_name(model_itf);
+    const char* bracket = model_name ? strchr(model_name, '[') : NULL;
+    if (!bracket) return NULL;
+    size_t def_len = (size_t)(bracket - model_name);
+    const char* elem_name = csrt_mt_name(element);
+    if (!elem_name) elem_name = "?";
+    size_t elem_len = strlen(elem_name);
+    if (def_len > SIZE_MAX - elem_len - 4u) return NULL;
+
+    // Pack both the generic definition name ("...IList`1") and full MT name ("...IList`1[Elem]") in one allocation.
+    char* strings = malloc(def_len + 1u + def_len + 1u + elem_len + 2u);
+    SynthesizedInterface* s = calloc(1, sizeof *s + sizeof(csrt_MethodTable*));
+    SynthArrayItf* node = malloc(sizeof *node);
+    if (!strings || !s || !node) { free(strings); free(s); free(node); return NULL; }
+    char* def_name = strings;
+    memcpy(def_name, model_name, def_len);
+    def_name[def_len] = 0;
+    char* mt_name = def_name + def_len + 1u;
+    memcpy(mt_name, model_name, def_len);
+    mt_name[def_len] = '[';
+    memcpy(mt_name + def_len + 1u, elem_name, elem_len);
+    mt_name[def_len + 1u + elem_len] = ']';
+    mt_name[def_len + 2u + elem_len] = 0;
+
+    s->mt.name = mt_name;
+    s->mt.flags = CSRT_MT_INTERFACE | CSRT_MT_SYNTHESIZED_INTERFACE;
+    s->name = def_name;
+    s->info.mt = &s->mt;
+    s->info.definition = model_info->definition;
+    s->info.namespace_name = model_info->namespace_name;
+    s->info.assembly = model_info->assembly;
+    s->info.flags = (model_info->flags & ~(CSRT_TI_VISIBLE | CSRT_TI_CONTAINS_GENERIC_PARAMETERS | CSRT_TI_INTERFACES_INEXACT))
+        | CSRT_TI_NO_INTERFACES
+        | (element_info->flags & CSRT_TI_VISIBLE)
+        | (element_info->flags & CSRT_TI_GENERIC_DEFINITION ? 0 : element_info->flags & CSRT_TI_CONTAINS_GENERIC_PARAMETERS);
+    s->info.variance = model_info->variance;
+    s->info.generic_count = 1;
+    const csrt_MethodTable** args = (const csrt_MethodTable**)(s + 1);
+    args[0] = element;
+    s->info.generic_args = args;
+
+    pthread_mutex_lock(&s_synth_arrays_mu);
+    for (SynthArrayItf* n = s_synth_array_itfs; n; n = n->next)
+        if (n->model_itf == model_itf && n->element == element) {
+            pthread_mutex_unlock(&s_synth_arrays_mu);
+            free(strings); free(s); free(node);
+            return &n->iface->mt;
+        }
+    node->model_itf = model_itf;
+    node->element = element;
+    node->iface = s;
+    node->next = s_synth_array_itfs;
+    s_synth_array_itfs = node;
+    pthread_mutex_unlock(&s_synth_arrays_mu);
+    return &s->mt;
+}
+
+/// The interface list of a synthesized reference-element array (.NET: ICloneable, IList, ICollection, IEnumerable,
+/// IStructuralComparable, IStructuralEquatable; plus for 1-D arrays IList<T>, ICollection<T>, IEnumerable<T>,
+/// IReadOnlyList<T>, IReadOnlyCollection<T>): copied from a described reference array in .NET's order, with
+/// element-generic entries resolved to `element` (from described metadata when present, else synthesized).
+/// Runs unlocked: unpacking may throw OutOfMemoryException.
+static const csrt_MethodTable** synthesized_array_interfaces(const csrt_TypeInfo* element_info, bool include_generic,
+                                                             uint32_t* count, bool* exact) {
+    *count = 0;
+    *exact = false;
+    const csrt_TypeInfoTable* table = __atomic_load_n(&s_table, __ATOMIC_ACQUIRE);
+    if (!table) return NULL;
+    const csrt_TypeRecord* records = typeinfo_records(table);
+    const csrt_TypeInfo* model = NULL;
+    for (uint32_t e = 0; e < table->count && !model; e++) {
+        uint64_t flags = CSRT_TYPE_RECORD_FLAGS(&records[e]);
+        if (!(flags & CSRT_TI_SZARRAY) || (flags & (CSRT_TI_NO_INTERFACES | CSRT_TI_INTERFACES_INEXACT))) continue;
+        uint32_t elem_ref = records[e].element;
+        if (!elem_ref || elem_ref > table->count || !(CSRT_TYPE_RECORD_FLAGS(&records[elem_ref - 1]) & CSRT_TI_REFERENCE_TYPE)) continue;
+        const csrt_TypeInfo* info = lookup_info(table->types[e]);
+        if (info && info->interface_count) model = info;
+    }
+    if (!model) return NULL;
+    const csrt_MethodTable** list = malloc(model->interface_count * sizeof *list);
+    if (!list) return NULL;
+    bool all = true;
+    for (uint32_t i = 0; i < model->interface_count; i++) {
+        const csrt_MethodTable* itf = interface_at(model, i);
+        const csrt_TypeInfo* itf_info = itf ? lookup_info(itf) : NULL;
+        if (!itf_info) { free(list); return NULL; }
+        if (!(itf_info->flags & CSRT_TI_ARRAY_INTERFACE)) { list[(*count)++] = model->interfaces[i]; continue; }
+        if (!include_generic) continue;
+        const csrt_MethodTable* made = described_instantiation(table, itf_info->definition, element_info->mt);
+        if (!made) made = synthesize_array_generic_interface(itf, itf_info, element_info);
+        if (made) list[(*count)++] = made;
+        else all = false;
+    }
+    *exact = all;
+    return list;
+}
+
 /// Allocate a T[] method table + TypeInfo for a reference-type element the program described but
 /// never allocated as T[]. Locked: binders create many distinct element types concurrently.
 static const csrt_TypeInfo* synthesize_szarray(const csrt_TypeInfo* element_info) {
     const csrt_MethodTable* element = element_info->mt;
+    const csrt_TypeInfo* existing = synthesized_array_of(element, 1);
+    if (existing) return existing;
+    uint32_t interface_count = 0;
+    bool interfaces_exact = false;
+    const csrt_MethodTable** interfaces = synthesized_array_interfaces(element_info, true, &interface_count, &interfaces_exact);
     pthread_mutex_lock(&s_synth_arrays_mu);
-    const csrt_TypeInfo* existing = synthesized_array_of_locked(element, 1);
-    if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); return existing; }
+    existing = synthesized_array_of_locked(element, 1);
+    if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); free(interfaces); return existing; }
 
     const char* ename = csrt_mt_name(element);
     if (!ename) ename = "?";
     size_t n = strlen(ename);
     char* name = malloc(n + 3);
-    if (!name) { pthread_mutex_unlock(&s_synth_arrays_mu); csrt_throw_out_of_memory(NULL); return NULL; }
+    if (!name) { pthread_mutex_unlock(&s_synth_arrays_mu); free(interfaces); csrt_throw_out_of_memory(NULL); return NULL; }
     memcpy(name, ename, n);
     name[n] = '['; name[n + 1] = ']'; name[n + 2] = 0;
 
     SynthesizedArray* syn = calloc(1, sizeof *syn);
-    if (!syn) { free(name); pthread_mutex_unlock(&s_synth_arrays_mu); csrt_throw_out_of_memory(NULL); return NULL; }
+    if (!syn) { free(name); pthread_mutex_unlock(&s_synth_arrays_mu); free(interfaces); csrt_throw_out_of_memory(NULL); return NULL; }
     syn->name = name;
     syn->array_mt.header.base = &csrt_Array_MT.header;
     syn->array_mt.header.name = name;
     syn->array_mt.header.instance_size = 0;
     // Reference elements, but no element table: the Type's method table may not be the one its instances
-    // carry (library types), so stores into these arrays aren't type-checked (csrt_array_store_check).
+    // carry (library types). Stores and copies are still checked, against info.element through the described
+    // types (csrt_array_store_check / csrt_array_copy_checked, synthesized_ref_element in csrt.c).
     syn->array_mt.header.flags = CSRT_MT_REFERENCE_ELEMENTS | CSRT_MT_SYNTHESIZED_ARRAY;
     syn->array_mt.element = NULL;
     syn->array_mt.header.interfaces = NULL;
@@ -2224,16 +2479,19 @@ static const csrt_TypeInfo* synthesize_szarray(const csrt_TypeInfo* element_info
     syn->info.mt = &syn->array_mt.header;
     syn->info.base = &csrt_Array_MT.header;
     syn->info.element = element;
+    syn->info.assembly = element_info->assembly;  // T[]'s assembly is T's, as for rectangular arrays
+    syn->info.interfaces = interfaces;
+    syn->info.interface_count = interface_count;
     syn->info.flags = CSRT_TI_CLASS | CSRT_TI_PUBLIC | CSRT_TI_SEALED | CSRT_TI_ARRAY | CSRT_TI_HAS_ELEMENT_TYPE
         | CSRT_TI_SZARRAY | CSRT_TI_REFERENCE_TYPE | CSRT_TI_SERIALIZABLE | CSRT_TI_METADATA_SERIALIZABLE
-        | (element_info->flags & CSRT_TI_VISIBLE);
+        | (element_info->flags & CSRT_TI_VISIBLE) | (interfaces_exact ? 0 : CSRT_TI_INTERFACES_INEXACT);
     syn->info.rank = 1;
 
     if (s_synth_arrays_count == s_synth_arrays_cap) {
         size_t ncap = s_synth_arrays_cap ? s_synth_arrays_cap * 2 : 8;
         SynthesizedArray** grown = realloc(s_synth_arrays, ncap * sizeof *grown);
         if (!grown) {
-            free(name); free(syn);
+            free(name); free(syn); free(interfaces);
             pthread_mutex_unlock(&s_synth_arrays_mu);
             csrt_throw_out_of_memory(NULL);
             return NULL;
@@ -2242,6 +2500,7 @@ static const csrt_TypeInfo* synthesize_szarray(const csrt_TypeInfo* element_info
         s_synth_arrays_cap = ncap;
     }
     s_synth_arrays[s_synth_arrays_count++] = syn;
+    csrt_synth_assignable_fn = csrt_type_mt_assignable;
     pthread_mutex_unlock(&s_synth_arrays_mu);
     return &syn->info;
 }
@@ -2255,16 +2514,21 @@ static const csrt_TypeInfo* ensure_szarray(const csrt_TypeInfo* element_info, co
 static const csrt_TypeInfo* synthesize_mdarray(const csrt_TypeInfo* element_info, uint32_t rank) {
     if (rank < 2 || rank > 32) return NULL;
     const csrt_MethodTable* element = element_info->mt;
+    const csrt_TypeInfo* existing = synthesized_array_of(element, rank);
+    if (existing) return existing;
+    uint32_t interface_count = 0;
+    bool interfaces_exact = false;
+    const csrt_MethodTable** interfaces = synthesized_array_interfaces(element_info, false, &interface_count, &interfaces_exact);
     pthread_mutex_lock(&s_synth_arrays_mu);
-    const csrt_TypeInfo* existing = synthesized_array_of_locked(element, rank);
-    if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); return existing; }
+    existing = synthesized_array_of_locked(element, rank);
+    if (existing) { pthread_mutex_unlock(&s_synth_arrays_mu); free(interfaces); return existing; }
 
     const char* ename = csrt_mt_name(element);
     if (!ename) ename = "?";
     size_t n = strlen(ename);
     // "Name[" + (rank - 1) commas + "]" + NUL
     char* name = malloc(n + (size_t)rank + 2);
-    if (!name) { pthread_mutex_unlock(&s_synth_arrays_mu); csrt_throw_out_of_memory(NULL); return NULL; }
+    if (!name) { pthread_mutex_unlock(&s_synth_arrays_mu); free(interfaces); csrt_throw_out_of_memory(NULL); return NULL; }
     memcpy(name, ename, n);
     name[n] = '[';
     for (uint32_t i = 0; i < rank - 1; i++) name[n + 1 + i] = ',';
@@ -2272,7 +2536,7 @@ static const csrt_TypeInfo* synthesize_mdarray(const csrt_TypeInfo* element_info
     name[n + rank + 1] = 0;
 
     SynthesizedArray* syn = calloc(1, sizeof *syn);
-    if (!syn) { free(name); pthread_mutex_unlock(&s_synth_arrays_mu); csrt_throw_out_of_memory(NULL); return NULL; }
+    if (!syn) { free(name); pthread_mutex_unlock(&s_synth_arrays_mu); free(interfaces); csrt_throw_out_of_memory(NULL); return NULL; }
     size_t header_bytes = sizeof(csrt_Array) + (size_t)rank * sizeof(int64_t);
     syn->name = name;
     syn->array_mt.header.base = &csrt_Array_MT.header;
@@ -2290,16 +2554,18 @@ static const csrt_TypeInfo* synthesize_mdarray(const csrt_TypeInfo* element_info
     syn->info.base = &csrt_Array_MT.header;
     syn->info.element = element;
     syn->info.assembly = element_info->assembly;
+    syn->info.interfaces = interfaces;
+    syn->info.interface_count = interface_count;
     syn->info.flags = CSRT_TI_CLASS | CSRT_TI_PUBLIC | CSRT_TI_SEALED | CSRT_TI_ARRAY | CSRT_TI_HAS_ELEMENT_TYPE
         | CSRT_TI_VARIABLE_BOUND_ARRAY | CSRT_TI_REFERENCE_TYPE | CSRT_TI_SERIALIZABLE | CSRT_TI_METADATA_SERIALIZABLE
-        | (element_info->flags & CSRT_TI_VISIBLE);
+        | (element_info->flags & CSRT_TI_VISIBLE) | (interfaces_exact ? 0 : CSRT_TI_INTERFACES_INEXACT);
     syn->info.rank = rank;
 
     if (s_synth_arrays_count == s_synth_arrays_cap) {
         size_t ncap = s_synth_arrays_cap ? s_synth_arrays_cap * 2 : 8;
         SynthesizedArray** grown = realloc(s_synth_arrays, ncap * sizeof *grown);
         if (!grown) {
-            free(name); free(syn);
+            free(name); free(syn); free(interfaces);
             pthread_mutex_unlock(&s_synth_arrays_mu);
             csrt_throw_out_of_memory(NULL);
             return NULL;
@@ -2308,6 +2574,7 @@ static const csrt_TypeInfo* synthesize_mdarray(const csrt_TypeInfo* element_info
         s_synth_arrays_cap = ncap;
     }
     s_synth_arrays[s_synth_arrays_count++] = syn;
+    csrt_synth_assignable_fn = csrt_type_mt_assignable;
     pthread_mutex_unlock(&s_synth_arrays_mu);
     return &syn->info;
 }
@@ -2421,7 +2688,16 @@ void csrt_array_set_value(csrt_Array* array, void* value, int64_t index, const c
             return;
         }
         if ((uint64_t)index >= (uint64_t)array->length) { throw_utf8(&mt_index_out_of_range, "Index was outside the bounds of the array."); return; }
-        if (value && ((csrt_Object*)value)->mt != info->element) { throw_utf8(&mt_invalid_cast, "Object cannot be stored in an array of this type."); return; }
+        if (value && ((csrt_Object*)value)->mt != info->element) {
+            // .NET's InternalSetValue: an enum stores into an array of exactly its underlying type (the same bits, so the
+            // sizes agree); nothing but the enum itself stores into an enum array.
+            const csrt_TypeInfo* from = lookup_info(((csrt_Object*)value)->mt);
+            const csrt_MethodTable* underlying = from && (from->flags & CSRT_TI_ENUM) ? from->element : NULL;
+            if ((element->flags & CSRT_TI_ENUM) || !underlying || underlying != info->element) {
+                throw_utf8(&mt_invalid_cast, "Object cannot be stored in an array of this type.");
+                return;
+            }
+        }
         if (value) {
             void* dst = data + (size_t)index * size;
             CSRT_DIRTY_BEFORE(dst, size);  // the struct may hold references

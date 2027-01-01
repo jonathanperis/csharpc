@@ -1,0 +1,17 @@
+copy EnumA[] -> EnumB[]: OK
+X Y
+copy EnumA[] -> int[]: OK
+1 2
+SetValue EnumA -> int[]: OK
+2
+SetValue EnumA -> EnumB[]: InvalidCastException: Object cannot be stored in an array of this type.
+0
+SetValue int -> EnumA[]: InvalidCastException: Object cannot be stored in an array of this type.
+Clear(c, 0, -1): IndexOutOfRangeException: Index was outside the bounds of the array.
+1,2,3
+Clear(c, 1, 2): OK
+1,0,0
+Clear(c): OK
+0,0,0
+Clear(s, 0, -1): IndexOutOfRangeException: Index was outside the bounds of the array.
+a,b

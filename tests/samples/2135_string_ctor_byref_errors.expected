@@ -1,0 +1,13 @@
+ok: ell
+empty: 0
+neg start: ArgumentOutOfRangeException [startIndex]: startIndex ('-1') must be a non-negative value. (Parameter 'startIndex')
+Actual value was -1.
+neg length: ArgumentOutOfRangeException [length]: length ('-2') must be a non-negative value. (Parameter 'length')
+Actual value was -2.
+past end: ArgumentOutOfRangeException [startIndex]: startIndex ('3') must be less than or equal to '2'. (Parameter 'startIndex')
+Actual value was 3.
+start past end: ArgumentOutOfRangeException [startIndex]: startIndex ('6') must be less than or equal to '5'. (Parameter 'startIndex')
+Actual value was 6.
+null: ArgumentNullException [value]: Value cannot be null. (Parameter 'value')
+Int32&
+byref of byref: TypeLoadException: Could not create a ByRef of a ByRef. Type: 'System.Int32&'. Assembly: 'System.Private.CoreLib, Version=11.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e'.
