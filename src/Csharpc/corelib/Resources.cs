@@ -40,7 +40,22 @@ namespace CsharpcCoreLib
 
     internal static class ResourceTable
     {
+        private sealed class RefStringComparer : IEqualityComparer<string>
+        {
+            public static readonly RefStringComparer Instance = new RefStringComparer();
+            public bool Equals(string x, string y) => ReferenceEquals(x, y);
+            public int GetHashCode(string obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+        }
+
         private static Dictionary<string, Dictionary<string, string>> s_sets;
+        private static HashSet<string> s_nonStringMarkers;
+
+        /// <summary>True when <paramref name="value"/> is an encoded non-string resource entry produced by the compiler, not a literal string.</summary>
+        public static bool IsNonStringMarker(string value)
+        {
+            var markers = Volatile.Read(ref s_nonStringMarkers);
+            return markers != null && markers.Contains(value);
+        }
 
         /// <summary>The string resources of `baseName` (e.g. "FxResources.System.Collections.Immutable.SR"), or null.</summary>
         public static Dictionary<string, string> Find(string baseName)
@@ -49,12 +64,19 @@ namespace CsharpcCoreLib
             if (sets == null)
             {
                 sets = new Dictionary<string, Dictionary<string, string>>();
+                HashSet<string> markers = null;
                 var fields = CompiledBlob.Fields(CoreIntrinsics.ResourceStrings());
                 for (var i = 0; i + 2 < fields.Count; i += 3)
                 {
                     if (!sets.TryGetValue(fields[i], out var set)) sets[fields[i]] = set = new Dictionary<string, string>();
-                    set[fields[i + 1]] = fields[i + 2];
+                    string val = fields[i + 2];
+                    if (val.StartsWith(ResourceManagerImpl.EscapedStringPrefix, StringComparison.Ordinal))
+                        val = val.Substring(ResourceManagerImpl.EscapedStringPrefix.Length);
+                    else if (val.StartsWith(ResourceManagerImpl.NonStringPrefix, StringComparison.Ordinal))
+                        (markers ??= new HashSet<string>(RefStringComparer.Instance)).Add(val);
+                    set[fields[i + 1]] = val;
                 }
+                if (markers != null) Interlocked.CompareExchange(ref s_nonStringMarkers, markers, null);
                 sets = Interlocked.CompareExchange(ref s_sets, sets, null) ?? sets;
             }
             return sets.TryGetValue(baseName, out var found) ? found : null;
@@ -173,7 +195,8 @@ namespace CsharpcCoreLib
             }
         }
 
-        internal static bool IsNonString(string value) => value.StartsWith(NonStringPrefix, StringComparison.Ordinal);
+        internal static bool IsNonString(string value) =>
+            value != null && value.StartsWith(NonStringPrefix, StringComparison.Ordinal) && ResourceTable.IsNonStringMarker(value);
 
         /// <summary>A primitive, byte array or stream stored by type code (ResourceReader's), not a preserialized user type.</summary>
         internal static bool IsTypeCoded(string value) => StorageFormat(value) == null;
@@ -196,8 +219,10 @@ namespace CsharpcCoreLib
         /// <summary>The object a stored non-string value stands for (ResourceReader / DeserializingResourceReader).</summary>
         internal static object ObjectOf(string baseName, string name, string value)
         {
+            int end = value.IndexOf('\u0001', NonStringPrefix.Length);
+            if (end < 0) return value;
             string type = NonStringTypeName(value);
-            string text = value.Substring(value.IndexOf('\u0001', NonStringPrefix.Length) + 1);
+            string text = value.Substring(end + 1);
             string stored = StorageFormat(value);
             if (stored == null)
             {
@@ -306,11 +331,13 @@ namespace CsharpcCoreLib
         }
 
         // "\uFFFF\u0001" + the type's full name + "\u0001" + the value (IlAssembly.StringResources writes it).
-        private const string NonStringPrefix = "\uFFFF\u0001";
+        internal const string NonStringPrefix = "\uFFFF\u0001";
+        internal const string EscapedStringPrefix = "\uFFFF\u0000";
 
         private static string NonStringTypeName(string value)
         {
             int end = value.IndexOf('\u0001', NonStringPrefix.Length);
+            if (end < 0) return "";
             int marker = value.IndexOf('\u0002', NonStringPrefix.Length, end - NonStringPrefix.Length);
             return value.Substring(NonStringPrefix.Length, (marker < 0 ? end : marker) - NonStringPrefix.Length);
         }
@@ -319,6 +346,7 @@ namespace CsharpcCoreLib
         private static string StorageFormat(string value)
         {
             int end = value.IndexOf('\u0001', NonStringPrefix.Length);
+            if (end < 0) return null;
             int marker = value.IndexOf('\u0002', NonStringPrefix.Length, end - NonStringPrefix.Length);
             return marker < 0 ? null : value.Substring(marker + 1, end - marker - 1);
         }

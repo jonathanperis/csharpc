@@ -477,28 +477,19 @@ namespace CsharpcCoreLib
                     if (dir.IsRootDir && nextEvent.name.Length == 0) continue;
                     if (IsIgnoredEvent(watcher, mask, isDir)) continue;
 
-                    switch (mask & EventMask)
-                    {
-                        case IN_CREATE:
-                            watcher.QueueEvent(WatcherEvent.Created(dir, nextEvent.name));
-                            break;
-                        case IN_DELETE:
-                            watcher.QueueEvent(WatcherEvent.Deleted(dir, nextEvent.name));
-                            break;
-                        case IN_ACCESS:
-                        case IN_MODIFY:
-                        case IN_ATTRIB:
-                            watcher.QueueEvent(WatcherEvent.Changed(dir, nextEvent.name));
-                            break;
-                        case IN_MOVED_FROM:
-                            watcher.QueueEvent(WatcherEvent.Deleted(dir, nextEvent.name));
-                            break;
-                        case IN_MOVED_TO:
-                            watcher.QueueEvent(matchingFrom != null
-                                ? WatcherEvent.Renamed(dir, nextEvent.name, matchingFrom, moved.Name)
-                                : WatcherEvent.Created(dir, nextEvent.name));
-                            break;
-                    }
+                    uint events = mask & EventMask;
+                    if ((events & IN_CREATE) != 0)
+                        watcher.QueueEvent(WatcherEvent.Created(dir, nextEvent.name));
+                    if ((events & IN_DELETE) != 0)
+                        watcher.QueueEvent(WatcherEvent.Deleted(dir, nextEvent.name));
+                    if ((events & (IN_ACCESS | IN_MODIFY | IN_ATTRIB)) != 0)
+                        watcher.QueueEvent(WatcherEvent.Changed(dir, nextEvent.name));
+                    if ((events & IN_MOVED_FROM) != 0)
+                        watcher.QueueEvent(WatcherEvent.Deleted(dir, nextEvent.name));
+                    if ((events & IN_MOVED_TO) != 0)
+                        watcher.QueueEvent(matchingFrom != null
+                            ? WatcherEvent.Renamed(dir, nextEvent.name, matchingFrom, moved.Name)
+                            : WatcherEvent.Created(dir, nextEvent.name));
                 }
 
                 if (_allWatchersStopped)

@@ -191,8 +191,8 @@ namespace CsharpcCoreLib
                         IsBackground = true,
                         Name = ".NET File Watcher"
                     };
-                    _thread = thread;
                     thread.Start();
+                    _thread = thread;
                     ready.Wait();
                     if (startError != 0)
                     {
@@ -441,7 +441,16 @@ namespace CsharpcCoreLib
                     }
                     try
                     {
-                        if (!_weakWatcher.TryGetTarget(out FileSystemWatcherImpl fsw)) return;
+                        if (!_weakWatcher.TryGetTarget(out FileSystemWatcherImpl fsw))
+                        {
+                            Stop();
+                            lock (_eventQueue)
+                            {
+                                _eventQueue.Clear();
+                                _draining = false;
+                            }
+                            return;
+                        }
                         if (ev.Type == WindowsWatcherEvent.ErrorType)
                         {
                             fsw.OnError(new ErrorEventArgs(ev.Exception));

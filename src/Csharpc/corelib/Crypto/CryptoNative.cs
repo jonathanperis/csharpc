@@ -270,7 +270,12 @@ namespace CsharpcCoreLib
         // ---- errors (pal_err.c) ----------------------------------------------------------------------------------------
         // The shim guards the string table against OpenSSL's atexit unload; csharpc initializes OpenSSL with NO_ATEXIT and never unloads it.
         [RuntimeExport("CryptoNative_ErrClearError", Trigger + "CryptoNative_ErrClearError")]
-        public static void ErrClearError() => ERR_clear_error();
+        public static ulong ErrClearError()
+        {
+            ulong err = ERR_peek_error();
+            ERR_clear_error();
+            return err;
+        }
 
         [RuntimeExport("CryptoNative_ErrGetExceptionError", Trigger + "CryptoNative_ErrGetExceptionError")]
         public static ulong ErrGetExceptionError(int* isAllocFailure)

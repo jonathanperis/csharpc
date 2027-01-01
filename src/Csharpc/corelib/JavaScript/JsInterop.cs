@@ -210,6 +210,18 @@ namespace CsharpcCoreLib
             }
         }
 
+        // Span<T> maps to a JS MemoryView (live TypedArray over wasm linear memory): point directly at the caller's span
+        // (csharpc's GC is non-moving and the caller's span stays live across InvokeJS) so JS mutations are visible without
+        // losing writes when FreeOwned runs.
+        private void WriteSpan<T>(byte elemTag, Span<T> value) where T : unmanaged
+        {
+            _type = JSMarshalerTypeImpl.TagSpan;
+            _reserved = elemTag;
+            _flags = 0;
+            _length = value.Length;
+            _value = value.Length == 0 ? 0 : (long)(nuint)System.Runtime.CompilerServices.Unsafe.AsPointer(ref MemoryMarshal.GetReference(value));
+        }
+
         private void WriteBuffer<T>(byte slotTag, byte elemTag, Span<T> value, int elemSize, bool isNull) where T : unmanaged
         {
             _type = slotTag;
@@ -476,16 +488,16 @@ namespace CsharpcCoreLib
         public void ToJS(string?[]? value) => WriteStringArray(value);
         public void ToManaged(out string?[]? value) { value = ReadStringArray(); }
 
-        public void ToJS(Span<byte> value) => WriteBuffer<byte>(JSMarshalerTypeImpl.TagSpan, JSMarshalerTypeImpl.TagByte, value, 1, false);
+        public void ToJS(Span<byte> value) => WriteSpan<byte>(JSMarshalerTypeImpl.TagByte, value);
         public void ToManaged(out Span<byte> value) { value = ReadSpan<byte>(); }
 
-        public void ToJS(Span<int> value) => WriteBuffer<int>(JSMarshalerTypeImpl.TagSpan, JSMarshalerTypeImpl.TagInt32, value, 4, false);
+        public void ToJS(Span<int> value) => WriteSpan<int>(JSMarshalerTypeImpl.TagInt32, value);
         public void ToManaged(out Span<int> value) { value = ReadSpan<int>(); }
 
-        public void ToJS(Span<float> value) => WriteBuffer<float>(JSMarshalerTypeImpl.TagSpan, JSMarshalerTypeImpl.TagSingle, value, 4, false);
+        public void ToJS(Span<float> value) => WriteSpan<float>(JSMarshalerTypeImpl.TagSingle, value);
         public void ToManaged(out Span<float> value) { value = ReadSpan<float>(); }
 
-        public void ToJS(Span<double> value) => WriteBuffer<double>(JSMarshalerTypeImpl.TagSpan, JSMarshalerTypeImpl.TagDouble, value, 8, false);
+        public void ToJS(Span<double> value) => WriteSpan<double>(JSMarshalerTypeImpl.TagDouble, value);
         public void ToManaged(out Span<double> value) { value = ReadSpan<double>(); }
 
         public void ToJS(ArraySegment<byte> value) => WriteBuffer<byte>(JSMarshalerTypeImpl.TagArraySegment, JSMarshalerTypeImpl.TagByte, value.Array is null ? Span<byte>.Empty : value.AsSpan(), 1, value.Array is null);

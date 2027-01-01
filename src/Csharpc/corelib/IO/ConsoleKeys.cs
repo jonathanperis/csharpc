@@ -238,19 +238,24 @@ namespace CsharpcCoreLib
         {
             if (lead < 0xC2 || lead > 0xF4) return '\uFFFD';
             int extra = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : 1;
+            int minCp = extra == 3 ? 0x10000 : extra == 2 ? 0x800 : 0x80;
             int cp = lead & (0x3F >> extra);
             for (int i = 0; i < extra; i++)
             {
                 int b = ReadByte();
                 if (b < 0) return '\uFFFD';
-                if ((b & 0xC0) != 0x80)
+                if ((b & 0xC0) != 0x80 || (i == 0 && (
+                    (lead == 0xE0 && b < 0xA0) ||
+                    (lead == 0xED && b >= 0xA0) ||
+                    (lead == 0xF0 && b < 0x90) ||
+                    (lead == 0xF4 && b >= 0x90))))
                 {
                     System.Threading.Volatile.Write(ref s_pushedByte, b);
                     return '\uFFFD';
                 }
                 cp = (cp << 6) | (b & 0x3F);
             }
-            return cp > 0xFFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : (char)cp;
+            return cp < minCp || cp > 0xFFFF || (cp >= 0xD800 && cp <= 0xDFFF) ? '\uFFFD' : (char)cp;
         }
 
         private static ConsoleKeyInfo ReadEscapeSequence()

@@ -136,7 +136,7 @@ namespace CsharpcCoreLib
         [RuntimeExport("SystemNative_GetPort", Trigger + "SystemNative_GetPort")]
         public static int GetPort(byte* socketAddress, int socketAddressLen, ushort* port)
         {
-            if (socketAddress == null || !InBounds(socketAddressLen, SaFamilyOffset, SaFamilySize)) return Error_EFAULT;
+            if (socketAddress == null || port == null || !InBounds(socketAddressLen, SaFamilyOffset, SaFamilySize)) return Error_EFAULT;
             int family = ReadFamily(socketAddress);
             int need = family == AF_INET ? SockaddrInSize : family == AF_INET6 ? SockaddrIn6Size : 0;
             if (need == 0) return Error_EAFNOSUPPORT;
@@ -1012,9 +1012,17 @@ namespace CsharpcCoreLib
 #if !CSHARPC_TARGET_MACOS
             if (socketOptionLevel == PalSOL_IP && socketOptionName == PalSO_IP_DONTFRAGMENT)
             {
-                // pal_networking.c translates the caller's buffer in place (DontFragment true/false to IP_PMTUDISC_DO/DONT).
-                if (optionLen >= 4) *(int*)optionValue = *(int*)optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
-                else if (optionLen >= 1) *optionValue = (byte)(*optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT);
+                if (!TryGetPlatformSocketOption(socketOptionLevel, socketOptionName, out int dfLevel, out int dfName)) return Error_ENOTSUP;
+                if (optionLen >= 4)
+                {
+                    int translated = *(int*)optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
+                    return setsockopt(fd, dfLevel, dfName, &translated, 4) == 0 ? Error_SUCCESS : PalErrno();
+                }
+                if (optionLen >= 1)
+                {
+                    byte translated = (byte)(*optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT);
+                    return setsockopt(fd, dfLevel, dfName, &translated, 1) == 0 ? Error_SUCCESS : PalErrno();
+                }
             }
 #endif
             if (!TryGetPlatformSocketOption(socketOptionLevel, socketOptionName, out int optLevel, out int optName)) return Error_ENOTSUP;
@@ -1116,9 +1124,8 @@ namespace CsharpcCoreLib
             if (option == null) return Error_EFAULT;
             if (!TryMulticastOptionName(multicastOption, false, out int name)) return Error_EINVAL;
             int fd = Fd(socket);
-            if (IP_MULTICAST_IFINDEX >= 0 && name == PalSO_IP_MULTICAST_IF)
+            if (IP_MULTICAST_IFINDEX >= 0 && name == IP_MULTICAST_IF)
             {
-                // pal_networking.c compares the platform option name with the PAL constant 9, which is IP_MULTICAST_IF on macOS.
                 uint index = option[2];
                 return setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IFINDEX, &index, 4) == 0 ? Error_SUCCESS : PalErrno();
             }
@@ -1136,6 +1143,15 @@ namespace CsharpcCoreLib
         {
             if (option == null) return Error_EFAULT;
             if (!TryMulticastOptionName(multicastOption, true, out int name)) return Error_EINVAL;
+            if (name == IPV6_MULTICAST_IF)
+            {
+                int ifIndex = 0;
+                uint ifLen = 4;
+                if (getsockopt(Fd(socket), IPPROTO_IPV6, name, &ifIndex, &ifLen) != 0) return PalErrno();
+                new Span<byte>(option, 24).Clear();
+                *(int*)(option + 24) = ifIndex;
+                return Error_SUCCESS;
+            }
             byte* opt = stackalloc byte[20];
             new Span<byte>(opt, 20).Clear();
             uint length = 20;
@@ -1150,6 +1166,11 @@ namespace CsharpcCoreLib
         {
             if (option == null) return Error_EFAULT;
             if (!TryMulticastOptionName(multicastOption, true, out int name)) return Error_EINVAL;
+            if (name == IPV6_MULTICAST_IF)
+            {
+                int ifIndex = *(int*)(option + 24);
+                return setsockopt(Fd(socket), IPPROTO_IPV6, name, &ifIndex, 4) == 0 ? Error_SUCCESS : PalErrno();
+            }
             byte* opt = stackalloc byte[20];
             Buffer.MemoryCopy(option, opt, 16, 16);
             *(int*)(opt + 16) = *(int*)(option + 24);
@@ -1320,6 +1341,11 @@ namespace CsharpcCoreLib
             // pal_networking.c passes the PAL values (0x1000 | 0x2000) unconverted; on Linux 0x2000 is MSG_ERRQUEUE, which never blocks,
             // so the platform flags behave the same without handing the kernel an unrelated bit.
             while ((res = recvmsg(fd, header, MSG_DONTWAIT | MSG_ERRQUEUE)) < 0 && Errno == EINTR) { }
+            if (res == -1)
+            {
+                messageHeader->SocketAddressLen = 0;
+                return PalErrno();
+            }
             long dataOffset = CmsgAlignUp(CmsgHeaderSize);
             for (byte* cmsg = FirstCmsg(header); cmsg != null; cmsg = NextCmsg(header, cmsg))
             {
@@ -1332,16 +1358,23 @@ namespace CsharpcCoreLib
                     {
                         long addrBytes = cmsgLen - dataOffset - ExtendedErrSize;
                         int size = addrBytes > SockaddrStorageSize ? SockaddrStorageSize : (int)addrBytes;
-                        int copy = Math.Max(0, Math.Min(size, messageHeader->SocketAddressLen));
-                        messageHeader->SocketAddressLen = copy;
-                        if (copy > 0 && messageHeader->SocketAddress != null)
-                            Buffer.MemoryCopy(e + ExtendedErrSize, messageHeader->SocketAddress, copy, copy);
+                        if (messageHeader->SocketAddress != null)
+                        {
+                            int copy = Math.Max(0, Math.Min(size, messageHeader->SocketAddressLen));
+                            messageHeader->SocketAddressLen = copy;
+                            if (copy > 0)
+                                Buffer.MemoryCopy(e + ExtendedErrSize, messageHeader->SocketAddress, copy, copy);
+                        }
+                        else
+                        {
+                            messageHeader->SocketAddressLen = 0;
+                        }
                         return Error_SUCCESS;
                     }
                 }
             }
             messageHeader->SocketAddressLen = 0;
-            return res != -1 ? Error_SUCCESS : PalErrno();
+            return Error_SUCCESS;
 #endif
         }
 
