@@ -2212,6 +2212,13 @@ static bool add_timer_core(int64_t deadline, csrt_Task* task, CancellationSource
         // Keep CTS_HAS_TIMER set while replacing so concurrent csrt_cts_dispose cannot bypass s_tlock.
         if (prev & CTS_HAS_TIMER) drop_timers_locked(token, false);
     }
+    // Task.Delay(ms, token): the token registration comes first, so a cancellation between it and this insert
+    // already ran csrt_cts_cancel_delay (and canceled the task) without finding the timer. `canceled` flips
+    // under s_tlock: seen here, the timer is not inserted; flipped later, csrt_cts_cancel_delay removes it.
+    if (task && token && __atomic_load_n(&token->canceled, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_unlock(&s_tlock);
+        return false;
+    }
     TimerKey key = { deadline, ++s_timer_seq };
     int64_t idx = s_ntimers++;
     timer_set_slot(idx, key, task, token);

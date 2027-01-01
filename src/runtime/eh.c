@@ -159,12 +159,76 @@ csrt_String* csrt_exception_get_message(void* exception) {
     return message;
 }
 
-/// Exception.HResult: the value set, else the default .NET's constructors assign for the nearest type that
-/// has one (HResults.cs), walking the method-table chain by name.
+_Static_assert(sizeof(csrt_Exception) == 13 * sizeof(void*), "csrt_Exception layout must match ModuleCodeGen.GetLibraryExceptionLayout");
+
+#if UINTPTR_MAX <= 0xFFFFFFFFu
+// 32-bit targets (wasm32) have no alignment gap after `hresult`, so an explicit HResult = 0 (S_OK) is tracked
+// out of line via weak slots (no owner: dead exceptions are pruned on the next lookup/update).
+static bool s_hresult_zero_lock;
+static void hresult_zero_lock(void) { while (__atomic_test_and_set(&s_hresult_zero_lock, __ATOMIC_ACQUIRE)) {} }
+static void hresult_zero_unlock(void) { __atomic_clear(&s_hresult_zero_lock, __ATOMIC_RELEASE); }
+static intptr_t* s_hresult_zero;
+static size_t s_hresult_zero_count, s_hresult_zero_capacity;
+static bool s_hresult_zero_any;
+
+/// Under hresult_zero_lock: the index of `e`'s handle, or -1 (dead exceptions' handles are freed on the way).
+__attribute__((noinline, cold)) static ptrdiff_t hresult_zero_find_locked(const csrt_Exception* e) {
+    for (size_t i = 0; i < s_hresult_zero_count;) {
+        void* target = csrt_weak_target(s_hresult_zero[i]);
+        if (target == e) return (ptrdiff_t)i;
+        if (!target) {
+            csrt_weak_free(s_hresult_zero[i]);
+            s_hresult_zero[i] = s_hresult_zero[--s_hresult_zero_count];
+            continue;
+        }
+        i++;
+    }
+    return -1;
+}
+
+__attribute__((noinline, cold)) static void hresult_zero_mark(csrt_Exception* e, bool zero) {
+    if (!zero && !__atomic_load_n(&s_hresult_zero_any, __ATOMIC_ACQUIRE)) return;
+    hresult_zero_lock();
+    ptrdiff_t at = hresult_zero_find_locked(e);
+    if (!zero) {
+        if (at >= 0) {
+            csrt_weak_free(s_hresult_zero[at]);
+            s_hresult_zero[at] = s_hresult_zero[--s_hresult_zero_count];
+        }
+    } else if (at < 0) {
+        if (s_hresult_zero_count == s_hresult_zero_capacity) {
+            size_t capacity = s_hresult_zero_capacity ? s_hresult_zero_capacity * 2 : 8;
+            intptr_t* grown = realloc(s_hresult_zero, capacity * sizeof *grown);
+            if (!grown) { hresult_zero_unlock(); csrt_throw_out_of_memory(NULL); return; }
+            s_hresult_zero = grown;
+            s_hresult_zero_capacity = capacity;
+        }
+        s_hresult_zero[s_hresult_zero_count++] = csrt_weak_alloc(e, NULL, NULL, 0);
+        __atomic_store_n(&s_hresult_zero_any, true, __ATOMIC_RELEASE);
+    }
+    hresult_zero_unlock();
+}
+
+__attribute__((noinline, cold)) static bool hresult_zero_set(const csrt_Exception* e) {
+    if (!__atomic_load_n(&s_hresult_zero_any, __ATOMIC_ACQUIRE)) return false;
+    hresult_zero_lock();
+    bool found = hresult_zero_find_locked(e) >= 0;
+    hresult_zero_unlock();
+    return found;
+}
+#endif
+
+/// Exception.HResult: the value set (0 included), else the default .NET's constructors assign for the nearest type
+/// that has one (HResults.cs), walking the method-table chain by name.
 int32_t csrt_exception_get_hresult(void* exception) {
     if (!exception) csrt_throw_null_reference();
     csrt_Exception* e = exception;
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    if (e->hresult || e->hresult_set) return e->hresult;
+#else
     if (e->hresult) return e->hresult;
+    if (hresult_zero_set(e)) return 0;
+#endif
     static const struct { const char* name; uint32_t hresult; } defaults[] = {
         { "System.ArgumentNullException", 0x80004003 }, { "System.ArgumentOutOfRangeException", 0x80131502 },
         { "System.ArgumentException", 0x80070057 }, { "System.DivideByZeroException", 0x80020012 },
@@ -198,7 +262,13 @@ int32_t csrt_exception_get_hresult(void* exception) {
 
 void csrt_exception_set_hresult(void* exception, int32_t hresult) {
     if (!exception) csrt_throw_null_reference();
-    ((csrt_Exception*)exception)->hresult = hresult;
+    csrt_Exception* e = exception;
+    e->hresult = hresult;
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    e->hresult_set = 1;
+#else
+    if (hresult == 0 || __atomic_load_n(&s_hresult_zero_any, __ATOMIC_ACQUIRE)) hresult_zero_mark(e, hresult == 0);
+#endif
 }
 
 void csrt_exception_set_token(void* exception, void* token) { CSRT_STORE_REF(((csrt_Exception*)exception)->token, token); }
@@ -210,12 +280,13 @@ void* csrt_exception_get_token(void* exception) {
 void csrt_exception_set_data(void* exception, void* data) { CSRT_STORE_REF(((csrt_Exception*)exception)->data, data); }
 
 static int32_t trace_count(const csrt_Array* trace);
+static bool trace_thrown(const csrt_Exception* e);
 
 /// ExceptionDispatchInfo.SetRemoteStackTrace: the text Exception.StackTrace starts with, as .NET's _remoteStackTraceString. Only before
 /// the exception has been thrown and only once (0 otherwise: the caller throws .NET's InvalidOperationException).
 int32_t csrt_exception_set_remote_trace(void* exception, csrt_String* text) {
     csrt_Exception* e = exception;
-    if (e->remote_trace || trace_count(e->trace) > 0) return 0;
+    if (e->remote_trace || trace_thrown(e) || trace_count(e->trace) > 0) return 0;
     CSRT_STORE_REF(e->remote_trace, text);
     return 1;
 }
@@ -403,6 +474,20 @@ static void trace_append(csrt_Exception* e, const csrt_TraceSite* site) {
     data->count = count + 1;
 }
 
+// Without stack traces (s_trace null) `trace` never holds frames, yet .NET's SetRemoteStackTrace must still fail once
+// the exception has been thrown (its _stackTrace is set then). A throw leaves this shared empty trace in it instead:
+// outside the heap (the collector ignores it, and the store needs no barrier), read as holding no frame, and never
+// written through (nothing appends without s_trace; trace_append would copy it into a new array first).
+// (csrt_Array's layout: the method table, the length in pointer-sized elements, then the TraceData.)
+static struct { const csrt_MethodTable* mt; int64_t length; uint64_t data[TRACE_HEADER]; } s_thrown_without_trace = { NULL, TRACE_HEADER, { 0 } };
+_Static_assert(offsetof(__typeof__(s_thrown_without_trace), data) == offsetof(csrt_Array, data), "csrt_Array layout");
+
+static void trace_mark_thrown(csrt_Exception* e) {
+    if (!s_trace && !e->trace) e->trace = (csrt_Array*)&s_thrown_without_trace;
+}
+
+static bool trace_thrown(const csrt_Exception* e) { return e->trace == (const csrt_Array*)&s_thrown_without_trace; }
+
 /// `throw e`: a new list of frames (unless library frames were just preset for this throw).
 static void trace_reset(csrt_Exception* e) {
     // s_trace is only written by csrt_trace_init: in programs without traces LTO folds it to null and
@@ -453,8 +538,10 @@ void csrt_trace_append_library(void* exception, const void* const* sites, int32_
 
 void csrt_trace_preset(void* exception, const void* const* sites, int32_t count) {
     csrt_Exception* e = exception;
-    if (!s_trace || !e) return;
-    CSRT_STORE_REF(e->trace, trace_copy(NULL, count + 8));
+    if (!s_trace || !e || count < 0 || count > INT32_MAX - 8 - TRACE_HEADER) return;
+    csrt_Array* trace = trace_copy(NULL, count + 8);
+    if (!trace) return;  // out of memory (polling wasm32 returns from the throw): keep the old trace
+    CSRT_STORE_REF(e->trace, trace);
     TraceData* data = trace_data(e->trace);
     memcpy(data->sites, sites, sizeof(void*) * (size_t)count);
     data->count = count;
@@ -1307,8 +1394,16 @@ static int32_t trace_snapshot_for_filter(csrt_Exception* e, const csrt_EhFrame* 
     return saved;
 }
 
+/// Drops what trace_snapshot_for_filter appended. The filter may have replaced the trace meanwhile (csrt_trace_preset
+/// on the same exception, a smaller array): never restore past what the current array holds.
 static void trace_restore_after_filter(csrt_Exception* e, int32_t saved) {
-    if (e->trace) trace_data(e->trace)->count = saved;
+    if (!e->trace) return;
+    TraceData* data = trace_data(e->trace);
+    int32_t capacity = (int32_t)(e->trace->length - TRACE_HEADER);
+    if (saved > data->count) saved = data->count;
+    if (saved > capacity) saved = capacity;
+    if (saved < 0) saved = 0;
+    data->count = saved;
 }
 
 static void eh_search(csrt_Exception* e) {
@@ -1791,6 +1886,7 @@ void csrt_throw_object(void* exception) {
             CSRT_RESKEY("Arg_NullReferenceException", "Object reference not set to an instance of an object."));
     __atomic_fetch_add(&s_exception_count, 1, __ATOMIC_RELAXED);
     trace_reset(exception);
+    trace_mark_thrown(exception);
     eh_forget(exception);
     raise_first_chance(exception);
     eh_forget(exception);
@@ -1800,6 +1896,7 @@ void csrt_throw_object(void* exception) {
 // `throw;`, `await` of a faulted task: a new dispatch, but the frames recorded so far stay, and the
 // frames it passes through next are appended.
 void csrt_rethrow(void* exception) {
+    trace_mark_thrown(exception);
     eh_forget(exception);
     raise_first_chance(exception);
     eh_forget(exception);
@@ -1820,6 +1917,7 @@ void csrt_exception_throw_captured(void* exception, void* captured) {
         trace_append(e, TRACE_PREVIOUS_LOCATION);
         trace_data(e->trace)->frame = 0;  // Throw() runs elsewhere on the stack than the capture
     } else trace_reset(e);
+    trace_mark_thrown(e);
     __atomic_fetch_add(&s_exception_count, 1, __ATOMIC_RELAXED);
     eh_forget(e);
     raise_first_chance(exception);
@@ -2263,6 +2361,101 @@ static const uint8_t* win32_frame_lsda(uintptr_t check_ip, uintptr_t self_base) 
 }
 #endif
 
+#ifndef _WIN32
+_Unwind_Reason_Code csrt_personality(int version, _Unwind_Action actions, uint64_t exception_class,
+                                     struct _Unwind_Exception* unwind, struct _Unwind_Context* context);
+
+#if defined(__APPLE__)
+#include <libunwind.h>
+#else
+struct csrt_dwarf_eh_bases { uintptr_t tbase, dbase, func; };
+// libgcc (libgcc_s, libgcc_eh) and LLVM libunwind both export it: the .eh_frame FDE covering a pc.
+void* _Unwind_Find_FDE(const void* pc, struct csrt_dwarf_eh_bases* bases);
+
+/// read_encoded for the CIE's personality pointer, failing (not aborting) on encodings it doesn't expect.
+__attribute__((cold)) static bool read_cie_pointer(const uint8_t** p, const uint8_t* end, uint8_t encoding, uintptr_t* out) {
+    const uint8_t* start = *p;
+    size_t size;
+    switch (encoding & 0x0F) {
+        case DW_EH_PE_absptr: size = sizeof(uintptr_t); break;
+        case DW_EH_PE_udata2: case DW_EH_PE_sdata2: size = 2; break;
+        case DW_EH_PE_udata4: case DW_EH_PE_sdata4: size = 4; break;
+        case DW_EH_PE_udata8: case DW_EH_PE_sdata8: size = 8; break;
+        default: return false;
+    }
+    if ((encoding & 0x70) != 0 && (encoding & 0x70) != DW_EH_PE_pcrel) return false;
+    if ((size_t)(end - start) < size) return false;
+    uintptr_t value = read_encoded(p, (uint8_t)(encoding & 0x7F));  // absolute or pc-relative, not yet indirect
+    if (value && (encoding & DW_EH_PE_indirect)) value = *(const uintptr_t*)value;
+    *out = value;
+    return true;
+}
+
+/// The personality routine an .eh_frame FDE's CIE names (0: none, or a CIE this can't read).
+__attribute__((cold)) static uintptr_t fde_personality(const uint8_t* fde) {
+    uint32_t fde_length;
+    memcpy(&fde_length, fde, 4);
+    if (fde_length == 0 || fde_length == 0xFFFFFFFFu) return 0;  // 64-bit DWARF: not emitted for .eh_frame here
+    int32_t cie_offset;
+    memcpy(&cie_offset, fde + 4, 4);
+    if (cie_offset <= 0) return 0;
+    const uint8_t* cie = fde + 4 - cie_offset;
+    uint32_t cie_length;
+    memcpy(&cie_length, cie, 4);
+    if (cie_length < 8 || cie_length == 0xFFFFFFFFu) return 0;
+    const uint8_t* end = cie + 4 + cie_length;
+    const uint8_t* p = cie + 8;  // length, CIE id
+    uint8_t version = *p++;
+    const char* augmentation = (const char*)p;
+    size_t aug_length = strnlen(augmentation, (size_t)(end - p));
+    if (p + aug_length >= end || augmentation[0] != 'z') return 0;  // no augmentation data: no personality
+    p += aug_length + 1;
+    (void)read_uleb128(&p);  // code alignment
+    (void)read_sleb128(&p);  // data alignment
+    if (version == 1) p++; else (void)read_uleb128(&p);  // return address register
+    (void)read_uleb128(&p);  // augmentation data length
+    for (size_t i = 1; i < aug_length && p < end; i++) {
+        switch (augmentation[i]) {
+            case 'P': {
+                uint8_t encoding = *p++;
+                uintptr_t personality = 0;
+                return read_cie_pointer(&p, end, encoding, &personality) ? personality : 0;
+            }
+            case 'L': case 'R': p++; break;
+            case 'S': case 'B': case 'G': break;
+            default: return 0;
+        }
+    }
+    return 0;
+}
+#endif
+
+/// Is csrt_personality the frame's personality routine? Only then is its LSDA csharpc's, with trace sites as type
+/// entries: a function of the same module built by another front-end (statically linked C, C++ or Rust code) has an
+/// LSDA of its own whose type entries aren't csharpc's to read. (Windows checks the handler in win32_frame_lsda.)
+/// Cached per function start: locating the FDE (and, with LLVM libunwind, a cursor per call) is slow.
+__attribute__((cold)) static bool frame_has_csrt_personality(struct _Unwind_Context* context, uintptr_t func_start, uintptr_t check_ip) {
+    if (!func_start) return false;
+    static uintptr_t cache[256];  // (function start << 1) | verdict; 0: empty
+    size_t slot = (size_t)((func_start >> 2) * 0x9E3779B97F4A7C15ull >> 56) & 255;
+    uintptr_t entry = __atomic_load_n(&cache[slot], __ATOMIC_RELAXED);
+    if (entry >> 1 == func_start) return entry & 1;
+    bool ours;
+#if defined(__APPLE__)
+    (void)check_ip;
+    unw_proc_info_t info;
+    ours = unw_get_proc_info((unw_cursor_t*)context, &info) == UNW_ESUCCESS && info.handler == (unw_word_t)(uintptr_t)&csrt_personality;
+#else
+    (void)context;
+    struct csrt_dwarf_eh_bases bases;
+    const uint8_t* fde = _Unwind_Find_FDE((const void*)check_ip, &bases);
+    ours = fde && fde_personality(fde) == (uintptr_t)&csrt_personality;
+#endif
+    __atomic_store_n(&cache[slot], (func_start << 1) | (ours ? 1u : 0u), __ATOMIC_RELAXED);
+    return ours;
+}
+#endif
+
 static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, void* parameter) {
     CaptureWalk* walk = parameter;
     int ip_before = 0;
@@ -2288,6 +2481,7 @@ static _Unwind_Reason_Code capture_walk_frame(struct _Unwind_Context* context, v
 #ifdef _WIN32
         const uint8_t* data = win32_frame_lsda(check_ip, walk->self_base);
 #else
+        if (!frame_has_csrt_personality(context, func_start, check_ip)) return _URC_NO_REASON;
         const uint8_t* data = (const uint8_t*)_Unwind_GetLanguageSpecificData(context);
 #endif
         LsdaSite lsda;

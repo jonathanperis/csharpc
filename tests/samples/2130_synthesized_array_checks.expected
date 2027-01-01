@@ -1,0 +1,36 @@
+OnlyReflected[]
+store string: ArrayTypeMismatchException: Attempted to access an element as a type incompatible with the array.
+store unrelated: ArrayTypeMismatchException: Attempted to access an element as a type incompatible with the array.
+store child: OK
+store base: OK
+store null: OK
+OnlyReflected OnlyReflectedChild True
+SetValue string: InvalidCastException: Object cannot be stored in an array of this type.
+SetValue child: OK
+OnlyReflectedChild
+copy object[] with string: InvalidCastException: Unable to cast object of type 'System.String' to type 'OnlyReflCopy'.
+True True
+copy string[]: ArrayTypeMismatchException: Source array type cannot be assigned to destination array type.
+copy object[] of children: OK
+OnlyReflectedChild
+OnlyReflectedChild OnlyReflectedChild OnlyReflectedChild
+copy out to object[]: OK
+md store string: ArrayTypeMismatchException: Attempted to access an element as a type incompatible with the array.
+md store element: OK
+True True
+True True True True True
+3
+cast IList: OK
+IList set string: InvalidCastException: Object cannot be stored in an array of this type.
+3
+ICollection count: OK
+3
+True
+True
+11
+6
+11
+True
+True
+True
+True

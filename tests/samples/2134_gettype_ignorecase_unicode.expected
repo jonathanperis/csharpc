@@ -1,0 +1,14 @@
+ÜberΩmegaПриветÀÉÎõüÍnner
+Über (False): Über
+über (False): null
+über (True): Über
+ÜBER (True): Über
+ωMEGA (True): Ωmega
+ΩMEGA (True): Ωmega
+привет (True): Привет
+ПРИВЕТ (True): Привет
+àéîÕÜ (True): ÀÉÎõü
+àéîÕÜ (False): null
+NÁME.SPAÇE.ínner (True): Náme.Spaçe.Ínner
+name.space.inner (True): null
+Uber (True): null

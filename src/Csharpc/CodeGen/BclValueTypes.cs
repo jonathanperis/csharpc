@@ -1061,8 +1061,9 @@ internal static partial class BclValueTypes
         };
         t[$"{A}.Clear({A}, int, int)"] = (g, m, _, a, at) =>
         {
+            // csrt_array_clear_range: no whole-array sentinel, so Array.Clear(a, 0, -1) throws as in .NET.
             if (ArrayElementOf(g, at, 0) is { } e)
-                Rt(g, "csrt_array_clear", g.Llvm.Void, (a[0], g.Llvm.Ptr), (ToI64(g, a[1]), g.Llvm.I64), (ToI64(g, a[2]), g.Llvm.I64), (size(g, e), g.Llvm.I64));
+                Rt(g, "csrt_array_clear_range", g.Llvm.Void, (a[0], g.Llvm.Ptr), (ToI64(g, a[1]), g.Llvm.I64), (ToI64(g, a[2]), g.Llvm.I64), (size(g, e), g.Llvm.I64));
             else
                 Rt(g, "csrt_array_clear_untyped", g.Llvm.Void, (a[0], g.Llvm.Ptr), (ToI64(g, a[1]), g.Llvm.I64), (ToI64(g, a[2]), g.Llvm.I64));
             return default;

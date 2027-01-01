@@ -644,9 +644,29 @@ char* csrt_console_read_to_end_utf8(void) {
     return csrt_console_read_stdin_bytes(NULL);
 }
 
-/// new string(char[] value, int startIndex, int length)
+extern const csrt_ExceptionMethodTable csrt_MT_System_ArgumentOutOfRangeException;  // eh.c
+
+/// ArgumentOutOfRangeException.ThrowIfNegative / ThrowIfGreaterThan(value, limit, paramName), as .NET words them:
+/// "<name> ('<value>') must be a non-negative value." or "... must be less than or equal to '<limit>'.", then
+/// " (Parameter '<name>')" and "Actual value was <value>.".
+__attribute__((noinline, cold)) static CSRT_THROWS void throw_out_of_range(const char* name, int32_t value, bool negative, int64_t limit) {
+    char text[192];
+    if (negative) snprintf(text, sizeof text, "%s ('%d') must be a non-negative value.", name, (int)value);
+    else snprintf(text, sizeof text, "%s ('%d') must be less than or equal to '%lld'.", name, (int)value, (long long)limit);
+    void* e = csrt_alloc(&csrt_MT_System_ArgumentOutOfRangeException.header, sizeof(csrt_Exception));
+    csrt_exception_init(e, csrt_string_from_utf8(text), NULL, csrt_string_from_utf8(name));
+    snprintf(text, sizeof text, "%d", (int)value);
+    csrt_exception_set_actual_value(e, csrt_string_from_utf8(text));
+    csrt_throw_object(e);
+}
+
+/// new string(char[] value, int startIndex, int length), with .NET's argument checks (String.Ctor): value null,
+/// then startIndex and length negative, then the range past the array's end.
 csrt_String* csrt_string_new_from_char_range(csrt_Array* chars, int32_t start, int32_t length) {
-    if (!chars) { csrt_throw_null_reference(); return NULL; }
-    if (start < 0 || length < 0 || (int64_t)start + length > chars->length) { csrt_throw_index_out_of_range(); return NULL; }
+    static const csrt_MethodTable mt_null = { NULL, "System.ArgumentNullException", 0, 0 };
+    if (!chars) { csrt_throw(&mt_null, csrt_string_from_utf8("Value cannot be null. (Parameter 'value')")); return NULL; }
+    if (start < 0) { throw_out_of_range("startIndex", start, true, 0); return NULL; }
+    if (length < 0) { throw_out_of_range("length", length, true, 0); return NULL; }
+    if ((int64_t)start > chars->length - length) { throw_out_of_range("startIndex", start, false, chars->length - length); return NULL; }
     return csrt_string_new_from_utf16((const uint16_t*)chars->data + start, length);
 }

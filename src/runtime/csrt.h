@@ -241,7 +241,10 @@ typedef struct csrt_Exception {
     csrt_Array* trace;          // stack-trace frames recorded while thrown (eh.c, "Stack traces"); null: none
     csrt_Array* inners;         // AggregateException: InnerExceptions (exception pointers); null otherwise
     void* token;                // OperationCanceledException.CancellationToken (its source; null: None)
-    int32_t hresult;            // HResult when set (constructor argument, the HResult setter); 0: the type's default
+    int32_t hresult;            // HResult when set (constructor argument, the HResult setter); 0: the type's default unless hresult_set
+#if UINTPTR_MAX > 0xFFFFFFFFu
+    uint32_t hresult_set;       // non-zero once HResult was explicitly set (occupies the 4-byte padding before eh_clause on 64-bit)
+#endif
     // The first pass's verdict while the exception propagates (eh.c, "Exception filters"): the `when`
     // clause that accepted it and its frame record, CSRT_EH_SEARCHED, or null (no filter has run).
     const void* eh_clause;

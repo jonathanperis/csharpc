@@ -298,6 +298,11 @@ void* csrt_object_memberwise_clone(void* obj) {
     if (!obj) { csrt_throw_null_reference(); return NULL; }
     const csrt_MethodTable* mt = ((csrt_Object*)obj)->mt;
     if (mt == &csrt_String_MT.header) {
+        // Deliberately not CoreCLR's result. It allocates the clone by the string type's base size (the header and
+        // one char) yet keeps the source's length, so the clone of "hello" reads back as 'h' followed by whatever lies
+        // past its allocation (.NET 11: "h\0\0\0\0", Equals false): an out-of-bounds access, not a behavior a program
+        // can rely on. csharpc copies every char: the same length and contents, a distinct object, nothing accessed
+        // out of bounds. Security outranks parity here (AGENTS.md: security, speed, size).
         const csrt_String* s = (const csrt_String*)obj;
         csrt_String* copy = csrt_string_alloc_checked(s->length);
         if (!copy) return NULL;
@@ -908,9 +913,10 @@ void csrt_register_tagged_array_interface(const csrt_MethodTable* itf, void* con
 }
 
 void* const* csrt_tagged_array_interface_slots(const csrt_MethodTable* objmt, const csrt_MethodTable* itf) {
-    // Exclude rectangular arrays and runtime-synthesized arrays (whose element table is NULL and whose
-    // synthesized TypeInfo carries no interface list).
-    if (objmt->base == &csrt_Array_MT.header && !(objmt->flags & (CSRT_MT_MDARRAY | CSRT_MT_SYNTHESIZED_ARRAY))) {
+    // One-dimensional arrays only (rectangular ones take the untyped-array path). Runtime-synthesized T[] included:
+    // these tables are element-agnostic (their stores go through csrt_array_store_check, which checks a synthesized
+    // array's element type), and .NET's T[] implements IList, ICollection, IEnumerable, ICloneable & co. whatever T is.
+    if (objmt->base == &csrt_Array_MT.header && !(objmt->flags & CSRT_MT_MDARRAY)) {
         for (int i = 0; i < s_tagged_array_itf_count; i++)
             if (s_tagged_array_itfs[i].itf == itf
                 && (!s_tagged_array_itfs[i].ref_only || (objmt->flags & CSRT_MT_REFERENCE_ELEMENTS)))
@@ -1036,6 +1042,12 @@ static const csrt_InterfaceBasesRecord* interface_bases(const csrt_MethodTable* 
     return NULL;
 }
 
+// How deep variance and array-covariance checks may nest: each level is a type argument (or an element type)
+// inside the one before, so real types stay far below this; the bound only ends the walk on expansive generic
+// interfaces (IA<T> : IB<IA<IA<T>>>), whose checks would otherwise recurse forever. (It was 4, which made
+// IEnumerable<IEnumerable<...<string>...>> six levels deep not assignable to its object counterpart.)
+#define CSRT_VARIANCE_MAX_DEPTH 64
+
 static bool variant_compatible(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth);
 static bool array_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth);
 static bool mdarray_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth);
@@ -1094,7 +1106,7 @@ static inline uint64_t variant_mask(const csrt_VariantInterfaceRecord* r) {
 
 static bool variant_compatible(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
     if (from == to) return true;
-    if (depth > 4) return false;
+    if (depth > CSRT_VARIANCE_MAX_DEPTH) return false;
     const csrt_VariantInterfaceRecord* f = variant_descriptor(from);
     const csrt_VariantInterfaceRecord* t = variant_descriptor(to);
     if (!f || !t || ((f->def_and_args ^ t->def_and_args) & 0x1FFFFu) != 0) return false;
@@ -1133,13 +1145,13 @@ static bool array_elements_assignable(const csrt_MethodTable* from, const csrt_M
 
 __attribute__((noinline)) static bool array_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
     if (from == to) return true;
-    if (depth > 8 || !is_szarray_mt(from)) return false;
+    if (depth > CSRT_VARIANCE_MAX_DEPTH || !is_szarray_mt(from)) return false;
     return array_elements_assignable(from, to, depth);
 }
 
 __attribute__((noinline)) static bool mdarray_assignable(const csrt_MethodTable* from, const csrt_MethodTable* to, int depth) {
     if (from == to) return true;
-    if (depth > 8 || !(from->flags & CSRT_MT_MDARRAY) || CSRT_MDARRAY_RANK(from) != CSRT_MDARRAY_RANK(to)) return false;
+    if (depth > CSRT_VARIANCE_MAX_DEPTH || !(from->flags & CSRT_MT_MDARRAY) || CSRT_MDARRAY_RANK(from) != CSRT_MDARRAY_RANK(to)) return false;
     return array_elements_assignable(from, to, depth);
 }
 
@@ -1312,18 +1324,50 @@ void* csrt_isinst_class(void* obj, const csrt_MethodTable* type) {
 // and calls these only when they differ (a covariant array, or one the runtime allocated).
 // ---------------------------------------------------------------------------------------------
 
+/// Installed by type.c when a reference-element array is synthesized (Array.CreateInstance / MakeArrayType) so
+/// programs that never synthesize arrays do not pull reflection's assignable() into csrt_array_store_check.
+int32_t (*csrt_synth_assignable_fn)(const csrt_MethodTable* to, const csrt_MethodTable* from);
+
+/// The element type of a runtime-synthesized reference array (Array.CreateInstance / MakeArrayType of a T[] or
+/// T[,] the program never allocated): its method table's `element` is NULL (the element's Type need not carry the
+/// table its instances do), so the checks below use the element its TypeInfo describes.
+static inline const csrt_MethodTable* synthesized_ref_element(const csrt_MethodTable* mt) {
+    const uint32_t both = CSRT_MT_SYNTHESIZED_ARRAY | CSRT_MT_REFERENCE_ELEMENTS;
+    return (mt->flags & both) == both ? ((const csrt_SynthesizedArray*)mt)->info.element : NULL;
+}
+
+static inline int32_t synth_assignable(const csrt_MethodTable* to, const csrt_MethodTable* from) {
+    return csrt_synth_assignable_fn ? csrt_synth_assignable_fn(to, from) : -1;
+}
+
+/// Does `value` fit a synthesized array's element type? Its method table first; failing that the described types
+/// decide (Type.IsAssignableFrom's rules: a library element type may not be the table its instances carry). An
+/// element csharpc describes nothing about stays unchecked; a value of an undescribed type never fits a described one.
+__attribute__((noinline, cold)) static bool synthesized_element_fits(void* value, const csrt_MethodTable* element) {
+    if (element == &csrt_Object_MT.header || ((csrt_Object*)value)->mt == element || csrt_isinst_class(value, element)) return true;
+    return synth_assignable(element, ((csrt_Object*)value)->mt) != 0;
+}
+
 /// stelem.ref: `value` must fit the array's actual element type (null always does).
 __attribute__((noinline)) void csrt_array_store_check(void* array, void* value) {
     if (!value) return;
-    const csrt_MethodTable* element = ref_array_element(((csrt_Object*)array)->mt);
-    if (!element || element == &csrt_Object_MT.header || ((csrt_Object*)value)->mt == element) return;
+    const csrt_MethodTable* amt = ((csrt_Object*)array)->mt;
+    const csrt_MethodTable* element = ref_array_element(amt);
+    if (!element) {
+        element = synthesized_ref_element(amt);
+        if (element && !synthesized_element_fits(value, element)) csrt_throw_array_type_mismatch();
+        return;
+    }
+    if (element == &csrt_Object_MT.header || ((csrt_Object*)value)->mt == element) return;
     if (!csrt_isinst_class(value, element)) csrt_throw_array_type_mismatch();
 }
 
 /// ldelema (without readonly.) and new Span<T>(T[]): the array's element type must be exactly the
 /// static one (`expected` is the static array type's method table).
 __attribute__((noinline)) void csrt_array_exact_check(void* array, const csrt_MethodTable* expected) {
-    const csrt_MethodTable* element = ref_array_element(((csrt_Object*)array)->mt);
+    const csrt_MethodTable* amt = ((csrt_Object*)array)->mt;
+    const csrt_MethodTable* element = ref_array_element(amt);
+    if (!element) element = synthesized_ref_element(amt);
     const csrt_MethodTable* wanted = ref_array_element(expected);
     if (element && wanted && element != wanted) csrt_throw_array_type_mismatch();
 }
@@ -1339,9 +1383,17 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
     const csrt_MethodTable* to = ((csrt_Object*)destination)->mt;
     void** src = (void**)((csrt_Array*)source)->data + source_index;
     void** dst = (void**)((csrt_Array*)destination)->data + destination_index;
-    const csrt_MethodTable* de = ref_array_element(to) ? ref_array_element(to) : destination_type ? ref_array_element(destination_type) : NULL;
+    // A synthesized array's element type comes from its TypeInfo (synthesized_ref_element): copying into one is
+    // checked like any other destination, not a blind memmove of whatever the source holds.
+    const csrt_MethodTable* de = ref_array_element(to);
+    bool synthesized = false;
+    if (!de && (de = synthesized_ref_element(to))) synthesized = true;
+    if (!de && destination_type) de = ref_array_element(destination_type);
+    const csrt_MethodTable* se = ref_array_element(from);
+    if (!se && (se = synthesized_ref_element(from))) synthesized = true;
     if (from == to || !de || de == &csrt_Object_MT.header || array_assignable(from, to, 0)
-        || ((from->flags & CSRT_MT_REFERENCE_ELEMENTS) && ref_array_element(from) == de)) {
+        || ((from->flags & CSRT_MT_REFERENCE_ELEMENTS) && se == de)
+        || (synthesized && se && (argument_assignable(se, de, 0) || synth_assignable(de, se) == 1))) {
         if (length > 0) {
             size_t bytes = (size_t)length * sizeof(void*);
             CSRT_DIRTY_BEFORE(dst, bytes);  // --gc-nursery: an old array may now hold young objects
@@ -1350,14 +1402,17 @@ void csrt_array_copy_checked(void* source, int64_t source_index, void* destinati
         }
         return;
     }
-    const csrt_MethodTable* se = ref_array_element(from);
-    if (se && !(se->flags & CSRT_MT_INTERFACE) && !(de->flags & CSRT_MT_INTERFACE) && !argument_assignable(de, se, 0)) {
+    if (se && !(se->flags & CSRT_MT_INTERFACE) && !(de->flags & CSRT_MT_INTERFACE) && !argument_assignable(de, se, 0)
+        && (!synthesized || synth_assignable(se, de) == 0)) {
         csrt_throw_array_copy_mismatch();
         return;
     }
     for (int64_t i = 0; i < length; i++) {
         void* o = src[i];
-        if (o && !csrt_isinst_class(o, de)) { csrt_throw_invalid_cast_from(((csrt_Object*)o)->mt, de); return; }
+        if (o && !(synthesized ? synthesized_element_fits(o, de) : csrt_isinst_class(o, de) != NULL)) {
+            csrt_throw_invalid_cast_from(((csrt_Object*)o)->mt, de);
+            return;
+        }
         CSRT_STORE_REF(dst[i], o);
     }
 }
@@ -1563,7 +1618,10 @@ int32_t csrt_array_copy_untyped(void* source, int64_t source_index, void* destin
         uint32_t dk = array_primitive_kind(to);
         uint32_t scls = (from->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15u;
         uint32_t dcls = (to->flags >> CSRT_MT_ELEMENT_CLASS_SHIFT) & 15u;
-        if (is_primitive_reinterpret(sk, dk) || ((sk == 0) != (dk == 0) && scls != 0 && scls == dcls)) {
+        // The CLR copies between integral element types of one normalized type as is: int[] and uint[] (handled by
+        // is_primitive_reinterpret), an enum and its underlying type, or two enums of the same underlying size
+        // (Array.CopyImpl: enums count as primitives of their underlying type).
+        if (is_primitive_reinterpret(sk, dk) || ((sk == 0 || dk == 0) && scls != 0 && scls == dcls)) {
             size_t elem = from->reserved;
             size_t bytes = (size_t)length * elem;
             if (bytes) memmove(((csrt_Array*)destination)->data + (size_t)destination_index * elem,

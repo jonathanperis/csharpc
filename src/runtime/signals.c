@@ -109,15 +109,28 @@ void csrt_signal_disable(int32_t signo) {
     pthread_mutex_unlock(&s_sig_lock);
 }
 
-/// No handler canceled the signal: the default action (termination for SIGINT, SIGTERM, SIGQUIT, SIGHUP),
-/// then back to the handler if still registered and the process goes on (SIGCONT, SIGCHLD, SIGWINCH, the stop signals).
+/// No handler canceled the signal: the default action (termination for SIGINT, SIGTERM, SIGQUIT, SIGHUP; stopping
+/// for SIGTSTP, SIGTTIN, SIGTTOU), then back to the handler if still registered and the process goes on.
+/// Signals whose default action is to be ignored or to continue (SIGCHLD, SIGCONT, SIGWINCH, SIGURG) have nothing
+/// to re-raise, as in .NET's SystemNative_HandleNonCanceledPosixSignal: their disposition is never dropped to
+/// SIG_DFL, so no arrival on another thread can be lost in that window. For the others s_sig_lock is held from
+/// SIG_DFL through raise() to the reinstall, so a concurrent csrt_signal_enable/disable can neither reroute the
+/// re-raised signal back into on_signal nor have its disposition overwritten afterwards; raise() runs no handler
+/// under SIG_DFL, so holding the lock cannot deadlock.
 void csrt_signal_default(int32_t signo) {
     if (signo <= 0 || signo >= NSIG || is_gc_reserved_signal(signo)) return;
+    switch (signo) {
+        case SIGCHLD:
+        case SIGCONT:
+        case SIGWINCH:
+        case SIGURG:
+            return;
+        default:
+            break;
+    }
     pthread_mutex_lock(&s_sig_lock);
     install_handler(signo, SIG_DFL, 0);
-    pthread_mutex_unlock(&s_sig_lock);
     raise(signo);
-    pthread_mutex_lock(&s_sig_lock);
     if (s_sig_enabled[signo]) install_handler(signo, on_signal, SA_RESTART);
     pthread_mutex_unlock(&s_sig_lock);
 }

@@ -1,0 +1,4 @@
+holder finalized: True, saw entry: True, value: value
+finalizer: before wait
+finalizer: after wait
+waiter done: True
