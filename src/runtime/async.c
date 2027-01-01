@@ -1211,7 +1211,7 @@ static inline void task_lock(csrt_Task* t) {
 }
 static inline void task_unlock(csrt_Task* t) { __atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE); }
 
-void* csrt_task_result_ptr(csrt_Task* t) { return t ? (void*)t->payload : (void*)s_zero_payload; }
+void* csrt_task_result_ptr(csrt_Task* t) { return t && t->payload_size > 0 ? (void*)t->payload : (void*)s_zero_payload; }
 
 bool csrt_task_is_completed(csrt_Task* t) { return !t || task_state(t) != T_PENDING; }
 bool csrt_task_is_faulted(csrt_Task* t) { return t && task_state(t) == T_FAULTED; }

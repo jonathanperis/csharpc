@@ -20,9 +20,19 @@ namespace CsharpcCoreLib
         // The runtime event behind a handle: manual 0, auto 1, semaphore 2, countdown 3, mutex 4 (threads.c). A wait takes
         // (resets, or decrements) an auto-reset event and a semaphore, and acquires a mutex, which a failed WaitAll must give back.
         private static bool IsConsumed(WaitHandle handle) => CoreIntrinsics.csrt_event_kind(handle) is 1 or 2 or 4;
-        private static void Restore(WaitHandle handle) => CoreIntrinsics.csrt_event_set(handle, 1);
+        private static void Restore(WaitHandle handle)
+        {
+            int kind = CoreIntrinsics.csrt_event_kind(handle);
+            try { CoreIntrinsics.csrt_event_set(handle, 1); }
+            catch (SemaphoreFullException) when (kind == 2) { }
+        }
         private static bool IsConsumedState(object state) => CoreIntrinsics.csrt_event_state_kind(state) is 1 or 2 or 4;
-        private static void RestoreState(object state) => CoreIntrinsics.csrt_event_state_restore(state);
+        private static void RestoreState(object state)
+        {
+            int kind = CoreIntrinsics.csrt_event_state_kind(state);
+            try { CoreIntrinsics.csrt_event_state_restore(state); }
+            catch (SemaphoreFullException) when (kind == 2) { }
+        }
 
         public static int WaitAny(WaitHandle[] waitHandles) => WaitAnyCore(waitHandles, Timeout.Infinite);
         public static int WaitAny(WaitHandle[] waitHandles, int millisecondsTimeout) => WaitAnyCore(waitHandles, CheckTimeout(millisecondsTimeout));
@@ -243,8 +253,9 @@ namespace CsharpcCoreLib
                         int slice = Slice(rounds);
                         if (remaining != Timeout.Infinite && remaining < slice) slice = remaining;
                         object state = states[failed];
-                        // Keep abandoned sticky for this WaitAll call because RestoreState releases the mutex and clears abandonment in threads.c.
-                        if (TakeOneState(state, slice, ref abandoned) && IsConsumedState(state)) RestoreState(state);
+                        bool ignored = false;
+                        // Roll back the fallback slice take without making abandonment sticky across retries.
+                        if (TakeOneState(state, slice, ref ignored) && IsConsumedState(state)) RestoreState(state);
                     }
                     if (TryTakeAllStates(states, ref abandoned, out failed)) return Finish(abandoned);
                     if (wait == 0) return false;
@@ -263,13 +274,17 @@ namespace CsharpcCoreLib
             return true;
         }
 
-        // All handles at once or none: an auto-reset event taken before a handle that isn't signaled is signaled
-        // again (the other kinds are not consumed by a wait).
+        // All handles at once or none: check non-consumed handles first so an unset ManualResetEvent/CountdownEvent
+        // never triggers a spurious Semaphore take/restore or Mutex acquire/release (clearing abandonment).
+        // Reset abandoned on each full attempt so a rolled-back acquire cannot stick across retries.
         private static bool TryTakeAll(WaitHandle[] waitHandles, ref bool abandoned)
         {
+            abandoned = false;
+            for (int i = 0; i < waitHandles.Length; i++)
+                if (!IsConsumed(waitHandles[i]) && !TakeOne(waitHandles[i], 0, ref abandoned)) return false;
             for (int i = 0; i < waitHandles.Length; i++)
             {
-                if (TakeOne(waitHandles[i], 0, ref abandoned)) continue;
+                if (!IsConsumed(waitHandles[i]) || TakeOne(waitHandles[i], 0, ref abandoned)) continue;
                 for (int j = 0; j < i; j++)
                     if (IsConsumed(waitHandles[j])) Restore(waitHandles[j]);
                 return false;
@@ -279,9 +294,18 @@ namespace CsharpcCoreLib
 
         private static bool TryTakeAllStates(object[] states, ref bool abandoned, out int failed)
         {
+            abandoned = false;
             for (int i = 0; i < states.Length; i++)
             {
-                if (TakeOneState(states[i], 0, ref abandoned)) continue;
+                if (!IsConsumedState(states[i]) && !TakeOneState(states[i], 0, ref abandoned))
+                {
+                    failed = i;
+                    return false;
+                }
+            }
+            for (int i = 0; i < states.Length; i++)
+            {
+                if (!IsConsumedState(states[i]) || TakeOneState(states[i], 0, ref abandoned)) continue;
                 for (int j = 0; j < i; j++)
                     if (IsConsumedState(states[j])) RestoreState(states[j]);
                 failed = i;

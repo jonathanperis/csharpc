@@ -21,6 +21,7 @@ namespace CsharpcCoreLib
         [DllImport("__Internal")] public static extern IntPtr csrt_weak_target(IntPtr handle);
         [DllImport("__Internal")] public static extern IntPtr csrt_weak_value(IntPtr handle);
         [DllImport("__Internal")] public static extern void csrt_weak_set(IntPtr handle, IntPtr target, IntPtr value);
+        [DllImport("__Internal")] public static extern int csrt_weak_set_target(IntPtr handle, IntPtr target, IntPtr value);
         [DllImport("__Internal")] public static extern void csrt_weak_free(IntPtr handle);
 #if CSHARPC_TARGET_ANDROID
         [DllImport("__Internal")] public static extern IntPtr csrt_weak_target_bridge_wait(IntPtr handle);
@@ -45,6 +46,12 @@ namespace CsharpcCoreLib
 
         public static void Set(IntPtr handle, object target, object value) =>
             csrt_weak_set(handle, CoreIntrinsics.ObjectToPointer(target), CoreIntrinsics.ObjectToPointer(value));
+
+        public static void SetTarget(IntPtr handle, object target)
+        {
+            if (csrt_weak_set_target(handle, CoreIntrinsics.ObjectToPointer(target), IntPtr.Zero) == 0)
+                throw new InvalidOperationException("Handle is not initialized.");
+        }
     }
 
     [Shadows("System.WeakReference`1")]
@@ -66,7 +73,7 @@ namespace CsharpcCoreLib
             return o != null;
         }
 
-        public void SetTarget(T target) => WeakSlots.Set(_handle, target, null);
+        public void SetTarget(T target) => WeakSlots.SetTarget(_handle, target);
     }
 
     [Shadows("System.WeakReference")]
@@ -90,7 +97,7 @@ namespace CsharpcCoreLib
         public virtual object Target
         {
             get => WeakSlots.TargetWithBridgeWait(_handle);
-            set => WeakSlots.Set(_handle, value, null);
+            set => WeakSlots.SetTarget(_handle, value);
         }
     }
 

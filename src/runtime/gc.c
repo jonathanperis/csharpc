@@ -4402,6 +4402,17 @@ void csrt_weak_set(intptr_t handle, void* target, void* value) {
     gc_unlock();
 }
 
+int32_t csrt_weak_set_target(intptr_t handle, void* target, void* value) {
+    gc_lock();
+    WeakSlot* s = weak_decode_slot(handle, NULL);
+    if (s) {
+        s->target = (uintptr_t)target;
+        if (s->kind == 2) s->value = (uintptr_t)value;
+    }
+    gc_unlock();
+    return s != NULL;
+}
+
 void csrt_weak_free(intptr_t handle) {
     gc_lock();
     size_t i = 0;

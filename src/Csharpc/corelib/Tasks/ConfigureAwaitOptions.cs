@@ -29,19 +29,52 @@ namespace CsharpcCoreLib
         }
 
         // Task<TResult>.ConfigureAwait(ConfigureAwaitOptions): IL compiled against a Task<T> receiver (System.Net.Http)
-        // names the member through the closed generic type, which the Intrinsics table binds here (the awaitable
-        // of a Task<T> is the task too). As in .NET, SuppressThrowing is not allowed on a Task<TResult>.
-        public static ConfiguredTaskAwaitable ConfigureAwaitOfT(Task task, ConfigureAwaitOptions options)
+        // names the member through the closed generic type, which the Intrinsics table binds here. Keeping the
+        // generic Task<TResult> preserves payload_size when ForceYielding wraps the task (non-generic Task has
+        // payload_size 0, which would corrupt awaited results to default(TResult)).
+        public static ConfiguredTaskAwaitable<TResult> ConfigureAwaitOfT<TResult>(Task<TResult> task, ConfigureAwaitOptions options)
         {
-            if ((options & ~(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.ForceYielding)) != 0)
+            if (task is null) throw new NullReferenceException();
+            if ((options & ~Known) != 0)
                 throw new ArgumentOutOfRangeException("options");
-            return ConfigureAwait(task, options);
+            if ((options & ConfigureAwaitOptions.SuppressThrowing) != 0)
+                throw new ArgumentOutOfRangeException("options", "Task<TResult>.ConfigureAwait does not support ConfigureAwaitOptions.SuppressThrowing. To suppress throwing, instead cast the Task<TResult> to its base class Task and await that with SuppressThrowing.");
+            Task<TResult> awaited = task;
+            bool continueOnCapturedContext = (options & ConfigureAwaitOptions.ContinueOnCapturedContext) != 0;
+            if ((options & ConfigureAwaitOptions.ForceYielding) != 0)
+                awaited = continueOnCapturedContext ? YieldingOnContext(awaited) : YieldingOnPool(awaited);
+            return awaited.ConfigureAwait(continueOnCapturedContext);
         }
 
         private static async Task Yielding(Task task)
         {
             await Task.Yield();
             await task.ConfigureAwait(false);
+        }
+
+        private static async Task<TResult> YieldingOnContext<TResult>(Task<TResult> task)
+        {
+            await Task.Yield();
+            return await task.ConfigureAwait(false);
+        }
+
+        private static Task<TResult> YieldingOnPool<TResult>(Task<TResult> task)
+        {
+            var tcs = new TaskCompletionSource<TResult>();
+            ThreadPool.QueueUserWorkItem(static state =>
+            {
+                var (source, antecedent) = state;
+                if (antecedent.IsCompleted) CompleteFrom(source, antecedent);
+                else antecedent.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() => CompleteFrom(source, antecedent));
+            }, (tcs, task), preferLocal: false);
+            return tcs.Task;
+        }
+
+        private static void CompleteFrom<TResult>(TaskCompletionSource<TResult> source, Task<TResult> antecedent)
+        {
+            if (antecedent.IsFaulted) source.TrySetException(antecedent.Exception.InnerExceptions);
+            else if (antecedent.IsCanceled) source.TrySetCanceled(TaskCompletionFrom.TokenOf(antecedent));
+            else source.TrySetResult(antecedent.Result);
         }
     }
 }
