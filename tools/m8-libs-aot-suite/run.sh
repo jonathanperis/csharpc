@@ -171,7 +171,13 @@ one() {
 
   if [[ "$AOT_CAT" == "AOT_PASS" ]]; then
     if [[ $cc_run_rc -eq $aot_run_rc ]]; then
-      CAT="PASS"; DETAIL="exit=$cc_run_rc"
+      if cmp -s "$L/aot.out" "$L/cc.out"; then
+        CAT="PASS"; DETAIL="exit=$cc_run_rc"
+      else
+        CAT="RUNTIME_DIFF"
+        local dline; dline="$(diff -u --label nativeaot --label csharpc "$L/aot.out" "$L/cc.out" | grep -m1 -E '^[-+][^-+]' | cut -c1-120 || true)"
+        DETAIL="stdout mismatch (exit=$cc_run_rc)${dline:+; $dline}"
+      fi
     else
       CAT="WRONG_EXIT"
       local err1; err1="$(head -n 2 "$L/cc.err" "$L/cc.out" 2>/dev/null | grep -v '^==>' | grep -m1 . | cut -c1-120 || true)"
@@ -205,7 +211,8 @@ TOTAL="$(wc -l < "$SELECTED" | tr -d ' ')"
 echo "m8-libs-aot-suite: running $TOTAL libraries NativeAOT tests (jobs=$JOBS, rid=$AOT_RID, backend=${FORK_DOTNET:+fork-dotnet}${FORK_DOTNET:-Csharpc.PublishAot.targets})"
 [[ $TOTAL -eq 0 ]] && { echo "nothing matched filter"; exit 0; }
 
-python3 -I - "$SELECTED" "$JOBS" <<'PY'
+runner_rc=0
+python3 -I - "$SELECTED" "$JOBS" <<'PY' || runner_rc=$?
 import concurrent.futures, subprocess, sys
 
 rows = [line.rstrip("\n").split("\t") for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
@@ -216,27 +223,58 @@ def run_row(row):
     p = subprocess.run(["bash", "-c", 'one "$1" "$2" "$3" "$4"', "_", tid, src_rel, csproj, bin_name])
     return tid, p.returncode
 
+worker_failures = []
 with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
     futs = [ex.submit(run_row, r) for r in rows]
     done = 0
     for fut in concurrent.futures.as_completed(futs):
         tid, rc = fut.result()
         done += 1
-        print(f"  [{done}/{len(rows)}] {tid}", flush=True)
+        if rc != 0:
+            worker_failures.append((tid, rc))
+            print(f"  [{done}/{len(rows)}] {tid} (WORKER EXIT {rc})", flush=True)
+        else:
+            print(f"  [{done}/{len(rows)}] {tid}", flush=True)
+
+if worker_failures:
+    print(f"ERROR: {len(worker_failures)} worker(s) exited non-zero: {worker_failures}", file=sys.stderr)
+    sys.exit(1)
 PY
 
-python3 -I - "$WORK/results" "$SELECTED" <<'PY'
+summary_rc=0
+python3 -I - "$WORK/results" "$SELECTED" <<'PY' || summary_rc=$?
 import glob, os, sys
 from collections import Counter
 
 res_dir, sel_path = sys.argv[1], sys.argv[2]
+selected_ids = [line.rstrip("\n").split("\t")[0] for line in open(sel_path, encoding="utf-8") if line.strip()]
+selected_set = set(selected_ids)
 rows = []
+loaded_ids = set()
+duplicates = []
+malformed = []
 for p in sorted(glob.glob(os.path.join(res_dir, "*.tsv"))):
+    file_rows = 0
     with open(p, encoding="utf-8") as f:
         for line in f:
-            parts = line.rstrip("\n").split("\t")
-            if len(parts) == 9:
-                rows.append(parts)
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            parts = line.split("\t")
+            if len(parts) != 9:
+                malformed.append(f"{os.path.basename(p)}: {len(parts)} columns")
+                continue
+            file_rows += 1
+            tid = parts[0]
+            if tid in loaded_ids:
+                duplicates.append(tid)
+            loaded_ids.add(tid)
+            rows.append(parts)
+    if file_rows != 1:
+        malformed.append(f"{os.path.basename(p)}: expected 1 row, found {file_rows}")
+
+missing = [tid for tid in selected_ids if tid not in loaded_ids]
+extra = sorted(tid for tid in loaded_ids if tid not in selected_set)
 
 print()
 print(f"{'TEST':<56} {'CSHARPC':<14} {'AOT':<14} {'CC_MS':>7} {'AOT_MS':>7} {'CC_KB':>8} {'AOT_KB':>8}  DETAIL")
@@ -260,7 +298,24 @@ print("csharpc:", dict(cats))
 print("NativeAOT:", dict(aot_cats))
 passed = cats["PASS"] + cats["PASS_AOT_FAIL"]
 aot_pass = aot_cats["AOT_PASS"]
-print(f"Parity: {cats['PASS']}/{aot_pass} of NativeAOT-passing tests ({100.0*cats['PASS']/aot_pass if aot_pass else 0:.1f}%); total passing: {passed}/{len(rows)}")
+print(f"Parity: {cats['PASS']}/{aot_pass} of NativeAOT-passing tests ({100.0*cats['PASS']/aot_pass if aot_pass else 0:.1f}%); total passing: {passed}/{len(selected_ids)} (loaded {len(rows)})")
+
+if missing:
+    print(f"\n=== Missing results ({len(missing)}) ===")
+    for tid in missing:
+        print(f"  MISSING  {tid}")
+if extra:
+    print(f"\n=== Unexpected results ({len(extra)}) ===")
+    for tid in extra:
+        print(f"  EXTRA    {tid}")
+if duplicates:
+    print(f"\n=== Duplicate results ({len(duplicates)}) ===")
+    for tid in duplicates:
+        print(f"  DUP      {tid}")
+if malformed:
+    print(f"\n=== Malformed result files ({len(malformed)}) ===")
+    for item in malformed:
+        print(f"  BAD_FILE {item}")
 
 if failures:
     print("\n=== Failures ===")
@@ -268,5 +323,6 @@ if failures:
         print(f"  {v:2d}x  {k}")
 
 bad = [r for r in rows if r[1] not in ("PASS", "PASS_AOT_FAIL")]
-sys.exit(0 if not bad else 1)
+sys.exit(0 if not (bad or missing or extra or duplicates or malformed) else 1)
 PY
+[[ $runner_rc -eq 0 && $summary_rc -eq 0 ]]

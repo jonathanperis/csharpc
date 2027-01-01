@@ -121,16 +121,44 @@ run_program_one() { # idx name
 }
 
 n=${#names[@]}
-running=0; next=0
+running=0; next=0; prog_wait_err=0; prog_synth_missing=0
 flush_prog() {
   local p f item
   while (( next < n )) && [[ -f "$OUT/$next.done" ]]; do
     cat "$OUT/$next.out"
-    read -r p f < "$OUT/$next.meta"
-    pass=$((pass + p)); fail=$((fail + f))
-    while IFS= read -r item; do [[ -n "$item" ]] && failed+=("$item"); done < "$OUT/$next.failed"
+    if read -r p f < "$OUT/$next.meta" && [[ "$p" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ ]]; then
+      pass=$((pass + p)); fail=$((fail + f))
+    else
+      echo "FAIL ${names[next]}: missing or malformed worker metadata"
+      fail=$((fail + 1)); failed+=("${names[next]}[bad-meta]")
+    fi
+    if [[ -f "$OUT/$next.failed" ]]; then
+      while IFS= read -r item; do [[ -n "$item" ]] && failed+=("$item"); done < "$OUT/$next.failed"
+    fi
     next=$((next + 1))
   done
+}
+mark_missing_prog() { # upper_idx_inclusive — call only when running == 0
+  local limit="$1" j
+  for ((j = next; j <= limit; j++)); do
+    if [[ ! -f "$OUT/$j.done" ]]; then
+      echo "FAIL ${names[j]}: worker died before writing result" > "$OUT/$j.out"
+      printf '0 1\n' > "$OUT/$j.meta"
+      printf '%s[worker-died]\n' "${names[j]}" > "$OUT/$j.failed"
+      : > "$OUT/$j.done"
+      prog_synth_missing=1
+    fi
+  done
+  flush_prog
+}
+reap_prog() {
+  if (( running > 0 )); then
+    local wrc=0
+    wait -n 2>/dev/null || wrc=$?
+    running=$((running - 1))
+    (( wrc != 0 )) && prog_wait_err=1
+  fi
+  flush_prog
 }
 for ((i = 0; i < n; i++)); do
   if (( JOBS <= 1 )); then
@@ -138,19 +166,26 @@ for ((i = 0; i < n; i++)); do
     : > "$OUT/$i.done"
     flush_prog
   else
-    while (( running >= JOBS )); do wait -n 2>/dev/null; running=$((running - 1)); flush_prog; done
+    while (( running >= JOBS )); do reap_prog; done
     (
       run_program_one "$i" "${names[i]}" > "$OUT/$i.out"
       : > "$OUT/$i.done"
     ) &
     running=$((running + 1))
     # First program warms the -O0 cache before the remaining programs compile in parallel.
-    if (( i == 0 )); then while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_prog; done; fi
+    if (( i == 0 )); then
+      while (( running > 0 )); do reap_prog; done
+      mark_missing_prog 0
+    fi
     flush_prog
   fi
 done
-while (( running > 0 )); do wait -n 2>/dev/null; running=$((running - 1)); flush_prog; done
-flush_prog
+while (( running > 0 )); do reap_prog; done
+(( n > 0 )) && mark_missing_prog $((n - 1))
+if (( prog_wait_err != 0 && prog_synth_missing == 0 )); then
+  echo "FAIL programs: a worker exited abnormally"
+  fail=$((fail + 1)); failed+=("worker-pool")
+fi
 
 echo
 echo "$pass passed, $fail failed${failed:+: ${failed[*]}}"

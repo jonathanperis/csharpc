@@ -61,7 +61,9 @@ internal static class Program
         "CallerLineNumber",
         "GetCommandLineArgs",
         "UnmanagedCallersOnly",
+        "UnmanagedCallersOnlyAttribute",
         "ModuleInitializer",
+        "ModuleInitializerAttribute",
         // Compile-time dynamic binding (ADR 0019) scales with total reachable types in a batch.
         "dynamic",
     };

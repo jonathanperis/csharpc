@@ -256,9 +256,10 @@ jobs:
           native="$PWD/src/Csharpc/bin/Release/net11.0/csharpc-native"
           cp native/csharpc-native "$native" && chmod +x "$native"
           # the reflection-JSON samples run in native-heavy below (30-75 min each with the native compiler, #394)
-          CSHARPC_SKIP_LIST=tools/bootstrap/native-heavy-samples.txt CSHARPC_NATIVE="$native" CSHARPC_THREADS=2 tests/run.sh --all-opts --shard ${{ matrix.shard }}/8 2>&1 | tee suite.log || true
-          # fails on a sample that is not in the known failures, and on a listed one that passes
-          tests/il-main-check.sh suite.log tools/bootstrap/native-known-failures.txt "native ${{ matrix.native }}, shard ${{ matrix.shard }}/8" | tee -a "$GITHUB_STEP_SUMMARY"
+          run_rc=0
+          CSHARPC_SKIP_LIST=tools/bootstrap/native-heavy-samples.txt CSHARPC_NATIVE="$native" CSHARPC_THREADS=2 tests/run.sh --all-opts --shard ${{ matrix.shard }}/8 2>&1 | tee suite.log || run_rc=$?
+          # fails on a sample that is not in the known failures, on a listed one that passes, or on a truncated/crashed run
+          tests/il-main-check.sh --run-exit "$run_rc" suite.log tools/bootstrap/native-known-failures.txt "native ${{ matrix.native }}, shard ${{ matrix.shard }}/8" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Report
         if: always()
@@ -309,8 +310,9 @@ jobs:
           native="$PWD/src/Csharpc/bin/Release/net11.0/csharpc-native"
           cp native/csharpc-native "$native" && chmod +x "$native"
           filter="$(sed 's/#.*//; s/[[:space:]]//g; /^$/d' tools/bootstrap/native-heavy-samples.txt | paste -sd'|')"
-          CSHARPC_NATIVE="$native" CSHARPC_THREADS=2 tests/run.sh --all-opts --shard ${{ matrix.shard }}/4 "$filter" 2>&1 | tee suite.log || true
-          tests/il-main-check.sh suite.log tools/bootstrap/native-known-failures.txt "native ${{ matrix.native }}, heavy samples ${{ matrix.shard }}/4" | tee -a "$GITHUB_STEP_SUMMARY"
+          run_rc=0
+          CSHARPC_NATIVE="$native" CSHARPC_THREADS=2 tests/run.sh --all-opts --shard ${{ matrix.shard }}/4 "$filter" 2>&1 | tee suite.log || run_rc=$?
+          tests/il-main-check.sh --run-exit "$run_rc" suite.log tools/bootstrap/native-known-failures.txt "native ${{ matrix.native }}, heavy samples ${{ matrix.shard }}/4" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Report
         if: always()

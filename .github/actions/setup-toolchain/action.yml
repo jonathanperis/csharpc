@@ -14,11 +14,125 @@ runs:
       shell: bash
       run: echo "NuGetAudit=false" >> "$GITHUB_ENV"
 
+    - name: Resolve latest .NET 11 SDK patch from global.json
+      id: dotnet-sdk
+      if: inputs.os != 'windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        gj="${GITHUB_WORKSPACE:-$PWD}/global.json"
+        python3 - "$gj" >> "$GITHUB_OUTPUT" <<'PY'
+        import json, pathlib, re, sys, time, urllib.request
+        cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).get("sdk", {})
+        ver = cfg.get("version", "")
+        allow_pre = bool(cfg.get("allowPrerelease", False))
+        roll = cfg.get("rollForward", "latestPatch")
+        m = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", ver)
+        if not m:
+            raise SystemExit(f"unsupported global.json sdk.version: {ver!r}")
+        major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        band = patch // 100
+        channel = f"{major}.{minor}.{band}xx"
+        url = f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{major}.{minor}/releases.json"
+        resolved = ""
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(url, timeout=15) as resp:
+                    data = json.load(resp)
+                cands = []
+                def consider(v):
+                    if not isinstance(v, str):
+                        return
+                    mv = re.match(r"^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$", v)
+                    if not mv:
+                        return
+                    if int(mv.group(1)) != major or int(mv.group(2)) != minor:
+                        return
+                    p = int(mv.group(3))
+                    pre = mv.group(4)
+                    if pre and not allow_pre:
+                        return
+                    if roll in ("latestPatch", "patch") and p // 100 != band:
+                        return
+                    if roll == "disable" and v != ver:
+                        return
+                    if p < patch:
+                        return
+                    cands.append(((p, 1 if not pre else 0, pre or ""), v))
+                consider(data.get("latest-sdk"))
+                for rel in data.get("releases", []):
+                    if isinstance(rel.get("sdk"), dict):
+                        consider(rel["sdk"].get("version"))
+                    for sdk in rel.get("sdks") or []:
+                        if isinstance(sdk, dict):
+                            consider(sdk.get("version"))
+                if cands:
+                    resolved = max(cands)[1]
+                break
+            except Exception as exc:
+                if attempt == 2:
+                    print(f"warning: failed to resolve latest .NET SDK from {url}: {exc}", file=sys.stderr)
+                else:
+                    time.sleep(2)
+        print(f"channel={channel}")
+        print(f"version={resolved}")
+        PY
+
+    - name: Resolve latest .NET 11 SDK patch from global.json (Windows)
+      id: dotnet-sdk-win
+      if: inputs.os == 'windows'
+      shell: pwsh
+      run: |
+        $gjPath = if ($env:GITHUB_WORKSPACE) { Join-Path $env:GITHUB_WORKSPACE "global.json" } else { "global.json" }
+        $cfg = (Get-Content -Raw $gjPath | ConvertFrom-Json).sdk
+        $ver = [string]$cfg.version
+        $allowPre = [bool]$cfg.allowPrerelease
+        $roll = if ($cfg.rollForward) { [string]$cfg.rollForward } else { "latestPatch" }
+        if ($ver -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$') { throw "unsupported global.json sdk.version: $ver" }
+        $major = [int]$Matches[1]; $minor = [int]$Matches[2]; $patch = [int]$Matches[3]
+        $band = [math]::Floor($patch / 100)
+        $channel = "$major.$minor.${band}xx"
+        $url = "https://builds.dotnet.microsoft.com/dotnet/release-metadata/$major.$minor/releases.json"
+        $resolved = ""
+        $bestKey = $null
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+          try {
+            $data = Invoke-RestMethod -Uri $url -TimeoutSec 15
+            $vals = @($data.'latest-sdk')
+            foreach ($rel in $data.releases) {
+              if ($rel.sdk -and $rel.sdk.version) { $vals += $rel.sdk.version }
+              if ($rel.sdks) { foreach ($s in $rel.sdks) { if ($s.version) { $vals += $s.version } } }
+            }
+            foreach ($v in $vals) {
+              if (-not $v) { continue }
+              if ([string]$v -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$') { continue }
+              $vmaj = [int]$Matches[1]; $vmin = [int]$Matches[2]; $vp = [int]$Matches[3]; $pre = $Matches[4]
+              if ($vmaj -ne $major -or $vmin -ne $minor) { continue }
+              if ($pre -and -not $allowPre) { continue }
+              if (($roll -eq 'latestPatch' -or $roll -eq 'patch') -and [math]::Floor($vp / 100) -ne $band) { continue }
+              if ($roll -eq 'disable' -and [string]$v -ne $ver) { continue }
+              if ($vp -lt $patch) { continue }
+              $ga = if ($pre) { 0 } else { 1 }
+              if ($null -eq $bestKey -or $vp -gt $bestKey[0] -or ($vp -eq $bestKey[0] -and $ga -gt $bestKey[1])) {
+                $bestKey = @($vp, $ga, [string]$v)
+                $resolved = [string]$v
+              }
+            }
+            break
+          } catch {
+            if ($attempt -eq 3) { Write-Warning "failed to resolve latest .NET SDK from ${url}: $_" }
+            else { Start-Sleep -Seconds 2 }
+          }
+        }
+        "channel=$channel" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+        "version=$resolved" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
     - name: Cache .NET 11 SDK
+      if: (inputs.os != 'windows' && steps.dotnet-sdk.outputs.version != '') || (inputs.os == 'windows' && steps.dotnet-sdk-win.outputs.version != '')
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.dotnet11
-        key: dotnet11-${{ runner.os }}-${{ runner.arch }}-11.0.1xx-v1
+        key: dotnet11-${{ runner.os }}-${{ runner.arch }}-${{ inputs.os == 'windows' && steps.dotnet-sdk-win.outputs.version || steps.dotnet-sdk.outputs.version }}-${{ hashFiles('global.json') }}
 
     - name: Cache NuGet packages
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -159,11 +273,21 @@ runs:
     - name: Install .NET 11 SDK
       if: inputs.os != 'windows'
       shell: bash
+      env:
+        DOTNET_CHANNEL: ${{ steps.dotnet-sdk.outputs.channel }}
+        DOTNET_VERSION: ${{ steps.dotnet-sdk.outputs.version }}
       run: |
         set -euo pipefail
-        if [[ ! -x "$HOME/.dotnet11/dotnet" ]]; then
+        if [[ -n "$DOTNET_VERSION" ]]; then
+          if [[ ! -x "$HOME/.dotnet11/dotnet" || ! -d "$HOME/.dotnet11/sdk/$DOTNET_VERSION" ]]; then
+            rm -rf "$HOME/.dotnet11"
+            curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
+            bash dotnet-install.sh --version "$DOTNET_VERSION" --install-dir "$HOME/.dotnet11"
+          fi
+        else
+          rm -rf "$HOME/.dotnet11"
           curl -sSLf --retry 5 --retry-all-errors --retry-delay 5 https://dot.net/v1/dotnet-install.sh -o dotnet-install.sh
-          bash dotnet-install.sh --channel 11.0.1xx --install-dir "$HOME/.dotnet11"
+          bash dotnet-install.sh --channel "$DOTNET_CHANNEL" --install-dir "$HOME/.dotnet11"
         fi
         echo "$HOME/.dotnet11" >> "$GITHUB_PATH"
         echo "DOTNET_ROOT=$HOME/.dotnet11" >> "$GITHUB_ENV"
@@ -171,10 +295,21 @@ runs:
     - name: Install .NET 11 SDK (Windows)
       if: inputs.os == 'windows'
       shell: pwsh
+      env:
+        DOTNET_CHANNEL: ${{ steps.dotnet-sdk-win.outputs.channel }}
+        DOTNET_VERSION: ${{ steps.dotnet-sdk-win.outputs.version }}
       run: |
-        if (-not (Test-Path "$env:USERPROFILE\.dotnet11\dotnet.exe")) {
+        $dotnetDir = "$env:USERPROFILE\.dotnet11"
+        if ($env:DOTNET_VERSION) {
+          if (-not (Test-Path "$dotnetDir\dotnet.exe") -or -not (Test-Path "$dotnetDir\sdk\$env:DOTNET_VERSION")) {
+            if (Test-Path $dotnetDir) { Remove-Item -Recurse -Force $dotnetDir }
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
+            ./dotnet-install.ps1 -Version $env:DOTNET_VERSION -Architecture $env:RUNNER_ARCH -InstallDir $dotnetDir
+          }
+        } else {
+          if (Test-Path $dotnetDir) { Remove-Item -Recurse -Force $dotnetDir }
           Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1 -MaximumRetryCount 5 -RetryIntervalSec 5
-          ./dotnet-install.ps1 -Channel 11.0.1xx -Architecture $env:RUNNER_ARCH -InstallDir "$env:USERPROFILE\.dotnet11"
+          ./dotnet-install.ps1 -Channel $env:DOTNET_CHANNEL -Architecture $env:RUNNER_ARCH -InstallDir $dotnetDir
         }
-        "$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-        "DOTNET_ROOT=$env:USERPROFILE\.dotnet11" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+        "$dotnetDir" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        "DOTNET_ROOT=$dotnetDir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV

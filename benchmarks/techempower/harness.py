@@ -890,25 +890,57 @@ def profile_start(pid, stem, duration):
     return [record, stat]
 
 
+def _run_perf(args):
+    return subprocess.run(
+        ["perf", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    ).stdout
+
+
+def _head_lines(text, limit, *, skip_comments=False):
+    lines = [
+        line for line in text.splitlines()
+        if line and not (skip_comments and line.startswith("#"))
+    ][:limit]
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def profile_finish(procs, stem):
     for p in procs:
         p.wait()
     data = f"{stem}.data"
-    sh = lambda c: subprocess.run(c, shell=True, capture_output=True, text=True).stdout
+    flat = _run_perf(["report", "-i", data, "--no-children", "--sort", "dso,sym", "--percent-limit", "0.2", "--stdio", "-g", "none"])
+    by_thread = _run_perf(["report", "-i", data, "--no-children", "--sort", "comm", "--stdio", "-g", "none"])
+    inclusive = _run_perf(["report", "-i", data, "--children", "--sort", "sym", "--percent-limit", "1", "--stdio", "-g", "none"])
+    callers = _run_perf(["report", "-i", data, "--no-children", "--sort", "sym", "--percent-limit", "1.5", "--stdio", "-g", "caller,0.5,callee,function,percent", "--max-stack", "14"])
     report = [
         "## perf stat", open(f"{stem}.stat").read() if os.path.exists(f"{stem}.stat") else "",
-        "## flat profile (self)", sh(f"perf report -i {data} --no-children --sort dso,sym --percent-limit 0.2 --stdio -g none 2>/dev/null | grep -v '^$' | head -150"),
-        "## by thread", sh(f"perf report -i {data} --no-children --sort comm --stdio -g none 2>/dev/null | grep -v '^#' | grep -v '^$' | head -30"),
-        "## inclusive (children)", sh(f"perf report -i {data} --children --sort sym --percent-limit 1 --stdio -g none 2>/dev/null | grep -v '^$' | head -140"),
-        "## callers of the hottest symbols",
-        sh(f"perf report -i {data} --no-children --sort sym --percent-limit 1.5 --stdio -g caller,0.5,callee,function,percent --max-stack 14 2>/dev/null | grep -v '^$' | head -2000"),
+        "## flat profile (self)", _head_lines(flat, 150),
+        "## by thread", _head_lines(by_thread, 30, skip_comments=True),
+        "## inclusive (children)", _head_lines(inclusive, 140),
+        "## callers of the hottest symbols", _head_lines(callers, 2000),
     ]
     Path(f"{stem}.perf.txt").write_text("\n".join(report))
     # The hottest functions of the program itself, instruction by instruction.
-    top = sh(f"perf report -i {data} --no-children --sort dso,sym --stdio -g none 2>/dev/null"
-             " | awk '($2 == \"Platform\" || $2 == \"TechEmpower\") && $3 == \"[.]\" {print $4}' | head -4").split()
-    Path(f"{stem}.annotate.txt").write_text("".join(
-        f"## annotate {sym}\n" + sh(f"perf annotate -i {data} --stdio -s '{sym}' 2>/dev/null | grep -v '^\\s*0.00 *:' | head -400") for sym in top))
+    top = []
+    sym_report = _run_perf(["report", "-i", data, "--no-children", "--sort", "dso,sym", "--stdio", "-g", "none"])
+    for line in sym_report.splitlines():
+        fields = line.split()
+        if len(fields) >= 4 and fields[1] in ("Platform", "TechEmpower") and fields[2] == "[.]":
+            top.append(fields[3])
+            if len(top) == 4:
+                break
+    zero_pct = re.compile(r"^\s*0\.00\s*:")
+    annotated = []
+    for sym in top:
+        ann = _run_perf(["annotate", "-i", data, "--stdio", f"--symbol={sym}"])
+        kept = [line for line in ann.splitlines() if not zero_pct.match(line)][:400]
+        body = "\n".join(kept) + ("\n" if kept else "")
+        annotated.append(f"## annotate {sym}\n{body}")
+    Path(f"{stem}.annotate.txt").write_text("".join(annotated))
     for f in (data, data + ".old", f"{stem}.stat"):
         if os.path.exists(f):
             os.remove(f)

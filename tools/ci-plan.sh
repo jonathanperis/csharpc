@@ -57,8 +57,11 @@ platform_runner() {
 
 ALL_PLATFORMS="x86-64 arm64 macos-arm64 windows-x64 windows-arm64 wasm32-wasi"
 
-# On pull requests, every platform runs the differential suite at -O2 only in 2 batched shards;
-# nightly runs (schedule), pushes to main, and workflow_dispatch run both -O0 and -O2.
+# On pull requests, every platform runs a reduced differential suite at -O2 only (x86-64: 3 batched
+# shards, others: 2 batched shards), batched IL (-O2), and scoped windows_oracle.
+# Pushes to main (when not tree-skipped) run -O0 and -O2 (batched) with full windows_oracle;
+# nightly runs (schedule) and workflow_dispatch run full unbatched -O0 and -O2 with full windows_oracle.
+# Only full runs (never docs-only or tree-skip runs) satisfy release-gate.
 # The gate's coverage check expects exactly the opts that ran (reduced_platforms).
 REDUCED_PR_PLATFORMS="$ALL_PLATFORMS"
 
@@ -699,7 +702,7 @@ cmd_emit() {
         MODE=tree
         RUN_SUITES=false
         DOCS_PARENT="$TREE_TWIN"
-        REASON="identical tree: commit $TREE_TWIN has the same files as this push and already has a green test (*) gate on a tree that contains main's previous tip. Compiler suite skipped; the six merge-bar checks report success."
+        REASON="identical tree: commit $TREE_TWIN has the same files as this push and already has a green test (*) gate (on a PR, -O2/batched/scoped windows_oracle) on a tree that contains main's previous tip. Compiler suite skipped; the six merge-bar checks report success, but release-gate does not treat tree mode as a full -O0/-O2 release validation."
       fi
     fi
   fi
@@ -852,17 +855,22 @@ cmd_release_gate() {
   _CI_PLAN_TMPS+=("$norm")
   sed -E 's/[[:space:]]+(success|failure|cancelled|skipped|neutral|timed_out|startup_failure)$/	\1/' "$tsv" >"$norm"
   local p
-  # An identical-tree skip (mode `tree`, ci.yml) has no sharded diff jobs; its `tree (` job succeeding says the
-  # planner found a commit with this tree and a green gate that descends from main's previous tip. A docs-only
-  # skip has no such job, so it still does not count.
-  local tree_skip=0
-  grep -qx 'tree (identical tested tree)	success' "$norm" && tree_skip=1
+  # Only a full CI run satisfies release-gate: every platform must have passing diff shard(s),
+  # passing suites (<platform>), and passing test (<platform>). Docs-only and identical-tree
+  # skips (which can reuse a PR's -O2/batched/scoped run) never satisfy a release gate.
+  if grep -qx 'tree (identical tested tree)	success' "$norm"; then
+    echo "not a full gate: identical-tree skip (tree mode) does not validate full -O0/-O2 parity"
+    fail=1
+  fi
   for p in $ALL_PLATFORMS; do
     if ! grep -qx "test (${p})	success" "$norm"; then
       echo "not a full gate: test ($p) is not success"
       fail=1
     fi
-    [[ "$tree_skip" == 1 ]] && continue
+    if ! grep -qx "suites (${p})	success" "$norm"; then
+      echo "not a full gate: suites ($p) is not success"
+      fail=1
+    fi
     if ! grep -E "^diff \\(${p} .+	success$" "$norm" >/dev/null; then
       echo "not a full gate: no successful diff shard for $p"
       fail=1
@@ -963,6 +971,11 @@ diff (windows-arm64 3/4)	success
 diff (wasm32-wasi 0/2)	success
 diff (wasm32-wasi 1/2)	success
 suites (x86-64)	success
+suites (arm64)	success
+suites (macos-arm64)	success
+suites (windows-x64)	success
+suites (windows-arm64)	success
+suites (wasm32-wasi)	success
 test (x86-64)	success
 test (arm64)	success
 test (macos-arm64)	success
@@ -972,6 +985,16 @@ test (wasm32-wasi)	success
 EOF
   if ! cmd_release_gate "$tmp/jobs" >/dev/null; then
     echo "full fixture should pass the release gate"
+    fail=1
+  fi
+  sed '/^suites (arm64)/d' "$tmp/jobs" >"$tmp/jobs-no-suites"
+  if cmd_release_gate "$tmp/jobs-no-suites" >/dev/null; then
+    echo "fixture missing suites (arm64) should not pass the release gate"
+    fail=1
+  fi
+  sed 's/^suites (wasm32-wasi)	success$/suites (wasm32-wasi)	failure/' "$tmp/jobs" >"$tmp/jobs-fail-suites"
+  if cmd_release_gate "$tmp/jobs-fail-suites" >/dev/null; then
+    echo "fixture with failed suites (wasm32-wasi) should not pass the release gate"
     fail=1
   fi
   printf '%s\n' "plan	success" "partial (macos-arm64)	success" 'test (${{ matrix.platform }})	skipped' >"$tmp/partial"
@@ -985,32 +1008,16 @@ EOF
     fail=1
   fi
 
-  # An identical-tree skip: the six checks plus the tree job, no diff shards. Any failing check, a skipped or
-  # missing tree job (a docs skip), or a partial run next to it is not a gate.
+  # An identical-tree skip may reuse a PR's -O2/batched/scoped run, so it must NOT satisfy release-gate.
   printf '%s\n' "plan	success" "tree (identical tested tree)	success" 'diff (${{ matrix.job_name }})	skipped' \
     "test (x86-64)	success" "test (arm64)	success" "test (macos-arm64)	success" "test (windows-x64)	success" "test (windows-arm64)	success" "test (wasm32-wasi)	success" >"$tmp/tree"
-  if ! cmd_release_gate "$tmp/tree" >/dev/null; then
-    echo "tree-skip fixture should pass the release gate"
+  if cmd_release_gate "$tmp/tree" >/dev/null; then
+    echo "tree-skip fixture should not pass the release gate"
     fail=1
   fi
-  sed 's/^test (arm64)	success$/test (arm64)	failure/' "$tmp/tree" >"$tmp/tree-fail"
-  if cmd_release_gate "$tmp/tree-fail" >/dev/null; then
-    echo "tree-skip fixture with a failed test (arm64) should not pass the release gate"
-    fail=1
-  fi
-  sed 's/^tree (identical tested tree)	success$/tree (identical tested tree)	skipped/' "$tmp/tree" >"$tmp/tree-skipped"
-  if cmd_release_gate "$tmp/tree-skipped" >/dev/null; then
-    echo "a skipped tree job (docs-only) should not pass the release gate"
-    fail=1
-  fi
-  sed '/^test (wasm32-wasi)/d' "$tmp/tree" >"$tmp/tree-missing"
-  if cmd_release_gate "$tmp/tree-missing" >/dev/null; then
-    echo "tree-skip fixture without test (wasm32-wasi) should not pass the release gate"
-    fail=1
-  fi
-  { cat "$tmp/tree"; echo "partial (macos-arm64)	success"; } >"$tmp/tree-partial"
-  if cmd_release_gate "$tmp/tree-partial" >/dev/null; then
-    echo "tree-skip fixture with a partial job should not pass the release gate"
+  { cat "$tmp/jobs"; echo "tree (identical tested tree)	success"; } >"$tmp/jobs-plus-tree"
+  if cmd_release_gate "$tmp/jobs-plus-tree" >/dev/null; then
+    echo "fixture with tree job should not pass the release gate"
     fail=1
   fi
 

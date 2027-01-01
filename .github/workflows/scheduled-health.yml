@@ -19,6 +19,10 @@ on:
       - "TechEmpower"
       - "GC concurrent"
       - "GC nursery"
+      - "Fuzz & sanitizers"
+      - "CodeQL"
+      - "Real-World Apps"
+      - "Release"
     types: [completed]
     branches: [main]
   workflow_dispatch:
