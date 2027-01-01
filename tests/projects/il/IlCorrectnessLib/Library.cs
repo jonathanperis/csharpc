@@ -289,7 +289,7 @@ namespace IlCorrectness
         // 12. Double-indirection store in compiled IL (Release folds `pp` into ldind.i + inttoptr).
         public static unsafe uint DoubleIndirectionStoreA()
         {
-            int i = unchecked((int)0x7F800001);
+            int i = 0x7F800001;
             int* p = &i;
             int** pp = &p;
             **pp = 0x3F800000;
@@ -299,7 +299,7 @@ namespace IlCorrectness
 
         public static unsafe uint DoubleIndirectionStoreB()
         {
-            int i = unchecked((int)0x7F800001);
+            int i = 0x7F800001;
             int* p = &i;
             int** pp = &p;
             int* q = *pp;

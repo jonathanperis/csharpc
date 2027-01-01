@@ -7,4 +7,7 @@ linux-aarch64 crypto 373760
 windows-x86_64 crypto 408576
 windows-arm64 crypto 362496
 wasi-wasm32 crypto 413696
-macos-arm64 crypto 460800
+# #1379 (OPT-7 non-zero bool load icmp ne + OPT-5 atomic event CAS) grew ARM64 crypto .text by ~4 KiB
+# (linux-aarch64 +4,272 B, windows-arm64 +6,144 B, x86-64 +0 B), stepping macos-arm64 across one 16 KiB
+# Mach-O segment page (447,544 -> 464,056 B). Budget = ceil(464,056 * 1.03 / 1024) * 1024 = 478,208 B.
+macos-arm64 crypto 478208
