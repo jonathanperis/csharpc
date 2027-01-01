@@ -1012,17 +1012,9 @@ namespace CsharpcCoreLib
 #if !CSHARPC_TARGET_MACOS
             if (socketOptionLevel == PalSOL_IP && socketOptionName == PalSO_IP_DONTFRAGMENT)
             {
-                if (!TryGetPlatformSocketOption(socketOptionLevel, socketOptionName, out int dfLevel, out int dfName)) return Error_ENOTSUP;
-                if (optionLen >= 4)
-                {
-                    int translated = *(int*)optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
-                    return setsockopt(fd, dfLevel, dfName, &translated, 4) == 0 ? Error_SUCCESS : PalErrno();
-                }
-                if (optionLen >= 1)
-                {
-                    byte translated = (byte)(*optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT);
-                    return setsockopt(fd, dfLevel, dfName, &translated, 1) == 0 ? Error_SUCCESS : PalErrno();
-                }
+                // pal_networking.c translates the caller's buffer in place (DontFragment true/false to IP_PMTUDISC_DO/DONT).
+                if (optionLen >= 4) *(int*)optionValue = *(int*)optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
+                else if (optionLen >= 1) *optionValue = (byte)(*optionValue != 0 ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT);
             }
 #endif
             if (!TryGetPlatformSocketOption(socketOptionLevel, socketOptionName, out int optLevel, out int optName)) return Error_ENOTSUP;
