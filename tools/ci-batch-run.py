@@ -35,6 +35,32 @@ TOP_LEVEL_TYPE_RE = re.compile(
 )
 PLAIN_DIRS: tuple[str, ...] = ()
 UNSAFE_DIRS: tuple[str, ...] = ("#:property AllowUnsafeBlocks=true",)
+# Fatal POSIX signals that MSYS2/Cygwin encodes as (sig << 8) on Windows (e.g. 2816 = SIGSEGV << 8).
+_WINDOWS_MSYS_CRASH_SIGNALS = frozenset({4, 5, 6, 7, 8, 10, 11})
+_WINDOWS_BASH_CRASH_MAX_ATTEMPTS = 3
+
+
+def is_windows_bash_startup_crash(
+    host_os: str,
+    rc: int | str,
+    stdout_text: str,
+    stderr_text: str,
+) -> bool:
+    """True when MSYS2 bash.EXE crashed on startup on Windows before run.sh emitted any output.
+
+    On windows-11-arm (Prism x64 emulation), spawning bash.EXE concurrently intermittently aborts
+    with a Windows NTSTATUS exception (0x8xxxxxxx / 0xCxxxxxxx, e.g. 0xC0000005 ACCESS_VIOLATION
+    or 0x80000004 SINGLE_STEP) or an MSYS2/Cygwin fatal-signal wait status (sig << 8, e.g. 2816)
+    and zero stdout/stderr bytes.
+    """
+    if host_os != "windows" or not isinstance(rc, int) or rc == 0:
+        return False
+    if stdout_text.strip() or stderr_text.strip():
+        return False
+    u32 = rc & 0xFFFFFFFF
+    if (u32 & 0xF0000000) in (0x80000000, 0xC0000000):
+        return True
+    return rc > 0 and (rc & 0xFF) == 0 and (rc >> 8) in _WINDOWS_MSYS_CRASH_SIGNALS
 
 
 def extract_top_level_types(src_path: Path) -> set[str]:
@@ -296,14 +322,29 @@ def run_standalone_sample(
         run_env["CSHARPC_JOBS"] = "1"
         run_env["CSHARPC_BATCH"] = "0"
         bash_bin = cfg.get("bash_bin") or "bash"
-        run_sh = (root / "tests" / "run.sh").as_posix() if cfg.get("host_os") == "windows" else str(root / "tests" / "run.sh")
-        rc, out_b, err_b = run_process(
-            [bash_bin, run_sh, "--exact", "--opt", opt, name],
-            timeout_s=None,
-            extra_env=run_env,
-        )
-        stdout_text = out_b.decode("utf-8", errors="replace")
-        stderr_text = err_b.decode("utf-8", errors="replace")
+        host_os = str(cfg.get("host_os") or "")
+        run_sh = (root / "tests" / "run.sh").as_posix() if host_os == "windows" else str(root / "tests" / "run.sh")
+        max_attempts = _WINDOWS_BASH_CRASH_MAX_ATTEMPTS if host_os == "windows" else 1
+        rc: int | str = 1
+        stdout_text = ""
+        stderr_text = ""
+        for attempt in range(1, max_attempts + 1):
+            rc, out_b, err_b = run_process(
+                [bash_bin, run_sh, "--exact", "--opt", opt, name],
+                timeout_s=None,
+                extra_env=run_env,
+            )
+            stdout_text = out_b.decode("utf-8", errors="replace")
+            stderr_text = err_b.decode("utf-8", errors="replace")
+            if attempt < max_attempts and is_windows_bash_startup_crash(host_os, rc, stdout_text, stderr_text):
+                print(
+                    f"[standalone {name}] retrying Windows bash startup crash (attempt {attempt}/{max_attempts}, rc={rc})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(0.25 * attempt)
+                continue
+            break
         # Filter out trailing summary line so caller prints exact per-sample output.
         out_lines = [
             ln
